@@ -333,6 +333,19 @@ fn a_gap_longer_than_githubs_list_is_never_forgotten() {
 }
 
 #[test]
+fn an_old_time_on_a_recent_entry_covers_no_gap() {
+    let mut w = World::new(5);
+    w.check();
+    w.fake.wait(HOUR * 24 * 30);
+    (0..5).for_each(|id| w.fake.remove(id));
+    (800..810).for_each(|id| w.fake.notify(id));
+    // GitHub's times don't have to agree with the order of the list.
+    w.fake.list.borrow_mut()[4].updated_at = START - 100_000;
+    w.check();
+    assert!(!w.status().gaps[0].covered);
+}
+
+#[test]
 fn a_stopped_catcher_makes_the_status_unsure() {
     let mut w = World::new(5);
     w.check();
@@ -432,7 +445,7 @@ fn threads_marked_done_in_a_gap_leave_a_doubt() {
     assert!(status.gaps[0].covered);
     assert_eq!(status.gaps[0].removed, 1);
     assert!(!status.sure);
-    assert!(status.doubts[0].contains("1 known threads left"));
+    assert!(status.doubts[0].contains("around then (1)"));
     // What was saved stays saved.
     assert_eq!((status.saved.threads, status.saved.unlisted), (120, 1));
 }

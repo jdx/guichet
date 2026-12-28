@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use status::status;
@@ -63,7 +63,7 @@ CREATE TABLE checks (
   new_arrivals INTEGER NOT NULL DEFAULT 0,
   read         INTEGER,
   counted      INTEGER,
-  reached      INTEGER,
+  overlaps     INTEGER,
   removed      INTEGER,
   error        TEXT
 ) STRICT;
@@ -181,7 +181,6 @@ impl Store {
         };
         self.db.execute(
             "UPDATE checks SET finished_at = ?2, result = ?3, error = ?4, read = ?5, counted = ?6,
-               reached = ?7,
                new_arrivals = (SELECT count(*) FROM arrivals WHERE check_id = ?1)
              WHERE id = ?1",
             params![
@@ -191,7 +190,6 @@ impl Store {
                 error,
                 totals.map(|t| t.read),
                 totals.map(|t| t.counted),
-                totals.and_then(|t| t.reached).map(|t| t.as_second()),
             ],
         )?;
         Ok(())
@@ -252,7 +250,14 @@ impl Store {
     }
 
     /// Record which threads a complete full read found, in GitHub's order, and
-    /// how many threads were removed since the one before.
+    /// compare them with the one before: whether the list still reaches back
+    /// that far, and how many threads were removed since.
+    ///
+    /// The list is ordered by a time that GitHub doesn't show, and `updated_at`
+    /// can be before or after it. So the only proof that the list reaches back
+    /// is that it still ends with entries that were there last time and haven't
+    /// changed. One such entry could be a coincidence, so this asks for half of
+    /// the last page.
     ///
     /// Old threads drop off the end of the list by themselves. A thread that is
     /// gone although one behind it is still there was removed: marked done,
@@ -280,6 +285,14 @@ impl Store {
                 !now.contains_key(key.as_str()) && end.is_none_or(|end| *position < end)
             })
             .count();
+        let known: HashSet<(&str, i64)> =
+            before.iter().map(|(k, _, at)| (k.as_str(), *at)).collect();
+        let tail = &entries[entries.len().saturating_sub(50)..];
+        let unchanged = tail
+            .iter()
+            .filter(|(key, at)| known.contains(&(key.as_str(), *at)))
+            .count();
+        let overlaps = unchanged > 0 && unchanged * 2 >= tail.len();
         {
             let mut stmt = tx.prepare(
                 "UPDATE threads SET listed_by = ?1, listed_as = ?2, listed_time = ?3
@@ -290,8 +303,8 @@ impl Store {
             }
         }
         tx.execute(
-            "UPDATE checks SET removed = ?2 WHERE id = ?1",
-            params![check, removed as i64],
+            "UPDATE checks SET removed = ?2, overlaps = ?3 WHERE id = ?1",
+            params![check, removed as i64, overlaps],
         )?;
         tx.commit()?;
         Ok(())

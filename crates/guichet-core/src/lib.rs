@@ -42,8 +42,6 @@ pub struct Totals {
     pub counted: i64,
     /// GitHub gave the same total before and after the read.
     pub steady: bool,
-    /// The oldest entry: the list goes back at least this far.
-    pub reached: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -68,7 +66,6 @@ pub struct List {
     pub counted: i64,
     /// Threads in the list that are in the database.
     pub saved: i64,
-    pub reached: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]

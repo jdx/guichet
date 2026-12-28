@@ -174,12 +174,10 @@ impl<G: GitHub> Catcher<G> {
         }
         let counted = self.count()?;
         let keys: BTreeSet<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
-        let oldest = entries.iter().map(|(_, at)| *at).min();
         let totals = Totals {
             read: keys.len() as i64,
             counted,
             steady: before == counted,
-            reached: oldest.map(Timestamp::from_second).transpose()?,
         };
         if totals.steady && totals.read == totals.counted {
             self.store.mark_listed(check, &entries)?;

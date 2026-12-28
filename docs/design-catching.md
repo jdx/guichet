@@ -12,15 +12,15 @@ suggest:
 
 - **The order isn't `updated_at`.** The list is ordered by a time that isn't in
   the response: roughly, when GitHub last notified you. An entry's `updated_at`
-  can be days later than its neighbours'.
+  can be days later than its neighbours', and sometimes it is earlier.
 - **`since` and `before` use that hidden time too.** Asking for entries since a
   time leaves out entries whose `updated_at` is after it. A collector that
   remembers the newest `updated_at` and asks for what came `since` loses
   entries without noticing.
 - **An entry can change without moving.** `updated_at` can change deep in the
   list, so watching the first page isn't enough either.
-- **Old entries drop off.** How far back the list goes isn't documented, so
-  guichet measures it on each full read and never assumes it.
+- **Old entries drop off.** How far back the list goes isn't documented, and the
+  times in it can't show it, so guichet never assumes it.
 - **An unchanged page is free.** A request with a matching `ETag` returns 304
   and doesn't count against the rate limit.
 
@@ -85,8 +85,11 @@ It says it is sure only if all of these hold:
 A **gap** is any time longer than five minutes between two successful checks,
 whether guichet was stopped, the network was down or GitHub was failing. Gaps
 are worked out from the `checks` table and not reported by the code that
-failed, so a crash can't hide one. A gap is covered if a later full read
-reached back to before it began. Otherwise guichet names the time it can't be
+failed, so a crash can't hide one. A gap runs from the start of one check to the
+start of the next, because that is the time between two looks at the front of the
+list. It is covered if the next full read reached back to before it began. The
+proof is that the list still ends with unchanged entries from the last full read
+before the gap. Otherwise guichet names the time it can't be
 sure about, permanently.
 
 ### Threads that leave the list
