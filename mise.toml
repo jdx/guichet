@@ -21,7 +21,7 @@ run = "cargo build"
 
 [tasks.test]
 description = "Run the tests"
-run = "cargo test"
+run = "cargo test --workspace"
 
 [tasks.lint]
 description = "Check formatting and lints"

@@ -1,8 +1,8 @@
 use crate::catch::Catcher;
-use crate::github::Gh;
-use crate::status::status;
-use crate::store::{Kind, Outcome, Store, state_dir};
 use eyre::{Result, WrapErr, bail};
+use guichet_core::{Gap, Kind, Outcome, Status, ago};
+use guichet_github::Gh;
+use guichet_store::{Store, state_dir, status};
 use jiff::Timestamp;
 use std::process::ExitCode;
 
@@ -23,7 +23,7 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Catch(Catch),
-    Status(Status),
+    Status(ShowStatus),
     /// Generate shell completions
     Completion(usage_rs::completion::Completion),
     #[usage(hide)]
@@ -45,7 +45,7 @@ struct Catch {
 ///
 /// Exits with 1 when guichet can't be sure that it caught everything.
 #[derive(Debug, usage_rs::Args)]
-struct Status {
+struct ShowStatus {
     /// Output in JSON format
     #[usage(long)]
     json: bool,
@@ -64,7 +64,7 @@ pub fn run() -> Result<ExitCode> {
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
-                status.print(now);
+                print_status(&status, now);
             }
             Ok(ExitCode::from(u8::from(!status.sure)))
         }
@@ -118,5 +118,52 @@ fn catch(args: &Catch) -> Result<ExitCode> {
         }
         let wait = catcher.pause(Timestamp::now());
         std::thread::sleep(wait.unsigned_abs());
+    }
+}
+
+fn print_status(status: &Status, now: Timestamp) {
+    match &status.list {
+        Some(list) => {
+            println!(
+                "GitHub lists    {} threads ({})",
+                list.counted,
+                ago(list.at, now)
+            );
+            println!("Saved           {} of them", list.saved);
+            println!("Missing         {}", list.counted - list.saved);
+        }
+        None => println!("GitHub lists    unknown"),
+    }
+    println!();
+    if let Some(first) = status.first_check {
+        println!("Since {first}");
+    }
+    println!("  Arrivals      {}", status.saved.arrivals);
+    println!("  Threads       {}", status.saved.threads);
+    println!("  Unrecognized  {}", status.saved.unrecognized);
+    println!(
+        "  Not listed    {} (done, unsubscribed, deleted or too old)",
+        status.saved.unlisted
+    );
+    println!("  Gaps          {}", status.gaps.len());
+    for gap in &status.gaps {
+        let note = match gap {
+            Gap { covered: false, .. } => "NOT covered",
+            Gap { removed: 0, .. } => "covered; a thread marked done in it may not show",
+            _ => "threads left the list in it",
+        };
+        println!("    {} to {}: {note}", gap.from, gap.to);
+    }
+    println!();
+    if let Some(error) = &status.error {
+        println!("The latest check failed: {error}\n");
+    }
+    if status.sure {
+        println!("Sure: yes");
+    } else {
+        println!("Sure: NO");
+        for doubt in &status.doubts {
+            println!("  {doubt}");
+        }
     }
 }

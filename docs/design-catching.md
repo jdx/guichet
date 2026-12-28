@@ -79,7 +79,8 @@ It says it is sure only if all of these hold:
 
 1. The last complete full read is recent, and everything it listed is saved.
 2. The last successful check is recent.
-3. Every gap is covered.
+3. Every gap is covered, and no known thread was removed from the list around
+   it.
 
 A **gap** is any time longer than five minutes between two successful checks,
 whether guichet was stopped, the network was down or GitHub was failing. Gaps
@@ -88,14 +89,37 @@ failed, so a crash can't hide one. A gap is covered if a later full read
 reached back to before it began. Otherwise guichet names the time it can't be
 sure about, permanently.
 
+### Threads that leave the list
+
+A thread that is marked done disappears from GitHub's list, whether that happens
+on GitHub or through another program. So a thread that isn't in the list may
+still have been there earlier. guichet handles this in four ways:
+
+- **Saved is permanent.** A thread that leaves the list stays in the database.
+  `guichet status` counts it as "not listed" and never as an error.
+- **While guichet runs, there is little time to lose one.** A thread has to
+  arrive and be marked done between two checks, about a minute apart.
+- **Removals during a gap raise a doubt.** Old threads only drop off the end of
+  the list. If a known thread is gone while an unchanged one behind it is still
+  listed, something removed it. When that happens around a gap, threads that
+  arrived in the gap may have been removed too, so guichet says that it isn't
+  sure, permanently.
+- **The second check doesn't use the list.** It searches for mentions,
+  assignments and review requests, which stay on the thread when its
+  notification is marked done.
+
+What remains is a thread that arrived and was marked done within one gap, when
+no other known thread was removed and nobody mentioned, assigned or asked the
+user in it. Nothing left on GitHub shows this, so `guichet status` prints a
+reminder next to every gap.
+
 ### What it can't see
 
 - **Several events between two checks look like one.** GitHub keeps one entry
   per thread. The saved arrivals give the time range, so the comments in it can
   be read later.
 - **A thread that arrives and is marked done between two checks** never shows
-  up in a read. With checks a minute apart this takes less than a minute; in a
-  gap it can take longer.
+  up in a read. See [above](#threads-that-leave-the-list).
 - **Anything GitHub doesn't notify about**, such as some mentions added by
   editing.
 
@@ -113,9 +137,20 @@ uncovered gap.
 
 ## Access to GitHub
 
-All requests go through one file, `src/github.rs`, which runs `gh api` with the
+All requests go through one crate, `guichet-github`, which runs `gh api` with the
 method fixed to `GET`. guichet never sees the token, and there is one place to
 change when access moves behind a credential proxy.
+
+## Crates
+
+| Crate | What it holds |
+| --- | --- |
+| `guichet` | The command, and deciding what to read and when |
+| `guichet-core` | Types the others share |
+| `guichet-github` | Reading from GitHub, and access to it |
+| `guichet-store` | The database, and whether it can be complete |
+
+`guichet-github` and `guichet-store` don't depend on each other.
 
 ## Growing into a work list
 

@@ -8,8 +8,8 @@ how notifications are read or stored.
 
 - **Nothing private in this repository.** It is public. Use made-up repositories,
   people and notifications in code, tests, docs, commits and pull requests.
-- **Never change anything on GitHub.** `src/github.rs` is the only code that
-  talks to GitHub, and it only sends `GET` requests. It is also the only place
+- **Never change anything on GitHub.** `crates/guichet-github` is the only code
+  that talks to GitHub, and it only sends `GET` requests. It is also the only place
   with access to the login. Never print or store a token.
 - **Never drop anything silently.** Save first, interpret later. Something
   guichet doesn't understand is kept and counted. If it can't be sure that it
@@ -26,7 +26,7 @@ mise run render     # regenerate guichet.usage.kdl and docs/cli
 mise run ci         # everything CI checks
 ```
 
-`guichet.usage.kdl` and `docs/cli` are generated from `src/cli.rs`. Don't edit
+`guichet.usage.kdl` and `docs/cli` are generated from `crates/guichet/src/cli.rs`. Don't edit
 them.
 
 ## Commits and pull requests

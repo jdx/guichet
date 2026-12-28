@@ -1,15 +1,13 @@
 //! Reading GitHub's list, and deciding when to read it again.
 
-use crate::github::{GitHub, Response};
-use crate::store::{Kind, Outcome, Page, Store, Totals};
 use eyre::{Result, bail};
+use guichet_core::{FULL_EVERY, GAP, Kind, Outcome, Totals};
+use guichet_github::{GitHub, Response};
+use guichet_store::{Page, Store};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::BTreeSet;
 
 pub const QUICK_EVERY: SignedDuration = SignedDuration::from_secs(60);
-pub const FULL_EVERY: SignedDuration = SignedDuration::from_mins(15);
-/// A longer pause between successful checks counts as a gap.
-pub const GAP: SignedDuration = SignedDuration::from_mins(5);
 const LONGEST_WAIT: SignedDuration = SignedDuration::from_mins(15);
 const PER_PAGE: usize = 50;
 /// GitHub's list has never been near this long. It stops a loop that wouldn't end.
@@ -45,7 +43,7 @@ impl Limits {
 }
 
 pub struct Catcher<G> {
-    pub(crate) github: G,
+    github: G,
     pub(crate) store: Store,
     limits: Limits,
     failures: u32,
@@ -176,8 +174,6 @@ impl<G: GitHub> Catcher<G> {
         }
         let counted = self.count()?;
         let keys: BTreeSet<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
-        let keys: Vec<&str> = keys.into_iter().collect();
-        self.store.mark_listed(check, &keys)?;
         let oldest = entries.iter().map(|(_, at)| *at).min();
         let totals = Totals {
             read: keys.len() as i64,
@@ -185,6 +181,9 @@ impl<G: GitHub> Catcher<G> {
             steady: before == counted,
             reached: oldest.map(Timestamp::from_second).transpose()?,
         };
+        if totals.steady && totals.read == totals.counted {
+            self.store.mark_listed(check, &entries)?;
+        }
         Ok((new, totals))
     }
 

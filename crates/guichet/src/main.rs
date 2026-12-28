@@ -1,8 +1,5 @@
 mod catch;
 mod cli;
-mod github;
-mod status;
-mod store;
 
 #[cfg(test)]
 mod tests;

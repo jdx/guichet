@@ -97,12 +97,41 @@ name = "guichet"
 version = "0.1.0"
 dependencies = [
  "eyre",
+ "guichet-core",
+ "guichet-github",
+ "guichet-store",
+ "jiff",
+ "serde",
+ "serde_json",
+ "usage-rs",
+]
+
+[[package]]
+name = "guichet-core"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+]
+
+[[package]]
+name = "guichet-github"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+]
+
+[[package]]
+name = "guichet-store"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "guichet-core",
  "jiff",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "usage-rs",
 ]
 
 [[package]]

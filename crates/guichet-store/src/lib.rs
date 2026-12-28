@@ -1,11 +1,17 @@
 //! The permanent record: what arrived, and when guichet looked.
 
+mod status;
+
 use eyre::{Result, WrapErr, bail};
+use guichet_core::{Kind, Outcome, Totals};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+pub use status::status;
 
 /// The `source` of GitHub notifications in `arrivals` and `threads`.
 const GITHUB: &str = "github";
@@ -29,6 +35,8 @@ CREATE TABLE threads (
   subject_id     INTEGER REFERENCES subjects (id),
   first_saved_at INTEGER NOT NULL,
   listed_by      INTEGER REFERENCES checks (id),
+  listed_as      INTEGER,
+  listed_time    INTEGER,
   UNIQUE (source, key)
 ) STRICT;
 
@@ -56,6 +64,7 @@ CREATE TABLE checks (
   read         INTEGER,
   counted      INTEGER,
   reached      INTEGER,
+  removed      INTEGER,
   error        TEXT
 ) STRICT;
 CREATE INDEX checks_by_result ON checks (result, finished_at);
@@ -67,44 +76,6 @@ CREATE TABLE pages (
 ) STRICT;
 ";
 const SCHEMA_VERSION: i64 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Quick,
-    Full,
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Quick => "quick",
-            Kind::Full => "full",
-        }
-    }
-}
-
-/// How a check ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    /// It read everything it was meant to.
-    Ok,
-    /// GitHub's list moved during a full read, so the read may have a hole.
-    Uneven,
-    Failed(String),
-}
-
-/// What a full read counted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Totals {
-    /// Different threads in the pages.
-    pub read: i64,
-    /// Threads in the list according to GitHub.
-    pub counted: i64,
-    /// GitHub gave the same total before and after the read.
-    pub steady: bool,
-    /// The oldest entry: the list goes back at least this far.
-    pub reached: Option<Timestamp>,
-}
 
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
@@ -148,7 +119,7 @@ pub struct Page {
 }
 
 pub struct Store {
-    pub(crate) db: Connection,
+    db: Connection,
 }
 
 impl Store {
@@ -164,9 +135,9 @@ impl Store {
         Self::prepare(db)
     }
 
-    #[cfg(test)]
-    pub fn in_memory() -> Self {
-        Self::prepare(Connection::open_in_memory().unwrap()).unwrap()
+    /// A database that is gone when it is closed, for tests.
+    pub fn in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
     }
 
     fn prepare(mut db: Connection) -> Result<Self> {
@@ -280,16 +251,48 @@ impl Store {
         .transpose()
     }
 
-    /// Record which threads a full read found.
-    pub fn mark_listed(&mut self, check: i64, keys: &[&str]) -> Result<()> {
+    /// Record which threads a complete full read found, in GitHub's order, and
+    /// how many threads were removed since the one before.
+    ///
+    /// Old threads drop off the end of the list by themselves. A thread that is
+    /// gone although one behind it is still there was removed: marked done,
+    /// unsubscribed or deleted.
+    pub fn mark_listed(&mut self, check: i64, entries: &[(String, i64)]) -> Result<()> {
         let tx = self.db.transaction()?;
+        let now: HashMap<&str, i64> = entries.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+        let before: Vec<(String, i64, i64)> = tx
+            .prepare(
+                "SELECT key, listed_as, listed_time FROM threads
+                 WHERE source = ?1 AND listed_by = (SELECT max(listed_by) FROM threads)",
+            )?
+            .query_map([GITHUB], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        // A thread with a new time may have moved, so it says nothing about
+        // where the list ends.
+        let end = before
+            .iter()
+            .filter(|(key, _, time)| now.get(key.as_str()) == Some(time))
+            .map(|(_, position, _)| *position)
+            .max();
+        let removed = before
+            .iter()
+            .filter(|(key, position, _)| {
+                !now.contains_key(key.as_str()) && end.is_none_or(|end| *position < end)
+            })
+            .count();
         {
-            let mut stmt =
-                tx.prepare("UPDATE threads SET listed_by = ?1 WHERE source = ?2 AND key = ?3")?;
-            for key in keys {
-                stmt.execute(params![check, GITHUB, key])?;
+            let mut stmt = tx.prepare(
+                "UPDATE threads SET listed_by = ?1, listed_as = ?2, listed_time = ?3
+                 WHERE source = ?4 AND key = ?5",
+            )?;
+            for (position, (key, at)) in entries.iter().enumerate() {
+                stmt.execute(params![check, position as i64, at, GITHUB, key])?;
             }
         }
+        tx.execute(
+            "UPDATE checks SET removed = ?2 WHERE id = ?1",
+            params![check, removed as i64],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -432,4 +435,44 @@ fn make_private_dir(dir: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn make_private_file(_: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_the_user_can_read_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a/guichet");
+        let store = Store::open(&dir).unwrap();
+        drop(store);
+        let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("guichet.db")), 0o600);
+        Store::open(&dir).unwrap();
+
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+        let error = Store::open(&dir).err().unwrap().to_string();
+        assert!(error.contains("chmod 700"), "{error}");
+    }
+
+    #[test]
+    fn a_git_repository_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        let error = Store::open(&tmp.path().join("state")).err().unwrap();
+        assert!(error.to_string().contains("inside the Git repository"));
+    }
+
+    #[test]
+    fn a_newer_database_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("state");
+        let store = Store::open(&dir).unwrap();
+        store.db.pragma_update(None, "user_version", 99).unwrap();
+        drop(store);
+        assert!(Store::open(&dir).is_err());
+    }
 }

@@ -21,6 +21,12 @@ pub trait GitHub {
     fn get(&self, path: &str, etag: Option<&str>) -> Result<Response>;
 }
 
+impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
+    fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+        (**self).get(path, etag)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Response {
     pub status: u16,
@@ -29,7 +35,7 @@ pub struct Response {
 }
 
 impl Response {
-    #[cfg(test)]
+    /// An answer that didn't come from GitHub, for tests.
     pub fn new(status: u16, headers: &[(&str, String)], body: String) -> Self {
         let headers = headers
             .iter()
@@ -97,6 +103,12 @@ impl Response {
 /// GitHub through the `gh` command and the login it already has.
 pub struct Gh {
     program: String,
+}
+
+impl Default for Gh {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Gh {

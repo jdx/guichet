@@ -1,11 +1,11 @@
 //! The catcher against a stand-in for GitHub that behaves like the real list:
 //! ordered by a time that isn't in the entries, and moving while it is read.
 
-use crate::catch::{Catcher, FULL_EVERY, Report};
-use crate::github::{GitHub, Response};
-use crate::status::{Status, status};
-use crate::store::{Kind, Outcome, Store};
+use crate::catch::{Catcher, Report};
 use eyre::{Result, bail};
+use guichet_core::{FULL_EVERY, Kind, Outcome, Status};
+use guichet_github::{GitHub, Response};
+use guichet_store::{Store, status};
 use jiff::{SignedDuration, Timestamp};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -99,7 +99,7 @@ impl Fake {
     }
 }
 
-impl GitHub for Rc<Fake> {
+impl GitHub for Fake {
     fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
         if self.down.get() {
             bail!("no route to host");
@@ -166,7 +166,7 @@ struct World {
 impl World {
     fn new(threads: u32) -> Self {
         let fake = Fake::new(threads);
-        let catcher = Catcher::new(fake.clone(), Store::in_memory());
+        let catcher = Catcher::new(fake.clone(), Store::in_memory().unwrap());
         Self { fake, catcher }
     }
 
@@ -420,42 +420,43 @@ fn an_unreadable_entry_fails_the_check() {
     assert_eq!(w.status().saved.arrivals, 0);
 }
 
-#[cfg(unix)]
-mod files {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
+#[test]
+fn threads_marked_done_in_a_gap_leave_a_doubt() {
+    let mut w = World::new(120);
+    w.check();
+    w.fake.wait(HOUR);
+    w.fake.remove(3);
+    w.check();
+    w.run_for(HOUR);
+    let status = w.status();
+    assert!(status.gaps[0].covered);
+    assert_eq!(status.gaps[0].removed, 1);
+    assert!(!status.sure);
+    assert!(status.doubts[0].contains("1 known threads left"));
+    // What was saved stays saved.
+    assert_eq!((status.saved.threads, status.saved.unlisted), (120, 1));
+}
 
-    #[test]
-    fn only_the_user_can_read_the_database() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("a/guichet");
-        let store = Store::open(&dir).unwrap();
-        drop(store);
-        let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&dir.join("guichet.db")), 0o600);
-        Store::open(&dir).unwrap();
+#[test]
+fn old_threads_that_drop_off_the_end_leave_no_doubt() {
+    let mut w = World::new(120);
+    w.check();
+    w.fake.wait(HOUR);
+    w.fake.notify(119); // moves to the front, so it doesn't mark the end
+    (110..119).for_each(|id| w.fake.remove(id));
+    w.check();
+    let status = w.status();
+    assert_eq!((status.gaps.len(), status.gaps[0].removed), (1, 0));
+    assert!(status.sure, "{:?}", status.doubts);
+}
 
-        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
-        let error = Store::open(&dir).err().unwrap().to_string();
-        assert!(error.contains("chmod 700"), "{error}");
-    }
-
-    #[test]
-    fn a_git_repository_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join(".git")).unwrap();
-        let error = Store::open(&tmp.path().join("state")).err().unwrap();
-        assert!(error.to_string().contains("inside the Git repository"));
-    }
-
-    #[test]
-    fn a_newer_database_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("state");
-        let store = Store::open(&dir).unwrap();
-        store.db.pragma_update(None, "user_version", 99).unwrap();
-        drop(store);
-        assert!(Store::open(&dir).is_err());
-    }
+#[test]
+fn threads_marked_done_while_checks_run_leave_no_doubt() {
+    let mut w = World::new(120);
+    w.check();
+    w.fake.remove(3);
+    w.run_for(HOUR);
+    let status = w.status();
+    assert_eq!(status.saved.unlisted, 1);
+    assert!(status.sure, "{:?}", status.doubts);
 }
