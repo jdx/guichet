@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Check guichet against GitHub without using any of guichet's code.
+
+    independent-check record DIR        save GitHub's whole notification list,
+                                        and each time someone called for you
+    independent-check compare DIR DB    look up everything recorded in guichet's
+                                        database, day by day
+
+Run `record` a few times a day, at times that have nothing to do with guichet's.
+It only reads from GitHub. DIR holds private data: keep it outside any
+repository. `compare` exits with 1 if anything is missing.
+"""
+
+import collections
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+# guichet may need this long to save something: one full read and one retry.
+ALLOWED_DELAY = 20 * 60
+PEOPLE = """query($q: String!, $since: DateTime!) { search(query: $q, type: ISSUE, first: 100) {
+  issueCount nodes { __typename
+    ... on Issue { number createdAt repository { databaseId } timelineItems(first: 100, since: $since,
+      itemTypes: [MENTIONED_EVENT, ASSIGNED_EVENT]) { nodes { ...Event } } }
+    ... on PullRequest { number createdAt repository { databaseId } timelineItems(first: 100, since: $since,
+      itemTypes: [MENTIONED_EVENT, ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) { nodes { ...Event } } } } } }
+fragment Event on Node { __typename
+  ... on MentionedEvent { createdAt actor { login } }
+  ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
+  ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { ... on User { login } } } }"""
+DISCUSSIONS = """query($q: String!) { search(query: $q, type: DISCUSSION, first: 100) {
+  discussionCount nodes { ... on Discussion { number createdAt body author { login } repository { databaseId }
+    comments(last: 50) { nodes { createdAt body author { login }
+      replies(last: 50) { nodes { createdAt body author { login } } } } } } } } }"""
+
+
+def gh(*args):
+    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        sys.exit(f"gh api failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def whole_list():
+    def page(number):
+        path = f"notifications?all=true&per_page=50&page={number}"
+        return json.loads(gh("--method", "GET", path))
+
+    head = gh("--method", "GET", "--include", "notifications?all=true&per_page=50")
+    last = re.search(r'[?&]page=(\d+)>; rel="last"', head)
+    with ThreadPoolExecutor(4) as pool:
+        # One page more, in case the list grows while it is read.
+        pages = list(pool.map(page, range(1, int(last[1]) + 2 if last else 2)))
+    return [
+        {"id": row["id"], "updated_at": row["updated_at"]} for rows in pages for row in rows
+    ]
+
+
+def search(query, count, **variables):
+    fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
+    answer = json.loads(gh("graphql", "-f", f"query={query}", *fields))["data"]["search"]
+    if answer[count] > 100:
+        print(f"warning: more than 100 results for {variables['q']}", file=sys.stderr)
+    return answer["nodes"]
+
+
+def called_for(since):
+    """Times someone mentioned, assigned or asked the user, from GitHub's search.
+
+    Discussions have no such events, and their search doesn't understand
+    mentions, so their text is searched here.
+    """
+    me = json.loads(gh("--method", "GET", "user"))["login"]
+    found = []
+
+    def add(item, kind, at, what):
+        found.append([item["repository"]["databaseId"], kind, item["number"], at, what])
+
+    for role in ["involves", "review-requested"]:
+        query = f"{role}:{me} -author:{me} updated:>={since}"
+        for item in search(PEOPLE, "issueCount", q=query, since=since):
+            for event in item["timelineItems"]["nodes"]:
+                who = event.get("requestedReviewer") or event.get("assignee") or event.get("actor") or {}
+                by = (event.get("by") or {}).get("login")
+                if who.get("login") == me and by != me:
+                    add(item, item["__typename"], event["createdAt"], event["__typename"])
+    mention = re.compile(rf"(?<![\w-])@{re.escape(me)}(?![\w-])", re.IGNORECASE)
+    for item in search(DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
+        comments = item["comments"]["nodes"]
+        for post in [item, *comments, *(r for c in comments for r in c["replies"]["nodes"])]:
+            author = (post["author"] or {}).get("login")
+            if author != me and post["createdAt"] >= since and mention.search(post["body"]):
+                add(item, "Discussion", post["createdAt"], "mention")
+    return found
+
+
+def record(folder):
+    os.umask(0o077)
+    os.makedirs(folder, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data = {"at": int(now.timestamp()), "list": whole_list(), "called": called_for(since)}
+    path = os.path.join(folder, now.strftime("%Y%m%dT%H%M%SZ.json"))
+    with open(path + ".partial", "w") as file:
+        json.dump(data, file)
+    os.rename(path + ".partial", path)
+    print(f"recorded {len(data['list'])} entries and {len(data['called'])} mentions, assignments and requests")
+
+
+def seconds(text):
+    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+
+
+def compare(folder, database):
+    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    now = time.time()
+    saved = collections.defaultdict(dict)
+    for key, updated, at in db.execute("SELECT thread_key, updated_at, saved_at FROM arrivals"):
+        saved[key][updated] = min(at, saved[key].get(updated, at))
+    subjects = set(db.execute("SELECT repo_id, type, ref FROM subjects"))
+    days = collections.defaultdict(collections.Counter)
+    problems = set()
+    for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
+        with open(os.path.join(folder, name)) as file:
+            data = json.load(file)
+        day = days[name[:8]]
+        day["records"] += 1
+        due = data["at"] + ALLOWED_DELAY
+        for key, updated in {(e["id"], seconds(e["updated_at"])) for e in data["list"]}:
+            day["entries"] += 1
+            # A newer update replaces an older one in GitHub's list, so an
+            # update that guichet never saw is accounted for by the next.
+            later = [at for when, at in saved.get(key, {}).items() if when >= updated]
+            if later and min(later) <= due:
+                day["replaced"] += updated not in saved[key]
+            elif later:
+                day["LATE"] += 1
+                problems.add(f"thread {key} was saved {min(later) - data['at']} seconds after {name}")
+            elif now < due:
+                day["not due"] += 1
+            else:
+                day["MISSING"] += 1
+                problems.add(f"thread {key}, updated at {updated}, is missing since {name}")
+        for repo, kind, number, at, what in data["called"]:
+            day["called"] += 1
+            if (repo, kind, str(number)) not in subjects and now >= due:
+                day["NO NOTICE"] += 1
+                problems.add(f"{what} at {at} in {kind} {number} of repository {repo} isn't saved")
+    columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE"]
+    print("day     " + "".join(f"{c:>11}" for c in columns))
+    for day, counts in sorted(days.items()):
+        print(day + "".join(f"{counts[c]:>11}" for c in columns))
+    print(*sorted(problems)[:50], sep="\n")
+    bad = sum(day["LATE"] + day["MISSING"] + day["NO NOTICE"] for day in days.values())
+    return 1 if bad or not days else 0
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["record", folder]:
+            record(folder)
+        case ["compare", folder, database]:
+            sys.exit(compare(folder, database))
+        case _:
+            sys.exit(__doc__)
