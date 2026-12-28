@@ -110,6 +110,9 @@ fn catch(args: &Catch) -> Result<ExitCode> {
             }
             Outcome::Failed(error) => println!("{kind} check failed: {error}"),
         }
+        if let Some(warning) = &report.warning {
+            println!("{kind} check: {warning}");
+        }
         if args.once {
             return Ok(ExitCode::from(u8::from(report.outcome != Outcome::Ok)));
         }

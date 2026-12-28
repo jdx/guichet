@@ -5,7 +5,7 @@ mod status;
 
 use database::{Database, Row, Statement, Worker, sql};
 use eyre::{OptionExt, Result, WrapErr, bail};
-use guichet_core::{Kind, Outcome, Totals};
+use guichet_core::{Kind, Outcome, Report, Totals};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,8 +17,9 @@ pub use status::status;
 /// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
 
-const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+/// Each brings the database to the next version. They have run on real
+/// databases, so add to the end and never change one.
+const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("reports.sql")];
 
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
@@ -88,8 +89,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Use the D1 database behind the Worker at `url`, and create its tables if
-    /// it is empty.
+    /// Use the D1 database behind the Worker at `url`, and create the tables that
+    /// it doesn't have yet.
     pub fn open(url: &str, token: &str) -> Result<Self> {
         Self::prepare(Box::new(Worker::new(url, token)?))
     }
@@ -112,30 +113,30 @@ impl Store {
             version: Option<i64>,
         }
         let store = Self { db };
-        let version = || -> Result<Option<i64>> {
+        let version = || -> Result<i64> {
             let results = store.db.batch(&[
                 sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
                 sql!("SELECT max(version) AS version FROM schema"),
             ])?;
-            Ok(one::<Version>(&results[1])?.version)
+            Ok(one::<Version>(&results[1])?.version.unwrap_or(0))
         };
-        let mut found = version()?;
-        if found.is_none() {
-            let mut create: Vec<Statement> = SCHEMA.split_inclusive(';').map(|s| sql!(s)).collect();
-            create.retain(|s| s.sql.contains("CREATE"));
-            create.push(sql!("INSERT INTO schema VALUES (?1)", SCHEMA_VERSION));
-            let created = store.db.batch(&create);
-            // It also fails if another guichet was faster.
-            found = version()?;
-            if found.is_none() {
-                created?;
+        loop {
+            let found = version()?;
+            if found == MIGRATIONS.len() as i64 {
+                break;
             }
-        }
-        if found != Some(SCHEMA_VERSION) {
-            bail!(
-                "the database has version {}, which this guichet can't read",
-                found.unwrap_or_default()
-            );
+            let Some(migration) = MIGRATIONS.get(found as usize) else {
+                bail!("the database has version {found}, which this guichet can't read");
+            };
+            let mut statements: Vec<Statement> =
+                migration.split_inclusive(';').map(|s| sql!(s)).collect();
+            statements.retain(|s| s.sql.contains("CREATE"));
+            statements.push(sql!("INSERT INTO schema VALUES (?1)", found + 1));
+            let done = store.db.batch(&statements);
+            // It also fails if another guichet was faster.
+            if version()? == found {
+                done?;
+            }
         }
         Ok(store)
     }
@@ -213,6 +214,18 @@ impl Store {
             Some(rows) => Ok(one::<Missing>(rows)?.missing),
             None => Ok(0),
         }
+    }
+
+    /// Save the status for the page. `check` is the full read it comes from.
+    pub fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
+        let report = serde_json::to_string(&Report::new(status(self, now)?))?;
+        self.db.batch(&[sql!(
+            "INSERT INTO reports (id, check_id, report) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET check_id = excluded.check_id, report = excluded.report",
+            check,
+            report,
+        )])?;
+        Ok(())
     }
 
     /// Save a page of the list, all of it or nothing.
@@ -407,6 +420,29 @@ mod tests {
             .unwrap();
         let error = Store::prepare(store.db).err().unwrap().to_string();
         assert!(error.contains("version 99"), "{error}");
+    }
+
+    #[test]
+    fn an_older_database_gets_the_new_tables_and_keeps_its_data() {
+        let db = database::Memory::new(Default::default()).unwrap();
+        let first = MIGRATIONS[0].split_inclusive(';').map(|s| sql!(s));
+        let mut statements: Vec<Statement> = first.filter(|s| s.sql.contains("CREATE")).collect();
+        statements.push(sql!(
+            "CREATE TABLE schema (version INTEGER NOT NULL) STRICT"
+        ));
+        statements.push(sql!("INSERT INTO schema VALUES (1)"));
+        statements.push(sql!(
+            "INSERT INTO checks (kind, started_at) VALUES ('full', 1)"
+        ));
+        db.batch(&statements).unwrap();
+        let store = Store::prepare(Box::new(db)).unwrap();
+        store.save_report(1, Timestamp::UNIX_EPOCH).unwrap();
+        store.save_report(1, Timestamp::UNIX_EPOCH).unwrap();
+        let rows = store
+            .db
+            .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")])
+            .unwrap();
+        assert_eq!(rows[0][0]["n"], 1);
     }
 
     #[test]

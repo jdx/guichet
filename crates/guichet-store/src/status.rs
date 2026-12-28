@@ -3,7 +3,7 @@
 use crate::database::sql;
 use crate::{Store, one, parse};
 use eyre::Result;
-use guichet_core::{FULL_EVERY, GAP, Gap, List, Saved, Status, ago};
+use guichet_core::{GAP, Gap, LONGEST_WITHOUT_LIST, List, Saved, Status, ago};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -123,7 +123,7 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
             if now.duration_since(last) > GAP {
                 doubts.push(format!("The last successful check was {}.", ago(last, now)));
             }
-            if now.duration_since(list.at) > FULL_EVERY * 3 {
+            if now.duration_since(list.at) > LONGEST_WITHOUT_LIST {
                 doubts.push(format!(
                     "The last complete read of the list was {}.",
                     ago(list.at, now)

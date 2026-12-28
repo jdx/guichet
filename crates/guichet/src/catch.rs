@@ -64,6 +64,8 @@ pub struct Report {
     pub outcome: Outcome,
     pub new_arrivals: i64,
     pub totals: Option<Totals>,
+    /// Something that isn't about catching went wrong.
+    pub warning: Option<String>,
 }
 
 impl<G: GitHub> Catcher<G> {
@@ -89,6 +91,7 @@ impl<G: GitHub> Catcher<G> {
             outcome: Outcome::Ok,
             new_arrivals: 0,
             totals: None,
+            warning: None,
         };
         let id = match self.store.begin_check(kind, clock()) {
             Ok(id) => id,
@@ -130,6 +133,10 @@ impl<G: GitHub> Catcher<G> {
             self.last_ok = Some(now);
             if kind == Kind::Full {
                 self.last_full_ok = Some(now);
+                // The page notices that its report is from an older read.
+                if let Err(err) = self.store.save_report(id, now) {
+                    report.warning = Some(format!("could not update the page: {err:#}"));
+                }
             }
         }
         report
