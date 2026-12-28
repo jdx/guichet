@@ -21,7 +21,8 @@ mkdir -p ~/.config/guichet
 mise run deploy-worker
 ```
 
-Put the address it prints in `~/.config/guichet/config.toml`:
+Put the address it prints in `~/.config/guichet/config.toml`. A new address can take
+two minutes to work everywhere.
 
 ```toml
 url = "https://guichet.example.workers.dev"

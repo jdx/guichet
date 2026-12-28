@@ -112,22 +112,30 @@ impl Store {
             version: Option<i64>,
         }
         let store = Self { db };
-        let results = store.db.batch(&[
-            sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
-            sql!("SELECT max(version) AS version FROM schema"),
-        ])?;
-        match one::<Version>(&results[1])?.version {
-            None => {
-                let mut create: Vec<Statement> =
-                    SCHEMA.split_inclusive(';').map(|s| sql!(s)).collect();
-                create.retain(|s| s.sql.contains("CREATE"));
-                create.push(sql!("INSERT INTO schema VALUES (?1)", SCHEMA_VERSION));
-                store.db.batch(&create)?;
+        let version = || -> Result<Option<i64>> {
+            let results = store.db.batch(&[
+                sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
+                sql!("SELECT max(version) AS version FROM schema"),
+            ])?;
+            Ok(one::<Version>(&results[1])?.version)
+        };
+        let mut found = version()?;
+        if found.is_none() {
+            let mut create: Vec<Statement> = SCHEMA.split_inclusive(';').map(|s| sql!(s)).collect();
+            create.retain(|s| s.sql.contains("CREATE"));
+            create.push(sql!("INSERT INTO schema VALUES (?1)", SCHEMA_VERSION));
+            let created = store.db.batch(&create);
+            // It also fails if another guichet was faster.
+            found = version()?;
+            if found.is_none() {
+                created?;
             }
-            Some(SCHEMA_VERSION) => {}
-            Some(other) => {
-                bail!("the database has version {other}, which this guichet can't read")
-            }
+        }
+        if found != Some(SCHEMA_VERSION) {
+            bail!(
+                "the database has version {}, which this guichet can't read",
+                found.unwrap_or_default()
+            );
         }
         Ok(store)
     }
@@ -399,6 +407,24 @@ mod tests {
             .unwrap();
         let error = Store::prepare(store.db).err().unwrap().to_string();
         assert!(error.contains("version 99"), "{error}");
+    }
+
+    #[test]
+    fn two_can_create_the_tables_at_once() {
+        use std::{cell::Cell, rc::Rc};
+        /// Someone else creates the tables right after the first answer.
+        struct Race(Rc<database::Memory>, Cell<bool>);
+        impl Database for Race {
+            fn batch(&self, statements: &[Statement]) -> Result<Vec<Vec<Row>>> {
+                let results = self.0.batch(statements);
+                if !self.1.replace(true) {
+                    Store::prepare(Box::new(Race(self.0.clone(), Cell::new(true))))?;
+                }
+                results
+            }
+        }
+        let db = Rc::new(database::Memory::new(Default::default()).unwrap());
+        Store::prepare(Box::new(Race(db, Cell::new(false)))).unwrap();
     }
 
     #[test]
