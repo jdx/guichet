@@ -1,0 +1,248 @@
+//! Work items and who works on them.
+
+use crate::database::{Row, Statement, sql};
+use crate::{Store, one, parse};
+use eyre::Result;
+use guichet_core::{Claim, Item, Link, Start, Subject, Worker};
+use jiff::Timestamp;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct ItemRow {
+    id: i64,
+    repo: String,
+    #[serde(rename = "type")]
+    kind: String,
+    number: u64,
+}
+
+impl From<ItemRow> for Item {
+    fn from(row: ItemRow) -> Self {
+        Self {
+            id: row.id,
+            repo: row.repo,
+            kind: row.kind,
+            number: row.number,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ClaimRow {
+    agent: String,
+    session: String,
+    started_at: i64,
+}
+
+fn claim(row: &Row) -> Result<Claim> {
+    let row: ClaimRow = parse(row)?;
+    Ok(Claim {
+        by: Worker {
+            agent: row.agent,
+            session: row.session,
+        },
+        since: Timestamp::from_second(row.started_at)?,
+    })
+}
+
+impl Store {
+    /// The item a link is about, if guichet has it.
+    pub fn find(&self, link: &Link) -> Result<Option<Item>> {
+        let results = self.db.batch(&[sql!(
+            "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+             FROM subjects s JOIN items i ON i.subject_id = s.id
+             WHERE s.ref = ?1 AND lower(s.repo) = lower(?2)
+               AND s.type IN ('Issue', 'PullRequest', 'Discussion')
+             ORDER BY s.id DESC LIMIT 1",
+            link.number.to_string(),
+            link.repo,
+        )])?;
+        let row = results[0].first().map(parse::<ItemRow>).transpose()?;
+        Ok(row.map(Item::from))
+    }
+
+    /// The item for a subject. It is created if there is none.
+    pub fn item(&self, subject: &Subject, now: Timestamp) -> Result<Item> {
+        let number = subject.number.to_string();
+        let results = self.db.batch(&[
+            sql!(
+                "INSERT INTO subjects (repo_id, repo, private, type, ref)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (repo_id, type, ref)
+                 DO UPDATE SET repo = excluded.repo, private = excluded.private",
+                subject.repo_id,
+                subject.repo,
+                i64::from(subject.private),
+                subject.kind,
+                number,
+            ),
+            sql!(
+                "INSERT INTO items (subject_id, created_at)
+                 SELECT id, ?4 FROM subjects WHERE repo_id = ?1 AND type = ?2 AND ref = ?3
+                 ON CONFLICT DO NOTHING",
+                subject.repo_id,
+                subject.kind,
+                number,
+                now.as_second(),
+            ),
+            sql!(
+                "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+                 FROM subjects s JOIN items i ON i.subject_id = s.id
+                 WHERE s.repo_id = ?1 AND s.type = ?2 AND s.ref = ?3",
+                subject.repo_id,
+                subject.kind,
+                number,
+            ),
+        ])?;
+        Ok(one::<ItemRow>(&results[2])?.into())
+    }
+
+    /// Claim an item for `who`. `take` ends another worker's claim first.
+    pub fn start(&self, item: i64, who: &Worker, take: bool, now: Timestamp) -> Result<Start> {
+        let mut statements: Vec<Statement> = Vec::new();
+        if take {
+            statements.push(sql!(
+                "UPDATE claims SET ended_at = ?4 WHERE item_id = ?1 AND ended_at IS NULL
+                   AND (?3 = '' OR (agent, session) IS NOT (?2, ?3))",
+                item,
+                who.agent,
+                who.session,
+                now.as_second(),
+            ));
+        }
+        // The index on open claims decides who is first.
+        statements.push(sql!(
+            "INSERT INTO claims (item_id, agent, session, started_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING RETURNING id",
+            item,
+            who.agent,
+            who.session,
+            now.as_second(),
+        ));
+        statements.push(sql!(
+            "SELECT agent, session, started_at FROM claims
+             WHERE item_id = ?1 AND ended_at IS NULL",
+            item,
+        ));
+        let results = self.db.batch(&statements)?;
+        let [.., created, held] = &results[..] else {
+            unreachable!("there are at least two statements");
+        };
+        if !created.is_empty() {
+            return Ok(Start::Started);
+        }
+        let claim = claim(&one(held)?)?;
+        // Without a session, it could be another one of the same agent.
+        Ok(if claim.by == *who && !who.session.is_empty() {
+            Start::AlreadyYours
+        } else {
+            Start::Taken(claim)
+        })
+    }
+
+    /// End the claim on an item, whoever holds it. Returns that claim.
+    pub fn stop(&self, item: i64, now: Timestamp) -> Result<Option<Claim>> {
+        let results = self.db.batch(&[sql!(
+            "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL
+             RETURNING agent, session, started_at",
+            item,
+            now.as_second(),
+        )])?;
+        results[0].first().map(claim).transpose()
+    }
+
+    /// Everything that is being worked on, oldest first.
+    pub fn in_progress(&self) -> Result<Vec<(Item, Claim)>> {
+        let results = self.db.batch(&[sql!(
+            "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+               c.agent, c.session, c.started_at
+             FROM claims c JOIN items i ON i.id = c.item_id JOIN subjects s ON s.id = i.subject_id
+             WHERE c.ended_at IS NULL ORDER BY c.started_at, c.id"
+        )])?;
+        results[0]
+            .iter()
+            .map(|row| Ok((parse::<ItemRow>(row)?.into(), claim(row)?)))
+            .collect()
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn worker(agent: &str, session: &str) -> Worker {
+        Worker {
+            agent: agent.into(),
+            session: session.into(),
+        }
+    }
+
+    fn subject(number: u64) -> Subject {
+        Subject {
+            repo_id: 5,
+            repo: "example/widget".into(),
+            private: false,
+            kind: "Issue".into(),
+            number,
+        }
+    }
+
+    #[test]
+    fn a_subject_has_one_item() {
+        let store = Store::in_memory().unwrap();
+        let link = Link::parse("Example/Widget#7").unwrap();
+        assert_eq!(store.find(&link).unwrap(), None);
+        let item = store.item(&subject(7), at(0)).unwrap();
+        assert_eq!(item.url(), "https://github.com/example/widget/issues/7");
+        assert_eq!(store.item(&subject(7), at(9)).unwrap(), item);
+        assert_eq!(store.find(&link).unwrap(), Some(item.clone()));
+        assert_ne!(store.item(&subject(8), at(0)).unwrap().id, item.id);
+    }
+
+    #[test]
+    fn only_one_session_holds_an_item() {
+        let store = Store::in_memory().unwrap();
+        let item = store.item(&subject(7), at(0)).unwrap();
+        let (one, two) = (worker("claude", "1"), worker("claude", "2"));
+        let start = |who, take, now| store.start(item.id, who, take, at(now)).unwrap();
+        let held = |by: &Worker, since| Claim {
+            by: by.clone(),
+            since: at(since),
+        };
+        assert_eq!(start(&one, false, 10), Start::Started);
+        assert_eq!(start(&one, false, 20), Start::AlreadyYours);
+        assert_eq!(start(&one, true, 20), Start::AlreadyYours);
+        assert_eq!(start(&two, false, 30), Start::Taken(held(&one, 10)));
+        assert_eq!(start(&two, true, 40), Start::Started);
+        assert_eq!(start(&one, false, 50), Start::Taken(held(&two, 40)));
+        assert_eq!(
+            store.in_progress().unwrap(),
+            [(item.clone(), held(&two, 40))]
+        );
+        assert_eq!(store.stop(item.id, at(60)).unwrap(), Some(held(&two, 40)));
+        assert_eq!(store.stop(item.id, at(70)).unwrap(), None);
+        assert_eq!(store.in_progress().unwrap(), []);
+        assert_eq!(start(&one, false, 80), Start::Started);
+    }
+
+    #[test]
+    fn sessions_that_cant_be_told_apart_are_warned() {
+        let store = Store::in_memory().unwrap();
+        let item = store.item(&subject(7), at(0)).unwrap().id;
+        let who = worker("someone", "");
+        assert_eq!(
+            store.start(item, &who, false, at(1)).unwrap(),
+            Start::Started
+        );
+        let again = store.start(item, &who, false, at(2)).unwrap();
+        assert!(matches!(again, Start::Taken(_)), "{again:?}");
+        assert_eq!(
+            store.start(item, &who, true, at(3)).unwrap(),
+            Start::Started
+        );
+    }
+}

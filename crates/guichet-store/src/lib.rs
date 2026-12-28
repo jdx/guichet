@@ -1,6 +1,7 @@
 //! The permanent record: what arrived, and when guichet looked.
 
 mod database;
+mod items;
 mod status;
 
 use database::{Database, Row, Statement, Worker, sql};
@@ -19,7 +20,21 @@ const GITHUB: &str = "github";
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("reports.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("reports.sql"),
+    include_str!("items.sql"),
+];
+
+/// The statements of a migration, without what is only comments.
+fn statements(migration: &'static str) -> Vec<Statement> {
+    let is_code = |line: &str| !line.trim().is_empty() && !line.starts_with("--");
+    let parts = migration.split_inclusive(';');
+    parts
+        .filter(|part| part.lines().any(is_code))
+        .map(|part| sql!(part))
+        .collect()
+}
 
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
@@ -128,9 +143,7 @@ impl Store {
             let Some(migration) = MIGRATIONS.get(found as usize) else {
                 bail!("the database has version {found}, which this guichet can't read");
             };
-            let mut statements: Vec<Statement> =
-                migration.split_inclusive(';').map(|s| sql!(s)).collect();
-            statements.retain(|s| s.sql.contains("CREATE"));
+            let mut statements = statements(migration);
             statements.push(sql!("INSERT INTO schema VALUES (?1)", found + 1));
             let done = store.db.batch(&statements);
             // It also fails if another guichet was faster.
@@ -285,6 +298,19 @@ impl Store {
                 now.as_second(),
                 check,
             ),
+            // Nothing is saved without a work item. Threads about the same thing
+            // share one.
+            sql!(
+                "INSERT INTO items (subject_id, thread_id, created_at)
+                 SELECT DISTINCT t.subject_id, iif(t.subject_id IS NULL, t.id, NULL), ?3
+                 FROM json_each(?1) e JOIN threads t
+                   ON t.source = ?2 AND t.key = e.value ->> '$.key'
+                 WHERE true
+                 ON CONFLICT DO NOTHING",
+                fields,
+                GITHUB,
+                now.as_second(),
+            ),
         ])?;
         Ok(Page {
             new_arrivals: results[2].len() as i64,
@@ -425,14 +451,21 @@ mod tests {
     #[test]
     fn an_older_database_gets_the_new_tables_and_keeps_its_data() {
         let db = database::Memory::new(Default::default()).unwrap();
-        let first = MIGRATIONS[0].split_inclusive(';').map(|s| sql!(s));
-        let mut statements: Vec<Statement> = first.filter(|s| s.sql.contains("CREATE")).collect();
+        let mut statements = statements(MIGRATIONS[0]);
         statements.push(sql!(
             "CREATE TABLE schema (version INTEGER NOT NULL) STRICT"
         ));
         statements.push(sql!("INSERT INTO schema VALUES (1)"));
         statements.push(sql!(
             "INSERT INTO checks (kind, started_at) VALUES ('full', 1)"
+        ));
+        statements.push(sql!(
+            "INSERT INTO subjects VALUES (1, 5, 'example/widget', 0, 'Issue', '7')"
+        ));
+        // Two threads about the same issue, and one that guichet doesn't know.
+        statements.push(sql!(
+            "INSERT INTO threads (source, key, subject_id, first_saved_at)
+             VALUES ('github', 'a', 1, 20), ('github', 'b', 1, 10), ('github', 'c', NULL, 30)"
         ));
         db.batch(&statements).unwrap();
         let store = Store::prepare(Box::new(db)).unwrap();
@@ -443,6 +476,36 @@ mod tests {
             .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")])
             .unwrap();
         assert_eq!(rows[0][0]["n"], 1);
+        let items = store
+            .db
+            .batch(&[sql!(
+                "SELECT subject_id, thread_id, created_at FROM items ORDER BY id"
+            )])
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&items[0]).unwrap(),
+            serde_json::json!([
+                {"subject_id": 1, "thread_id": null, "created_at": 10},
+                {"subject_id": null, "thread_id": 3, "created_at": 30},
+            ])
+        );
+        let status = status(&store, Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(status.saved.items, 2);
+        assert!(!status.doubts.iter().any(|d| d.contains("work item")));
+    }
+
+    #[test]
+    fn a_thread_without_an_item_is_a_doubt() {
+        let store = Store::in_memory().unwrap();
+        store
+            .db
+            .batch(&[sql!(
+                "INSERT INTO threads (source, key, first_saved_at) VALUES ('github', 'a', 1)"
+            )])
+            .unwrap();
+        let status = status(&store, Timestamp::UNIX_EPOCH).unwrap();
+        let doubt = "1 saved threads have no work item.".to_string();
+        assert!(status.doubts.contains(&doubt), "{:?}", status.doubts);
     }
 
     #[test]

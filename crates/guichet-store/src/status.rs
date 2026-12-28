@@ -21,6 +21,8 @@ struct Counts {
     subjects: i64,
     unrecognized: i64,
     unlisted: i64,
+    items: i64,
+    without_item: i64,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +58,11 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                (SELECT count(*) FROM threads t JOIN lists l ON l.source = t.source
                 WHERE t.key NOT IN (SELECT e.value ->> 0 FROM lists, json_each(entries) e)
                   AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.source = t.source
-                    AND a.thread_key = t.key AND a.check_id > l.check_id)) AS unlisted"
+                    AND a.thread_key = t.key AND a.check_id > l.check_id)) AS unlisted,
+               (SELECT count(*) FROM items) AS items,
+               (SELECT count(*) FROM threads t
+                WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.subject_id = t.subject_id)
+                  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id)) AS without_item"
         ),
         sql!(
             "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
@@ -100,6 +106,7 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
         subjects: counts.subjects,
         unrecognized: counts.unrecognized,
         unlisted: counts.unlisted,
+        items: counts.items,
     };
     let checks: Checks = one(&results[2])?;
     let first_check = time(checks.first)?;
@@ -136,6 +143,12 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                 ));
             }
         }
+    }
+    if counts.without_item > 0 {
+        doubts.push(format!(
+            "{} saved threads have no work item.",
+            counts.without_item
+        ));
     }
     for gap in gaps.iter().filter(|gap| !gap.covered) {
         doubts.push(format!(

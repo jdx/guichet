@@ -2,8 +2,9 @@
 //! ordered by a time that isn't in the entries, and moving while it is read.
 
 use crate::catch::{Catcher, Report};
+use crate::work::{link, worker};
 use eyre::{Result, bail};
-use guichet_core::{FULL_EVERY, Kind, Outcome, Status};
+use guichet_core::{FULL_EVERY, Kind, Outcome, Status, Subject};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Store, status};
 use jiff::{SignedDuration, Timestamp};
@@ -563,6 +564,24 @@ fn d1_gives_the_same_answers_as_the_database_in_the_other_tests() {
         seen.push(format!("{:?} {:?}", w.check(), w.status()));
         let mut w = w.restart();
         seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
+        let (store, now) = (&w.catcher.store, w.fake.clock());
+        let item = store.find(&link("example/widget#80").unwrap()).unwrap();
+        let item = item.unwrap();
+        for (session, take) in [("1", false), ("1", false), ("2", false), ("2", true)] {
+            let who = worker(Some("codex"), |_| Some(session.into())).unwrap();
+            let start = store.start(item.id, &who, take, now).unwrap();
+            seen.push(format!("{start:?} {:?}", store.in_progress().unwrap()));
+        }
+        let subject = Subject {
+            repo_id: 2,
+            repo: "example/other".into(),
+            private: true,
+            kind: "PullRequest".into(),
+            number: 5,
+        };
+        seen.push(format!("{:?}", store.item(&subject, now).unwrap()));
+        seen.push(format!("{:?}", store.stop(item.id, now).unwrap()));
+        seen.push(format!("{:?}", store.stop(item.id, now).unwrap()));
         seen
     };
     let d1 = story(Store::open(&url, &token).unwrap());

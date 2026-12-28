@@ -1,7 +1,8 @@
 use crate::catch::Catcher;
 use crate::config::Config;
+use crate::work;
 use eyre::Result;
-use guichet_core::{Gap, Kind, Outcome, Status, ago};
+use guichet_core::{Claim, Gap, Kind, Outcome, Start, Status, ago};
 use guichet_github::Gh;
 use guichet_store::{Store, status};
 use jiff::Timestamp;
@@ -24,7 +25,10 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Catch(Catch),
+    List(List),
+    Start(StartWork),
     Status(ShowStatus),
+    Stop(StopWork),
     /// Generate shell completions
     Completion(usage_rs::completion::Completion),
     #[usage(hide)]
@@ -52,6 +56,32 @@ struct ShowStatus {
     json: bool,
 }
 
+/// Show what is being worked on, and by whom
+#[derive(Debug, usage_rs::Args)]
+struct List {}
+
+/// Claim an issue, pull request or discussion before working on it
+///
+/// Exits with 1 if someone else has it. Nothing on GitHub is changed.
+#[derive(Debug, usage_rs::Args)]
+struct StartWork {
+    /// A link to it, or `owner/repository#7`
+    link: String,
+    /// Who is asking. Claude Code and Codex are recognized
+    #[usage(long, value_name = "NAME")]
+    agent: Option<String>,
+    /// Take it over from whoever has it
+    #[usage(long)]
+    take: bool,
+}
+
+/// End the claim on an issue, pull request or discussion
+#[derive(Debug, usage_rs::Args)]
+struct StopWork {
+    /// A link to it, or `owner/repository#7`
+    link: String,
+}
+
 /// Print the usage spec of this command
 #[derive(Debug, usage_rs::Args)]
 struct Usage {}
@@ -59,10 +89,12 @@ struct Usage {}
 pub fn run() -> Result<ExitCode> {
     match Cli::parse().command {
         Commands::Catch(args) => catch(&args),
+        Commands::List(_) => list(),
+        Commands::Start(args) => start(&args),
+        Commands::Stop(args) => stop(&args),
         Commands::Status(args) => {
             let now = Timestamp::now();
-            let config = Config::load()?;
-            let status = status(&Store::open(&config.url, &config.token)?, now)?;
+            let status = status(&store()?, now)?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
@@ -78,6 +110,63 @@ pub fn run() -> Result<ExitCode> {
             print!("// @generated from usage-rs metadata\n{}", Cli::to_kdl());
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+fn store() -> Result<Store> {
+    let config = Config::load()?;
+    Store::open(&config.url, &config.token)
+}
+
+// Titles come from strangers and could be written to mislead an agent, so none
+// of these commands prints one.
+
+fn list() -> Result<ExitCode> {
+    let now = Timestamp::now();
+    for (item, claim) in store()?.in_progress()? {
+        println!("{}  {}", item.url(), describe(&claim, now));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn start(args: &StartWork) -> Result<ExitCode> {
+    let now = Timestamp::now();
+    let link = work::link(&args.link)?;
+    let who = work::worker(args.agent.as_deref(), |name| std::env::var(name).ok())?;
+    let store = store()?;
+    let item = work::item(&Gh::new(), &store, &link, now)?;
+    match store.start(item.id, &who, args.take, now)? {
+        Start::Started => println!("Started {item}. It is yours: {}", item.url()),
+        Start::AlreadyYours => println!("{item} is already yours: {}", item.url()),
+        Start::Taken(claim) => {
+            println!("{item} is taken: {}", describe(&claim, now));
+            println!("Don't work on it too. Use --take only if that work has stopped.");
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn stop(args: &StopWork) -> Result<ExitCode> {
+    let now = Timestamp::now();
+    let link = work::link(&args.link)?;
+    let store = store()?;
+    let claim = match store.find(&link)? {
+        Some(item) => store.stop(item.id, now)?,
+        None => None,
+    };
+    match claim {
+        Some(claim) => println!("Stopped: {}", describe(&claim, now)),
+        None => println!("Nobody was working on it."),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn describe(claim: &Claim, now: Timestamp) -> String {
+    let started = ago(claim.since, now);
+    match claim.by.session.as_str() {
+        "" => format!("{}, started {started}", claim.by.agent),
+        session => format!("{} (session {session}), started {started}", claim.by.agent),
     }
 }
 
@@ -140,6 +229,7 @@ fn print_status(status: &Status, now: Timestamp) {
     }
     println!("  Arrivals      {}", status.saved.arrivals);
     println!("  Threads       {}", status.saved.threads);
+    println!("  Work items    {}", status.saved.items);
     println!("  Unrecognized  {}", status.saved.unrecognized);
     println!(
         "  Not listed    {} (done, unsubscribed, deleted or too old)",

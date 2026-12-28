@@ -65,6 +65,7 @@ database, including notifications from private repositories. See
 | `arrivals` | Each distinct state of a thread that was seen, with GitHub's JSON unchanged |
 | `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
+| `items`, `claims` | Each piece of work, and who works on it. See [Work items](design-work-items.md) |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
 | `reports` | The status after the last complete full read, for the status page |
 | `lists` | The last complete full read: every thread it found, in GitHub's order |

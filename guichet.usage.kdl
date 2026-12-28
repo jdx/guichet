@@ -17,6 +17,22 @@ Reads the notification list about once a minute with the login of the `gh` comma
     flag --once help="Check once, then exit"
     flag "-h --help" help="Print help" action=help builtin=#true
 }
+cmd list help="Show what is being worked on, and by whom" {
+    flag "-h --help" help="Print help" action=help builtin=#true
+}
+cmd start help="Claim an issue, pull request or discussion before working on it" {
+    long_help #"""
+Claim an issue, pull request or discussion before working on it
+
+Exits with 1 if someone else has it. Nothing on GitHub is changed.
+"""#
+    flag --agent help="Who is asking. Claude Code and Codex are recognized" {
+        arg <NAME>
+    }
+    flag --take help="Take it over from whoever has it"
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <LINK> help="A link to it, or `owner/repository#7`"
+}
 cmd status help="Show the totals, and whether anything can be missing" {
     long_help #"""
 Show the totals, and whether anything can be missing
@@ -25,6 +41,10 @@ Exits with 1 when guichet can't be sure that it caught everything.
 """#
     flag --json help="Output in JSON format"
     flag "-h --help" help="Print help" action=help builtin=#true
+}
+cmd stop help="End the claim on an issue, pull request or discussion" {
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <LINK> help="A link to it, or `owner/repository#7`"
 }
 cmd completion help="Generate shell completions" {
     flag --install help="Write the script where the shell looks for it instead of printing it" effect=write

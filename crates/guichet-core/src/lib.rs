@@ -3,6 +3,10 @@
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+mod work;
+
+pub use work::{Claim, Item, Link, Start, Subject, Worker};
+
 /// How often the whole list is read.
 pub const FULL_EVERY: SignedDuration = SignedDuration::from_mins(15);
 /// A longer pause between successful checks counts as a gap.
@@ -80,6 +84,7 @@ pub struct Saved {
     pub unrecognized: i64,
     /// Threads GitHub no longer lists.
     pub unlisted: i64,
+    pub items: i64,
 }
 
 /// A time without a successful check.
