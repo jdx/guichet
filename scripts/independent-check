@@ -26,8 +26,10 @@ from datetime import datetime, timedelta, timezone
 
 # guichet may need this long to save something: one full read and one retry.
 ALLOWED_DELAY = 20 * 60
-PEOPLE = """query($q: String!, $since: DateTime!) { search(query: $q, type: ISSUE, first: 100) {
-  issueCount nodes { __typename
+# GitHub may date a notification a little before the event it is about.
+CLOCKS = 60
+PEOPLE = """query($q: String!, $since: DateTime!, $after: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename
     ... on Issue { number createdAt repository { databaseId } timelineItems(first: 100, since: $since,
       itemTypes: [MENTIONED_EVENT, ASSIGNED_EVENT]) { nodes { ...Event } } }
     ... on PullRequest { number createdAt repository { databaseId } timelineItems(first: 100, since: $since,
@@ -35,9 +37,9 @@ PEOPLE = """query($q: String!, $since: DateTime!) { search(query: $q, type: ISSU
 fragment Event on Node { __typename
   ... on MentionedEvent { createdAt actor { login } }
   ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
-  ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { ... on User { login } } } }"""
-DISCUSSIONS = """query($q: String!) { search(query: $q, type: DISCUSSION, first: 100) {
-  discussionCount nodes { ... on Discussion { number createdAt body author { login } repository { databaseId }
+  ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { __typename ... on User { login } } } }"""
+DISCUSSIONS = """query($q: String!, $after: String) {
+  search(query: $q, type: DISCUSSION, first: 100, after: $after) { discussionCount pageInfo { hasNextPage endCursor } nodes { ... on Discussion { number createdAt body author { login } repository { databaseId }
     comments(last: 50) { nodes { createdAt body author { login }
       replies(last: 50) { nodes { createdAt body author { login } } } } } } } } }"""
 
@@ -50,26 +52,41 @@ def gh(*args):
 
 
 def whole_list():
+    """GitHub's whole list. Reading it again until it holds still is the only way
+    to know that no thread moved to a page that was already read."""
+
+    def count():
+        head = gh("--method", "GET", "--include", "notifications?all=true&per_page=1")
+        last = re.search(r'[?&]page=(\d+)>; rel="last"', head)
+        return int(last[1]) if last else len(json.loads(head[head.index("[") :]))
+
     def page(number):
         path = f"notifications?all=true&per_page=50&page={number}"
         return json.loads(gh("--method", "GET", path))
 
-    head = gh("--method", "GET", "--include", "notifications?all=true&per_page=50")
-    last = re.search(r'[?&]page=(\d+)>; rel="last"', head)
-    with ThreadPoolExecutor(4) as pool:
-        # One page more, in case the list grows while it is read.
-        pages = list(pool.map(page, range(1, int(last[1]) + 2 if last else 2)))
-    return [
-        {"id": row["id"], "updated_at": row["updated_at"]} for rows in pages for row in rows
-    ]
+    for _ in range(5):
+        before = count()
+        with ThreadPoolExecutor(4) as pool:
+            pages = list(pool.map(page, range(1, before // 50 + 2)))
+        rows = {row["id"]: row["updated_at"] for rows in pages for row in rows}
+        if before == len(rows) == count():
+            return [{"id": key, "updated_at": at} for key, at in rows.items()]
+    sys.exit("GitHub's list moved during every read; nothing was recorded")
 
 
 def search(query, count, **variables):
-    fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
-    answer = json.loads(gh("graphql", "-f", f"query={query}", *fields))["data"]["search"]
-    if answer[count] > 100:
-        print(f"warning: more than 100 results for {variables['q']}", file=sys.stderr)
-    return answer["nodes"]
+    found, after = [], None
+    while True:
+        fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
+        fields += ["-f", f"after={after}"] if after else []
+        answer = json.loads(gh("graphql", "-f", f"query={query}", *fields))["data"]["search"]
+        found += answer["nodes"]
+        after = answer["pageInfo"]["endCursor"]
+        if not answer["pageInfo"]["hasNextPage"]:
+            break
+    if answer[count] > len(found):
+        print(f"warning: only {len(found)} of {answer[count]} results for {variables['q']}", file=sys.stderr)
+    return found
 
 
 def called_for(since):
@@ -79,18 +96,21 @@ def called_for(since):
     mentions, so their text is searched here.
     """
     me = json.loads(gh("--method", "GET", "user"))["login"]
-    found = []
+    found = set()
 
     def add(item, kind, at, what):
-        found.append([item["repository"]["databaseId"], kind, item["number"], at, what])
+        found.add((item["repository"]["databaseId"], kind, item["number"], at, what))
 
-    for role in ["involves", "review-requested"]:
-        query = f"{role}:{me} -author:{me} updated:>={since}"
-        for item in search(PEOPLE, "issueCount", q=query, since=since):
+    # A request ends with the review, so look for the reviews too.
+    for role in ["involves", "review-requested", "reviewed-by"]:
+        for item in search(PEOPLE, "issueCount", q=f"{role}:{me} updated:>={since}", since=since):
             for event in item["timelineItems"]["nodes"]:
                 who = event.get("requestedReviewer") or event.get("assignee") or event.get("actor") or {}
                 by = (event.get("by") or {}).get("login")
-                if who.get("login") == me and by != me:
+                # GitHub doesn't tell which team. This search finds requests to
+                # the user's teams, so take it for one of them.
+                team = role == "review-requested" and who.get("__typename") == "Team"
+                if (who.get("login") == me or team) and by != me:
                     add(item, item["__typename"], event["createdAt"], event["__typename"])
     mention = re.compile(rf"(?<![\w-])@{re.escape(me)}(?![\w-])", re.IGNORECASE)
     for item in search(DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
@@ -99,7 +119,7 @@ def called_for(since):
             author = (post["author"] or {}).get("login")
             if author != me and post["createdAt"] >= since and mention.search(post["body"]):
                 add(item, "Discussion", post["createdAt"], "mention")
-    return found
+    return sorted(found)
 
 
 def record(folder):
@@ -140,7 +160,13 @@ def compare(folder, config):
     saved = collections.defaultdict(dict)
     for key, updated, at in rows("SELECT thread_key, updated_at, saved_at FROM arrivals"):
         saved[key][updated] = min(at, saved[key].get(updated, at))
-    subjects = set(rows("SELECT repo_id, type, ref FROM subjects"))
+    # The newest notification about each issue, pull request and discussion.
+    newest = {(repo, kind, number): at for repo, kind, number, at in rows(
+        "SELECT s.repo_id, s.type, s.ref, max(a.updated_at) AS newest FROM subjects s"
+        " JOIN threads t ON t.subject_id = s.id"
+        " JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key GROUP BY s.id"
+    )}
+    [(start,)] = rows("SELECT min(started_at) AS start FROM checks")
     days = collections.defaultdict(collections.Counter)
     problems = set()
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
@@ -165,8 +191,13 @@ def compare(folder, config):
                 day["MISSING"] += 1
                 problems.add(f"thread {key}, updated at {updated}, is missing since {name}")
         for repo, kind, number, at, what in data["called"]:
+            # What was marked done before guichet's first check can't be there.
+            if seconds(at) < start:
+                continue
             day["called"] += 1
-            if (repo, kind, str(number)) not in subjects and now >= due:
+            # An older notification about the same thing isn't about this call.
+            saved_until = newest.get((repo, kind, str(number)), 0)
+            if saved_until < seconds(at) - CLOCKS and now >= due:
                 day["NO NOTICE"] += 1
                 problems.add(f"{what} at {at} in {kind} {number} of repository {repo} isn't saved")
     columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE"]
