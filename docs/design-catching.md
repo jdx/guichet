@@ -104,7 +104,8 @@ still have been there earlier. guichet handles this in four ways:
   arrive and be marked done between two checks, about a minute apart.
 - **Removals during a gap raise a doubt.** Old threads only drop off the end of
   the list. If a known thread is gone while an unchanged one behind it is still
-  listed, something removed it. When that happens around a gap, threads that
+  listed, something removed it. The same goes for a thread that arrived after
+  the last full read. When that happens around a gap, threads that
   arrived in the gap may have been removed too, so guichet says that it isn't
   sure, permanently.
 - **The second check doesn't use the list.** It searches for mentions,
