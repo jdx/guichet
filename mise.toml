@@ -1,0 +1,45 @@
+min_version = "2026.12.11"
+
+[env]
+_.path = ["target/debug"]
+
+[tools]
+arbitre = { version = "latest", minimum_release_age = "0s" }
+hk = { version = "latest", minimum_release_age = "0s" }
+mr-boxington = { version = "latest", minimum_release_age = "0s" }
+pkl = "latest"
+taplo = "latest"
+usage = { version = "latest", minimum_release_age = "0s" }
+
+[wrappers.cargo]
+command = "mbx"
+env = { MBX_CARGO_SHIM_MODE = "1" }
+
+[tasks.build]
+description = "Build the debug executable"
+run = "cargo build"
+
+[tasks.test]
+description = "Run the tests"
+run = "cargo test"
+
+[tasks.lint]
+description = "Check formatting and lints"
+run = "hk check --all"
+
+[tasks.lint-fix]
+description = "Fix formatting and lints"
+run = "hk fix --all"
+
+[tasks.render]
+description = "Regenerate the usage spec and the CLI reference"
+depends = ["build"]
+run = [
+  "target/debug/guichet usage > guichet.usage.kdl",
+  "rm -rf docs/cli && mkdir -p docs/cli",
+  "usage generate markdown -mf guichet.usage.kdl --out-dir docs/cli --url-prefix /docs/cli",
+]
+
+[tasks.ci]
+description = "Run everything CI runs"
+depends = ["lint", "test", "render"]
