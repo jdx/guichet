@@ -16,7 +16,12 @@ guichet-store.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 usage-rs.workspace = true
+
+[dev-dependencies]
+guichet-store = { workspace = true, features = ["sqlite"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

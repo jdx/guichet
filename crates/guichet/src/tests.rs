@@ -29,6 +29,8 @@ struct Fake {
     headers: RefCell<Vec<(&'static str, String)>>,
     /// Marked done just before this page is read.
     done_before_page: Cell<Option<(i64, u32)>>,
+    /// Reading this page fails once.
+    fail_page: Cell<Option<usize>>,
     requests: RefCell<Vec<(String, u16)>>,
 }
 
@@ -124,6 +126,10 @@ impl GitHub for Fake {
             self.done_before_page.set(None);
             self.remove(id);
         }
+        if self.fail_page.get() == Some(page) {
+            self.fail_page.set(None);
+            bail!("connection reset");
+        }
         let list = self.list.borrow();
         let rows: Vec<String> = list
             .iter()
@@ -165,14 +171,18 @@ struct World {
 
 impl World {
     fn new(threads: u32) -> Self {
+        Self::with_store(threads, Store::in_memory().unwrap())
+    }
+
+    fn with_store(threads: u32, store: Store) -> Self {
         let fake = Fake::new(threads);
-        let catcher = Catcher::new(fake.clone(), Store::in_memory().unwrap());
+        let catcher = Catcher::new(fake.clone(), store);
         Self { fake, catcher }
     }
 
     fn check(&mut self) -> Report {
         let fake = self.fake.clone();
-        self.catcher.check(|| fake.clock()).unwrap()
+        self.catcher.check(|| fake.clock())
     }
 
     fn check_after(&mut self, wait: SignedDuration) -> Report {
@@ -489,4 +499,74 @@ fn threads_marked_done_while_checks_run_leave_no_doubt() {
     let status = w.status();
     assert_eq!(status.saved.unlisted, 1);
     assert!(status.sure, "{:?}", status.doubts);
+}
+
+#[test]
+fn a_check_that_failed_halfway_is_followed_by_a_full_one() {
+    let mut w = World::new(200);
+    w.check();
+    w.fake.wait(MINUTE);
+    (1000..1060).for_each(|id| w.fake.notify(id));
+    w.fake.fail_page.set(Some(2));
+    let report = w.check();
+    assert!(matches!(report.outcome, Outcome::Failed(_)));
+    // The first page is saved, so a quick check would stop there.
+    let report = w.check_after(MINUTE);
+    assert_eq!((report.kind, report.new_arrivals), (Kind::Full, 10));
+}
+
+#[test]
+fn without_the_database_nothing_is_read_and_a_gap_remains() {
+    let down = Rc::new(Cell::new(false));
+    let mut w = World::with_store(120, Store::in_memory_with_outages(down.clone()).unwrap());
+    w.check();
+    w.fake.requests.borrow_mut().clear();
+    down.set(true);
+    for _ in 0..30 {
+        let report = w.check_after(MINUTE);
+        assert!(matches!(report.outcome, Outcome::Failed(e) if e.contains("down")));
+        // GitHub isn't the problem, so there is no reason to wait longer.
+        assert_eq!(w.pause(), MINUTE);
+    }
+    assert!(w.fake.requests.borrow().is_empty());
+
+    down.set(false);
+    w.fake.notify(700);
+    let report = w.check_after(MINUTE);
+    assert_eq!((report.kind, report.new_arrivals), (Kind::Full, 1));
+    let status = w.status();
+    assert_eq!((status.gaps.len(), status.gaps[0].covered), (1, true));
+    assert!(status.sure, "{:?}", status.doubts);
+}
+
+/// Run with `mise run test-worker`, which starts the Worker with a local D1.
+#[test]
+#[ignore = "needs a running Worker"]
+fn d1_gives_the_same_answers_as_the_database_in_the_other_tests() {
+    let var = |name| std::env::var(name).unwrap();
+    let (url, token) = (var("GUICHET_TEST_URL"), var("GUICHET_TEST_TOKEN"));
+    let error = Store::open(&url, "wrong").err().unwrap().to_string();
+    assert!(error.contains("refused the token"), "{error}");
+
+    let story = |store: Store| {
+        let mut w = World::with_store(120, store);
+        let mut seen = vec![format!("{:?} {:?}", w.check(), w.status())];
+        w.fake.notify(500);
+        w.fake.notify(80);
+        w.fake.list.borrow_mut()[9].kind = "SomethingNew";
+        seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
+        w.fake.down.set(true);
+        seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
+        w.fake.down.set(false);
+        w.fake.wait(HOUR);
+        w.fake.remove(3);
+        seen.push(format!("{:?} {:?}", w.check(), w.status()));
+        let mut w = w.restart();
+        seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
+        seen
+    };
+    let d1 = story(Store::open(&url, &token).unwrap());
+    assert_eq!(d1, story(Store::in_memory().unwrap()));
+    // Its tables exist now.
+    Store::open(&url, &token).unwrap();
 }

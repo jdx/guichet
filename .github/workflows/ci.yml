@@ -69,9 +69,27 @@ jobs:
           cache-generation: v1
       - run: mise run test
 
+  test-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        with:
+          backend: github
+          cache-generation: v1
+      - run: mise run test-worker
+
   final:
     if: ${{ always() && !cancelled() }}
-    needs: [lint, test]
+    needs: [lint, test, test-worker]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -80,6 +98,7 @@ jobs:
         env:
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
+          TEST_WORKER: ${{ needs.test-worker.result }}
         run: |
-          echo "lint=$LINT test=$TEST"
-          [[ "$LINT" == success && "$TEST" == success ]]
+          echo "lint=$LINT test=$TEST test-worker=$TEST_WORKER"
+          [[ "$LINT" == success && "$TEST" == success && "$TEST_WORKER" == success ]]

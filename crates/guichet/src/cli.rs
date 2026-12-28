@@ -1,8 +1,9 @@
 use crate::catch::Catcher;
-use eyre::{Result, WrapErr, bail};
+use crate::config::Config;
+use eyre::Result;
 use guichet_core::{Gap, Kind, Outcome, Status, ago};
 use guichet_github::Gh;
-use guichet_store::{Store, state_dir, status};
+use guichet_store::{Store, status};
 use jiff::Timestamp;
 use std::process::ExitCode;
 
@@ -60,7 +61,8 @@ pub fn run() -> Result<ExitCode> {
         Commands::Catch(args) => catch(&args),
         Commands::Status(args) => {
             let now = Timestamp::now();
-            let status = status(&Store::open(&state_dir()?)?, now)?;
+            let config = Config::load()?;
+            let status = status(&Store::open(&config.url, &config.token)?, now)?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
@@ -80,19 +82,14 @@ pub fn run() -> Result<ExitCode> {
 }
 
 fn catch(args: &Catch) -> Result<ExitCode> {
-    let dir = state_dir()?;
-    let store = Store::open(&dir)?;
+    let config = Config::load()?;
     // Two catchers would do no harm to the data, but would use up GitHub's
     // rate limit twice.
-    let lock = std::fs::File::create(dir.join("catch.lock"))?;
-    if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
-        bail!("guichet catch is already running");
-    }
+    let _lock = config.lock()?;
+    let store = Store::open(&config.url, &config.token)?;
     let mut catcher = Catcher::new(Gh::new(), store);
     loop {
-        let report = catcher
-            .check(Timestamp::now)
-            .wrap_err("could not record the check")?;
+        let report = catcher.check(Timestamp::now);
         let kind = match report.kind {
             Kind::Quick => "quick",
             Kind::Full => "full",

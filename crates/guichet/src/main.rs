@@ -1,5 +1,6 @@
 mod catch;
 mod cli;
+mod config;
 
 #[cfg(test)]
 mod tests;

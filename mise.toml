@@ -23,6 +23,16 @@ run = "cargo build"
 description = "Run the tests"
 run = "cargo test --workspace"
 
+[tasks.test-worker]
+description = "Test guichet against its Worker with a local D1 database"
+tools = { node = "24", "npm:wrangler" = "4.177.0" }
+run = "worker/test"
+
+[tasks.deploy-worker]
+description = "Deploy the Worker and its database to Cloudflare"
+tools = { node = "24", "npm:wrangler" = "4.177.0" }
+run = "worker/deploy"
+
 [tasks.lint]
 description = "Check formatting and lints"
 run = "hk check --all"
@@ -42,4 +52,4 @@ run = [
 
 [tasks.ci]
 description = "Run everything CI runs"
-depends = ["lint", "test", "render"]
+depends = ["lint", "test", "test-worker", "render"]
