@@ -3,11 +3,12 @@
 
     independent-check record DIR        save GitHub's whole notification list,
                                         and each time someone called for you
-    independent-check compare DIR DB    look up everything recorded in guichet's
+    independent-check compare DIR CONF  look up everything recorded in guichet's
                                         database, day by day
 
 Run `record` a few times a day, at times that have nothing to do with guichet's.
-It only reads from GitHub. DIR holds private data: keep it outside any
+CONF is the directory with guichet's `config.toml` and `token`. This only reads
+from GitHub and from the database. DIR holds private data: keep it outside any
 repository. `compare` exits with 1 if anything is missing.
 """
 
@@ -15,10 +16,11 @@ import collections
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -117,13 +119,28 @@ def seconds(text):
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
 
 
-def compare(folder, database):
-    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+def database(config):
+    """Return a function that runs one query through guichet's Worker."""
+    with open(os.path.join(config, "config.toml"), "rb") as file:
+        url = tomllib.load(file)["url"].rstrip("/") + "/batch"
+    with open(os.path.join(config, "token")) as file:
+        headers = {"authorization": f"Bearer {file.read().strip()}", "user-agent": "independent-check"}
+
+    def rows(sql):
+        body = json.dumps([{"sql": sql, "params": []}]).encode()
+        with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=60) as answer:
+            return [tuple(row.values()) for row in json.load(answer)[0]]
+
+    return rows
+
+
+def compare(folder, config):
+    rows = database(config)
     now = time.time()
     saved = collections.defaultdict(dict)
-    for key, updated, at in db.execute("SELECT thread_key, updated_at, saved_at FROM arrivals"):
+    for key, updated, at in rows("SELECT thread_key, updated_at, saved_at FROM arrivals"):
         saved[key][updated] = min(at, saved[key].get(updated, at))
-    subjects = set(db.execute("SELECT repo_id, type, ref FROM subjects"))
+    subjects = set(rows("SELECT repo_id, type, ref FROM subjects"))
     days = collections.defaultdict(collections.Counter)
     problems = set()
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
@@ -165,7 +182,7 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["record", folder]:
             record(folder)
-        case ["compare", folder, database]:
-            sys.exit(compare(folder, database))
+        case ["compare", folder, config]:
+            sys.exit(compare(folder, config))
         case _:
             sys.exit(__doc__)
