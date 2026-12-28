@@ -15,14 +15,24 @@ local linters = new Mapping<String, Step> {
   ["taplo-format"] = Builtins.taplo_format
 }
 
+// Clippy is too slow to run at every commit and push. CI runs it through
+// `mise run lint`.
+local fast_linters = new Mapping<String, Step> {
+  for (name, step in linters) {
+    when (name != "cargo-clippy") {
+      [name] = step
+    }
+  }
+}
+
 hooks {
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = linters
+    steps = fast_linters
   }
   ["pre-push"] {
-    steps = linters
+    steps = fast_linters
   }
   ["check"] {
     steps = linters
