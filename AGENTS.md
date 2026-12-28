@@ -1,0 +1,41 @@
+# Agent guide
+
+guichet collects work from any source, sorts it and shows only what needs its
+user. Read [docs/design-catching.md](docs/design-catching.md) before changing
+how notifications are read or stored.
+
+## Rules
+
+- **Nothing private in this repository.** It is public. Use made-up repositories,
+  people and notifications in code, tests, docs, commits and pull requests.
+- **Never change anything on GitHub.** `crates/guichet-github` is the only code
+  that talks to GitHub, and it only sends `GET` requests. It is also the only place
+  with access to the login. Never print or store a token.
+- **Never drop anything silently.** Save first, interpret later. Something
+  guichet doesn't understand is kept and counted. If it can't be sure that it
+  caught everything, `guichet status` has to say so.
+- **All access to the database goes through `crates/guichet-store`.** Its
+  statements have to work on D1 and are run in batches. Keep the rows they read
+  and write few, because D1 counts them.
+- **Don't use `since` or `before`** on the notification list. They filter by a
+  time that isn't in the response and leave entries out.
+
+## Commands
+
+```bash
+mise run test         # tests
+mise run test-worker  # the Worker with a local D1
+mise run lint-fix     # format and lint
+mise run render       # regenerate guichet.usage.kdl and docs/cli
+mise run ci           # everything CI checks
+```
+
+`guichet.usage.kdl` and `docs/cli` are generated from `crates/guichet/src/cli.rs`. Don't edit
+them.
+
+## Commits and pull requests
+
+Titles follow [Conventional Commits](https://www.conventionalcommits.org):
+`feat(status): show gaps`, `fix(catch): ...`, `docs: ...`, `chore: ...`. Describe
+the final result for someone who hasn't read the diff, and keep pull requests
+small.

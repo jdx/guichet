@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Start the Worker with an empty local D1 database and test guichet against it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+dir=$(mktemp -d)
+port=${GUICHET_TEST_PORT:-8799}
+export GUICHET_TEST_URL=http://127.0.0.1:$port GUICHET_TEST_TOKEN=made-up-token
+hash=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+echo "TOKEN_SHA256=$hash" >"$dir/env"
+
+cargo test --package guichet --no-run
+wrangler dev --cwd worker --port "$port" --persist-to "$dir/state" --env-file "$dir/env" \
+  >"$dir/log" 2>&1 </dev/null &
+worker=$!
+trap 'kill "$worker" 2>/dev/null || true; wait "$worker" 2>/dev/null || true; rm -rf "$dir"' EXIT
+
+for _ in {1..60}; do
+  curl --silent --output /dev/null "$GUICHET_TEST_URL" && break
+  kill -0 "$worker" 2>/dev/null || break
+  sleep 0.5
+done
+if ! cargo test --package guichet -- --ignored d1_; then
+  cat "$dir/log"
+  exit 1
+fi

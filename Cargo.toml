@@ -1,0 +1,36 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+repository = "https://github.com/jdx/guichet"
+# Nothing is released yet.
+publish = false
+
+[workspace.dependencies]
+guichet-core = { version = "=0.1.0", path = "crates/guichet-core" }
+guichet-github = { version = "=0.1.0", path = "crates/guichet-github" }
+guichet-store = { version = "=0.1.0", path = "crates/guichet-store" }
+
+eyre = "0.6"
+jiff = { version = "1", features = ["serde"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tempfile = "3"
+toml = { version = "1", default-features = false, features = [
+  "parse",
+  "serde",
+] }
+ureq = "3"
+usage-rs = { version = "7", features = ["completions", "diagnostics"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = 1

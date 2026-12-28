@@ -1,0 +1,205 @@
+# Catching every notification
+
+The first stage of guichet saves every GitHub notification its user gets and
+can show that none is missing. It only reads from GitHub. It never marks a
+notification as read or done, unsubscribes, comments or changes anything.
+
+## What GitHub's list does
+
+`GET /notifications?all=true` holds one entry per thread, not one per event.
+These points were measured, and some of them contradict what the API's fields
+suggest:
+
+- **The order isn't `updated_at`.** The list is ordered by a time that isn't in
+  the response: roughly, when GitHub last notified you. An entry's `updated_at`
+  can be days later than its neighbours', and sometimes it is earlier.
+- **`since` and `before` use that hidden time too.** Asking for entries since a
+  time leaves out entries whose `updated_at` is after it. A collector that
+  remembers the newest `updated_at` and asks for what came `since` loses
+  entries without noticing.
+- **An entry can change without moving.** `updated_at` can change deep in the
+  list, so watching the first page isn't enough either.
+- **Old entries drop off.** How far back the list goes isn't documented, and the
+  times in it can't show it, so guichet never assumes it.
+- **An unchanged page is free.** A request with a matching `ETag` returns 304
+  and doesn't count against the rate limit.
+
+guichet therefore never uses `since`.
+
+## How it reads
+
+`guichet catch` runs two kinds of check:
+
+| Check | How often | What it reads |
+| --- | --- | --- |
+| Quick | Every minute, or slower if GitHub asks | From the first page until a page holds nothing new |
+| Full | Every 15 minutes, at startup and after a gap | Every page, and GitHub's own count of the list before and after |
+
+Each page is saved in one transaction as soon as it is read, before anything is
+interpreted. Both kinds send the `ETag` from the last read of that page, and keep
+the contents of unchanged pages in memory. If a check fails, the next one is a
+full read, because the failed one may have saved only the front of the list.
+
+A full read counts only if GitHub's count was the same before and after it, and
+equals the number of different threads read. Otherwise the list moved, and the
+read is repeated. This matters when a thread is marked done during the read:
+the first thread of the next page moves back a page and is skipped.
+
+One case remains. If a thread is added and another removed within the same few
+seconds, the counts can agree although a thread was skipped. The next full read
+finds it.
+
+The rate limit is shared with other programs. guichet postpones full reads when
+less than a fifth of the hourly limit is left, and stops until the limit resets
+when less than a twentieth is left. It obeys `Retry-After`, and waits longer
+after each failure, up to 15 minutes.
+
+## What is stored
+
+Everything is in a [Cloudflare D1](https://developers.cloudflare.com/d1/)
+database, including notifications from private repositories. See
+[Access to the database](#access-to-the-database) for who can open it.
+
+| Table | One row for |
+| --- | --- |
+| `arrivals` | Each distinct state of a thread that was seen, with GitHub's JSON unchanged |
+| `threads` | Each notification thread |
+| `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
+| `checks` | Each check: when, what kind, how it ended and what it counted |
+| `lists` | The last complete full read: every thread it found, in GitHub's order |
+
+Seeing the same state twice adds nothing. Two threads about the same issue
+share a subject. A type guichet doesn't know, or an entry without a number, is
+kept and counted as unrecognized.
+
+D1 limits the size and number of statements and counts every row read or
+written, so:
+
+- A whole page is one JSON parameter, and three statements unpack it.
+- The last list is one row and not a mark on every thread.
+- Unchanged pages cost no database access at all.
+
+The result of a full read, its comparison with the list before and the new list
+are saved in one transaction. The comparison can't be repeated once the old list
+is replaced, so a crash in between would lose a doubt.
+
+## How completeness is proved
+
+`guichet status` compares two numbers that come from different places: how many
+threads GitHub said it lists, and how many of the threads it listed are saved.
+
+It says it is sure only if all of these hold:
+
+1. The last complete full read is recent, and everything it listed is saved.
+2. The last successful check is recent.
+3. Every gap is covered, and no known thread was removed from the list around
+   it.
+
+A **gap** is any time longer than five minutes between two successful checks,
+whether guichet was stopped or the network, GitHub or the database was down.
+While the database is down, guichet doesn't read from GitHub, because it couldn't
+save the answer. Gaps
+are worked out from the `checks` table and not reported by the code that
+failed, so a crash can't hide one. A gap runs from the start of one check to the
+start of the next, because that is the time between two looks at the front of the
+list. It is covered if the next full read reached back to before it began. The
+proof is that the list still ends with unchanged entries from the last full read
+before the gap. Otherwise guichet names the time it can't be
+sure about, permanently.
+
+### Threads that leave the list
+
+A thread that is marked done disappears from GitHub's list, whether that happens
+on GitHub or through another program. So a thread that isn't in the list may
+still have been there earlier. guichet handles this in four ways:
+
+- **Saved is permanent.** A thread that leaves the list stays in the database.
+  `guichet status` counts it as "not listed" and never as an error.
+- **While guichet runs, there is little time to lose one.** A thread has to
+  arrive and be marked done between two checks, about a minute apart.
+- **Removals during a gap raise a doubt.** Old threads only drop off the end of
+  the list. If a known thread is gone while an unchanged one behind it is still
+  listed, something removed it. The same goes for a thread that arrived after
+  the last full read. When that happens around a gap, threads that
+  arrived in the gap may have been removed too, so guichet says that it isn't
+  sure, permanently.
+- **The second check doesn't use the list.** It searches for mentions,
+  assignments and review requests, which stay on the thread when its
+  notification is marked done.
+
+What remains is a thread that arrived and was marked done within one gap, when
+no other known thread was removed and nobody mentioned, assigned or asked the
+user in it. Nothing left on GitHub shows this, so `guichet status` prints a
+reminder next to every gap.
+
+### What it can't see
+
+- **Several events between two checks look like one.** GitHub keeps one entry
+  per thread. The saved arrivals give the time range, so the comments in it can
+  be read later.
+- **A thread that arrives and is marked done between two checks** never shows
+  up in a read. See [above](#threads-that-leave-the-list).
+- **Anything GitHub doesn't notify about**, such as some mentions added by
+  editing.
+
+The daily second check is for the last two. It searches GitHub for mentions,
+assignments and review requests, and compares them with what was saved. It is a
+separate change.
+
+### Checking guichet itself
+
+A test of guichet that uses its own records proves little. The acceptance test
+is a separate script that shares no code with it. The script saves GitHub's
+whole list at its own times, then looks up every entry in the database. The
+stage is finished after seven days in a row without a missing entry or an
+uncovered gap.
+
+## Access to GitHub
+
+All requests go through one crate, `guichet-github`, which runs `gh api` with the
+method fixed to `GET`. guichet never sees the token, and there is one place to
+change when access moves behind a credential proxy.
+
+## Access to the database
+
+guichet runs next to the GitHub login, outside Cloudflare, and needs a way in.
+A Cloudflare API token for D1 opens every database in the account, so guichet
+doesn't use one. A small Worker in `worker/` is bound to guichet's database and no
+other. It runs the statements it is sent as one transaction, for whoever has the
+token.
+
+- The token is made on the computer that runs guichet. The Worker only gets its
+  SHA-256, so nothing that can be read in Cloudflare opens the database.
+- Whoever has the token can read and change everything guichet saved. guichet
+  refuses a token file that other users can read, an address without HTTPS, and
+  redirects.
+- The Worker logs nothing about requests.
+
+The statements are in `guichet-store`. The tests run them on SQLite in memory.
+`mise run test-worker` runs the same story on both that and a local D1 behind the
+real Worker, and compares every answer.
+
+## Crates
+
+| Crate | What it holds |
+| --- | --- |
+| `guichet` | The command, and deciding what to read and when |
+| `guichet-core` | Types the others share |
+| `guichet-github` | Reading from GitHub, and access to it |
+| `guichet-store` | The database, and whether it can be complete |
+
+`guichet-github` and `guichet-store` don't depend on each other.
+
+## Growing into a work list
+
+The next stage adds work items without changing what is above:
+
+- Items link to `subjects`, so everything about one issue meets in one place,
+  whichever thread or source it came from.
+- `arrivals` has a `source` column. GitHub App events, ideas typed by the user
+  and other sources are saved the same way.
+- `arrivals` has an empty `outcome` column. Sorting fills it in: joined an item,
+  created one, or hidden by a named rule. "Received" and "accounted for" are
+  then two counts over one table.
+- Sorting reads `arrivals` and never GitHub's list, so it can be stopped,
+  changed or run again without losing anything.

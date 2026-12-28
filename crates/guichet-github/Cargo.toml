@@ -1,0 +1,15 @@
+[package]
+name = "guichet-github"
+description = "Read-only access to GitHub for guichet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+eyre.workspace = true
+
+[lints]
+workspace = true
