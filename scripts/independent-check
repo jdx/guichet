@@ -28,20 +28,33 @@ from datetime import datetime, timedelta, timezone
 ALLOWED_DELAY = 20 * 60
 # GitHub may date a notification a little before the event it is about.
 CLOCKS = 60
-PEOPLE = """query($q: String!, $since: DateTime!, $after: String) {
-  search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename
-    ... on Issue { number createdAt repository { databaseId } timelineItems(first: 100, since: $since,
-      itemTypes: [MENTIONED_EVENT, ASSIGNED_EVENT]) { nodes { ...Event } } }
-    ... on PullRequest { number createdAt repository { databaseId } timelineItems(first: 100, since: $since,
-      itemTypes: [MENTIONED_EVENT, ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) { nodes { ...Event } } } } } }
+PAGE = "pageInfo { hasNextPage endCursor }"
+POST = "createdAt bodyHTML author { login }"
+# Posts are long, so these two ask for few results at a time.
+MENTIONS = """query($q: String!, $since: DateTime!, $after: String) {
+  search(query: $q, type: ISSUE, first: 20, after: $after) { issueCount PAGE nodes { __typename
+    ... on Issue { number POST repository { databaseId }
+      posts: timelineItems(first: 100, since: $since, itemTypes: [ISSUE_COMMENT]) { nodes { ...Post } } }
+    ... on PullRequest { number POST repository { databaseId }
+      posts: timelineItems(first: 100, since: $since, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+        nodes { ...Post } } } } } }
+fragment Post on Node {
+  ... on IssueComment { POST }
+  ... on PullRequestReview { POST comments(first: 50) { nodes { bodyHTML } } } }"""
+DISCUSSIONS = """query($q: String!, $after: String) {
+  search(query: $q, type: DISCUSSION, first: 20, after: $after) { discussionCount PAGE nodes {
+    ... on Discussion { number POST repository { databaseId }
+      comments(last: 50) { nodes { POST replies(last: 50) { nodes { POST } } } } } } } }"""
+REQUESTS = """query($q: String!, $since: DateTime!, $after: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount PAGE nodes { __typename
+    ... on Issue { number repository { databaseId }
+      timelineItems(first: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { nodes { ...Event } } }
+    ... on PullRequest { number repository { databaseId }
+      timelineItems(first: 100, since: $since, itemTypes: [ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) {
+        nodes { ...Event } } } } } }
 fragment Event on Node { __typename
-  ... on MentionedEvent { createdAt actor { login } }
   ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
   ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { __typename ... on User { login } } } }"""
-DISCUSSIONS = """query($q: String!, $after: String) {
-  search(query: $q, type: DISCUSSION, first: 100, after: $after) { discussionCount pageInfo { hasNextPage endCursor } nodes { ... on Discussion { number createdAt body author { login } repository { databaseId }
-    comments(last: 50) { nodes { createdAt body author { login }
-      replies(last: 50) { nodes { createdAt body author { login } } } } } } } } }"""
 
 
 def gh(*args):
@@ -75,6 +88,7 @@ def whole_list():
 
 
 def search(query, count, **variables):
+    query = query.replace("PAGE", PAGE).replace("POST", POST)
     found, after = [], None
     while True:
         fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
@@ -92,8 +106,8 @@ def search(query, count, **variables):
 def called_for(since):
     """Times someone mentioned, assigned or asked the user, from GitHub's search.
 
-    Discussions have no such events, and their search doesn't understand
-    mentions, so their text is searched here.
+    Mentions are looked up in the text of posts: GitHub has an event for the first
+    one in a thread, but not for every one after it.
     """
     me = json.loads(gh("--method", "GET", "user"))["login"]
     found = set()
@@ -101,24 +115,34 @@ def called_for(since):
     def add(item, kind, at, what):
         found.add((item["repository"]["databaseId"], kind, item["number"], at, what))
 
+    # GitHub links only real mentions, and not what is in a code block.
+    mention = re.compile(rf'class="user-mention[^>]*>@{re.escape(me)}</a>', re.IGNORECASE)
+
+    def add_mentions(item, kind, posts):
+        for post in [item, *posts]:
+            parts = post.get("comments", {}).get("nodes", []) if post is not item else []
+            texts = [post["bodyHTML"], *(part["bodyHTML"] for part in parts)]
+            author = (post["author"] or {}).get("login")
+            if author != me and post["createdAt"] >= since and any(map(mention.search, texts)):
+                add(item, kind, post["createdAt"], "mention")
+
+    for item in search(MENTIONS, "issueCount", q=f"mentions:{me} updated:>={since}", since=since):
+        add_mentions(item, item["__typename"], item["posts"]["nodes"])
     # A request ends with the review, so look for the reviews too.
-    for role in ["involves", "review-requested", "reviewed-by"]:
-        for item in search(PEOPLE, "issueCount", q=f"{role}:{me} updated:>={since}", since=since):
+    for role in ["assignee", "review-requested", "reviewed-by"]:
+        for item in search(REQUESTS, "issueCount", q=f"{role}:{me} updated:>={since}", since=since):
             for event in item["timelineItems"]["nodes"]:
-                who = event.get("requestedReviewer") or event.get("assignee") or event.get("actor") or {}
+                who = event.get("requestedReviewer") or event.get("assignee") or {}
                 by = (event.get("by") or {}).get("login")
                 # GitHub doesn't tell which team. This search finds requests to
                 # the user's teams, so take it for one of them.
                 team = role == "review-requested" and who.get("__typename") == "Team"
                 if (who.get("login") == me or team) and by != me:
                     add(item, item["__typename"], event["createdAt"], event["__typename"])
-    mention = re.compile(rf"(?<![\w-])@{re.escape(me)}(?![\w-])", re.IGNORECASE)
     for item in search(DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
         comments = item["comments"]["nodes"]
-        for post in [item, *comments, *(r for c in comments for r in c["replies"]["nodes"])]:
-            author = (post["author"] or {}).get("login")
-            if author != me and post["createdAt"] >= since and mention.search(post["body"]):
-                add(item, "Discussion", post["createdAt"], "mention")
+        replies = [reply for comment in comments for reply in comment.pop("replies")["nodes"]]
+        add_mentions(item, "Discussion", comments + replies)
     return sorted(found)
 
 
