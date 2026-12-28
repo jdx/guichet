@@ -77,6 +77,11 @@ CREATE TABLE pages (
 ";
 const SCHEMA_VERSION: i64 = 1;
 
+/// Indexes can be added without a new version.
+const INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS arrivals_by_check ON arrivals (check_id);
+";
+
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
 struct Entry<'a> {
@@ -155,6 +160,7 @@ impl Store {
             SCHEMA_VERSION => {}
             newer => bail!("the database has version {newer}, which this guichet can't read"),
         }
+        tx.execute_batch(INDEXES)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -265,10 +271,17 @@ impl Store {
     pub fn mark_listed(&mut self, check: i64, entries: &[(String, i64)]) -> Result<()> {
         let tx = self.db.transaction()?;
         let now: HashMap<&str, i64> = entries.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+        // Threads that arrived or changed since then were at the front, ahead of
+        // everything the last full read found.
         let before: Vec<(String, i64, i64)> = tx
             .prepare(
-                "SELECT key, listed_as, listed_time FROM threads
-                 WHERE source = ?1 AND listed_by = (SELECT max(listed_by) FROM threads)",
+                "SELECT key, iif(moved, -1, listed_as), coalesce(listed_time, -1)
+                 FROM (SELECT t.*, last.id AS last_id, EXISTS (SELECT 1 FROM arrivals a
+                         WHERE a.source = t.source AND a.thread_key = t.key
+                           AND a.check_id > last.id) AS moved
+                       FROM threads t, (SELECT max(listed_by) AS id FROM threads) last
+                       WHERE t.source = ?1)
+                 WHERE listed_by = last_id OR moved",
             )?
             .query_map([GITHUB], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;

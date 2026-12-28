@@ -451,6 +451,23 @@ fn threads_marked_done_in_a_gap_leave_a_doubt() {
 }
 
 #[test]
+fn threads_from_quick_checks_count_when_they_are_marked_done_in_a_gap() {
+    let mut w = World::new(120);
+    w.check();
+    w.fake.wait(MINUTE);
+    w.fake.notify(500); // new
+    w.fake.notify(119); // was last
+    assert_eq!(w.check().kind, Kind::Quick);
+    w.fake.wait(HOUR);
+    w.fake.remove(500);
+    w.fake.remove(119);
+    w.check();
+    let status = w.status();
+    assert_eq!(status.gaps[0].removed, 2);
+    assert!(!status.sure);
+}
+
+#[test]
 fn old_threads_that_drop_off_the_end_leave_no_doubt() {
     let mut w = World::new(120);
     w.check();
