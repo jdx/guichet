@@ -29,29 +29,30 @@ ALLOWED_DELAY = 20 * 60
 # GitHub may date a notification a little before the event it is about.
 CLOCKS = 60
 PAGE = "pageInfo { hasNextPage endCursor }"
+MORE = "pageInfo { hasPreviousPage }"
 POST = "createdAt bodyHTML author { login }"
 # Posts are long, so these two ask for few results at a time.
 MENTIONS = """query($q: String!, $since: DateTime!, $after: String) {
   search(query: $q, type: ISSUE, first: 20, after: $after) { issueCount PAGE nodes { __typename
     ... on Issue { number POST repository { databaseId }
-      posts: timelineItems(first: 100, since: $since, itemTypes: [ISSUE_COMMENT]) { nodes { ...Post } } }
+      posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT]) { MORE nodes { ...Post } } }
     ... on PullRequest { number POST repository { databaseId }
-      posts: timelineItems(first: 100, since: $since, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
-        nodes { ...Post } } } } } }
+      posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+        MORE nodes { ...Post } } } } } }
 fragment Post on Node {
   ... on IssueComment { POST }
-  ... on PullRequestReview { POST comments(first: 50) { nodes { bodyHTML } } } }"""
+  ... on PullRequestReview { POST submittedAt comments(last: 100) { MORE nodes { bodyHTML } } } }"""
 DISCUSSIONS = """query($q: String!, $after: String) {
   search(query: $q, type: DISCUSSION, first: 20, after: $after) { discussionCount PAGE nodes {
     ... on Discussion { number POST repository { databaseId }
-      comments(last: 50) { nodes { POST replies(last: 50) { nodes { POST } } } } } } } }"""
+      comments(last: 50) { MORE nodes { POST replies(last: 50) { MORE nodes { POST } } } } } } } }"""
 REQUESTS = """query($q: String!, $since: DateTime!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount PAGE nodes { __typename
     ... on Issue { number repository { databaseId }
-      timelineItems(first: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { nodes { ...Event } } }
+      timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { MORE nodes { ...Event } } }
     ... on PullRequest { number repository { databaseId }
-      timelineItems(first: 100, since: $since, itemTypes: [ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) {
-        nodes { ...Event } } } } } }
+      timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) {
+        MORE nodes { ...Event } } } } } }
 fragment Event on Node { __typename
   ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
   ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { __typename ... on User { login } } } }"""
@@ -87,8 +88,8 @@ def whole_list():
     sys.exit("GitHub's list moved during every read; nothing was recorded")
 
 
-def search(query, count, **variables):
-    query = query.replace("PAGE", PAGE).replace("POST", POST)
+def search(unread, query, count, **variables):
+    query = query.replace("PAGE", PAGE).replace("POST", POST).replace("MORE", MORE)
     found, after = [], None
     while True:
         fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
@@ -99,18 +100,19 @@ def search(query, count, **variables):
         if not answer["pageInfo"]["hasNextPage"]:
             break
     if answer[count] > len(found):
-        print(f"warning: only {len(found)} of {answer[count]} results for {variables['q']}", file=sys.stderr)
+        unread.append(f"{answer[count] - len(found)} of {answer[count]} results for {variables['q']}")
     return found
 
 
 def called_for(since):
-    """Times someone mentioned, assigned or asked the user, from GitHub's search.
+    """Times someone mentioned, assigned or asked the user, from GitHub's search,
+    and what of the search was too long to read.
 
     Mentions are looked up in the text of posts: GitHub has an event for the first
     one in a thread, but not for every one after it.
     """
     me = json.loads(gh("--method", "GET", "user"))["login"]
-    found = set()
+    found, unread = set(), []
 
     def add(item, kind, at, what):
         found.add((item["repository"]["databaseId"], kind, item["number"], at, what))
@@ -118,20 +120,32 @@ def called_for(since):
     # GitHub links only real mentions, and not what is in a code block.
     mention = re.compile(rf'class="user-mention[^>]*>@{re.escape(me)}</a>', re.IGNORECASE)
 
+    def when(post):
+        # A review is written first and notifies when it is submitted.
+        return post.get("submittedAt") or post["createdAt"]
+
+    def nodes(part, item, all_recent=False):
+        """The newest entries. Older ones were left out if there are more, which
+        only matters if they are recent too."""
+        rows = part["nodes"]
+        if part["pageInfo"]["hasPreviousPage"] and (all_recent or when(rows[0]) >= since):
+            unread.append(f"earlier posts in {item['number']} of repository {item['repository']['databaseId']}")
+        return rows
+
     def add_mentions(item, kind, posts):
         for post in [item, *posts]:
-            parts = post.get("comments", {}).get("nodes", []) if post is not item else []
-            texts = [post["bodyHTML"], *(part["bodyHTML"] for part in parts)]
-            author = (post["author"] or {}).get("login")
-            if author != me and post["createdAt"] >= since and any(map(mention.search, texts)):
-                add(item, kind, post["createdAt"], "mention")
+            if (post["author"] or {}).get("login") == me or when(post) < since:
+                continue
+            parts = nodes(post["comments"], item, all_recent=True) if "submittedAt" in post else []
+            if any(mention.search(text["bodyHTML"]) for text in [post, *parts]):
+                add(item, kind, when(post), "mention")
 
-    for item in search(MENTIONS, "issueCount", q=f"mentions:{me} updated:>={since}", since=since):
-        add_mentions(item, item["__typename"], item["posts"]["nodes"])
+    for item in search(unread, MENTIONS, "issueCount", q=f"mentions:{me} updated:>={since}", since=since):
+        add_mentions(item, item["__typename"], nodes(item["posts"], item))
     # A request ends with the review, so look for the reviews too.
     for role in ["assignee", "review-requested", "reviewed-by"]:
-        for item in search(REQUESTS, "issueCount", q=f"{role}:{me} updated:>={since}", since=since):
-            for event in item["timelineItems"]["nodes"]:
+        for item in search(unread, REQUESTS, "issueCount", q=f"{role}:{me} updated:>={since}", since=since):
+            for event in nodes(item["timelineItems"], item):
                 who = event.get("requestedReviewer") or event.get("assignee") or {}
                 by = (event.get("by") or {}).get("login")
                 # GitHub doesn't tell which team. This search finds requests to
@@ -139,11 +153,11 @@ def called_for(since):
                 team = role == "review-requested" and who.get("__typename") == "Team"
                 if (who.get("login") == me or team) and by != me:
                     add(item, item["__typename"], event["createdAt"], event["__typename"])
-    for item in search(DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
-        comments = item["comments"]["nodes"]
-        replies = [reply for comment in comments for reply in comment.pop("replies")["nodes"]]
+    for item in search(unread, DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
+        comments = nodes(item["comments"], item)
+        replies = [reply for comment in comments for reply in nodes(comment["replies"], item)]
         add_mentions(item, "Discussion", comments + replies)
-    return sorted(found)
+    return sorted(found), unread
 
 
 def record(folder):
@@ -151,12 +165,15 @@ def record(folder):
     os.makedirs(folder, exist_ok=True)
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    data = {"at": int(now.timestamp()), "list": whole_list(), "called": called_for(since)}
+    called, unread = called_for(since)
+    data = {"at": int(now.timestamp()), "list": whole_list(), "called": called, "unread": unread}
     path = os.path.join(folder, now.strftime("%Y%m%dT%H%M%SZ.json"))
     with open(path + ".partial", "w") as file:
         json.dump(data, file)
     os.rename(path + ".partial", path)
     print(f"recorded {len(data['list'])} entries and {len(data['called'])} mentions, assignments and requests")
+    for part in unread:
+        print(f"couldn't read {part}")
 
 
 def seconds(text):
@@ -214,6 +231,10 @@ def compare(folder, config):
             else:
                 day["MISSING"] += 1
                 problems.add(f"thread {key}, updated at {updated}, is missing since {name}")
+        # Something may have been missed there, so the day doesn't count.
+        for part in data.get("unread", []):
+            day["UNREAD"] += 1
+            problems.add(f"{name} couldn't read {part}")
         for repo, kind, number, at, what in data["called"]:
             # What was marked done before guichet's first check can't be there.
             if seconds(at) < start:
@@ -224,12 +245,12 @@ def compare(folder, config):
             if saved_until < seconds(at) - CLOCKS and now >= due:
                 day["NO NOTICE"] += 1
                 problems.add(f"{what} at {at} in {kind} {number} of repository {repo} isn't saved")
-    columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE"]
+    columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE", "UNREAD"]
     print("day     " + "".join(f"{c:>11}" for c in columns))
     for day, counts in sorted(days.items()):
         print(day + "".join(f"{counts[c]:>11}" for c in columns))
     print(*sorted(problems)[:50], sep="\n")
-    bad = sum(day["LATE"] + day["MISSING"] + day["NO NOTICE"] for day in days.values())
+    bad = sum(day["LATE"] + day["MISSING"] + day["NO NOTICE"] + day["UNREAD"] for day in days.values())
     return 1 if bad or not days else 0
 
 
