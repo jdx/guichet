@@ -2,8 +2,9 @@
 
 mod database;
 mod status;
+mod turn;
 
-use database::{Database, Row, Statement, Worker, sql};
+use database::sql;
 use eyre::{OptionExt, Result, WrapErr, bail};
 use guichet_core::{Kind, Outcome, Report, Totals};
 use jiff::Timestamp;
@@ -12,14 +13,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
+pub use database::{Answer, Database, Row, Statement};
+#[cfg(feature = "sqlite")]
+pub use database::{Memory, ready};
 pub use status::status;
+pub use turn::Turn;
 
 /// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("reports.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("reports.sql"),
+    include_str!("catcher.sql"),
+];
+
+/// The statements of a migration, without what is only comments.
+fn statements(migration: &'static str) -> Vec<Statement> {
+    let is_code = |line: &str| !line.trim().is_empty() && !line.starts_with("--");
+    let parts = migration.split_inclusive(';');
+    parts
+        .filter(|part| part.lines().any(is_code))
+        .map(|part| sql!(part))
+        .collect()
+}
 
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
@@ -78,7 +97,7 @@ struct About<'a> {
 pub type Listed = (String, i64);
 
 /// What a page held.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub entries: Vec<Listed>,
     pub new_arrivals: i64,
@@ -89,12 +108,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Use the D1 database behind the Worker at `url`, and create the tables that
-    /// it doesn't have yet.
-    pub fn open(url: &str, token: &str) -> Result<Self> {
-        Self::prepare(Box::new(Worker::new(url, token)?))
-    }
-
     /// A database that is gone when it is closed, for tests.
     #[cfg(feature = "sqlite")]
     pub fn in_memory() -> Result<Self> {
@@ -104,53 +117,59 @@ impl Store {
     /// Like [`Store::in_memory`], but it fails while `down` is set.
     #[cfg(feature = "sqlite")]
     pub fn in_memory_with_outages(down: std::rc::Rc<std::cell::Cell<bool>>) -> Result<Self> {
-        Self::prepare(Box::new(database::Memory::new(down)?))
+        ready(Self::open(Box::new(Memory::new(down)?)))
     }
 
-    fn prepare(db: Box<dyn Database>) -> Result<Self> {
-        #[derive(Deserialize)]
-        struct Version {
-            version: Option<i64>,
-        }
+    /// Use a database, and create the tables that it doesn't have yet.
+    pub async fn open(db: Box<dyn Database>) -> Result<Self> {
         let store = Self { db };
-        let version = || -> Result<i64> {
-            let results = store.db.batch(&[
-                sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
-                sql!("SELECT max(version) AS version FROM schema"),
-            ])?;
-            Ok(one::<Version>(&results[1])?.version.unwrap_or(0))
-        };
         loop {
-            let found = version()?;
+            let found = store.version().await?;
             if found == MIGRATIONS.len() as i64 {
                 break;
             }
             let Some(migration) = MIGRATIONS.get(found as usize) else {
                 bail!("the database has version {found}, which this guichet can't read");
             };
-            let mut statements: Vec<Statement> =
-                migration.split_inclusive(';').map(|s| sql!(s)).collect();
-            statements.retain(|s| s.sql.contains("CREATE"));
+            let mut statements = statements(migration);
             statements.push(sql!("INSERT INTO schema VALUES (?1)", found + 1));
-            let done = store.db.batch(&statements);
+            let done = store.db.batch(&statements).await;
             // It also fails if another guichet was faster.
-            if version()? == found {
+            if store.version().await? == found {
                 done?;
             }
         }
         Ok(store)
     }
 
-    pub fn begin_check(&self, kind: Kind, now: Timestamp) -> Result<i64> {
+    async fn version(&self) -> Result<i64> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: Option<i64>,
+        }
+        let results = self
+            .db
+            .batch(&[
+                sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
+                sql!("SELECT max(version) AS version FROM schema"),
+            ])
+            .await?;
+        Ok(one::<Version>(&results[1])?.version.unwrap_or(0))
+    }
+
+    pub async fn begin_check(&self, kind: Kind, now: Timestamp) -> Result<i64> {
         #[derive(Deserialize)]
         struct Id {
             id: i64,
         }
-        let results = self.db.batch(&[sql!(
-            "INSERT INTO checks (kind, started_at) VALUES (?1, ?2) RETURNING id",
-            kind.name(),
-            now.as_second(),
-        )])?;
+        let results = self
+            .db
+            .batch(&[sql!(
+                "INSERT INTO checks (kind, started_at) VALUES (?1, ?2) RETURNING id",
+                kind.name(),
+                now.as_second(),
+            )])
+            .await?;
         Ok(one::<Id>(&results[0])?.id)
     }
 
@@ -160,7 +179,7 @@ impl Store {
     ///
     /// Returns how many threads in `list` aren't saved. That is always 0, unless
     /// something else changed the database.
-    pub fn finish_check(
+    pub async fn finish_check(
         &self,
         check: i64,
         now: Timestamp,
@@ -177,7 +196,10 @@ impl Store {
             Outcome::Uneven => ("uneven", None),
             Outcome::Failed(error) => ("failed", Some(error)),
         };
-        let change = list.map(|list| self.compare(list)).transpose()?;
+        let change = match list {
+            Some(list) => Some(self.compare(list).await?),
+            None => None,
+        };
         let mut statements = vec![sql!(
             "UPDATE checks SET finished_at = ?2, result = ?3, error = ?4, read = ?5, counted = ?6,
                overlaps = ?7, removed = ?8,
@@ -209,7 +231,7 @@ impl Store {
                 GITHUB,
             ));
         }
-        let results = self.db.batch(&statements)?;
+        let results = self.db.batch(&statements).await?;
         match results.get(2) {
             Some(rows) => Ok(one::<Missing>(rows)?.missing),
             None => Ok(0),
@@ -217,19 +239,21 @@ impl Store {
     }
 
     /// Save the status for the page. `check` is the full read it comes from.
-    pub fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
-        let report = serde_json::to_string(&Report::new(status(self, now)?))?;
-        self.db.batch(&[sql!(
-            "INSERT INTO reports (id, check_id, report) VALUES (1, ?1, ?2)
+    pub async fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
+        let report = serde_json::to_string(&Report::new(status(self, now).await?))?;
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO reports (id, check_id, report) VALUES (1, ?1, ?2)
              ON CONFLICT (id) DO UPDATE SET check_id = excluded.check_id, report = excluded.report",
-            check,
-            report,
-        )])?;
+                check,
+                report,
+            )])
+            .await?;
         Ok(())
     }
 
     /// Save a page of the list, all of it or nothing.
-    pub fn save_page(&self, check: i64, body: &str, now: Timestamp) -> Result<Page> {
+    pub async fn save_page(&self, check: i64, body: &str, now: Timestamp) -> Result<Page> {
         let payloads: Vec<&RawValue> =
             serde_json::from_str(body).wrap_err("GitHub's answer isn't a list")?;
         // An entry without an id or a time can't be saved, and skipping it
@@ -242,10 +266,12 @@ impl Store {
         // As strings, so that they are saved exactly as GitHub sent them.
         let payloads: Vec<&str> = payloads.iter().map(|raw| raw.get()).collect();
         let payloads = serde_json::to_string(&payloads)?;
-        let results = self.db.batch(&[
-            // A repository keeps its id when it is renamed.
-            sql!(
-                "INSERT INTO subjects (repo_id, repo, private, type, ref)
+        let results = self
+            .db
+            .batch(&[
+                // A repository keeps its id when it is renamed.
+                sql!(
+                    "INSERT INTO subjects (repo_id, repo, private, type, ref)
                  SELECT e.value ->> '$.about.repo_id', e.value ->> '$.about.repo',
                    e.value ->> '$.about.private', e.value ->> '$.about.type',
                    e.value ->> '$.about.ref'
@@ -253,10 +279,10 @@ impl Store {
                  ON CONFLICT (repo_id, type, ref)
                  DO UPDATE SET repo = excluded.repo, private = excluded.private
                  WHERE (repo, private) IS NOT (excluded.repo, excluded.private)",
-                fields,
-            ),
-            sql!(
-                "INSERT INTO threads (source, key, subject_id, first_saved_at)
+                    fields,
+                ),
+                sql!(
+                    "INSERT INTO threads (source, key, subject_id, first_saved_at)
                  SELECT ?2, e.value ->> '$.key', s.id, ?3
                  FROM json_each(?1) e LEFT JOIN subjects s
                    ON s.repo_id = e.value ->> '$.about.repo_id'
@@ -266,12 +292,12 @@ impl Store {
                  ON CONFLICT (source, key) DO UPDATE SET subject_id = excluded.subject_id
                  WHERE excluded.subject_id IS NOT NULL
                    AND subject_id IS NOT excluded.subject_id",
-                fields,
-                GITHUB,
-                now.as_second(),
-            ),
-            sql!(
-                "INSERT INTO arrivals
+                    fields,
+                    GITHUB,
+                    now.as_second(),
+                ),
+                sql!(
+                    "INSERT INTO arrivals
                    (source, thread_key, updated_at, reason, latest_url, saved_at, check_id, payload)
                  SELECT ?3, e.value ->> '$.key', e.value ->> '$.updated_at',
                    e.value ->> '$.reason', e.value ->> '$.latest_url', ?4, ?5, p.value
@@ -279,13 +305,14 @@ impl Store {
                  WHERE true
                  ON CONFLICT DO NOTHING
                  RETURNING id",
-                fields,
-                payloads,
-                GITHUB,
-                now.as_second(),
-                check,
-            ),
-        ])?;
+                    fields,
+                    payloads,
+                    GITHUB,
+                    now.as_second(),
+                    check,
+                ),
+            ])
+            .await?;
         Ok(Page {
             new_arrivals: results[2].len() as i64,
             entries: entries
@@ -306,7 +333,7 @@ impl Store {
     /// Old threads drop off the end of the list by themselves. A thread that is
     /// gone although one behind it is still there was removed: marked done,
     /// unsubscribed or deleted.
-    fn compare(&self, list: &[Listed]) -> Result<Change> {
+    async fn compare(&self, list: &[Listed]) -> Result<Change> {
         #[derive(Deserialize)]
         struct Before {
             entries: String,
@@ -315,14 +342,17 @@ impl Store {
         struct Moved {
             thread_key: String,
         }
-        let results = self.db.batch(&[
-            sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
-            sql!(
-                "SELECT DISTINCT thread_key FROM arrivals WHERE source = ?1
+        let results = self
+            .db
+            .batch(&[
+                sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
+                sql!(
+                    "SELECT DISTINCT thread_key FROM arrivals WHERE source = ?1
                    AND check_id > (SELECT check_id FROM lists WHERE source = ?1)",
-                GITHUB,
-            ),
-        ])?;
+                    GITHUB,
+                ),
+            ])
+            .await?;
         let before: Vec<Listed> = match results[0].first() {
             Some(row) => serde_json::from_str(&parse::<Before>(row)?.entries)?,
             None => Vec::new(),
@@ -414,19 +444,15 @@ mod tests {
     #[test]
     fn a_newer_database_is_refused() {
         let store = Store::in_memory().unwrap();
-        store
-            .db
-            .batch(&[sql!("UPDATE schema SET version = 99")])
-            .unwrap();
-        let error = Store::prepare(store.db).err().unwrap().to_string();
+        ready(store.db.batch(&[sql!("UPDATE schema SET version = 99")])).unwrap();
+        let error = ready(Store::open(store.db)).err().unwrap().to_string();
         assert!(error.contains("version 99"), "{error}");
     }
 
     #[test]
     fn an_older_database_gets_the_new_tables_and_keeps_its_data() {
-        let db = database::Memory::new(Default::default()).unwrap();
-        let first = MIGRATIONS[0].split_inclusive(';').map(|s| sql!(s));
-        let mut statements: Vec<Statement> = first.filter(|s| s.sql.contains("CREATE")).collect();
+        let db = Memory::new(Default::default()).unwrap();
+        let mut statements = statements(MIGRATIONS[0]);
         statements.push(sql!(
             "CREATE TABLE schema (version INTEGER NOT NULL) STRICT"
         ));
@@ -434,14 +460,16 @@ mod tests {
         statements.push(sql!(
             "INSERT INTO checks (kind, started_at) VALUES ('full', 1)"
         ));
-        db.batch(&statements).unwrap();
-        let store = Store::prepare(Box::new(db)).unwrap();
-        store.save_report(1, Timestamp::UNIX_EPOCH).unwrap();
-        store.save_report(1, Timestamp::UNIX_EPOCH).unwrap();
-        let rows = store
-            .db
-            .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")])
-            .unwrap();
+        ready(db.batch(&statements)).unwrap();
+        let store = ready(Store::open(Box::new(db))).unwrap();
+        ready(store.save_report(1, Timestamp::UNIX_EPOCH)).unwrap();
+        ready(store.save_report(1, Timestamp::UNIX_EPOCH)).unwrap();
+        let rows = ready(
+            store
+                .db
+                .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")]),
+        )
+        .unwrap();
         assert_eq!(rows[0][0]["n"], 1);
     }
 
@@ -449,18 +477,18 @@ mod tests {
     fn two_can_create_the_tables_at_once() {
         use std::{cell::Cell, rc::Rc};
         /// Someone else creates the tables right after the first answer.
-        struct Race(Rc<database::Memory>, Cell<bool>);
+        struct Race(Rc<Memory>, Cell<bool>);
         impl Database for Race {
-            fn batch(&self, statements: &[Statement]) -> Result<Vec<Vec<Row>>> {
-                let results = self.0.batch(statements);
+            fn batch<'a>(&'a self, statements: &'a [Statement]) -> Answer<'a> {
+                let results = ready(self.0.batch(statements));
                 if !self.1.replace(true) {
-                    Store::prepare(Box::new(Race(self.0.clone(), Cell::new(true))))?;
+                    ready(Store::open(Box::new(Race(self.0.clone(), Cell::new(true))))).unwrap();
                 }
-                results
+                Box::pin(std::future::ready(results))
             }
         }
-        let db = Rc::new(database::Memory::new(Default::default()).unwrap());
-        Store::prepare(Box::new(Race(db, Cell::new(false)))).unwrap();
+        let db = Rc::new(Memory::new(Default::default()).unwrap());
+        ready(Store::open(Box::new(Race(db, Cell::new(false))))).unwrap();
     }
 
     #[test]
@@ -468,42 +496,30 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let entry = r#"{"id":"1", "updated_at":"2027-01-04T09:00:12Z","big":12345678901234567890,
           "text":"\u00e9 é \"quoted\" \\ 🦀","z":1.0,"a":null}"#;
-        let check = store
-            .begin_check(Kind::Full, Timestamp::UNIX_EPOCH)
-            .unwrap();
-        let page = store
-            .save_page(check, &format!("[{entry}]"), Timestamp::UNIX_EPOCH)
-            .unwrap();
+        let check = ready(store.begin_check(Kind::Full, Timestamp::UNIX_EPOCH)).unwrap();
+        let page =
+            ready(store.save_page(check, &format!("[{entry}]"), Timestamp::UNIX_EPOCH)).unwrap();
         assert_eq!(page.new_arrivals, 1);
-        let rows = store
-            .db
-            .batch(&[sql!("SELECT payload FROM arrivals")])
-            .unwrap();
+        let rows = ready(store.db.batch(&[sql!("SELECT payload FROM arrivals")])).unwrap();
         assert_eq!(rows[0][0]["payload"], entry);
     }
 
     #[test]
     fn a_renamed_repository_keeps_its_subjects() {
         let store = Store::in_memory().unwrap();
-        let check = store
-            .begin_check(Kind::Full, Timestamp::UNIX_EPOCH)
-            .unwrap();
+        let check = ready(store.begin_check(Kind::Full, Timestamp::UNIX_EPOCH)).unwrap();
         for (repo, private) in [("example/old", true), ("example/new", false)] {
             let body = format!(
                 r#"[{{"id":"1","updated_at":"2027-01-04T09:00:12Z","subject":
                 {{"type":"Issue","url":"https://api.github.com/repos/{repo}/issues/7"}},
                 "repository":{{"id":5,"full_name":"{repo}","private":{private}}}}}]"#
             );
-            store
-                .save_page(check, &body, Timestamp::UNIX_EPOCH)
-                .unwrap();
+            ready(store.save_page(check, &body, Timestamp::UNIX_EPOCH)).unwrap();
         }
-        let rows = store
-            .db
-            .batch(&[sql!(
-                "SELECT s.repo, s.private, s.ref FROM subjects s JOIN threads t ON t.subject_id = s.id"
-            )])
-            .unwrap();
+        let rows = ready(store.db.batch(&[sql!(
+            "SELECT s.repo, s.private, s.ref FROM subjects s JOIN threads t ON t.subject_id = s.id"
+        )]))
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&rows[0]).unwrap(),
             serde_json::json!([{"repo": "example/new", "private": 0, "ref": "7"}])
@@ -514,27 +530,13 @@ mod tests {
     fn a_listed_thread_that_is_not_saved_is_counted() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::UNIX_EPOCH;
-        let check = store.begin_check(Kind::Full, now).unwrap();
+        let check = ready(store.begin_check(Kind::Full, now)).unwrap();
         let body = r#"[{"id":"1","updated_at":"2027-01-04T09:00:12Z"}]"#;
-        let mut list = store.save_page(check, body, now).unwrap().entries;
+        let mut list = ready(store.save_page(check, body, now)).unwrap().entries;
         let mut finish = |id: &str| {
             list.push((id.into(), 0));
-            store
-                .finish_check(check, now, &Outcome::Ok, None, Some(&list))
-                .unwrap()
+            ready(store.finish_check(check, now, &Outcome::Ok, None, Some(&list))).unwrap()
         };
         assert_eq!((finish("1"), finish("2")), (0, 1));
-    }
-
-    #[test]
-    fn a_token_is_only_sent_encrypted() {
-        for url in [
-            "http://guichet.example",
-            "guichet.example",
-            "http://localhost.example",
-        ] {
-            assert!(Worker::new(url, "secret").is_err(), "{url}");
-        }
-        Worker::new("https://guichet.example/", "secret").unwrap();
     }
 }

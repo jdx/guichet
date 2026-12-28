@@ -6,10 +6,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
 pub struct Config {
     pub url: String,
     pub token: String,
-    token_file: File,
 }
 
 #[derive(Deserialize)]
@@ -42,22 +42,7 @@ impl Config {
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
             bail!("{} doesn't hold a token", path.display());
         }
-        Ok(Self {
-            url,
-            token,
-            token_file,
-        })
-    }
-
-    /// Fails if another process on this computer holds the lock. It is released
-    /// when the result is dropped.
-    pub fn lock(&self) -> Result<File> {
-        let file = self.token_file.try_clone()?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => bail!("guichet catch is already running"),
-            Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
-        }
+        Ok(Self { url, token })
     }
 }
 
@@ -74,7 +59,7 @@ fn dir() -> Result<PathBuf> {
     }
 }
 
-/// The token opens everything guichet has saved.
+/// The token opens what guichet has saved.
 #[cfg(unix)]
 fn require_private(file: &File, path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -102,7 +87,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn the_token_has_to_be_private_and_only_one_catcher_runs() {
+    fn the_token_has_to_be_private() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::write(dir.join("config.toml"), "url = 'https://guichet.example'").unwrap();
@@ -118,10 +103,5 @@ mod tests {
         let config = Config::load_from(dir).unwrap();
         assert_eq!(config.url, "https://guichet.example");
         assert_eq!(config.token, "secret");
-        let lock = config.lock().unwrap();
-        let other = Config::load_from(dir).unwrap();
-        assert!(other.lock().is_err());
-        drop((lock, config));
-        other.lock().unwrap();
     }
 }

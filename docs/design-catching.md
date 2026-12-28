@@ -28,17 +28,24 @@ guichet therefore never uses `since`.
 
 ## How it reads
 
-`guichet catch` runs two kinds of check:
+A Cloudflare Worker starts a check every minute. There are two kinds:
 
 | Check | How often | What it reads |
 | --- | --- | --- |
 | Quick | Every minute, or slower if GitHub asks | From the first page until a page holds nothing new |
-| Full | Every 15 minutes, at startup and after a gap | Every page, and GitHub's own count of the list before and after |
+| Full | Every 15 minutes, at first and after a gap | Every page, and GitHub's own count of the list before and after |
 
 Each page is saved in one transaction as soon as it is read, before anything is
-interpreted. Both kinds send the `ETag` from the last read of that page, and keep
-the contents of unchanged pages in memory. If a check fails, the next one is a
-full read, because the failed one may have saved only the front of the list.
+interpreted. Both kinds send the `ETag` from the last read of that page. If a
+check fails, the next one is a full read, because the failed one may have saved
+only the front of the list.
+
+Each check may run on another machine, so what one check leaves for the next is a
+row in the database: the `ETag` and thread numbers of each page, the rate limit,
+and whether the last check failed. The row also says that a check is running, for
+at most three minutes, so two never run at once. If it still says so afterwards,
+the check was cut off, which counts as a failure. Without the row, or if it can't
+be read, the next check is a full one.
 
 A full read counts only if GitHub's count was the same before and after it, and
 equals the number of different threads read. Otherwise the list moved, and the
@@ -68,6 +75,7 @@ database, including notifications from private repositories. See
 | `checks` | Each check: when, what kind, how it ended and what it counted |
 | `reports` | The status after the last complete full read, for the status page |
 | `lists` | The last complete full read: every thread it found, in GitHub's order |
+| `catcher` | What the last check left for the next one. Only one row |
 
 Seeing the same state twice adds nothing. Two threads about the same issue
 share a subject. A type guichet doesn't know, or an entry without a number, is
@@ -78,7 +86,7 @@ written, so:
 
 - A whole page is one JSON parameter, and three statements unpack it.
 - The last list is one row and not a mark on every thread.
-- Unchanged pages cost no database access at all.
+- Unchanged pages aren't saved again.
 
 The result of a full read, its comparison with the list before and the new list
 are saved in one transaction. The comparison can't be repeated once the old list
@@ -97,7 +105,7 @@ It says it is sure only if all of these hold:
    it.
 
 A **gap** is any time longer than five minutes between two successful checks,
-whether guichet was stopped or the network, GitHub or the database was down.
+whether the Worker was stopped or the network, GitHub or the database was down.
 While the database is down, guichet doesn't read from GitHub, because it couldn't
 save the answer. Gaps
 are worked out from the `checks` table and not reported by the code that
@@ -116,7 +124,7 @@ still have been there earlier. guichet handles this in four ways:
 
 - **Saved is permanent.** A thread that leaves the list stays in the database.
   `guichet status` counts it as "not listed" and never as an error.
-- **While guichet runs, there is little time to lose one.** A thread has to
+- **While the Worker runs, there is little time to lose one.** A thread has to
   arrive and be marked done between two checks, about a minute apart.
 - **Removals during a gap raise a doubt.** Old threads only drop off the end of
   the list. If a known thread is gone while an unchanged one behind it is still
@@ -157,24 +165,32 @@ uncovered gap.
 
 ## Access to GitHub
 
-All requests go through one crate, `guichet-github`, which runs `gh api` with the
-method fixed to `GET`. guichet never sees the token, and there is one place to
-change when access moves behind a credential proxy.
+GitHub only lets classic tokens read notifications. The `notifications` scope is
+enough. It can't read code, but it could mark notifications as read, so guichet
+has to make sure that it doesn't:
+
+- `guichet-github` has one operation, which reads a path.
+- `worker/src/host.js` sends the request, with the method fixed to `GET`. It is the
+  only code that uses the token. It sends it to GitHub and doesn't follow
+  redirects.
+
+The token is a secret of the Worker. Cloudflare doesn't show it again, but code
+deployed to the Worker can use it.
 
 ## Access to the database
 
-guichet runs next to the GitHub login, outside Cloudflare, and needs a way in.
-A Cloudflare API token for D1 opens every database in the account, so guichet
-doesn't use one. A small Worker in `worker/` is bound to guichet's database and no
-other. It runs the statements it is sent as one transaction, for whoever has the
-token.
+The database is bound to the Worker, and nothing else needs a way in. `guichet
+status` asks the Worker for the status.
 
-- The token is made on the computer that runs guichet. The Worker only gets its
-  SHA-256, so nothing that can be read in Cloudflare opens the database.
-- Whoever has the token can read and change everything guichet saved. guichet
-  refuses a token file that other users can read, an address without HTTPS, and
-  redirects.
+- The token for that is made on the computer that uses it. The Worker only gets
+  its SHA-256, so nothing that can be read in Cloudflare opens it.
+- guichet refuses a token file that other users can read, an address without
+  HTTPS, and redirects.
 - The Worker logs nothing about requests.
+
+For now, whoever has the token can also send SQL statements to `POST /batch`, and
+so read and change everything guichet saved. The independent check uses this. It
+goes away once the check has another way in.
 
 ### The status page
 
@@ -191,23 +207,32 @@ full read.
 
 ### Deploying
 
-A merge to `main` that changes `worker/` deploys the Worker. The deploy token is
-in a GitHub environment that only `main` can use, and can edit this Worker and
-nothing else. guichet itself isn't deployed this way: it runs next to the GitHub
-login. It adds missing tables when it starts, so the page has to work with a
+A merge to `main` that changes the Worker's code deploys it. The deploy token is in
+a GitHub environment that only `main` can use, and can edit this Worker and
+nothing else. The Rust code is compiled in a step before, without the token,
+because a build runs code from every dependency.
+
+The Worker adds missing tables when it runs, so the page has to work with a
 database that doesn't have its table yet.
 
-The statements are in `guichet-store`. The tests run them on SQLite in memory.
-`mise run test-worker` runs the same story on both that and a local D1 behind the
-real Worker, and compares every answer.
+### JavaScript and Rust
+
+Cloudflare starts JavaScript, which passes everything on to the Rust code as
+WebAssembly. The database and GitHub are lent to it as two functions that take
+and return JSON. That keeps the border small, and the Rust code can be tested
+without Cloudflare: with SQLite in memory and a made-up GitHub.
+
+`mise run test-worker` tests all of it together: the real Worker with a local D1
+database and a server that behaves like GitHub's list.
 
 ## Crates
 
 | Crate | What it holds |
 | --- | --- |
-| `guichet` | The command, and deciding what to read and when |
+| `guichet` | The command |
+| `guichet-worker` | Deciding what to read and when, and the border to JavaScript |
 | `guichet-core` | Types the others share |
-| `guichet-github` | Reading from GitHub, and access to it |
+| `guichet-github` | Reading from GitHub |
 | `guichet-store` | The database, and whether it can be complete |
 
 `guichet-github` and `guichet-store` don't depend on each other.

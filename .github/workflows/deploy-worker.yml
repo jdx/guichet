@@ -6,7 +6,11 @@ on:
     branches: [main]
     paths:
       - worker/**
-      - mise.toml
+      - crates/**
+      - Cargo.*
+      - .cargo/**
+      - mise.*
+      - .mise/**
       - .github/workflows/deploy-worker.yml
 
 permissions: {}
@@ -20,7 +24,7 @@ jobs:
   deploy:
     if: github.repository == 'jdx/guichet'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     # Only main can use this environment and its secrets.
     environment: cloudflare
     permissions:
@@ -33,7 +37,9 @@ jobs:
         with:
           cache: false
           install: false
-      - run: mise run deploy-worker
+      # Other people's code runs during the build, so it doesn't get the token.
+      - run: mise run build-worker
+      - run: mise run --skip-deps deploy-worker
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           # It can edit this one Worker and nothing else.

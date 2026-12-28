@@ -1,0 +1,58 @@
+// A stand-in for GitHub's notification list, for tests.
+
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+
+export class GitHub {
+  /** In GitHub's order: the thread it notified about last comes first. */
+  list = [];
+  requests = [];
+  down = false;
+
+  constructor(threads) {
+    for (let id = 0; id < threads; id++) this.list.push(thread(id, id * 60));
+  }
+
+  notify(id, change) {
+    this.list = [thread(id, 0, change), ...this.list.filter((t) => t.id !== String(id))];
+  }
+
+  async listen(port) {
+    const server = createServer((request, response) => this.#answer(request, response));
+    await new Promise((done) => server.listen(port, "127.0.0.1", done));
+    return server;
+  }
+
+  #answer(request, response) {
+    const url = new URL(request.url, "http://localhost");
+    const { method, headers } = request;
+    this.requests.push({ method, path: url.pathname, authorization: headers.authorization });
+    if (this.down) return response.writeHead(503).end();
+    const size = Number(url.searchParams.get("per_page"));
+    const page = Number(url.searchParams.get("page") ?? 1);
+    const body = JSON.stringify(this.list.slice((page - 1) * size, page * size));
+    const etag = `W/"${createHash("sha256").update(body).digest("hex")}"`;
+    const last = Math.ceil(this.list.length / size);
+    const link = `<https://api.github.com/notifications?per_page=${size}&page=${last}>; rel="last"`;
+    const unchanged = headers["if-none-match"] === etag;
+    this.requests.at(-1).unchanged = unchanged;
+    response.writeHead(unchanged ? 304 : 200, { etag, ...(last > 1 && { link }) });
+    response.end(unchanged ? undefined : body);
+  }
+}
+
+function thread(id, age, change) {
+  return {
+    id: String(id),
+    updated_at: `${new Date(Date.now() - age * 1000).toISOString().slice(0, 19)}Z`,
+    reason: "mention",
+    subject: {
+      title: `Example ${id} "é🦀"`,
+      type: "Issue",
+      url: `https://api.github.com/repos/example/widget/issues/${id}`,
+      latest_comment_url: null,
+      ...change,
+    },
+    repository: { id: 1, full_name: "example/widget", private: true },
+  };
+}

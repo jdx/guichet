@@ -8,15 +8,6 @@ arg_required_else_help #true
 subcommand_required #true
 flag "-h --help" help="Print help" action=help builtin=#true
 flag "-V --version" help="Print version" action=version builtin=#true
-cmd catch help="Save GitHub notifications until stopped" {
-    long_help #"""
-Save GitHub notifications until stopped
-
-Reads the notification list about once a minute with the login of the `gh` command. It only reads: nothing on GitHub is changed.
-"""#
-    flag --once help="Check once, then exit"
-    flag "-h --help" help="Print help" action=help builtin=#true
-}
 cmd status help="Show the totals, and whether anything can be missing" {
     long_help #"""
 Show the totals, and whether anything can be missing

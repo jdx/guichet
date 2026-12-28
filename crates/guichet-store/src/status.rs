@@ -38,18 +38,20 @@ struct GapRow {
     removed: i64,
 }
 
-pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
+pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
     let time = |s: Option<i64>| s.map(Timestamp::from_second).transpose();
-    let results = store.db.batch(&[
-        sql!(
-            "SELECT c.finished_at, c.counted,
+    let results = store
+        .db
+        .batch(&[
+            sql!(
+                "SELECT c.finished_at, c.counted,
                (SELECT count(*) FROM json_each(l.entries) e WHERE EXISTS (SELECT 1 FROM arrivals a
                  WHERE a.source = l.source AND a.thread_key = e.value ->> 0)) AS saved
              FROM lists l JOIN checks c ON c.id = l.check_id"
-        ),
-        // A thread that arrived after the last full read isn't in its list yet.
-        sql!(
-            "SELECT (SELECT count(*) FROM arrivals) AS arrivals,
+            ),
+            // A thread that arrived after the last full read isn't in its list yet.
+            sql!(
+                "SELECT (SELECT count(*) FROM arrivals) AS arrivals,
                (SELECT count(*) FROM threads) AS threads,
                (SELECT count(*) FROM subjects) AS subjects,
                (SELECT count(*) FROM threads WHERE subject_id IS NULL) AS unrecognized,
@@ -57,20 +59,20 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                 WHERE t.key NOT IN (SELECT e.value ->> 0 FROM lists, json_each(entries) e)
                   AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.source = t.source
                     AND a.thread_key = t.key AND a.check_id > l.check_id)) AS unlisted"
-        ),
-        sql!(
-            "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
+            ),
+            sql!(
+                "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
                (SELECT max(finished_at) FROM checks WHERE result = 'ok') AS last,
                (SELECT error FROM checks WHERE finished_at IS NOT NULL
                 ORDER BY id DESC LIMIT 1) AS error"
-        ),
-        // Work out the gaps from the times of successful checks. Nothing reports
-        // a gap, so nothing can forget to.
-        //
-        // The front of the list is read when a check starts, so the time between
-        // two starts is the time nobody looked.
-        sql!(
-            "SELECT from_at, to_at,
+            ),
+            // Work out the gaps from the times of successful checks. Nothing reports
+            // a gap, so nothing can forget to.
+            //
+            // The front of the list is read when a check starts, so the time between
+            // two starts is the time nobody looked.
+            sql!(
+                "SELECT from_at, to_at,
                coalesce(f.overlaps, 0) AS overlaps, coalesce(f.removed, 0) AS removed
              FROM (SELECT started_at AS to_at,
                      lag(started_at) OVER (ORDER BY id) AS from_at
@@ -78,9 +80,10 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
              LEFT JOIN checks f ON f.id = (SELECT min(id) FROM checks
                WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at)
              WHERE to_at - from_at > ?1 ORDER BY from_at",
-            GAP.as_secs(),
-        ),
-    ])?;
+                GAP.as_secs(),
+            ),
+        ])
+        .await?;
 
     let list = match results[0].first() {
         Some(row) => {

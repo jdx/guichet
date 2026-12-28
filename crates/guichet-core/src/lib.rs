@@ -1,7 +1,7 @@
 //! Types shared by the guichet crates.
 
 use jiff::{SignedDuration, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// How often the whole list is read.
 pub const FULL_EVERY: SignedDuration = SignedDuration::from_mins(15);
@@ -47,7 +47,7 @@ pub struct Totals {
     pub steady: bool,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Status {
     pub sure: bool,
     /// Why guichet isn't sure, in words. Empty when it is.
@@ -62,7 +62,7 @@ pub struct Status {
 }
 
 /// GitHub's list at the last complete full read.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct List {
     pub at: Timestamp,
     /// Threads in the list according to GitHub.
@@ -71,7 +71,7 @@ pub struct List {
     pub saved: i64,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Saved {
     pub arrivals: i64,
     pub threads: i64,
@@ -83,7 +83,7 @@ pub struct Saved {
 }
 
 /// A time without a successful check.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Gap {
     pub from: Timestamp,
     pub to: Timestamp,

@@ -1,9 +1,7 @@
-use crate::catch::Catcher;
+use crate::client::Client;
 use crate::config::Config;
 use eyre::Result;
-use guichet_core::{Gap, Kind, Outcome, Status, ago};
-use guichet_github::Gh;
-use guichet_store::{Store, status};
+use guichet_core::{Gap, Status, ago};
 use jiff::Timestamp;
 use std::process::ExitCode;
 
@@ -23,23 +21,11 @@ pub struct Cli {
 
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
-    Catch(Catch),
     Status(ShowStatus),
     /// Generate shell completions
     Completion(usage_rs::completion::Completion),
     #[usage(hide)]
     Usage(Usage),
-}
-
-/// Save GitHub notifications until stopped
-///
-/// Reads the notification list about once a minute with the login of the `gh`
-/// command. It only reads: nothing on GitHub is changed.
-#[derive(Debug, usage_rs::Args)]
-struct Catch {
-    /// Check once, then exit
-    #[usage(long)]
-    once: bool,
 }
 
 /// Show the totals, and whether anything can be missing
@@ -58,11 +44,9 @@ struct Usage {}
 
 pub fn run() -> Result<ExitCode> {
     match Cli::parse().command {
-        Commands::Catch(args) => catch(&args),
         Commands::Status(args) => {
             let now = Timestamp::now();
-            let config = Config::load()?;
-            let status = status(&Store::open(&config.url, &config.token)?, now)?;
+            let status: Status = Client::new(&Config::load()?)?.get("status")?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
@@ -78,46 +62,6 @@ pub fn run() -> Result<ExitCode> {
             print!("// @generated from usage-rs metadata\n{}", Cli::to_kdl());
             Ok(ExitCode::SUCCESS)
         }
-    }
-}
-
-fn catch(args: &Catch) -> Result<ExitCode> {
-    let config = Config::load()?;
-    // Two catchers would do no harm to the data, but would use up GitHub's
-    // rate limit twice.
-    let _lock = config.lock()?;
-    let store = Store::open(&config.url, &config.token)?;
-    let mut catcher = Catcher::new(Gh::new(), store);
-    loop {
-        let report = catcher.check(Timestamp::now);
-        let kind = match report.kind {
-            Kind::Quick => "quick",
-            Kind::Full => "full",
-        };
-        match &report.outcome {
-            Outcome::Ok => {
-                if let Some(totals) = report.totals {
-                    println!(
-                        "{kind} check: read {} of {}, {} new",
-                        totals.read, totals.counted, report.new_arrivals
-                    );
-                } else if report.new_arrivals > 0 {
-                    println!("{kind} check: {} new", report.new_arrivals);
-                }
-            }
-            Outcome::Uneven => {
-                println!("{kind} check: the list moved while it was read; reading it again")
-            }
-            Outcome::Failed(error) => println!("{kind} check failed: {error}"),
-        }
-        if let Some(warning) = &report.warning {
-            println!("{kind} check: {warning}");
-        }
-        if args.once {
-            return Ok(ExitCode::from(u8::from(report.outcome != Outcome::Ok)));
-        }
-        let wait = catcher.pause(Timestamp::now());
-        std::thread::sleep(wait.unsigned_abs());
     }
 }
 
