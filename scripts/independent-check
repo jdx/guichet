@@ -29,30 +29,29 @@ ALLOWED_DELAY = 20 * 60
 # GitHub may date a notification a little before the event it is about.
 CLOCKS = 60
 PAGE = "pageInfo { hasNextPage endCursor }"
-MORE = "pageInfo { hasPreviousPage }"
 POST = "createdAt bodyHTML author { login }"
 # Posts are long, so these two ask for few results at a time.
 MENTIONS = """query($q: String!, $since: DateTime!, $after: String) {
   search(query: $q, type: ISSUE, first: 20, after: $after) { issueCount PAGE nodes { __typename
     ... on Issue { number POST repository { databaseId }
-      posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT]) { MORE nodes { ...Post } } }
+      posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT]) { filteredCount nodes { ...Post } } }
     ... on PullRequest { number POST repository { databaseId }
       posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
-        MORE nodes { ...Post } } } } } }
+        filteredCount nodes { ...Post } } } } } }
 fragment Post on Node {
   ... on IssueComment { POST }
-  ... on PullRequestReview { POST submittedAt comments(last: 100) { MORE nodes { bodyHTML } } } }"""
+  ... on PullRequestReview { POST submittedAt comments(last: 100) { totalCount nodes { bodyHTML } } } }"""
 DISCUSSIONS = """query($q: String!, $after: String) {
   search(query: $q, type: DISCUSSION, first: 20, after: $after) { discussionCount PAGE nodes {
     ... on Discussion { number POST repository { databaseId }
-      comments(last: 50) { MORE nodes { POST replies(last: 50) { MORE nodes { POST } } } } } } } }"""
+      comments(last: 100) { totalCount nodes { POST replies(last: 100) { totalCount nodes { POST } } } } } } } }"""
 REQUESTS = """query($q: String!, $since: DateTime!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount PAGE nodes { __typename
     ... on Issue { number repository { databaseId }
-      timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { MORE nodes { ...Event } } }
+      timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { filteredCount nodes { ...Event } } }
     ... on PullRequest { number repository { databaseId }
       timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) {
-        MORE nodes { ...Event } } } } } }
+        filteredCount nodes { ...Event } } } } } }
 fragment Event on Node { __typename
   ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
   ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { __typename ... on User { login } } } }"""
@@ -89,7 +88,7 @@ def whole_list():
 
 
 def search(unread, query, count, **variables):
-    query = query.replace("PAGE", PAGE).replace("POST", POST).replace("MORE", MORE)
+    query = query.replace("PAGE", PAGE).replace("POST", POST)
     found, after = [], None
     while True:
         fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
@@ -124,19 +123,18 @@ def called_for(since):
         # A review is written first and notifies when it is submitted.
         return post.get("submittedAt") or post["createdAt"]
 
-    def nodes(part, item, all_recent=False):
-        """The newest entries. Older ones were left out if there are more, which
-        only matters if they are recent too."""
-        rows = part["nodes"]
-        if part["pageInfo"]["hasPreviousPage"] and (all_recent or when(rows[0]) >= since):
-            unread.append(f"earlier posts in {item['number']} of repository {item['repository']['databaseId']}")
-        return rows
+    def nodes(part, item):
+        """All entries, or a note if GitHub has more than it sent."""
+        count = part["filteredCount"] if "filteredCount" in part else part["totalCount"]
+        if count > len(part["nodes"]):
+            unread.append(f"all of number {item['number']} in repository {item['repository']['databaseId']}")
+        return part["nodes"]
 
     def add_mentions(item, kind, posts):
         for post in [item, *posts]:
             if (post["author"] or {}).get("login") == me or when(post) < since:
                 continue
-            parts = nodes(post["comments"], item, all_recent=True) if "submittedAt" in post else []
+            parts = nodes(post["comments"], item) if "submittedAt" in post else []
             if any(mention.search(text["bodyHTML"]) for text in [post, *parts]):
                 add(item, kind, when(post), "mention")
 
@@ -232,7 +230,7 @@ def compare(folder, config):
                 day["MISSING"] += 1
                 problems.add(f"thread {key}, updated at {updated}, is missing since {name}")
         # Something may have been missed there, so the day doesn't count.
-        for part in data.get("unread", []):
+        for part in data["unread"]:
             day["UNREAD"] += 1
             problems.add(f"{name} couldn't read {part}")
         for repo, kind, number, at, what in data["called"]:
