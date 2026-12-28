@@ -1,90 +1,28 @@
 //! The permanent record: what arrived, and when guichet looked.
 
+mod database;
 mod status;
 
-use eyre::{Result, WrapErr, bail};
+use database::{Database, Row, Statement, Worker, sql};
+use eyre::{OptionExt, Result, WrapErr, bail};
 use guichet_core::{Kind, Outcome, Totals};
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 pub use status::status;
 
-/// The `source` of GitHub notifications in `arrivals` and `threads`.
+/// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
 
-/// Times are seconds since 1970, in UTC.
-const SCHEMA: &str = "
-CREATE TABLE subjects (
-  id      INTEGER PRIMARY KEY,
-  repo_id INTEGER NOT NULL,
-  repo    TEXT NOT NULL,
-  private INTEGER NOT NULL,
-  type    TEXT NOT NULL,
-  ref     TEXT NOT NULL,
-  UNIQUE (repo_id, type, ref)
-) STRICT;
-
-CREATE TABLE threads (
-  id             INTEGER PRIMARY KEY,
-  source         TEXT NOT NULL,
-  key            TEXT NOT NULL,
-  subject_id     INTEGER REFERENCES subjects (id),
-  first_saved_at INTEGER NOT NULL,
-  listed_by      INTEGER REFERENCES checks (id),
-  listed_as      INTEGER,
-  listed_time    INTEGER,
-  UNIQUE (source, key)
-) STRICT;
-
-CREATE TABLE arrivals (
-  id         INTEGER PRIMARY KEY,
-  source     TEXT NOT NULL,
-  thread_key TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  reason     TEXT NOT NULL,
-  latest_url TEXT NOT NULL,
-  saved_at   INTEGER NOT NULL,
-  check_id   INTEGER REFERENCES checks (id),
-  payload    TEXT NOT NULL,
-  outcome    TEXT,
-  UNIQUE (source, thread_key, updated_at, reason, latest_url)
-) STRICT;
-
-CREATE TABLE checks (
-  id           INTEGER PRIMARY KEY,
-  kind         TEXT NOT NULL,
-  started_at   INTEGER NOT NULL,
-  finished_at  INTEGER,
-  result       TEXT NOT NULL DEFAULT 'running',
-  new_arrivals INTEGER NOT NULL DEFAULT 0,
-  read         INTEGER,
-  counted      INTEGER,
-  overlaps     INTEGER,
-  removed      INTEGER,
-  error        TEXT
-) STRICT;
-CREATE INDEX checks_by_result ON checks (result, finished_at);
-
-CREATE TABLE pages (
-  page    INTEGER PRIMARY KEY,
-  etag    TEXT NOT NULL,
-  entries TEXT NOT NULL
-) STRICT;
-";
+const SCHEMA: &str = include_str!("schema.sql");
 const SCHEMA_VERSION: i64 = 1;
-
-/// Indexes can be added without a new version.
-const INDEXES: &str = "
-CREATE INDEX IF NOT EXISTS arrivals_by_check ON arrivals (check_id);
-";
 
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
-struct Entry<'a> {
+struct Entry {
     id: String,
     updated_at: Timestamp,
     #[serde(default)]
@@ -93,8 +31,6 @@ struct Entry<'a> {
     subject: Option<Subject>,
     #[serde(default)]
     repository: Option<Repository>,
-    #[serde(skip)]
-    raw: &'a str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,149 +51,230 @@ struct Repository {
     private: bool,
 }
 
-/// What a page held. This is enough to use the page again after a 304.
+/// An entry the way the statements below read it.
+#[derive(Debug, Serialize)]
+struct Fields<'a> {
+    key: &'a str,
+    updated_at: i64,
+    reason: &'a str,
+    latest_url: &'a str,
+    about: Option<About<'a>>,
+}
+
+/// What an entry is about.
+#[derive(Debug, Serialize)]
+struct About<'a> {
+    repo_id: i64,
+    repo: &'a str,
+    private: bool,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(rename = "ref")]
+    reference: &'a str,
+}
+
+/// A thread and its `updated_at`.
+pub type Listed = (String, i64);
+
+/// What a page held.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
-    /// The thread and the time of each entry.
-    pub entries: Vec<(String, i64)>,
+    pub entries: Vec<Listed>,
     pub new_arrivals: i64,
 }
 
 pub struct Store {
-    db: Connection,
+    db: Box<dyn Database>,
 }
 
 impl Store {
-    /// Open the database in `dir`, and create both if needed. Nobody else can
-    /// read them.
-    pub fn open(dir: &Path) -> Result<Self> {
-        make_private_dir(dir)?;
-        refuse_git_repository(dir)?;
-        let path = dir.join("guichet.db");
-        make_private_file(&path)?;
-        let db = Connection::open(&path)
-            .wrap_err_with(|| format!("could not open {}", path.display()))?;
-        Self::prepare(db)
+    /// Use the D1 database behind the Worker at `url`, and create its tables if
+    /// it is empty.
+    pub fn open(url: &str, token: &str) -> Result<Self> {
+        Self::prepare(Box::new(Worker::new(url, token)?))
     }
 
     /// A database that is gone when it is closed, for tests.
+    #[cfg(feature = "sqlite")]
     pub fn in_memory() -> Result<Self> {
-        Self::prepare(Connection::open_in_memory()?)
+        Self::in_memory_with_outages(Default::default())
     }
 
-    fn prepare(mut db: Connection) -> Result<Self> {
-        db.busy_timeout(std::time::Duration::from_secs(10))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "FULL")?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        match version {
-            0 => {
-                tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            SCHEMA_VERSION => {}
-            newer => bail!("the database has version {newer}, which this guichet can't read"),
+    /// Like [`Store::in_memory`], but it fails while `down` is set.
+    #[cfg(feature = "sqlite")]
+    pub fn in_memory_with_outages(down: std::rc::Rc<std::cell::Cell<bool>>) -> Result<Self> {
+        Self::prepare(Box::new(database::Memory::new(down)?))
+    }
+
+    fn prepare(db: Box<dyn Database>) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: Option<i64>,
         }
-        tx.execute_batch(INDEXES)?;
-        tx.commit()?;
-        Ok(Self { db })
+        let store = Self { db };
+        let results = store.db.batch(&[
+            sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
+            sql!("SELECT max(version) AS version FROM schema"),
+        ])?;
+        match one::<Version>(&results[1])?.version {
+            None => {
+                let mut create: Vec<Statement> =
+                    SCHEMA.split_inclusive(';').map(|s| sql!(s)).collect();
+                create.retain(|s| s.sql.contains("CREATE"));
+                create.push(sql!("INSERT INTO schema VALUES (?1)", SCHEMA_VERSION));
+                store.db.batch(&create)?;
+            }
+            Some(SCHEMA_VERSION) => {}
+            Some(other) => {
+                bail!("the database has version {other}, which this guichet can't read")
+            }
+        }
+        Ok(store)
     }
 
     pub fn begin_check(&self, kind: Kind, now: Timestamp) -> Result<i64> {
-        self.db.execute(
-            "INSERT INTO checks (kind, started_at) VALUES (?1, ?2)",
-            params![kind.name(), now.as_second()],
-        )?;
-        Ok(self.db.last_insert_rowid())
+        #[derive(Deserialize)]
+        struct Id {
+            id: i64,
+        }
+        let results = self.db.batch(&[sql!(
+            "INSERT INTO checks (kind, started_at) VALUES (?1, ?2) RETURNING id",
+            kind.name(),
+            now.as_second(),
+        )])?;
+        Ok(one::<Id>(&results[0])?.id)
     }
 
+    /// Record how a check ended. `list` is what a complete full read found, in
+    /// GitHub's order. It is saved together with the result: the comparison
+    /// with the list before can't be repeated once that list is replaced.
+    ///
+    /// Returns how many threads in `list` aren't saved. That is always 0, unless
+    /// something else changed the database.
     pub fn finish_check(
         &self,
         check: i64,
         now: Timestamp,
         outcome: &Outcome,
         totals: Option<Totals>,
-    ) -> Result<()> {
+        list: Option<&[Listed]>,
+    ) -> Result<i64> {
+        #[derive(Deserialize)]
+        struct Missing {
+            missing: i64,
+        }
         let (result, error) = match outcome {
             Outcome::Ok => ("ok", None),
             Outcome::Uneven => ("uneven", None),
             Outcome::Failed(error) => ("failed", Some(error)),
         };
-        self.db.execute(
+        let change = list.map(|list| self.compare(list)).transpose()?;
+        let mut statements = vec![sql!(
             "UPDATE checks SET finished_at = ?2, result = ?3, error = ?4, read = ?5, counted = ?6,
+               overlaps = ?7, removed = ?8,
                new_arrivals = (SELECT count(*) FROM arrivals WHERE check_id = ?1)
              WHERE id = ?1",
-            params![
+            check,
+            now.as_second(),
+            result,
+            error,
+            totals.map(|t| t.read),
+            totals.map(|t| t.counted),
+            change.as_ref().map(|c| i64::from(c.overlaps)),
+            change.as_ref().map(|c| c.removed),
+        )];
+        if let Some(list) = list {
+            let entries = serde_json::to_string(list)?;
+            statements.push(sql!(
+                "INSERT INTO lists (source, check_id, entries) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (source)
+                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries",
+                GITHUB,
                 check,
-                now.as_second(),
-                result,
-                error,
-                totals.map(|t| t.read),
-                totals.map(|t| t.counted),
-            ],
-        )?;
-        Ok(())
+                entries,
+            ));
+            statements.push(sql!(
+                "SELECT count(*) AS missing FROM lists l, json_each(l.entries) e
+                 WHERE l.source = ?1 AND NOT EXISTS (SELECT 1 FROM arrivals a
+                   WHERE a.source = l.source AND a.thread_key = e.value ->> 0)",
+                GITHUB,
+            ));
+        }
+        let results = self.db.batch(&statements)?;
+        match results.get(2) {
+            Some(rows) => Ok(one::<Missing>(rows)?.missing),
+            None => Ok(0),
+        }
     }
 
     /// Save a page of the list, all of it or nothing.
-    pub fn save_page(
-        &mut self,
-        check: i64,
-        number: i64,
-        etag: Option<&str>,
-        body: &str,
-        now: Timestamp,
-    ) -> Result<Page> {
-        let rows: Vec<&RawValue> =
+    pub fn save_page(&self, check: i64, body: &str, now: Timestamp) -> Result<Page> {
+        let payloads: Vec<&RawValue> =
             serde_json::from_str(body).wrap_err("GitHub's answer isn't a list")?;
-        let tx = self.db.transaction()?;
-        let mut page = Page::default();
-        for row in rows {
-            // An entry without an id or a time can't be saved, and skipping it
-            // would hide a loss, so the whole check fails.
-            let mut entry: Entry =
-                serde_json::from_str(row.get()).wrap_err("GitHub sent an unreadable entry")?;
-            entry.raw = row.get();
-            page.new_arrivals += save_entry(&tx, check, &entry, now)?;
-            page.entries.push((entry.id, entry.updated_at.as_second()));
-        }
-        match etag {
-            Some(etag) => tx.execute(
-                "INSERT OR REPLACE INTO pages (page, etag, entries) VALUES (?1, ?2, ?3)",
-                params![number, etag, serde_json::to_string(&page.entries)?],
-            )?,
-            None => tx.execute("DELETE FROM pages WHERE page = ?1", [number])?,
-        };
-        tx.commit()?;
-        Ok(page)
-    }
-
-    /// The `ETag` and contents of a page when it was last read.
-    pub fn known_page(&self, number: i64) -> Result<Option<(String, Page)>> {
-        let row: Option<(String, String)> = self
-            .db
-            .query_row(
-                "SELECT etag, entries FROM pages WHERE page = ?1",
-                [number],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        row.map(|(etag, entries)| {
-            let entries = serde_json::from_str(&entries)?;
-            let page = Page {
-                entries,
-                new_arrivals: 0,
-            };
-            Ok((etag, page))
+        // An entry without an id or a time can't be saved, and skipping it
+        // would hide a loss, so the whole check fails.
+        let entries: Vec<Entry> = payloads
+            .iter()
+            .map(|raw| serde_json::from_str(raw.get()).wrap_err("GitHub sent an unreadable entry"))
+            .collect::<Result<_>>()?;
+        let fields = serde_json::to_string(&entries.iter().map(fields).collect::<Vec<_>>())?;
+        // As strings, so that they are saved exactly as GitHub sent them.
+        let payloads: Vec<&str> = payloads.iter().map(|raw| raw.get()).collect();
+        let payloads = serde_json::to_string(&payloads)?;
+        let results = self.db.batch(&[
+            // A repository keeps its id when it is renamed.
+            sql!(
+                "INSERT INTO subjects (repo_id, repo, private, type, ref)
+                 SELECT e.value ->> '$.about.repo_id', e.value ->> '$.about.repo',
+                   e.value ->> '$.about.private', e.value ->> '$.about.type',
+                   e.value ->> '$.about.ref'
+                 FROM json_each(?1) e WHERE e.value ->> '$.about' IS NOT NULL
+                 ON CONFLICT (repo_id, type, ref)
+                 DO UPDATE SET repo = excluded.repo, private = excluded.private
+                 WHERE (repo, private) IS NOT (excluded.repo, excluded.private)",
+                fields,
+            ),
+            sql!(
+                "INSERT INTO threads (source, key, subject_id, first_saved_at)
+                 SELECT ?2, e.value ->> '$.key', s.id, ?3
+                 FROM json_each(?1) e LEFT JOIN subjects s
+                   ON s.repo_id = e.value ->> '$.about.repo_id'
+                   AND s.type = e.value ->> '$.about.type'
+                   AND s.ref = e.value ->> '$.about.ref'
+                 WHERE true
+                 ON CONFLICT (source, key) DO UPDATE SET subject_id = excluded.subject_id
+                 WHERE excluded.subject_id IS NOT NULL
+                   AND subject_id IS NOT excluded.subject_id",
+                fields,
+                GITHUB,
+                now.as_second(),
+            ),
+            sql!(
+                "INSERT INTO arrivals
+                   (source, thread_key, updated_at, reason, latest_url, saved_at, check_id, payload)
+                 SELECT ?3, e.value ->> '$.key', e.value ->> '$.updated_at',
+                   e.value ->> '$.reason', e.value ->> '$.latest_url', ?4, ?5, p.value
+                 FROM json_each(?1) e JOIN json_each(?2) p ON p.key = e.key
+                 WHERE true
+                 ON CONFLICT DO NOTHING
+                 RETURNING id",
+                fields,
+                payloads,
+                GITHUB,
+                now.as_second(),
+                check,
+            ),
+        ])?;
+        Ok(Page {
+            new_arrivals: results[2].len() as i64,
+            entries: entries
+                .into_iter()
+                .map(|e| (e.id, e.updated_at.as_second()))
+                .collect(),
         })
-        .transpose()
     }
 
-    /// Record which threads a complete full read found, in GitHub's order, and
-    /// compare them with the one before: whether the list still reaches back
-    /// that far, and how many threads were removed since.
+    /// Compare a complete list with the one before.
     ///
     /// The list is ordered by a time that GitHub doesn't show, and `updated_at`
     /// can be before or after it. So the only proof that the list reaches back
@@ -268,110 +285,88 @@ impl Store {
     /// Old threads drop off the end of the list by themselves. A thread that is
     /// gone although one behind it is still there was removed: marked done,
     /// unsubscribed or deleted.
-    pub fn mark_listed(&mut self, check: i64, entries: &[(String, i64)]) -> Result<()> {
-        let tx = self.db.transaction()?;
-        let now: HashMap<&str, i64> = entries.iter().map(|(k, at)| (k.as_str(), *at)).collect();
-        // Threads that arrived or changed since then were at the front, ahead of
-        // everything the last full read found.
-        let before: Vec<(String, i64, i64)> = tx
-            .prepare(
-                "SELECT key, iif(moved, -1, listed_as), coalesce(listed_time, -1)
-                 FROM (SELECT t.*, last.id AS last_id, EXISTS (SELECT 1 FROM arrivals a
-                         WHERE a.source = t.source AND a.thread_key = t.key
-                           AND a.check_id > last.id) AS moved
-                       FROM threads t, (SELECT max(listed_by) AS id FROM threads) last
-                       WHERE t.source = ?1)
-                 WHERE listed_by = last_id OR moved",
-            )?
-            .query_map([GITHUB], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
+    fn compare(&self, list: &[Listed]) -> Result<Change> {
+        #[derive(Deserialize)]
+        struct Before {
+            entries: String,
+        }
+        #[derive(Deserialize)]
+        struct Moved {
+            thread_key: String,
+        }
+        let results = self.db.batch(&[
+            sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
+            sql!(
+                "SELECT DISTINCT thread_key FROM arrivals WHERE source = ?1
+                   AND check_id > (SELECT check_id FROM lists WHERE source = ?1)",
+                GITHUB,
+            ),
+        ])?;
+        let before: Vec<Listed> = match results[0].first() {
+            Some(row) => serde_json::from_str(&parse::<Before>(row)?.entries)?,
+            None => Vec::new(),
+        };
+        // Only quick checks read the list since then, and they read the front. So
+        // threads that they found new or changed were ahead of the end.
+        let moved: Vec<Moved> = results[1].iter().map(parse).collect::<Result<_>>()?;
+        let moved: HashSet<&str> = moved.iter().map(|m| m.thread_key.as_str()).collect();
+
+        let now: HashMap<&str, i64> = list.iter().map(|(k, at)| (k.as_str(), *at)).collect();
         // A thread with a new time may have moved, so it says nothing about
         // where the list ends.
-        let end = before
-            .iter()
-            .filter(|(key, _, time)| now.get(key.as_str()) == Some(time))
-            .map(|(_, position, _)| *position)
-            .max();
-        let removed = before
-            .iter()
-            .filter(|(key, position, _)| {
-                !now.contains_key(key.as_str()) && end.is_none_or(|end| *position < end)
-            })
-            .count();
-        let known: HashSet<(&str, i64)> =
-            before.iter().map(|(k, _, at)| (k.as_str(), *at)).collect();
-        let tail = &entries[entries.len().saturating_sub(50)..];
-        let unchanged = tail
-            .iter()
-            .filter(|(key, at)| known.contains(&(key.as_str(), *at)))
-            .count();
-        let overlaps = unchanged > 0 && unchanged * 2 >= tail.len();
-        {
-            let mut stmt = tx.prepare(
-                "UPDATE threads SET listed_by = ?1, listed_as = ?2, listed_time = ?3
-                 WHERE source = ?4 AND key = ?5",
-            )?;
-            for (position, (key, at)) in entries.iter().enumerate() {
-                stmt.execute(params![check, position as i64, at, GITHUB, key])?;
-            }
-        }
-        tx.execute(
-            "UPDATE checks SET removed = ?2, overlaps = ?3 WHERE id = ?1",
-            params![check, removed as i64, overlaps],
-        )?;
-        tx.commit()?;
-        Ok(())
+        let end = before.iter().rposition(|(key, at)| {
+            !moved.contains(key.as_str()) && now.get(key.as_str()) == Some(at)
+        });
+        let gone = |key: &str| !now.contains_key(key);
+        let removed = moved.iter().filter(|key| gone(key)).count()
+            + before[..end.unwrap_or(before.len())]
+                .iter()
+                .filter(|(key, _)| !moved.contains(key.as_str()) && gone(key))
+                .count();
+
+        let known: HashSet<&Listed> = before.iter().collect();
+        let tail = &list[list.len().saturating_sub(50)..];
+        let unchanged = tail.iter().filter(|entry| known.contains(entry)).count();
+        Ok(Change {
+            overlaps: unchanged > 0 && unchanged * 2 >= tail.len(),
+            removed: removed as i64,
+        })
     }
 }
 
-fn save_entry(tx: &Transaction, check: i64, entry: &Entry, now: Timestamp) -> Result<i64> {
-    let subject = match subject_of(entry) {
-        Some((repo, kind, reference)) => {
-            // A repository keeps its id when it is renamed.
-            let id: i64 = tx.query_row(
-                "INSERT INTO subjects (repo_id, repo, private, type, ref) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (repo_id, type, ref)
-                 DO UPDATE SET repo = excluded.repo, private = excluded.private
-                 RETURNING id",
-                params![repo.id, repo.full_name, repo.private, kind, reference],
-                |r| r.get(0),
-            )?;
-            Some(id)
-        }
-        None => None,
-    };
-    tx.execute(
-        "INSERT INTO threads (source, key, subject_id, first_saved_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (source, key)
-         DO UPDATE SET subject_id = coalesce(excluded.subject_id, subject_id)",
-        params![GITHUB, entry.id, subject, now.as_second()],
-    )?;
+/// How a list differs from the one before.
+struct Change {
+    /// It still reaches back to where that one was.
+    overlaps: bool,
+    /// Threads removed since, other than old ones that dropped off the end.
+    removed: i64,
+}
+
+fn parse<T: DeserializeOwned>(row: &Row) -> Result<T> {
+    serde_json::from_value(row.clone().into()).wrap_err("the database's answer is unreadable")
+}
+
+fn one<T: DeserializeOwned>(rows: &[Row]) -> Result<T> {
+    parse(rows.first().ok_or_eyre("the database's answer is empty")?)
+}
+
+fn fields(entry: &Entry) -> Fields<'_> {
     let latest = entry
         .subject
         .as_ref()
         .and_then(|s| s.latest_comment_url.as_deref());
-    let new = tx.execute(
-        "INSERT INTO arrivals
-           (source, thread_key, updated_at, reason, latest_url, saved_at, check_id, payload)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT DO NOTHING",
-        params![
-            GITHUB,
-            entry.id,
-            entry.updated_at.as_second(),
-            entry.reason.as_deref().unwrap_or_default(),
-            latest.unwrap_or_default(),
-            now.as_second(),
-            check,
-            entry.raw,
-        ],
-    )?;
-    Ok(new as i64)
+    Fields {
+        key: &entry.id,
+        updated_at: entry.updated_at.as_second(),
+        reason: entry.reason.as_deref().unwrap_or_default(),
+        latest_url: latest.unwrap_or_default(),
+        about: about(entry),
+    }
 }
 
 /// The repository, type and number an entry is about. `None` if GitHub doesn't
 /// say, or if guichet doesn't know the type.
-fn subject_of<'a>(entry: &'a Entry) -> Option<(&'a Repository, &'a str, &'a str)> {
+fn about(entry: &Entry) -> Option<About<'_>> {
     let subject = entry.subject.as_ref()?;
     let kind = subject.kind.as_deref()?;
     if !matches!(
@@ -381,124 +376,103 @@ fn subject_of<'a>(entry: &'a Entry) -> Option<(&'a Repository, &'a str, &'a str)
         return None;
     }
     let reference = subject.url.as_deref()?.rsplit('/').next()?;
-    (!reference.is_empty()).then_some((entry.repository.as_ref()?, kind, reference))
+    let repository = entry.repository.as_ref()?;
+    (!reference.is_empty()).then_some(About {
+        repo_id: repository.id,
+        repo: &repository.full_name,
+        private: repository.private,
+        kind,
+        reference,
+    })
 }
 
-/// Where the database is: `$GUICHET_STATE_DIR`, or `guichet` in the user's
-/// state directory.
-pub fn state_dir() -> Result<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    let dir = if let Some(dir) = var("GUICHET_STATE_DIR") {
-        PathBuf::from(dir)
-    } else if let Some(dir) = var("XDG_STATE_HOME") {
-        PathBuf::from(dir).join("guichet")
-    } else if let Some(home) = std::env::home_dir() {
-        home.join(".local/state/guichet")
-    } else {
-        bail!("there is no home directory; set GUICHET_STATE_DIR");
-    };
-    std::path::absolute(&dir).wrap_err("GUICHET_STATE_DIR isn't usable")
-}
-
-/// Notifications can come from private repositories, and a file in a Git
-/// repository is one careless commit away from being published.
-fn refuse_git_repository(dir: &Path) -> Result<()> {
-    let real = dir.canonicalize()?;
-    for parent in real.ancestors() {
-        if parent.join(".git").exists() {
-            bail!(
-                "{} is inside the Git repository {}. Notifications can be private, so set \
-                 GUICHET_STATE_DIR to a directory outside any repository",
-                dir.display(),
-                parent.display()
-            );
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_private_dir(dir: &Path) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    if !dir.exists() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .wrap_err_with(|| format!("could not create {}", dir.display()))?;
-    }
-    let mode = std::fs::metadata(dir)?.permissions().mode();
-    if mode & 0o077 != 0 {
-        bail!(
-            "other users can open {}. Run: chmod 700 {}",
-            dir.display(),
-            dir.display()
-        );
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_private_file(path: &Path) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-        .wrap_err_with(|| format!("could not create {}", path.display()))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn make_private_dir(dir: &Path) -> Result<()> {
-    bail!(
-        "guichet can't yet keep {} private on this system",
-        dir.display()
-    )
-}
-
-#[cfg(not(unix))]
-fn make_private_file(_: &Path) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(all(test, unix))]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn only_the_user_can_read_the_database() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("a/guichet");
-        let store = Store::open(&dir).unwrap();
-        drop(store);
-        let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&dir.join("guichet.db")), 0o600);
-        Store::open(&dir).unwrap();
-
-        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
-        let error = Store::open(&dir).err().unwrap().to_string();
-        assert!(error.contains("chmod 700"), "{error}");
-    }
-
-    #[test]
-    fn a_git_repository_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join(".git")).unwrap();
-        let error = Store::open(&tmp.path().join("state")).err().unwrap();
-        assert!(error.to_string().contains("inside the Git repository"));
-    }
 
     #[test]
     fn a_newer_database_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("state");
-        let store = Store::open(&dir).unwrap();
-        store.db.pragma_update(None, "user_version", 99).unwrap();
-        drop(store);
-        assert!(Store::open(&dir).is_err());
+        let store = Store::in_memory().unwrap();
+        store
+            .db
+            .batch(&[sql!("UPDATE schema SET version = 99")])
+            .unwrap();
+        let error = Store::prepare(store.db).err().unwrap().to_string();
+        assert!(error.contains("version 99"), "{error}");
+    }
+
+    #[test]
+    fn an_entry_is_saved_exactly_as_it_was_sent() {
+        let store = Store::in_memory().unwrap();
+        let entry = r#"{"id":"1", "updated_at":"2027-01-04T09:00:12Z","big":12345678901234567890,
+          "text":"\u00e9 é \"quoted\" \\ 🦀","z":1.0,"a":null}"#;
+        let check = store
+            .begin_check(Kind::Full, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        let page = store
+            .save_page(check, &format!("[{entry}]"), Timestamp::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(page.new_arrivals, 1);
+        let rows = store
+            .db
+            .batch(&[sql!("SELECT payload FROM arrivals")])
+            .unwrap();
+        assert_eq!(rows[0][0]["payload"], entry);
+    }
+
+    #[test]
+    fn a_renamed_repository_keeps_its_subjects() {
+        let store = Store::in_memory().unwrap();
+        let check = store
+            .begin_check(Kind::Full, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        for (repo, private) in [("example/old", true), ("example/new", false)] {
+            let body = format!(
+                r#"[{{"id":"1","updated_at":"2027-01-04T09:00:12Z","subject":
+                {{"type":"Issue","url":"https://api.github.com/repos/{repo}/issues/7"}},
+                "repository":{{"id":5,"full_name":"{repo}","private":{private}}}}}]"#
+            );
+            store
+                .save_page(check, &body, Timestamp::UNIX_EPOCH)
+                .unwrap();
+        }
+        let rows = store
+            .db
+            .batch(&[sql!(
+                "SELECT s.repo, s.private, s.ref FROM subjects s JOIN threads t ON t.subject_id = s.id"
+            )])
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&rows[0]).unwrap(),
+            serde_json::json!([{"repo": "example/new", "private": 0, "ref": "7"}])
+        );
+    }
+
+    #[test]
+    fn a_listed_thread_that_is_not_saved_is_counted() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let check = store.begin_check(Kind::Full, now).unwrap();
+        let body = r#"[{"id":"1","updated_at":"2027-01-04T09:00:12Z"}]"#;
+        let mut list = store.save_page(check, body, now).unwrap().entries;
+        let mut finish = |id: &str| {
+            list.push((id.into(), 0));
+            store
+                .finish_check(check, now, &Outcome::Ok, None, Some(&list))
+                .unwrap()
+        };
+        assert_eq!((finish("1"), finish("2")), (0, 1));
+    }
+
+    #[test]
+    fn a_token_is_only_sent_encrypted() {
+        for url in [
+            "http://guichet.example",
+            "guichet.example",
+            "http://localhost.example",
+        ] {
+            assert!(Worker::new(url, "secret").is_err(), "{url}");
+        }
+        Worker::new("https://guichet.example/", "secret").unwrap();
     }
 }

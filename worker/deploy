@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Deploy the Worker, and create its database the first time. The token stays on
+# this computer: Cloudflare only gets its SHA-256.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+token=${GUICHET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/guichet}/token
+secrets=$(mktemp)
+trap 'rm -f "$secrets"' EXIT
+hash=$(tr -d '[:space:]' <"$token" | openssl dgst -sha256 -r | cut -d' ' -f1)
+echo "TOKEN_SHA256=$hash" >"$secrets"
+wrangler deploy --secrets-file "$secrets"

@@ -1,61 +1,120 @@
 //! Whether guichet can be sure that it caught everything.
 
-use crate::Store;
+use crate::database::sql;
+use crate::{Store, one, parse};
 use eyre::Result;
 use guichet_core::{FULL_EVERY, GAP, Gap, List, Saved, Status, ago};
 use jiff::Timestamp;
-use rusqlite::OptionalExtension;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct ListRow {
+    finished_at: i64,
+    counted: i64,
+    saved: i64,
+}
+
+#[derive(Deserialize)]
+struct Counts {
+    arrivals: i64,
+    threads: i64,
+    subjects: i64,
+    unrecognized: i64,
+    unlisted: i64,
+}
+
+#[derive(Deserialize)]
+struct Checks {
+    first: Option<i64>,
+    last: Option<i64>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GapRow {
+    from_at: i64,
+    to_at: i64,
+    overlaps: i64,
+    removed: i64,
+}
 
 pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
-    let db = &store.db;
     let time = |s: Option<i64>| s.map(Timestamp::from_second).transpose();
-    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
-
-    let list = db
-        .query_row(
+    let results = store.db.batch(&[
+        sql!(
             "SELECT c.finished_at, c.counted,
-               (SELECT count(*) FROM threads t WHERE t.listed_by = c.id AND EXISTS
-                 (SELECT 1 FROM arrivals a WHERE a.source = t.source AND a.thread_key = t.key))
-             FROM checks c WHERE c.kind = 'full' AND c.result = 'ok' ORDER BY c.id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let list = match list {
-        Some((at, counted, saved)) => Some(List {
-            at: Timestamp::from_second(at)?,
-            counted,
-            saved,
-        }),
+               (SELECT count(*) FROM json_each(l.entries) e WHERE EXISTS (SELECT 1 FROM arrivals a
+                 WHERE a.source = l.source AND a.thread_key = e.value ->> 0)) AS saved
+             FROM lists l JOIN checks c ON c.id = l.check_id"
+        ),
+        // A thread that arrived after the last full read isn't in its list yet.
+        sql!(
+            "SELECT (SELECT count(*) FROM arrivals) AS arrivals,
+               (SELECT count(*) FROM threads) AS threads,
+               (SELECT count(*) FROM subjects) AS subjects,
+               (SELECT count(*) FROM threads WHERE subject_id IS NULL) AS unrecognized,
+               (SELECT count(*) FROM threads t JOIN lists l ON l.source = t.source
+                WHERE t.key NOT IN (SELECT e.value ->> 0 FROM lists, json_each(entries) e)
+                  AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.source = t.source
+                    AND a.thread_key = t.key AND a.check_id > l.check_id)) AS unlisted"
+        ),
+        sql!(
+            "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
+               (SELECT max(finished_at) FROM checks WHERE result = 'ok') AS last,
+               (SELECT error FROM checks WHERE finished_at IS NOT NULL
+                ORDER BY id DESC LIMIT 1) AS error"
+        ),
+        // Work out the gaps from the times of successful checks. Nothing reports
+        // a gap, so nothing can forget to.
+        //
+        // The front of the list is read when a check starts, so the time between
+        // two starts is the time nobody looked.
+        sql!(
+            "SELECT from_at, to_at,
+               coalesce(f.overlaps, 0) AS overlaps, coalesce(f.removed, 0) AS removed
+             FROM (SELECT started_at AS to_at,
+                     lag(started_at) OVER (ORDER BY id) AS from_at
+                   FROM checks WHERE result = 'ok')
+             LEFT JOIN checks f ON f.id = (SELECT min(id) FROM checks
+               WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at)
+             WHERE to_at - from_at > ?1 ORDER BY from_at",
+            GAP.as_secs(),
+        ),
+    ])?;
+
+    let list = match results[0].first() {
+        Some(row) => {
+            let row: ListRow = parse(row)?;
+            Some(List {
+                at: Timestamp::from_second(row.finished_at)?,
+                counted: row.counted,
+                saved: row.saved,
+            })
+        }
         None => None,
     };
+    let counts: Counts = one(&results[1])?;
     let saved = Saved {
-        arrivals: count("SELECT count(*) FROM arrivals")?,
-        threads: count("SELECT count(*) FROM threads")?,
-        subjects: count("SELECT count(*) FROM subjects")?,
-        unrecognized: count("SELECT count(*) FROM threads WHERE subject_id IS NULL")?,
-        unlisted: count(
-            "SELECT count(*) FROM threads WHERE listed_by <
-               (SELECT max(id) FROM checks WHERE kind = 'full' AND result = 'ok')",
-        )?,
+        arrivals: counts.arrivals,
+        threads: counts.threads,
+        subjects: counts.subjects,
+        unrecognized: counts.unrecognized,
+        unlisted: counts.unlisted,
     };
-    let first_check = time(count_or_none(
-        db,
-        "SELECT min(finished_at) FROM checks WHERE result = 'ok'",
-    )?)?;
-    let last_check = time(count_or_none(
-        db,
-        "SELECT max(finished_at) FROM checks WHERE result = 'ok'",
-    )?)?;
-    let error = db
-        .query_row(
-            "SELECT error FROM checks WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let gaps = gaps(store, now)?;
+    let checks: Checks = one(&results[2])?;
+    let first_check = time(checks.first)?;
+    let last_check = time(checks.last)?;
+    let error = checks.error;
+    let mut gaps = Vec::new();
+    for row in &results[3] {
+        let row: GapRow = parse(row)?;
+        gaps.push(Gap {
+            from: Timestamp::from_second(row.from_at)?,
+            to: Timestamp::from_second(row.to_at)?,
+            covered: row.overlaps != 0,
+            removed: row.removed,
+        });
+    }
 
     let mut doubts = Vec::new();
     match (&list, last_check) {
@@ -101,45 +160,4 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
         last_check,
         error,
     })
-}
-
-fn count_or_none(db: &rusqlite::Connection, sql: &str) -> Result<Option<i64>> {
-    Ok(db.query_row(sql, [], |r| r.get(0))?)
-}
-
-/// Work out the gaps from the times of successful checks. Nothing reports a
-/// gap, so nothing can forget to.
-fn gaps(store: &Store, now: Timestamp) -> Result<Vec<Gap>> {
-    // The front of the list is read when a check starts, so the time between
-    // two starts is the time nobody looked.
-    let mut stmt = store.db.prepare(
-        "SELECT from_at, to_at,
-           coalesce(f.overlaps, 0), coalesce(f.removed, 0)
-         FROM (SELECT started_at AS to_at,
-                 lag(started_at) OVER (ORDER BY id) AS from_at
-               FROM checks WHERE result = 'ok')
-         LEFT JOIN checks f ON f.id = (SELECT min(id) FROM checks
-           WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at)
-         WHERE to_at - from_at > ?1 ORDER BY from_at",
-    )?;
-    let rows = stmt.query_map([GAP.as_secs()], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get(2)?,
-            r.get(3)?,
-        ))
-    })?;
-    let mut gaps = Vec::new();
-    for row in rows {
-        let (from, to, covered, removed) = row?;
-        gaps.push(Gap {
-            from: Timestamp::from_second(from)?,
-            to: Timestamp::from_second(to)?,
-            covered,
-            removed,
-        });
-    }
-    debug_assert!(gaps.iter().all(|gap| gap.to <= now));
-    Ok(gaps)
 }

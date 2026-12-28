@@ -36,7 +36,9 @@ guichet therefore never uses `since`.
 | Full | Every 15 minutes, at startup and after a gap | Every page, and GitHub's own count of the list before and after |
 
 Each page is saved in one transaction as soon as it is read, before anything is
-interpreted. Both kinds send the `ETag` from the last read of that page.
+interpreted. Both kinds send the `ETag` from the last read of that page, and keep
+the contents of unchanged pages in memory. If a check fails, the next one is a
+full read, because the failed one may have saved only the front of the list.
 
 A full read counts only if GitHub's count was the same before and after it, and
 equals the number of different threads read. Otherwise the list moved, and the
@@ -54,21 +56,32 @@ after each failure, up to 15 minutes.
 
 ## What is stored
 
-One SQLite file, in a directory only its user can open. Notifications can come
-from private repositories, so guichet refuses to store them inside a Git
-repository.
+Everything is in a [Cloudflare D1](https://developers.cloudflare.com/d1/)
+database, including notifications from private repositories. See
+[Access to the database](#access-to-the-database) for who can open it.
 
 | Table | One row for |
 | --- | --- |
 | `arrivals` | Each distinct state of a thread that was seen, with GitHub's JSON unchanged |
-| `threads` | Each notification thread, and when a full read last listed it |
+| `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
-| `pages` | The `ETag` and contents of each page at its last read |
+| `lists` | The last complete full read: every thread it found, in GitHub's order |
 
 Seeing the same state twice adds nothing. Two threads about the same issue
 share a subject. A type guichet doesn't know, or an entry without a number, is
 kept and counted as unrecognized.
+
+D1 limits the size and number of statements and counts every row read or
+written, so:
+
+- A whole page is one JSON parameter, and three statements unpack it.
+- The last list is one row and not a mark on every thread.
+- Unchanged pages cost no database access at all.
+
+The result of a full read, its comparison with the list before and the new list
+are saved in one transaction. The comparison can't be repeated once the old list
+is replaced, so a crash in between would lose a doubt.
 
 ## How completeness is proved
 
@@ -83,7 +96,9 @@ It says it is sure only if all of these hold:
    it.
 
 A **gap** is any time longer than five minutes between two successful checks,
-whether guichet was stopped, the network was down or GitHub was failing. Gaps
+whether guichet was stopped or the network, GitHub or the database was down.
+While the database is down, guichet doesn't read from GitHub, because it couldn't
+save the answer. Gaps
 are worked out from the `checks` table and not reported by the code that
 failed, so a crash can't hide one. A gap runs from the start of one check to the
 start of the next, because that is the time between two looks at the front of the
@@ -145,6 +160,25 @@ All requests go through one crate, `guichet-github`, which runs `gh api` with th
 method fixed to `GET`. guichet never sees the token, and there is one place to
 change when access moves behind a credential proxy.
 
+## Access to the database
+
+guichet runs next to the GitHub login, outside Cloudflare, and needs a way in.
+A Cloudflare API token for D1 opens every database in the account, so guichet
+doesn't use one. A small Worker in `worker/` is bound to guichet's database and no
+other. It runs the statements it is sent as one transaction, for whoever has the
+token.
+
+- The token is made on the computer that runs guichet. The Worker only gets its
+  SHA-256, so nothing that can be read in Cloudflare opens the database.
+- Whoever has the token can read and change everything guichet saved. guichet
+  refuses a token file that other users can read, an address without HTTPS, and
+  redirects.
+- The Worker logs nothing about requests.
+
+The statements are in `guichet-store`. The tests run them on SQLite in memory.
+`mise run test-worker` runs the same story on both that and a local D1 behind the
+real Worker, and compares every answer.
+
 ## Crates
 
 | Crate | What it holds |
@@ -169,6 +203,3 @@ The next stage adds work items without changing what is above:
   then two counts over one table.
 - Sorting reads `arrivals` and never GitHub's list, so it can be stopped,
   changed or run again without losing anything.
-
-The schema uses only plain SQLite features, so it can also move to a hosted
-SQLite database.

@@ -14,16 +14,20 @@ how notifications are read or stored.
 - **Never drop anything silently.** Save first, interpret later. Something
   guichet doesn't understand is kept and counted. If it can't be sure that it
   caught everything, `guichet status` has to say so.
+- **All access to the database goes through `crates/guichet-store`.** Its
+  statements have to work on D1 and are run in batches. Keep the rows they read
+  and write few, because D1 counts them.
 - **Don't use `since` or `before`** on the notification list. They filter by a
   time that isn't in the response and leave entries out.
 
 ## Commands
 
 ```bash
-mise run test       # tests
-mise run lint-fix   # format and lint
-mise run render     # regenerate guichet.usage.kdl and docs/cli
-mise run ci         # everything CI checks
+mise run test         # tests
+mise run test-worker  # the Worker with a local D1
+mise run lint-fix     # format and lint
+mise run render       # regenerate guichet.usage.kdl and docs/cli
+mise run ci           # everything CI checks
 ```
 
 `guichet.usage.kdl` and `docs/cli` are generated from `crates/guichet/src/cli.rs`. Don't edit
