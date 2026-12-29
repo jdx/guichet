@@ -1,0 +1,83 @@
+name: deploy-approvals
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - crates/guichet-approval/**
+      - crates/guichet-approve/worker/**
+      - Cargo.*
+      - .cargo/**
+      - mise.*
+      - .mise/**
+      - .github/workflows/deploy-approvals.yml
+
+permissions: {}
+
+concurrency:
+  group: deploy-approvals-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_APPROVALS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+      - run: mise run test-approvals
+      # Prepare the multipart request without any production credentials.
+      - working-directory: crates/guichet-approve/worker
+        run: mise x node@24 npm:wrangler@4.177.0 -- wrangler deploy --dry-run --keep-vars --outfile "$RUNNER_TEMP/worker.bin"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: approval-worker
+          path: ${{ runner.temp }}/worker.bin
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: cloudflare-approvals
+    permissions:
+      contents: read
+    steps:
+      # No checkout, package manager, or repo code on the credentialed runner.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: approval-worker
+      - name: Refuse to roll back main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::main moved. Dispatch deploy-approvals on the latest main."
+            exit 1
+          fi
+      - name: Update the existing approval Worker
+        env:
+          ACCOUNT: ${{ secrets.APPROVALS_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.APPROVALS_DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$ACCOUNT" =~ ^[a-f0-9]{32}$ && -n "$TOKEN" ]]
+          url="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/guichet-approve"
+          auth="Authorization: Bearer $TOKEN"
+          # The first deploy and Durable Object migrations belong to the operator.
+          curl -fsS -H "$auth" "$url/settings" | jq -e '.success == true' >/dev/null
+          boundary=$(head -n 1 worker.bin | tr -d '\r')
+          [[ "$boundary" =~ ^--[a-zA-Z0-9-]{1,70}$ ]]
+          curl -fsS -X PUT -H "$auth" -H "Content-Type: multipart/form-data; boundary=${boundary#--}" \
+            --data-binary @worker.bin "$url" | jq -e '.success == true'

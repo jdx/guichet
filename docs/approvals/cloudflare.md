@@ -41,8 +41,7 @@ out of reach of agents. Use a browser they don't control.
    The first deploy has no credentials. Configure the custom domain and Access
    in Cloudflare. Leave workers.dev and preview URLs disabled. For subsequent
    deployments keep the same Worker name, Durable Object migration and domain.
-   Deploy manually after reviewing changes. The normal CI deployment only
-   updates the notification Worker.
+   Updates are manual unless you enable [automatic updates](#automatic-updates).
 3. From the same directory, set these Worker secrets with
    `mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put NAME`. Do not commit values to the repository.
 
@@ -94,3 +93,35 @@ eviction of the object invalidates it. If the response is lost, check GitHub
 before trying again. The Durable Object journal records the target and intent
 before sending the check, then the outcome. An administrator can change the
 Worker or its storage. Treat this as an operational log.
+
+## Automatic updates
+
+The optional `deploy-approvals` workflow tests and packages changes to the
+approval Worker and its build inputs on pushes to `main`. A fresh runner
+uploads the bundle to the existing `guichet-approve` Worker. It leaves the
+domain, Access setup and secrets in place.
+
+1. Finish the manual installation above. Protect `main` with required PRs,
+   CI and `owner-approval` from an **independent** passkey app, without
+   bypasses. Keep this repository out of the deployed Worker's approval
+   list. The passkey prompt is at PR approval. There is no second prompt
+   at deployment unless you add a separate deployment protection rule.
+2. Create the GitHub environment `cloudflare-approvals`. Allow only the
+   branch `main`, no tags, and disable administrator bypass. Anyone who
+   can change the rules or run arbitrary workflows on that branch can
+   control the Worker. Keep those permissions away from agents.
+3. In that environment only, set `APPROVALS_ACCOUNT_ID` and
+   `APPROVALS_DEPLOY_TOKEN` as secrets. Use a new Cloudflare API token with
+   Editor access only to `guichet-approve`. Never copy the Worker's GitHub
+   App key, internal key or passkey into GitHub Actions.
+4. Set the repository Actions variable `DEPLOY_APPROVALS` to `true` and run
+   **deploy-approvals** on `main` once. Verify the deployed version and try a
+   test PR. If `main` moves during a build, dispatch again on the latest
+   commit. To pause automatic updates, remove the variable and cancel any
+   outstanding runs. Revoke the token to remove deployment access.
+
+Before merging a change that adds a Durable Object migration, remove
+`DEPLOY_APPROVALS` and cancel outstanding deployment runs. After merging,
+build and deploy the approved `main` revision manually as in step 2 of
+[Install](#install). Verify the migration before setting `DEPLOY_APPROVALS`
+back to `true`.
