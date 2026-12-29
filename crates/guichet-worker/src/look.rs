@@ -141,6 +141,10 @@ impl People<'_> {
         word.who.eq_ignore_ascii_case(self.me)
     }
 
+    fn is_machine(&self, who: &str) -> bool {
+        self.machines.iter().any(|m| who.eq_ignore_ascii_case(m))
+    }
+
     /// `None` if a machine wrote it.
     fn word(&self, post: Post) -> Option<Word> {
         let who = match post.user {
@@ -148,10 +152,12 @@ impl People<'_> {
             Some(_) => return None,
             None => "ghost".into(),
         };
-        let is_machine = self.machines.iter().any(|m| who.eq_ignore_ascii_case(m));
+        if self.is_machine(&who) {
+            return None;
+        }
         Some(Word {
             who,
-            at: post.created_at.filter(|_| !is_machine)?,
+            at: post.created_at?,
         })
     }
 }
@@ -162,7 +168,14 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
         _ => "issues",
     };
     let path = format!("repos/{}/{kind}/{}", at.repo, at.number);
-    let res = follow(github, &path, at.etag.as_deref()).await?;
+    // If the last word was from someone who counts as a machine now, it has to be read
+    // again, even if nothing changed.
+    let outdated = at
+        .word_by
+        .as_deref()
+        .is_some_and(|who| people.is_machine(who));
+    let etag = at.etag.as_deref().filter(|_| !outdated);
+    let res = follow(github, &path, etag).await?;
     let thing: Thing = match res.status {
         304 => return Ok(Look::Unchanged),
         404 | 410 | 451 => return Ok(Look::Hidden),
@@ -324,6 +337,7 @@ mod tests {
     }
 
     struct World {
+        machines: Cell<&'static str>,
         fake: Fake,
         store: Store,
     }
@@ -334,6 +348,7 @@ mod tests {
             fake.left.set(5000);
             fake.pages.borrow_mut().insert("user".into(), user("me"));
             Self {
+                machines: Cell::new("robot, other-robot"),
                 fake,
                 store: Store::in_memory().unwrap(),
             }
@@ -382,7 +397,7 @@ mod tests {
         /// Run once, and say what was asked for.
         fn run(&self, second: i64) -> Result<Vec<String>> {
             self.fake.requests.borrow_mut().clear();
-            ready(run(&self.fake, &self.store, "robot, other-robot", || {
+            ready(run(&self.fake, &self.store, self.machines.get(), || {
                 time(second)
             }))?;
             Ok(self.fake.requests.borrow().clone())
@@ -544,6 +559,19 @@ mod tests {
         world.notify("Issue", 7, 10_000);
         assert_eq!(world.run(10_000).unwrap().len(), 2);
         assert_eq!(world.run(99_999).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn who_is_named_a_machine_leaves_the_list() {
+        let world = World::new();
+        world.machines.set("");
+        world.thing("issues/7", "someone", None, &[("me", 200), ("robot", 300)]);
+        world.notify("Issue", 7, 1000);
+        world.run(1000).unwrap();
+        assert_eq!(world.waiting(), [("robot".to_string(), 300, Some(true))]);
+        world.machines.set("robot");
+        world.run(1600).unwrap();
+        assert_eq!(world.waiting(), []);
     }
 
     #[test]

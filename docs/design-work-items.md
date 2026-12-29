@@ -58,7 +58,8 @@ the user. No AI is involved:
   The user is whoever the GitHub token belongs to. An agent that answers with the
   user's account answers for them.
 - **Machines don't count.** These are GitHub Apps, and accounts named in the `MACHINES`
-  setting.
+  setting. A new name applies to everything on the list within about 10 minutes. After
+  a name is removed, something shows up again with its next notification.
 - **Closing is an answer.** Something closed is only on the list if someone wrote
   afterwards. GitHub doesn't say when a discussion was closed. So guichet compares with
   its last look, and shows the discussion if that doesn't tell.

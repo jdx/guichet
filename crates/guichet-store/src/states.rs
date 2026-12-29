@@ -16,6 +16,8 @@ pub struct Due {
     closed: i64,
     waiting: i64,
     word_at: Option<i64>,
+    /// Who had the last word, as of the last look.
+    pub word_by: Option<String>,
     pub repo: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -96,8 +98,8 @@ impl Store {
             ($order:literal) => {
                 sql!(
                     concat!(
-                        "SELECT st.subject_id, st.due_at, st.closed, st.waiting, st.word_at, st.etag,
-                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+                        "SELECT st.subject_id, st.due_at, st.closed, st.waiting, st.word_at, st.word_by,
+                           st.etag,                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
                         $order,
