@@ -459,13 +459,13 @@ impl Store {
                 ),
                 // Something happened there, so look at it.
                 sql!(
-                    "INSERT INTO states (subject_id, due_at)
-                     SELECT DISTINCT s.id, ?2
+                    "INSERT INTO states (subject_id, due_at, notified)
+                     SELECT DISTINCT s.id, ?2, 1
                      FROM arrivals a JOIN threads t ON t.source = a.source AND t.key = a.thread_key
                        JOIN subjects s ON s.id = t.subject_id
                      WHERE a.check_id = ?1 AND a.saved_at = ?2
                        AND s.type IN ('Issue', 'PullRequest', 'Discussion')
-                     ON CONFLICT (subject_id) DO UPDATE SET due_at =
+                     ON CONFLICT (subject_id) DO UPDATE SET notified = 1, due_at =
                        -- Always a new time, so that a look that is under way sees that
                        -- something changed.
                        iif(due_at BETWEEN excluded.due_at - 60 AND excluded.due_at,

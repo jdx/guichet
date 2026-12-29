@@ -14,6 +14,7 @@ pub struct Due {
     subject_id: i64,
     due_at: i64,
     waiting: i64,
+    notified: i64,
     open_at: Option<i64>,
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
@@ -29,6 +30,11 @@ impl Due {
     /// Someone was waiting for the user at the last look.
     pub fn was_waiting(&self) -> bool {
         self.waiting != 0
+    }
+
+    /// There was a notification since the last look.
+    pub fn was_notified(&self) -> bool {
+        self.notified != 0
     }
 
     /// The latest time at which it is known to have been open.
@@ -95,7 +101,7 @@ impl Store {
             ($order:literal) => {
                 sql!(
                     concat!(
-                        "SELECT st.subject_id, st.due_at, st.waiting, st.word_by, st.open_at, st.etag,
+                        "SELECT st.subject_id, st.due_at, st.waiting, st.notified, st.word_by, st.open_at, st.etag,
                            s.repo, s.type, CAST(s.ref AS INTEGER) AS number
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
@@ -128,27 +134,27 @@ impl Store {
         let again = again.map(Timestamp::as_second);
         let save = match look {
             Look::Unchanged => sql!(
-                "UPDATE states SET due_at = ?3, error = NULL WHERE subject_id = ?1 AND due_at = ?2",
+                "UPDATE states SET due_at = ?3, notified = 0, error = NULL WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
                 again,
             ),
             Look::Failed(error) => sql!(
-                "UPDATE states SET due_at = ?3, error = ?4 WHERE subject_id = ?1 AND due_at = ?2",
+                "UPDATE states SET due_at = ?3, notified = 0, error = ?4 WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
                 again,
                 error,
             ),
             Look::Hidden => sql!(
-                "UPDATE states SET due_at = ?3, etag = NULL, error = NULL, hidden = 1, waiting = 0
+                "UPDATE states SET due_at = ?3, notified = 0, etag = NULL, error = NULL, hidden = 1, waiting = 0
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
                 again,
             ),
             Look::Seen(state) => sql!(
-                "UPDATE states SET due_at = ?3, etag = ?4, error = NULL, hidden = 0, closed = ?5,
+                "UPDATE states SET due_at = ?3, notified = 0, etag = ?4, error = NULL, hidden = 0, closed = ?5,
                    answered = ?6, word_by = ?7, word_at = ?8, waiting = ?9,
                    open_at = ?10
                  WHERE subject_id = ?1 AND due_at = ?2",

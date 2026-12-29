@@ -3,6 +3,8 @@ CREATE TABLE states (
   subject_id    INTEGER PRIMARY KEY REFERENCES subjects (id),
   -- When to look again. Without a time, only a new notification leads to it.
   due_at        INTEGER,
+  -- There was a notification since the last look.
+  notified      INTEGER NOT NULL DEFAULT 0,
   etag          TEXT,
   -- Why the last look failed.
   error         TEXT,

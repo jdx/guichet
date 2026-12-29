@@ -20,6 +20,8 @@ const LEAVE: i64 = 3;
 const LONGEST: SignedDuration = SignedDuration::from_secs(40);
 /// Nothing tells guichet that the user has answered, so it looks again.
 const AGAIN: SignedDuration = SignedDuration::from_mins(10);
+/// For some seconds after a review, GitHub can still answer as if nothing changed.
+const SETTLED: SignedDuration = SignedDuration::from_mins(2);
 const AFTER_FAILURE: SignedDuration = SignedDuration::from_mins(30);
 const PER_PAGE: i64 = 100;
 /// So many pages with nothing but machines are read for one item.
@@ -63,7 +65,12 @@ pub async fn run(
                     Look::Unchanged => at.was_waiting(),
                     Look::Hidden | Look::Failed(_) => false,
                 };
-                store.looked(at, &look, waits.then(|| now + AGAIN)).await?;
+                let again = match at.was_notified() {
+                    _ if waits => Some(now + AGAIN),
+                    true => Some(now + SETTLED),
+                    false => None,
+                };
+                store.looked(at, &look, again).await?;
             }
             // Most likely, GitHub fails or refuses. So this doesn't ask for the next one
             // right away.
@@ -480,6 +487,7 @@ mod tests {
         world.thing("issues/7", "someone", None, &machines);
         world.notify("Issue", 7, 1000);
         assert_eq!(world.run(1000).unwrap().len(), 12);
+        assert_eq!(world.run(1120).unwrap().len(), 12);
         assert_eq!(world.waiting(), []);
         assert_eq!(ready(world.store.waiting(time(0))).unwrap().unknown, 1);
         assert_eq!(world.run(99_999).unwrap().len(), 0);
@@ -579,7 +587,28 @@ mod tests {
         // A notification that changes nothing doesn't start it again.
         world.notify("Issue", 7, 10_000);
         assert_eq!(world.run(10_000).unwrap().len(), 2);
+        assert_eq!(world.run(10_120).unwrap().len(), 2);
         assert_eq!(world.run(99_999).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_late_answer_from_github_is_seen() {
+        let world = World::new();
+        world.thing("issues/7", "me", None, &[]);
+        world.notify("PullRequest", 7, 1000);
+        world.answer("pulls/7/reviews?per_page=100&page=1", "[]".into());
+        world.run(1000).unwrap();
+        world.run(1120).unwrap();
+        // GitHub notifies about a review, but doesn't show it yet.
+        world.notify("PullRequest", 7, 2000);
+        world.run(2000).unwrap();
+        assert_eq!(world.waiting(), []);
+        world.thing("issues/7", "me", None, &[("someone", 1999)]);
+        world.run(2119).unwrap();
+        assert_eq!(world.waiting(), []);
+        world.run(2120).unwrap();
+        assert_eq!(world.waiting(), [("someone".to_string(), 1999, Some(true))]);
+        assert_eq!(world.run(2121).unwrap().len(), 0);
     }
 
     #[test]

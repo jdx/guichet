@@ -66,7 +66,8 @@ the user. No AI is involved:
 - **A claim takes it off the list,** until the claim ends.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
-after the check that found it. The user's own answers send no notification. So it looks
+after the check that found it, and once more two minutes later. GitHub can take some
+seconds to show a review. The user's own answers send no notification. So it looks
 at everything on the list again every 10 minutes. That is free while nothing changed.
 
 Looking never gets in the way of catching. It takes at most about 30 requests a minute,
