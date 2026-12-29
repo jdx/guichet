@@ -1,10 +1,13 @@
 // The status page. guichet writes a report after every complete read of the
 // list; the page adds what only the time of reading can tell.
 
-/** `row` is what `Store::page` in `guichet-store` returns. */
-export function page(row, timeZone) {
+/**
+ * `row` is what `Store::page` in `guichet-store` returns, and `approvals` is the
+ * setting that `approvalPage` reads.
+ */
+export function page(row, timeZone, approvals) {
   const nonce = crypto.randomUUID();
-  return new Response(render(row, Date.now() / 1000, timeZone, nonce), {
+  return new Response(render(row, Date.now() / 1000, timeZone, nonce, approvals), {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -32,6 +35,30 @@ export function doubts(row, now) {
   return found;
 }
 
+/**
+ * Where pull requests are approved, from a setting such as
+ * `https://machine.example.ts.net example/widget example/gadget`: the address of
+ * `guichet-approve`, and the repositories it is for. guichet only links there.
+ */
+export function approvalPage(setting) {
+  const [address, ...names] = (setting ?? "").split(/[\s,]+/).filter(Boolean);
+  if (!address) return { link: () => undefined };
+  const url = URL.parse(address);
+  if (url?.protocol !== "https:") {
+    return { problem: "The setting APPROVALS doesn't start with an https address.", link: () => undefined };
+  }
+  const repos = new Set(names.map((name) => name.toLowerCase()));
+  return {
+    list: `${url.origin}/`,
+    /** Undefined if it isn't a pull request in one of the repositories. */
+    link(item) {
+      const [, repo] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(item) ?? [];
+      if (!repos.has(repo?.toLowerCase())) return;
+      return `${url.origin}/confirm?pr=${encodeURIComponent(item)}`;
+    },
+  };
+}
+
 /** What the independent check found, in a few words. */
 function found({ missing, late, unread }) {
   const parts = [`${missing || "nothing"} missing`];
@@ -40,7 +67,12 @@ function found({ missing, late, unread }) {
   return parts.join(", ");
 }
 
-export function render(row, now, timeZone, nonce) {
+export function render(row, now, timeZone, nonce, setting) {
+  const approvals = approvalPage(setting);
+  const approve = (url) => {
+    const link = approvals.link(url);
+    return link ? ` · <a href="${escape(link)}">Approve</a>` : "";
+  };
   const why = doubts(row, now);
   const report = row.report && JSON.parse(row.report);
   const status = report?.status;
@@ -81,7 +113,7 @@ export function render(row, now, timeZone, nonce) {
   const work = (row.work ?? []).map(({ name, url, by, since }) => {
     const link = `<a href="${escape(url)}">${escape(name)}</a>`;
     const who = `${escape(by.agent)}, started ${ago(Date.parse(since) / 1000, now)}`;
-    return `<li>${link}<br>${who}${by.session && `<br><small>${escape(by.session)}</small>`}</li>`;
+    return `<li>${link}${approve(url)}<br>${who}${by.session && `<br><small>${escape(by.session)}</small>`}</li>`;
   });
   const { items: waiting = [], behind = 0, unknown = 0 } = row.waiting ?? {};
   const waits = waiting.map(({ name, url, title, by, since, closed, answered }) => {
@@ -89,7 +121,7 @@ export function render(row, now, timeZone, nonce) {
     const state = closed ? "it was closed" : reply;
     const link = `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
     const when = ago(Date.parse(since) / 1000, now);
-    return `<li>${link}<br><small>${escape(name)} · ${escape(by)} wrote ${when}${state ? ` · ${state}` : ""}</small></li>`;
+    return `<li>${link}${closed ? "" : approve(url)}<br><small>${escape(name)} · ${escape(by)} wrote ${when}${state ? ` · ${state}` : ""}</small></li>`;
   });
   const holes = [];
   if (behind) holes.push(`guichet still has to look at ${count(behind, "item")}.`);
@@ -123,6 +155,8 @@ export function render(row, now, timeZone, nonce) {
 ${why.length ? items(why) : ""}
 ${row.error ? `<p>The latest check failed: ${escape(row.error)}</p>` : ""}
 ${overdue ? `<p>The independent check is overdue. It last ran ${ago(compared, now)}.</p>` : ""}
+${approvals.list ? `<p><a href="${escape(approvals.list)}">Pull requests to approve</a></p>` : ""}
+${approvals.problem ? `<p>${escape(approvals.problem)}</p>` : ""}
 <h2>Waiting for you${waits.length ? ` (${waits.length})` : ""}</h2>
 ${holes.length ? `<p>This list may be incomplete. ${holes.join(" ")}</p>` : ""}
 ${waits.length ? `<ul class="work">${waits.join("")}</ul>` : "<p>Nobody.</p>"}

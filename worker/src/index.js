@@ -28,7 +28,7 @@ export default {
     const route = `${request.method} ${pathname}`;
     try {
       if (route === "GET /" && (await isSignedIn(ctx))) {
-        return page(JSON.parse(await report(new Host(env))), request.cf?.timezone);
+        return page(JSON.parse(await report(new Host(env))), request.cf?.timezone, env.APPROVALS);
       }
       if (API.includes(route) && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
