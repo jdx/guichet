@@ -71,7 +71,7 @@ async function enroll() {
   return { passkey: result.trim(), enrollmentLink, enrollmentOptions };
 }
 
-test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 60000 }, async (t) => {
+test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const file of ["index.js", "page.js", "browser.js", "page.css", "github.js", "build"]) {
@@ -213,6 +213,9 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   changed.target.number++;
   assert.equal((await request("/finish", changed)).status, 403);
   const body = await start();
+  // An idle object forgets everything after about ten seconds, and the deadline of the last
+  // request to GitHub keeps it for twenty. The owner may take longer.
+  await delay(40_000);
   const result = await request("/finish", body);
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), { check: 99 });
