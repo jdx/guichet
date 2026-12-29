@@ -32,6 +32,7 @@ stops, an end, so the history stays.
   how old the claim is, and `--take` hands the item over.
 - **Only its own session ends a claim,** unless `--force` is used. So a session that
   didn't get the item, or doesn't know if it did, can't end someone else's claim.
+  If guichet can't tell the session, it always takes `--force`.
 
 ## Links
 

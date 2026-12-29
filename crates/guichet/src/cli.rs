@@ -159,7 +159,12 @@ fn stop(args: StopWork) -> Result<ExitCode> {
             println!("Stopped: {}", describe(&claim, Timestamp::now()));
         }
         Stopped::NotYours { claim } => {
-            println!("It isn't yours: {}", describe(&claim, Timestamp::now()));
+            let known = request.by.is_some_and(|by| !by.session.is_empty());
+            let problem = match known {
+                true => "It isn't yours",
+                false => "guichet can't tell if it is yours",
+            };
+            println!("{problem}: {}", describe(&claim, Timestamp::now()));
             println!("Use --force only if that work has stopped.");
             return Ok(ExitCode::FAILURE);
         }

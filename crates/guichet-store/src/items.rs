@@ -154,14 +154,15 @@ impl Store {
         })
     }
 
-    /// End `who`'s claim on an item, or anyone's.
+    /// End `who`'s claim on an item, or anyone's. Without a session, a claim could be
+    /// of another one with the same name, so it isn't ended.
     pub async fn stop(&self, item: i64, who: Option<&Worker>, now: Timestamp) -> Result<Stopped> {
         let results = self
             .db
             .batch(&[
                 sql!(
                     "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL
-                   AND (?3 IS NULL OR (agent, session) = (?3, ?4))
+                   AND (?3 IS NULL OR (?4 <> '' AND (agent, session) = (?3, ?4)))
                  RETURNING agent, session, started_at",
                     item,
                     now.as_second(),
@@ -383,6 +384,8 @@ mod tests {
         );
         let again = ready(store.start(item, &who, false, at(2))).unwrap();
         assert!(matches!(again, Start::Taken(_)), "{again:?}");
+        let stop = ready(store.stop(item, Some(&who), at(2))).unwrap();
+        assert!(matches!(stop, Stopped::NotYours { .. }), "{stop:?}");
         assert_eq!(
             ready(store.start(item, &who, true, at(3))).unwrap(),
             Start::Started

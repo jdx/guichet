@@ -327,7 +327,7 @@ mod tests {
         assert!(matches!(late, Started::Taken { .. }), "{late:?}");
         let new = ask(&fake, &store, "example/widget#7", "2").unwrap();
         assert!(matches!(new, Started::Taken { .. }), "{new:?}");
-        let ended = end(&fake, &store, "example/old#3", "1").unwrap();
+        let ended = end(&down, &store, "example/old#3", "1").unwrap();
         assert!(matches!(ended, Stopped::Stopped { .. }), "{ended:?}");
         assert_eq!(ready(store.in_progress()).unwrap(), []);
     }

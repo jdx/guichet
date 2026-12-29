@@ -87,8 +87,10 @@ guichet stop https://github.com/example/widget/issues/7
 
 `guichet start` exits with 1 if someone else has it, and `guichet stop` only ends
 your own claim. If the other work has stopped, use `start --take` or `stop --force`.
-Sessions of Claude Code and Codex are recognized. Anyone else uses `--agent NAME`.
 None of this changes anything on GitHub.
+
+Sessions of Claude Code and Codex are recognized. Anyone else uses `--agent NAME`,
+and `stop --force`, because guichet can't tell two of the same name apart.
 
 To make agents do it when you paste a link, add this to their instructions, such as
 `AGENTS.md`:
