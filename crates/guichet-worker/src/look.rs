@@ -56,7 +56,7 @@ pub async fn run(
         if enough || now.duration_since(started) > LONGEST {
             break;
         }
-        match look(&github, at, &people).await {
+        match look(&github, at, &people, now).await {
             Ok(look) => {
                 let waits = match &look {
                     Look::Seen(state) => state.waiting,
@@ -162,7 +162,7 @@ impl People<'_> {
     }
 }
 
-async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Look> {
+async fn look(github: &impl GitHub, at: &Due, people: &People<'_>, now: Timestamp) -> Result<Look> {
     let kind = match at.kind.as_str() {
         "Discussion" => "discussions",
         _ => "issues",
@@ -188,15 +188,12 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
     };
     let closed_at = thing.closed_at.filter(|_| state.closed);
     let opening = thing.created_at;
-    if state.closed && closed_at.is_none() {
-        // GitHub doesn't say when a discussion was closed. If it was still open at the
-        // last look, that was after everything seen then.
-        state.settled_at = if at.was_closed() {
-            at.settled_at()
-        } else {
-            at.word_at()
-        };
-    }
+    // GitHub doesn't say when a discussion was closed, only that it was after this.
+    state.open_at = if state.closed {
+        at.open_at()
+    } else {
+        Some(now)
+    };
     let post = Post {
         user: thing.user,
         created_at: Some(opening),
@@ -228,7 +225,7 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
             && match closed_at {
                 Some(closed) => word.at > closed,
                 // If this can't tell, it is better to show too much.
-                None => !state.closed || word.at > state.settled_at.unwrap_or(opening),
+                None => !state.closed || word.at > state.open_at.unwrap_or(opening),
             };
         state.word = Some((word.who, word.at));
     }
@@ -544,6 +541,9 @@ mod tests {
         world.run(3600).unwrap();
         assert_eq!(world.waiting(), []);
         assert_eq!(see(4000, Some(1500), &comments), 0);
+        // The other way around: what was written before the closing stays off.
+        world.machines.set("");
+        assert_eq!(see(5000, Some(1500), &comments[..2]), 0);
     }
 
     #[test]

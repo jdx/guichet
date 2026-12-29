@@ -13,10 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct Due {
     subject_id: i64,
     due_at: i64,
-    closed: i64,
     waiting: i64,
-    word_at: Option<i64>,
-    settled_at: Option<i64>,
+    open_at: Option<i64>,
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
     pub repo: String,
@@ -33,17 +31,9 @@ impl Due {
         self.waiting != 0
     }
 
-    pub fn was_closed(&self) -> bool {
-        self.closed != 0
-    }
-
-    /// When the last word was, as of the last look.
-    pub fn word_at(&self) -> Option<Timestamp> {
-        Timestamp::from_second(self.word_at?).ok()
-    }
-
-    pub fn settled_at(&self) -> Option<Timestamp> {
-        Timestamp::from_second(self.settled_at?).ok()
+    /// The latest time at which it is known to have been open.
+    pub fn open_at(&self) -> Option<Timestamp> {
+        Timestamp::from_second(self.open_at?).ok()
     }
 }
 
@@ -66,9 +56,8 @@ pub struct State {
     pub answered: Option<bool>,
     /// Who had the last word, and when. Machines don't count.
     pub word: Option<(String, Timestamp)>,
-    /// Closing it answered what was written until then. Only for discussions, because
-    /// GitHub doesn't say when they were closed.
-    pub settled_at: Option<Timestamp>,
+    /// The latest time at which it is known to have been open.
+    pub open_at: Option<Timestamp>,
     /// It was someone else's, and nobody has answered.
     pub waiting: bool,
 }
@@ -106,8 +95,8 @@ impl Store {
             ($order:literal) => {
                 sql!(
                     concat!(
-                        "SELECT st.subject_id, st.due_at, st.closed, st.waiting, st.word_at, st.word_by,
-                           st.settled_at,                           st.etag,                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+                        "SELECT st.subject_id, st.due_at, st.waiting, st.word_by, st.open_at, st.etag,
+                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
                         $order,
@@ -161,7 +150,7 @@ impl Store {
             Look::Seen(state) => sql!(
                 "UPDATE states SET due_at = ?3, etag = ?4, error = NULL, hidden = 0, closed = ?5,
                    answered = ?6, word_by = ?7, word_at = ?8, waiting = ?9,
-                   settled_at = ?10
+                   open_at = ?10
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -172,7 +161,7 @@ impl Store {
                 state.word.as_ref().map(|(who, _)| who.clone()),
                 state.word.as_ref().map(|(_, at)| at.as_second()),
                 i64::from(state.waiting),
-                state.settled_at.map(Timestamp::as_second),
+                state.open_at.map(Timestamp::as_second),
             ),
         };
         self.db.batch(&[save]).await?;
