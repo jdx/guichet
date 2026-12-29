@@ -387,6 +387,12 @@ mod tests {
             Ok(self.fake.requests.borrow().clone())
         }
 
+        /// How many it couldn't look at.
+        fn unknown(&self) -> usize {
+            let waiting = ready(self.store.waiting(time(0))).unwrap();
+            waiting.failed as usize + waiting.unseen.len()
+        }
+
         fn waiting(&self) -> Vec<(String, i64, Option<bool>)> {
             let waiting = ready(self.store.waiting(time(0))).unwrap();
             let items = waiting.items.into_iter();
@@ -482,7 +488,7 @@ mod tests {
         assert_eq!(world.run(1000).unwrap().len(), 12);
         assert_eq!(world.run(1120).unwrap().len(), 12);
         assert_eq!(world.waiting(), []);
-        assert_eq!(ready(world.store.waiting(time(0))).unwrap().unknown, 1);
+        assert_eq!(world.unknown(), 1);
         assert_eq!(world.run(99_999).unwrap().len(), 0);
     }
 
@@ -625,13 +631,13 @@ mod tests {
         world.notify("Issue", 1, 1000);
         world.notify("Issue", 2, 1001);
         assert!(world.run(1001).is_err());
-        assert_eq!(ready(world.store.waiting(time(0))).unwrap().unknown, 1);
+        assert_eq!(world.unknown(), 1);
         world.run(1060).unwrap();
         assert_eq!(world.waiting().len(), 1);
         // GitHub doesn't show this one.
         world.notify("Issue", 3, 1070);
         world.run(1070).unwrap();
-        assert_eq!(ready(world.store.waiting(time(0))).unwrap().unknown, 2);
+        assert_eq!(world.unknown(), 2);
     }
 
     #[test]

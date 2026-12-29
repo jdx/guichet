@@ -1,0 +1,226 @@
+// Runs in the browser. It keeps the page up to date without loading it again, so that what
+// the user has open stays open and nothing moves under their finger. It only talks to the
+// Worker, and only puts in what the Worker rendered. Without it, the buttons work too.
+
+const EVERY = 60_000;
+/** An update waits until the user hasn't touched the page for this long. */
+const UNTOUCHED = 4_000;
+const TIMEOUT = 20_000;
+
+const root = () => document.getElementById("page");
+let updated = Date.now();
+let touched = 0;
+let started = 0;
+/** Taps whose answer isn't on the page yet. */
+let tapping = 0;
+let timer;
+let aging;
+
+/** Make `from` look like `to`, and touch only what is different. */
+function match(from, to) {
+  if (from.nodeType !== Node.ELEMENT_NODE) {
+    if (from.data !== to.data) from.data = to.data;
+    return;
+  }
+  // Whether something is open is the user's.
+  const isTheirs = (name) => name === "open" && from.nodeName === "DETAILS";
+  for (const { name } of [...from.attributes]) {
+    if (!to.hasAttribute(name) && !isTheirs(name)) from.removeAttribute(name);
+  }
+  for (const { name, value } of to.attributes) {
+    if (from.getAttribute(name) !== value && !isTheirs(name)) from.setAttribute(name, value);
+  }
+  const wanted = new Set([...to.children].map(({ id }) => id));
+  const known = new Map();
+  for (const child of [...from.children]) {
+    if (!child.id) continue;
+    if (wanted.has(child.id)) known.set(child.id, child);
+    else child.remove();
+  }
+  let at = from.firstChild;
+  for (const next of [...to.childNodes]) {
+    const isSame = (node) => node?.nodeName === next.nodeName && (node.id ?? "") === (next.id ?? "");
+    const old = next.id ? known.get(next.id) : at;
+    if (!isSame(old)) {
+      from.insertBefore(document.importNode(next, true), at);
+      continue;
+    }
+    if (old === at) at = at.nextSibling;
+    else from.insertBefore(old, at);
+    match(old, next);
+  }
+  while (at) {
+    const rest = at.nextSibling;
+    at.remove();
+    at = rest;
+  }
+}
+
+/** What is on the screen and where, starting with what the user most likely reads. */
+function places() {
+  const seen = [...root().querySelectorAll("[id]")]
+    .map((element) => [element, element.getBoundingClientRect()])
+    .filter(([, { top, bottom, height }]) => height > 0 && bottom > 0 && top < innerHeight);
+  const outer = new Set(seen.map(([element]) => element.parentElement.closest("[id]")));
+  // After a tap, a phone goes on saying that the finger is there.
+  const points = matchMedia("(hover: hover)").matches;
+  const rank = ([element, { top }]) => {
+    // Something new can come between a heading or a list and the row that they read.
+    if (outer.has(element)) return 4;
+    if (!element.matches(".row, .fold")) return 3;
+    if (points && element.matches(":hover")) return 0;
+    return top >= 0 ? 1 : 2;
+  };
+  const ranked = seen.map((place) => ({ element: place[0], top: place[1].top, rank: rank(place) }));
+  return ranked.sort((a, b) => a.rank - b.rank || a.top - b.top);
+}
+
+/** Do `change`, and keep what the user looks at in its place. */
+function inPlace(change) {
+  // At the top, the headline and the doubts are what they look at.
+  const seen = scrollY > 0 ? places() : [];
+  change();
+  // What is gone or hidden now has no height.
+  const kept = seen.find(({ element }) => element.getBoundingClientRect().height > 0);
+  if (kept) scrollBy({ top: kept.element.getBoundingClientRect().top - kept.top, behavior: "instant" });
+}
+
+/** Do `change`, and keep the focus where it is, also in a row that moves into a fold. */
+function inFocus(change) {
+  const focused = document.activeElement;
+  const id = root().contains(focused) && focused.closest("[id]")?.id;
+  const controls = () => [...(document.getElementById(id)?.querySelectorAll("a, button, summary") ?? [])];
+  const nth = id ? controls().indexOf(focused) : -1;
+  change();
+  if (nth < 0 || document.activeElement === focused) return;
+  const control = controls()[nth];
+  // What is closed can't have the focus.
+  for (let fold = control?.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+  control?.focus({ preventScroll: true });
+}
+
+/** Load the page, or send something. Throws unless the Worker answers with the page. */
+async function load(path = "/", body) {
+  const answer = await fetch(path, {
+    ...(body && { method: "POST", body }),
+    signal: AbortSignal.timeout(TIMEOUT),
+  });
+  const html = new DOMParser().parseFromString(await answer.text(), "text/html");
+  const page = html.getElementById("page");
+  if (!answer.ok || !page) throw new Error("this isn't the page");
+  return { page, title: html.title, at: Date.now() };
+}
+
+function show({ page, title, at }) {
+  inPlace(() => inFocus(() => match(root(), page)));
+  document.title = title;
+  updated = at;
+  age();
+}
+
+/** Stop saying that nothing was missed. This moves nothing. */
+const doubt = () => document.getElementById("state")?.classList.add("old");
+
+/** Do that once the page is too old, whatever keeps it from being updated. */
+function age() {
+  clearTimeout(aging);
+  aging = setTimeout(doubt, updated + 2 * EVERY - Date.now());
+}
+
+/** Say that this page is old. */
+function outdated() {
+  doubt();
+  inPlace(() => document.getElementById("old")?.removeAttribute("hidden"));
+}
+
+function later(after) {
+  clearTimeout(timer);
+  timer = setTimeout(update, after);
+}
+
+async function update() {
+  // It would be from before the tap. The next one is planned after the tap.
+  if (document.hidden || tapping) return;
+  const wait = touched + UNTOUCHED - Date.now();
+  if (wait > 0) return later(wait);
+  const mine = ++started;
+  try {
+    const next = await load();
+    // The user tapped something meanwhile, so this may be from before that.
+    if (mine !== started) return;
+    if (touched + UNTOUCHED > Date.now()) return later(UNTOUCHED);
+    show(next);
+  } catch {
+    if (mine !== started) return;
+    doubt();
+    // The rest would move the page under their finger. The next try is soon.
+    if (touched + UNTOUCHED > Date.now()) return later(UNTOUCHED);
+    outdated();
+  }
+  later(EVERY);
+}
+
+/** Wait while the user touches the page, unless they haven't since that time. */
+async function calm(since) {
+  for (let wait; touched > since && (wait = touched + UNTOUCHED - Date.now()) > 0; ) {
+    await new Promise((done) => setTimeout(done, wait));
+  }
+}
+
+/** One after the other. Only the answer to the last tap is from after all of them. */
+let taps = Promise.resolve();
+async function tap(form, path, body, mine, sent) {
+  const next = await load(path, body).catch(() => null);
+  if (!next && mine === started) doubt();
+  // The next tap doesn't wait for this.
+  calm(sent).then(() => answered(form, next, mine));
+}
+
+/** Show the answer to a tap. Without `next`, there was none. */
+function answered(form, next, mine) {
+  const button = form.querySelector("button");
+  let wait = EVERY;
+  try {
+    if (!next) {
+      button.disabled = false;
+      button.textContent = "Didn't work. Try again";
+      if (mine === started) outdated();
+    } else if (mine === started) {
+      const row = form.closest("[id]")?.id;
+      // The button lost the focus when it was disabled. Now the user may have it elsewhere.
+      const isLost = [document.body, button].includes(document.activeElement);
+      show(next);
+      if (isLost) document.getElementById(row)?.querySelector("button")?.focus({ preventScroll: true });
+      wait += next.at - Date.now();
+    }
+  } finally {
+    if (!--tapping) later(Math.max(0, wait));
+  }
+}
+
+document.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  // It is about what the user sees now, whatever arrives before it is sent.
+  const [path, body, mine, sent] = [form.getAttribute("action"), new URLSearchParams(new FormData(form)), ++started, Date.now()];
+  form.querySelector("button").disabled = true;
+  tapping++;
+  taps = taps.then(() => tap(form, path, body, mine, sent));
+});
+
+for (const kind of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
+  addEventListener(kind, () => (touched = Date.now()), { passive: true });
+}
+
+// After a while in the background, "1 min ago" is wrong until the next update.
+function back() {
+  if (document.hidden) return;
+  const old = Date.now() - updated;
+  if (old > 2 * EVERY) doubt();
+  touched = 0;
+  later(Math.max(0, EVERY - old));
+}
+age();
+document.addEventListener("visibilitychange", back);
+addEventListener("pageshow", back);
+later(EVERY);

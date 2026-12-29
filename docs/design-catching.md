@@ -228,6 +228,17 @@ Who is waiting, how far along pull requests are and what is being worked on is r
 time. This is the only place
 that shows titles.
 
+A small script in the page loads it again every minute and changes only what is different, so
+nothing closes or moves while someone reads. An update waits until the page hasn't been
+touched for some seconds, and so does the answer to a tap if something else was touched
+since. If an update fails, the page stops saying that nothing was missed and says how old it
+is. It also stops saying that if there was no update for two minutes. If the lists can't be
+read at all, there is an error page and never an empty list.
+
+Everything on the page is made by the Worker, and all text from GitHub is escaped. The script
+comes from the Worker too. The content security policy allows no other script, and connections
+and forms only to the page's own address.
+
 ### Deploying
 
 A merge to `main` that changes the Worker's code deploys it. The deploy token is in

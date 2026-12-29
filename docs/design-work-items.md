@@ -84,9 +84,17 @@ less if little of GitHub's hourly limit is left. [What it costs](#what-it-costs)
 details. What is new and what has waited longest take turns. After the first start, it can
 take some hours to go through everything.
 
-The page says how many items are overdue for a look, and how many the Worker can't see,
-such as those in private repositories. A look that failed is tried again after half an
-hour.
+The page isn't sure while items are overdue for a look, or a look has failed, which is tried
+again after half an hour. What the Worker can't see, such as items in private repositories,
+is listed apart, because that doesn't change by waiting. While there is any, the page says
+"Nothing needs you that guichet can see" at most.
+
+### Security reports
+
+A private security report sends a notification without a link, a number or a state. Reading
+the reports takes a permission that the Worker's token doesn't have. So the page only counts
+them for each repository. They can't be taken off the list, because guichet
+can't tell which are closed or published.
 
 ## The user's pull requests
 
@@ -107,8 +115,8 @@ up. GitHub's own times tell how old a commit is at least, so an older pull reque
 have to wait. Before it calls one ready, it asks GitHub once more if anything has changed.
 
 One that needs work is **stuck** if nobody has claimed it and nothing has changed for 4
-hours, or as many as the `STUCK_HOURS` setting says. The status page lists the ready and
-the stuck ones, and the others below them with the reasons why they aren't ready. A pull
+hours, or as many as the `STUCK_HOURS` setting says. The page lists the ready and
+the stuck ones, and the others behind a line, with the reasons why they aren't ready. A pull
 request needs work if CI has failed or it has a conflict or open findings.
 
 ### Finding them

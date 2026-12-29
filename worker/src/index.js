@@ -1,7 +1,7 @@
 // guichet's Worker. Cloudflare starts it every minute to check GitHub. The code
 // for that is in `crates/guichet-worker`.
 //
-// `GET /` is the status page, for whoever signed in with Cloudflare Access. It is the
+// `GET /` is the page, for whoever signed in with Cloudflare Access. It is the
 // only thing that shows titles. `TAPS` are its buttons. They change guichet's own database
 // and nothing on GitHub.
 // What `API` lists is for whoever has the token: the `guichet` command, and
@@ -11,7 +11,8 @@
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, initSync, report, tapped } from "../build/guichet_worker.js";
 import { Host } from "./host.js";
-import { page, stuckHours } from "./page.js";
+import LIVE from "./live.js";
+import { errorPage, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
@@ -33,8 +34,16 @@ export default {
     const route = `${request.method} ${pathname}`;
     try {
       if (route === "GET /" && (await isSignedIn(ctx))) {
-        const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
-        return page(row, request.cf?.timezone, env);
+        try {
+          const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+          return page(row, request.cf?.timezone, env);
+        } catch (error) {
+          return errorPage(error?.message ?? error, request.cf?.timezone);
+        }
+      }
+      if (route === "GET /live.js" && (await isSignedIn(ctx))) {
+        const headers = { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" };
+        return new Response(LIVE, { headers });
       }
       if (Object.hasOwn(TAPS, route) && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
