@@ -105,6 +105,9 @@ impl Store {
         Ok(one::<ItemRow>(&results[2])?.into())
     }
 
+    // Between finding an item and claiming it, another request can see that it was
+    // moved. So `start` and `stop` look for its place once more, in their transaction.
+
     /// Claim an item for `who`. `take` ends another worker's claim first.
     pub async fn start(
         &self,
@@ -116,7 +119,8 @@ impl Store {
         let mut statements: Vec<Statement> = Vec::new();
         if take {
             statements.push(sql!(
-                "UPDATE claims SET ended_at = ?4 WHERE item_id = ?1 AND ended_at IS NULL
+                "UPDATE claims SET ended_at = ?4 WHERE item_id =
+                   (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL
                    AND (?3 = '' OR (agent, session) IS NOT (?2, ?3))",
                 item,
                 who.agent,
@@ -126,7 +130,8 @@ impl Store {
         }
         // The index on open claims decides who is first.
         statements.push(sql!(
-            "INSERT INTO claims (item_id, agent, session, started_at) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO claims (item_id, agent, session, started_at)
+             VALUES ((SELECT coalesce(moved_to, id) FROM items WHERE id = ?1), ?2, ?3, ?4)
              ON CONFLICT DO NOTHING RETURNING id",
             item,
             who.agent,
@@ -135,7 +140,8 @@ impl Store {
         ));
         statements.push(sql!(
             "SELECT agent, session, started_at FROM claims
-             WHERE item_id = ?1 AND ended_at IS NULL",
+             WHERE item_id =
+                   (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL",
             item,
         ));
         let results = self.db.batch(&statements).await?;
@@ -161,7 +167,8 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL
+                    "UPDATE claims SET ended_at = ?2 WHERE item_id =
+                   (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL
                    AND (?3 IS NULL OR (?4 <> '' AND (agent, session) = (?3, ?4)))
                  RETURNING agent, session, started_at",
                     item,
@@ -171,7 +178,8 @@ impl Store {
                 ),
                 sql!(
                     "SELECT agent, session, started_at FROM claims
-                 WHERE item_id = ?1 AND ended_at IS NULL",
+                 WHERE item_id =
+                   (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL",
                     item,
                 ),
             ])
@@ -341,6 +349,26 @@ mod tests {
         assert_eq!((found(), held()), (last, vec![(last, "1".to_string())]));
         let link = Link::parse("example/widget#9").unwrap();
         assert_eq!(ready(store.find(&link)).unwrap().unwrap().id, last);
+    }
+
+    #[test]
+    fn a_move_between_finding_and_claiming_is_noticed() {
+        let store = Store::in_memory().unwrap();
+        let old = Link::parse("example/widget#7").unwrap();
+        let found = ready(store.item(&subject(7), at(0))).unwrap().id;
+        let after = ready(store.item(&subject(9), at(0))).unwrap().id;
+        ready(store.moved(&old, after, at(1))).unwrap();
+        let (one, two) = (worker("claude", "1"), worker("claude", "2"));
+        let start = |who, take| ready(store.start(found, who, take, at(2))).unwrap();
+        assert_eq!(start(&one, false), Start::Started);
+        let held = ready(store.in_progress()).unwrap();
+        assert_eq!((held.len(), held[0].item.id), (1, after));
+        assert!(matches!(start(&two, false), Start::Taken(_)));
+        assert_eq!(start(&two, true), Start::Started);
+        let stop = |who| ready(store.stop(found, Some(who), at(3))).unwrap();
+        assert!(matches!(stop(&one), Stopped::NotYours { .. }));
+        assert!(matches!(stop(&two), Stopped::Stopped { .. }));
+        assert_eq!(ready(store.in_progress()).unwrap(), []);
     }
 
     #[test]
