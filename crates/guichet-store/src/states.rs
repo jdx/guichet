@@ -16,6 +16,7 @@ pub struct Due {
     waiting: i64,
     notified: i64,
     open_at: Option<i64>,
+    done_until: Option<i64>,
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
     pub repo: String,
@@ -27,9 +28,19 @@ pub struct Due {
 }
 
 impl Due {
-    /// Someone was waiting for the user at the last look.
-    pub fn was_waiting(&self) -> bool {
-        self.waiting != 0
+    /// Someone waits for the user, after this look.
+    pub fn waits(&self, look: &Look) -> bool {
+        match look {
+            Look::Seen(state) => state.waiting && !self.is_done(state),
+            Look::Unchanged => self.waiting != 0,
+            Look::Hidden | Look::Failed(_) => false,
+        }
+    }
+
+    /// The user has said that there is nothing to do, and nobody wrote since.
+    fn is_done(&self, state: &State) -> bool {
+        let word = state.word.as_ref();
+        word.is_some_and(|(_, at)| Some(at.as_second()) <= self.done_until)
     }
 
     /// There was a notification since the last look.
@@ -64,6 +75,8 @@ pub struct State {
     pub word: Option<(String, Timestamp)>,
     /// The latest time at which it is known to have been open.
     pub open_at: Option<Timestamp>,
+    /// The user opened it.
+    pub mine: bool,
     /// It was someone else's, and nobody has answered.
     pub waiting: bool,
 }
@@ -80,6 +93,11 @@ pub struct Waiting {
 
 #[derive(Debug, Serialize)]
 pub struct WaitingItem {
+    /// For [`Store::nothing_to_do`].
+    pub id: i64,
+    /// The user has just said that there is nothing to do. It is only listed so that
+    /// they can take that back.
+    pub done: bool,
     pub name: String,
     pub url: String,
     /// Written by anyone, so only for the user's eyes.
@@ -88,7 +106,11 @@ pub struct WaitingItem {
     pub since: Timestamp,
     pub closed: bool,
     pub answered: Option<bool>,
+    pub mine: Option<bool>,
 }
+
+/// For so long, something without anything to do stays on the page.
+const UNDO: SignedDuration = SignedDuration::from_mins(10);
 
 /// GitHub is asked once a minute, so an item can be due for that long.
 const BEHIND: SignedDuration = SignedDuration::from_mins(3);
@@ -101,7 +123,7 @@ impl Store {
             ($order:literal) => {
                 sql!(
                     concat!(
-                        "SELECT st.subject_id, st.due_at, st.waiting, st.notified, st.word_by, st.open_at, st.etag,
+                        "SELECT st.subject_id, st.due_at, st.waiting, st.notified, st.word_by, st.open_at, st.done_until, st.etag,
                            s.repo, s.type, CAST(s.ref AS INTEGER) AS number
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
@@ -155,8 +177,9 @@ impl Store {
             ),
             Look::Seen(state) => sql!(
                 "UPDATE states SET due_at = ?3, notified = 0, etag = ?4, error = NULL, hidden = 0, closed = ?5,
-                   answered = ?6, word_by = ?7, word_at = ?8, waiting = ?9,
-                   open_at = ?10
+                   answered = ?6, word_by = ?7, word_at = ?8,
+                   -- The user may have said that there is nothing to do during the look.
+                   waiting = iif(?8 <= done_until, 0, ?9), open_at = ?10, mine = ?11
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -168,9 +191,42 @@ impl Store {
                 state.word.as_ref().map(|(_, at)| at.as_second()),
                 i64::from(state.waiting),
                 state.open_at.map(Timestamp::as_second),
+                i64::from(state.mine),
             ),
         };
         self.db.batch(&[save]).await?;
+        Ok(())
+    }
+
+    /// The user has nothing to do in an item about what was written until `until`, which
+    /// is what they saw. This does nothing if someone has written since.
+    pub async fn nothing_to_do(&self, item: i64, until: Timestamp, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE states SET waiting = 0, done_until = ?2, done_at = ?3
+                 WHERE waiting AND word_at <= ?2 AND EXISTS (SELECT 1 FROM items i
+                   WHERE i.subject_id = states.subject_id AND coalesce(i.moved_to, i.id) = ?1)",
+                item,
+                until.as_second(),
+                now.as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// Take [`Store::nothing_to_do`] back. The user may have answered meanwhile, so guichet
+    /// looks at it right away.
+    pub async fn undo(&self, item: i64, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE states SET waiting = 1, done_until = NULL, done_at = NULL, etag = NULL,
+                   due_at = min(coalesce(due_at, ?2), ?2)
+                 WHERE done_at IS NOT NULL AND EXISTS (SELECT 1 FROM items i
+                   WHERE i.subject_id = states.subject_id AND coalesce(i.moved_to, i.id) = ?1)",
+                item,
+                now.as_second(),
+            )])
+            .await?;
         Ok(())
     }
 
@@ -188,6 +244,8 @@ impl Store {
             word_at: i64,
             closed: i64,
             answered: Option<i64>,
+            mine: Option<i64>,
+            done: i64,
         }
         #[derive(Deserialize)]
         struct Counts {
@@ -198,20 +256,26 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                    "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
+                       st.mine, NOT st.waiting AS done,
                        (SELECT a.payload ->> '$.subject.title'
                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                         WHERE t.subject_id = s.id ORDER BY a.id DESC LIMIT 1) AS title
-                     FROM states st JOIN subjects s ON s.id = st.subject_id
+                     -- One index for each half. With OR, D1 would read every item.
+                     FROM (SELECT subject_id FROM states INDEXED BY states_waiting WHERE waiting
+                           UNION SELECT subject_id FROM states INDEXED BY states_done
+                             WHERE done_at > ?1 AND word_at <= done_until) listed
+                       CROSS JOIN states st ON st.subject_id = listed.subject_id
+                       JOIN subjects s ON s.id = st.subject_id
                        JOIN items i ON i.subject_id = s.id
-                     WHERE st.waiting
-                       AND NOT EXISTS (SELECT 1 FROM claims c
+                     WHERE NOT EXISTS (SELECT 1 FROM claims c
                          WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL)
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
-                     ORDER BY word_at DESC"
+                     ORDER BY word_at DESC",
+                    (now - UNDO).as_second(),
                 ),
                 sql!(
                     "SELECT (SELECT count(*) FROM states WHERE due_at <= ?1) AS behind,
@@ -229,6 +293,8 @@ impl Store {
                 number: row.number,
             };
             Ok(WaitingItem {
+                id: row.id,
+                done: row.done != 0,
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
@@ -236,6 +302,7 @@ impl Store {
                 since: Timestamp::from_second(row.word_at)?,
                 closed: row.closed != 0,
                 answered: row.answered.map(|answered| answered != 0),
+                mine: row.mine.map(|mine| mine != 0),
             })
         };
         let counts: Counts = one(&results[1])?;
@@ -358,6 +425,80 @@ mod tests {
         }
     }
 
+    /// The numbers that are listed, and whether each is done.
+    fn listed(store: &Store, now: i64) -> Vec<(String, bool)> {
+        let items = ready(store.waiting(at(now))).unwrap().items;
+        items.into_iter().map(|i| (i.name, i.done)).collect()
+    }
+
+    #[test]
+    fn nothing_to_do_lasts_until_someone_writes_again() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let look = |look: &Look, now, again: Option<i64>| {
+            let due = ready(store.due(at(now), 1)).unwrap().remove(0);
+            ready(store.looked(&due, look, again.map(at))).unwrap();
+            due.waits(look)
+        };
+        assert!(look(&waits(50), 100, Some(700)));
+        let widget = |done| vec![("example/widget#1".to_string(), done)];
+        assert_eq!(listed(&store, 700), widget(false));
+        let id = ready(store.waiting(at(700))).unwrap().items[0].id;
+
+        // Someone wrote after what the page showed.
+        ready(store.nothing_to_do(id, at(49), at(700))).unwrap();
+        ready(store.nothing_to_do(id + 1, at(50), at(700))).unwrap();
+        assert_eq!(listed(&store, 700), widget(false));
+
+        ready(store.nothing_to_do(id, at(50), at(700))).unwrap();
+        assert_eq!(listed(&store, 700), widget(true));
+        assert_eq!(listed(&store, 700 + 599), widget(true));
+        assert!(listed(&store, 700 + 600).is_empty());
+        // The same last word doesn't bring it back, and nothing has to look again.
+        assert!(!look(&Look::Unchanged, 700, Some(800)));
+        assert!(!look(&waits(50), 800, Some(900)));
+        assert!(listed(&store, 1300).is_empty());
+        // A new one does.
+        assert!(look(&waits(51), 900, Some(1000)));
+        assert_eq!(listed(&store, 900), widget(false));
+    }
+
+    #[test]
+    fn a_look_that_began_before_doesnt_bring_it_back() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
+        ready(store.looked(&due(100), &waits(50), Some(at(700)))).unwrap();
+        let slow = due(700);
+        let id = ready(store.waiting(at(700))).unwrap().items[0].id;
+        ready(store.nothing_to_do(id, at(50), at(701))).unwrap();
+        ready(store.looked(&slow, &waits(50), Some(at(1300)))).unwrap();
+        assert_eq!(listed(&store, 701)[0].1, true);
+    }
+
+    #[test]
+    fn undo_puts_it_back_and_looks_again() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = ready(store.due(at(100), 1)).unwrap().remove(0);
+        let mut seen = waits(50);
+        if let Look::Seen(state) = &mut seen {
+            state.etag = Some("one".into());
+        }
+        ready(store.looked(&due, &seen, None)).unwrap();
+        let id = ready(store.waiting(at(100))).unwrap().items[0].id;
+        // There is nothing to take back yet.
+        ready(store.undo(id, at(100))).unwrap();
+        assert!(ready(store.due(at(200), 1)).unwrap().is_empty());
+        ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
+        ready(store.undo(id, at(300))).unwrap();
+        assert_eq!(listed(&store, 300)[0].1, false);
+        // GitHub has to say who wrote last, and not only that nothing has changed.
+        let due = ready(store.due(at(300), 1)).unwrap().remove(0);
+        assert_eq!(due.etag, None);
+        assert!(due.waits(&seen));
+    }
+
     #[test]
     fn a_moved_issue_is_listed_once() {
         let store = Store::in_memory().unwrap();
@@ -375,6 +516,13 @@ mod tests {
         let items = ready(store.waiting(at(0))).unwrap().items;
         let names: Vec<_> = items.iter().map(|i| (&i.name[..], i.since)).collect();
         assert_eq!(names, [("example/widget#2", at(52))]);
+        // Nothing to do there is nothing to do in both places.
+        ready(store.nothing_to_do(items[0].id, at(52), at(100))).unwrap();
+        assert_eq!(
+            listed(&store, 100),
+            [("example/widget#2".to_string(), true)]
+        );
+        assert!(listed(&store, 9000).is_empty());
     }
 
     #[test]

@@ -11,8 +11,9 @@ export function page(row, timeZone, settings) {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-      "referrer-policy": "no-referrer",
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+      // With `no-referrer`, the browser doesn't say where the page's own forms are from.
+      "referrer-policy": "same-origin",
       "x-content-type-options": "nosniff",
     },
   });
@@ -126,13 +127,17 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     return `<li>${link}${approve(url)}<br>${who}${by.session && `<br><small>${escape(by.session)}</small>`}</li>`;
   });
   const { items: waiting = [], behind = 0, unknown = 0 } = row.waiting ?? {};
-  const waits = waiting.map(({ name, url, title, by, since, closed, answered }) => {
+  const button = (path, id, since, label) =>
+    `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}"><input type="hidden" name="until" value="${Date.parse(since) / 1000}"><button>${label}</button></form>`;
+  const waits = waiting.map(({ id, done, name, url, title, by, since, closed, answered }) => {
+    if (done) return `<li>Taken off the list: ${escape(title ?? name)}${button("/undo", id, since, "Undo")}</li>`;
     const reply = { true: "answered before", false: "never answered" }[answered];
     const state = closed ? "it was closed" : reply;
     const link = `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
     const when = ago(Date.parse(since) / 1000, now);
-    return `<li>${link}${closed ? "" : approve(url)}<br><small>${escape(name)} · ${escape(by)} wrote ${when}${state ? ` · ${state}` : ""}</small></li>`;
+    return `<li>${link}${closed ? "" : approve(url)}<br><small>${escape(name)} · ${escape(by)} wrote ${when}${state ? ` · ${state}` : ""}</small>${button("/nothing-to-do", id, since, "Nothing to do")}</li>`;
   });
+  const left = waiting.filter(({ done }) => !done).length;
   const holes = [];
   if (behind) holes.push(`guichet still has to look at ${count(behind, "item")}.`);
   if (unknown) holes.push(`It can't see the state of ${count(unknown, "item")} on GitHub.`);
@@ -185,7 +190,7 @@ ${row.error ? `<p>The latest check failed: ${escape(row.error)}</p>` : ""}
 ${overdue ? `<p>The independent check is overdue. It last ran ${ago(compared, now)}.</p>` : ""}
 ${approvals.list ? `<p><a href="${escape(approvals.list)}">Pull requests to approve</a></p>` : ""}
 ${approvals.problem ? `<p>${escape(approvals.problem)}</p>` : ""}
-<h2>Waiting for you${waits.length ? ` (${waits.length})` : ""}</h2>
+<h2>Waiting for you${left ? ` (${left})` : ""}</h2>
 ${holes.length ? `<p>This list may be incomplete. ${holes.join(" ")}</p>` : ""}
 ${waits.length ? `<ul class="work">${waits.join("")}</ul>` : "<p>Nobody.</p>"}
 <h2>Ready to merge${ready.length ? ` (${ready.length})` : ""}</h2>

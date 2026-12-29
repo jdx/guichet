@@ -44,13 +44,8 @@ pub async fn run(
         }
         match look(github, at, &people, now).await {
             Ok(look) => {
-                let waits = match &look {
-                    Look::Seen(state) => state.waiting,
-                    Look::Unchanged => at.was_waiting(),
-                    Look::Hidden | Look::Failed(_) => false,
-                };
                 let again = match at.was_notified() {
-                    _ if waits => Some(now + AGAIN),
+                    _ if at.waits(&look) => Some(now + AGAIN),
                     true => Some(now + SETTLED),
                     false => None,
                 };
@@ -171,6 +166,10 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>, now: Timestam
     let mut state = State {
         etag: res.header("etag").map(Into::into),
         closed: thing.state != "open",
+        mine: thing
+            .user
+            .as_ref()
+            .is_some_and(|user| people.is_my_name(&user.login)),
         ..State::default()
     };
     let closed_at = thing.closed_at.filter(|_| state.closed);
@@ -402,6 +401,19 @@ mod tests {
             .iter()
             .map(|(by, at)| format!(r#"{{"user":{},"{name}":"{}"}}"#, user(by), time(*at)));
         format!("[{}]", posts.collect::<Vec<_>>().join(","))
+    }
+
+    #[test]
+    fn it_knows_whose_a_pull_request_is() {
+        for (by, mine) in [("Me", true), ("someone", false)] {
+            let world = World::new();
+            world.thing("issues/7", by, None, &[("someone", 200)]);
+            world.answer("pulls/7/reviews?per_page=100&page=1", "[]".into());
+            world.notify("PullRequest", 7, 1000);
+            world.run(1000).unwrap();
+            let waiting = ready(world.store.waiting(time(1000))).unwrap();
+            assert_eq!(waiting.items[0].mine, Some(mine), "{by}");
+        }
     }
 
     type Comments = &'static [(&'static str, i64)];

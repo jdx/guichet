@@ -68,6 +68,10 @@ the user. No AI is involved:
   afterwards. GitHub doesn't say when a discussion was closed. So guichet compares with
   its last look, and shows the discussion if that doesn't tell.
 - **A claim takes it off the list,** until the claim ends.
+- **"Nothing to do" takes it off the list,** until someone writes again. The button on the
+  page is for a last word that needs no answer, such as "thanks". It covers only what the
+  page showed: if someone has written since, it does nothing. The user can take it back
+  for 10 minutes. This only changes guichet's own database.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some
@@ -182,6 +186,5 @@ status page shows titles.
   anyone uses the old link. Until then, the new link doesn't show it: GitHub doesn't
   say where an issue came from.
 - A closed issue still has an item.
-- A last word like "thanks" needs no answer, but can't be taken off the list yet.
 - Something that never sent a notification isn't on the list of who is waiting.
 - guichet doesn't merge what is ready.

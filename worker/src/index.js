@@ -2,19 +2,22 @@
 // for that is in `crates/guichet-worker`.
 //
 // `GET /` is the status page, for whoever signed in with Cloudflare Access. It is the
-// only thing that shows titles.
+// only thing that shows titles. `TAPS` are its buttons. They change guichet's own database
+// and nothing on GitHub.
 // What `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. None of it reads out
 // what a notification says.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { api, check, initSync, report } from "../build/guichet_worker.js";
+import { api, check, initSync, report, tapped } from "../build/guichet_worker.js";
 import { Host } from "./host.js";
 import { page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
 const API = ["GET /status", "GET /list", "POST /saved", "POST /compared", "POST /start", "POST /stop"];
+
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo" };
 
 export default {
   async scheduled(_controller, env) {
@@ -33,6 +36,16 @@ export default {
         const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
         return page(row, request.cf?.timezone, env);
       }
+      if (Object.hasOwn(TAPS, route) && (await isSignedIn(ctx))) {
+        if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
+        const form = new URLSearchParams(await request.text());
+        const [item, until] = ["item", "until"].map((name) => Number(form.get(name) || NaN));
+        if (!Number.isSafeInteger(item) || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
+          return answer(400, { error: "the request is unreadable" });
+        }
+        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until }));
+        return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
+      }
       if (API.includes(route) && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
       }
@@ -48,6 +61,13 @@ export default {
 // machine login has no email address.
 async function isSignedIn(ctx) {
   return Boolean((await ctx.access?.getIdentity())?.email);
+}
+
+// Other sites can send a form here too, and the browser adds the login to it. It also says
+// where the form is from, and a page can't change that.
+function isFromHere(request) {
+  const site = request.headers.get("sec-fetch-site") ?? "same-origin";
+  return request.headers.get("origin") === new URL(request.url).origin && site === "same-origin";
 }
 
 // The Worker knows only the SHA-256 of the token, so nothing that can be read
