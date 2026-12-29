@@ -156,7 +156,8 @@ impl Store {
 
     /// Record how a check ended. `list` is what a complete full read found, in
     /// GitHub's order. It is saved together with the result: the comparison
-    /// with the list before can't be repeated once that list is replaced.
+    /// with the list before can't be repeated once that list is replaced. The list
+    /// of a newer check stays.
     ///
     /// Returns how many threads in `list` aren't saved. That is always 0, unless
     /// something else changed the database.
@@ -197,7 +198,8 @@ impl Store {
             statements.push(sql!(
                 "INSERT INTO lists (source, check_id, entries) VALUES (?1, ?2, ?3)
                  ON CONFLICT (source)
-                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries",
+                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries
+                 WHERE excluded.check_id >= lists.check_id",
                 GITHUB,
                 check,
                 entries,
@@ -412,6 +414,7 @@ fn about(entry: &Entry) -> Option<About<'_>> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_newer_database_is_refused() {
@@ -440,9 +443,41 @@ mod tests {
         let store = Store::prepare(Box::new(db)).unwrap();
         let rows = store
             .db
-            .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")])
+            .batch(&[
+                sql!("SELECT kind, started_at FROM checks"),
+                sql!("SELECT * FROM reports"),
+            ])
             .unwrap();
-        assert_eq!(rows[0][0]["n"], 0);
+        assert_eq!(rows[0].len(), 1);
+        assert_eq!(
+            (&rows[0][0]["kind"], &rows[0][0]["started_at"]),
+            (&json!("full"), &json!(1))
+        );
+        assert!(rows[1].is_empty());
+    }
+
+    #[test]
+    fn a_late_list_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let totals = Totals {
+            counted: 1,
+            read: 1,
+            steady: true,
+        };
+        let begin = || store.begin_check(Kind::Full, now).unwrap();
+        let (slow, fast) = (begin(), begin());
+        for (check, thread) in [(fast, "new"), (slow, "old")] {
+            let list = [(thread.to_string(), 1)];
+            store
+                .finish_check(check, now, &Outcome::Ok, Some(totals), Some(&list))
+                .unwrap();
+            store.save_report(check, now).unwrap();
+        }
+        let sql = sql!("SELECT l.entries, r.check_id FROM lists l JOIN reports r");
+        let rows = store.db.batch(&[sql]).unwrap();
+        assert_eq!(rows[0][0]["entries"], r#"[["new",1]]"#);
+        assert_eq!(rows[0][0]["check_id"], fast);
     }
 
     #[test]
