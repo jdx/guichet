@@ -352,7 +352,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   // Moving the first check left a gap, which is another reason not to be sure.
   const doubted = () => now.doubts.some((doubt) => /independent check/.test(doubt));
   now = await status();
-  const found = { at: at(last - 1200).replace(".000", ""), missing: 0, late: 0, unread: 0 };
+  const found = { at: at(last - 1200).replace(".000", ""), missing: 0, late: 0, unread: 0, names: [] };
   assert.deepEqual([doubted(), now.comparison], [false, found]);
   record.list.push({ id: "999", updated_at: at(first) });
   record.called.push([1, "Issue", 999, at(first), "mention"]);
@@ -364,10 +364,26 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(bad.stdout, /^thread 999, .* is missing/m);
   assert.match(bad.stdout, /^mention at .* in Issue 999 .* isn't saved/m);
   now = await status();
-  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2, unread: 1 }]);
+  const { names } = now.comparison;
+  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2, unread: 1, names }]);
+  const call = `the mention of ${at(first)} in example/widget#999`;
+  assert.deepEqual(names.toSorted(), ["example/widget#999", call]);
+  // Without an answer from GitHub, the names say less.
+  assert.equal((await compare({ ...record, answers: {} })).code, 1);
+  assert.ok((await status()).comparison.names.includes("notification 999"));
+  // A release has no number that anyone knows.
+  const release = {
+    repository: { full_name: "example/widget" },
+    subject: { type: "Release", url: "https://api.github.com/repos/example/widget/releases/123" },
+  };
+  await compare({ ...record, answers: { "notifications/threads/999": release } });
+  assert.ok((await status()).comparison.names.includes("notification 999 (Release in example/widget)"));
+  assert.equal((await compare(record, { ...record, unread: unread(2) })).code, 1);
   const early = await compare({ ...record, at: last + 86400 });
   assert.match(early.stderr, /answered 500: .*in the future/);
-  assert.match((await guichet("1", "status")).stdout, /Compared +2 missing, 0 late, 1 not checked/);
+  const said = (await guichet("1", "status")).stdout;
+  assert.match(said, /Compared +2 missing, 0 late, 1 not checked/);
+  assert.ok(said.includes(`something that isn't saved: ${names.join("; ")}.`), said);
 });
 
 /** The local D1, past the Worker, which has no way in for this. */
@@ -383,11 +399,27 @@ async function database() {
 /** Look up records of the independent check. */
 async function compare(...records) {
   const dir = await configured();
+  // It asks GitHub what is missing. This stands in for `gh`.
+  const answers = {
+    "repositories/1": { full_name: "example/widget" },
+    "notifications/threads/999": {
+      repository: { full_name: "example/widget" },
+      subject: { type: "Issue", url: "https://api.github.com/repos/example/widget/issues/999" },
+    },
+  };
+  const known = records[0].answers ?? answers;
+  const gh = `#!/usr/bin/env python3
+import json, sys
+found = json.loads(${JSON.stringify(JSON.stringify(known))}).get(sys.argv[-1])
+sys.exit(1) if found is None else print(json.dumps(found))
+`;
+  await writeFile(join(dir, "gh"), gh, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
   try {
     for (const [i, record] of records.entries()) {
       await writeFile(join(dir, `20270104T000000Z-${i}.json`), JSON.stringify(record));
     }
-    return await run("scripts/independent-check", ["compare", dir, dir]);
+    return await run("scripts/independent-check", ["compare", dir, dir], env);
   } finally {
     await rm(dir, { recursive: true });
   }

@@ -173,8 +173,9 @@ mentions, assignments and review requests, which is the second check. `compare`
 then asks the Worker what it saved and when, and counts, for each day, what is
 missing, was saved late or couldn't be checked. All of these should be zero.
 
-It also tells the Worker how many different things that were. If anything isn't
-saved, guichet isn't sure anymore. guichet's own checks don't depend on this one, so
+It also tells the Worker how many different things that were, and the names of up to 20
+that are missing, such as `example/widget#7`. If anything isn't saved, guichet isn't sure
+anymore, and the page and `guichet status` name it. guichet's own checks don't depend on this one, so
 if it is overdue, the page and `guichet status` only say so.
 
 ## Access to GitHub
