@@ -110,6 +110,8 @@ export function render(row, now, timeZone, nonce, setting) {
         : "covered; a thread marked done in it may not show";
     return `${time(gap.from)} to ${time(gap.to)}: ${note}`;
   });
+  // Nothing here says whether claimed work was closed since. The approval page asks
+  // GitHub, and refuses a pull request that isn't open.
   const work = (row.work ?? []).map(({ name, url, by, since }) => {
     const link = `<a href="${escape(url)}">${escape(name)}</a>`;
     const who = `${escape(by.agent)}, started ${ago(Date.parse(since) / 1000, now)}`;
