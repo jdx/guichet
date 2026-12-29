@@ -811,3 +811,13 @@ fn a_finding_in_the_thread_of_someone_else_counts() {
         assert_eq!(settled(&mixed), mixed.posts[0].author == person("owner"));
     }
 }
+
+#[test]
+fn a_reply_that_does_not_matter_leaves_the_thread_of_the_owner_settled() {
+    let mut own = thread(person("owner"), OLD, "Never mind.");
+    own.posts.push(post(9, bot("some-quiet-bot"), 30, "Noted."));
+    assert!(is_settled(&own, &world().1, &rules()));
+    // One that began it has to agree.
+    own.posts.rotate_right(1);
+    assert!(!is_settled(&own, &world().1, &rules()));
+}

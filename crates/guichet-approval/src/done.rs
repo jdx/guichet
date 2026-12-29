@@ -517,15 +517,13 @@ fn links_to(text: &str, anchor: &str) -> bool {
 /// Whether a resolved thread is done without the owner. An agent can resolve any of them.
 fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
     let is_owner = |by: &Account| !by.bot && by.login == rules.owner;
-    let others =
-        || (thread.posts.iter()).filter(|post| !post.author.as_ref().is_some_and(is_owner));
-    // Whoever began it. A review bot can also write a finding into the thread of someone
-    // else, or of the owner.
-    let bots = others()
-        .skip(1)
-        .filter(|post| post.by_bot(&rules.reviewers));
+    let others = |post: &&Post| !post.author.as_ref().is_some_and(is_owner);
+    // Whoever began it, and any review bot, because one can write a finding into the thread
+    // of someone else or of the owner. Words of others there are looked for in `words`.
+    let began = thread.posts.iter().take(1).filter(others);
+    let bots = (thread.posts.iter().skip(1)).filter(|post| post.by_bot(&rules.reviewers));
     !thread.posts.is_empty()
-        && (others().take(1).chain(bots)).all(|post| {
+        && (began.chain(bots)).all(|post| {
             (post.author.as_ref()).is_some_and(|author| is_settled_for(author, thread, seen, rules))
         })
 }
