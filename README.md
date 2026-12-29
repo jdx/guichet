@@ -119,8 +119,8 @@ them with a passkey. [How it works and how to set it up](docs/approvals/README.m
 
 ## Status page
 
-The Worker also shows the status as a page, with what is being worked on, for whoever
-signs in. Without a login in front of it, the page stays closed:
+The Worker also shows the status as a page, with who is waiting for you and what is being
+worked on, for whoever signs in. Without a login in front of it, the page stays closed:
 
 1. Give the Worker a domain of yours, under **Settings** > **Domains & Routes** in
    the Cloudflare dashboard.
@@ -130,6 +130,16 @@ signs in. Without a login in front of it, the page stays closed:
 
 guichet itself keeps using the `workers.dev` address and its token. Don't put the
 login in front of that one.
+
+Someone is waiting if they had the last word in an issue, pull request or discussion,
+and no agent has claimed it. GitHub Apps don't count. If a machine uses an ordinary
+account, tell the Worker its name. Several names are separated by commas:
+
+```bash
+mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put MACHINES --name guichet
+```
+
+It isn't a secret, but a deploy keeps secrets and removes other settings.
 
 ## Development
 

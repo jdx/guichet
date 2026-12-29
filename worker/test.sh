@@ -27,7 +27,7 @@ trap stop EXIT
 start() {
   wrangler dev worker/src/index.js --config "$1" --port "$2" --persist-to "$dir/state" \
     --env-file "$dir/env" --var "GITHUB_API:http://127.0.0.1:$GUICHET_TEST_GITHUB_PORT" \
-    --test-scheduled >"$dir/log-$2" 2>&1 </dev/null &
+    --var MACHINES:robot --test-scheduled >"$dir/log-$2" 2>&1 </dev/null &
   local worker=$!
   workers+=("$worker")
   for _ in {1..60}; do

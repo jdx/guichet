@@ -71,6 +71,29 @@ test("the page shows what is being worked on", () => {
   assert.ok(!html.includes("<script"));
 });
 
+test("the page shows who is waiting, and what it doesn't know", () => {
+  const html = (waiting) => render(row({ waiting }), NOW, undefined, "n");
+  assert.match(html({ items: [], behind: 0, unknown: 0 }), /Waiting for you<\/h2>\s*<p>Nobody/);
+  const item = {
+    name: "example/widget#7",
+    url: "https://github.com/example/widget/issues/7",
+    title: "<b>Help</b>",
+    by: "someone",
+    since: at(NOW - 7200),
+    closed: false,
+    answered: false,
+  };
+  const items = [item, { ...item, answered: true }, { ...item, title: null, closed: true }];
+  const page = html({ items, behind: 1, unknown: 2 });
+  assert.match(page, /Waiting for you \(3\)/);
+  assert.match(page, /issues\/7">&#60;b&#62;Help/);
+  assert.match(page, /#7 · someone wrote 2 hours ago · never answered/);
+  assert.match(page, /· answered before/);
+  assert.match(html({ items: [{ ...item, answered: null }] }), /wrote 2 hours ago<\/small>/);
+  assert.match(page, /issues\/7">example\/widget#7<.*· it was closed/);
+  assert.match(page, /may be incomplete. guichet still has to look at 1 item\. .* 2 items on GitHub/);
+});
+
 test("the page shows the independent check once it has run", () => {
   const html = (comparison) => render(row({}, { comparison }), NOW, undefined, "n");
   for (const none of [undefined, null]) assert.doesNotMatch(html(none), /ndependent check/);
@@ -94,6 +117,8 @@ const authorization = `Bearer ${token}`;
 
 test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const github = new GitHub(120);
+  github.pages["/user"] = { login: "me", type: "User" };
+  const lists = () => github.requests.filter((r) => r.path === "/notifications");
   const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
   t.after(() => server.close());
 
@@ -111,9 +136,10 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.equal(await check(), 200);
   for (const request of github.requests) {
     assert.equal(request.method, "GET");
-    assert.equal(request.path, "/notifications");
     assert.equal(request.authorization, "Bearer made-up-github-token");
   }
+  assert.ok(lists().length > 1);
+  assert.ok(github.requests.length < 40, "it looks at a few items at a time");
   let now = await status();
   assert.deepEqual([now.sure, now.list.counted, now.list.saved], [true, 120, 120], now.doubts);
   const { payload } = db.prepare("SELECT payload FROM arrivals WHERE thread_key = '7'").get();
@@ -121,14 +147,29 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
 
   // It remembers the list, so a quiet minute costs nothing.
   assert.equal(await check(), 200);
-  assert.deepEqual(github.requests.map((r) => r.unchanged), [true]);
+  assert.deepEqual(lists().map((r) => r.unchanged), [true]);
 
+  github.pages["/repos/example/widget/issues/80"] = {
+    user: { login: "someone", type: "User" },
+    state: "open",
+    comments: 1,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    closed_at: null,
+  };
+  github.pages["/repos/example/widget/issues/80/comments"] = [
+    { user: { login: "robot", type: "User" }, created_at: "2026-01-02T00:00:00Z" },
+  ];
+  // Only what is new is looked at next.
+  db.exec("UPDATE states SET due_at = NULL");
   github.notify(500);
   github.notify(80);
   github.notify(501, { type: "SomethingNew" });
   assert.equal(await check(), 200);
   now = await status();
   assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
+  const html = await (await fetch(`${signedIn}/`)).text();
+  assert.match(html, /issues\/80">Example 80 [^<]+<\/a>.* someone wrote .* never answered/);
 
   // It isn't time yet.
   github.requests = [];
@@ -140,7 +181,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match((await status()).error, /503/);
   github.down = false;
   assert.equal(await check(), 200);
-  assert.ok(github.requests.length > 2, "a full check follows");
+  assert.ok(lists().length > 2, "a full check follows");
   now = await status();
   assert.deepEqual([now.sure, now.error, now.list.saved], [true, null, 122]);
 

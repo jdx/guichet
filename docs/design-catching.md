@@ -73,6 +73,7 @@ database, including notifications from private repositories. See
 | `arrivals` | Each distinct state of a thread that was seen, with GitHub's JSON unchanged |
 | `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
+| `states` | Each issue, pull request and discussion: who had the last word there. See [Work items](design-work-items.md#who-is-waiting) |
 | `items`, `claims` | Each piece of work, and who works on it. See [Work items](design-work-items.md) |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
 | `reports` | The status after the last complete full read, for the status page |
@@ -215,7 +216,8 @@ successful check or full read is too old, or if the report isn't from the latest
 full read. What the independent check found is part of the report, so it can take
 until the next full read to show.
 
-What is being worked on is read each time.
+Who is waiting and what is being worked on is read each time. This is the only place
+that shows titles.
 
 ### Deploying
 
