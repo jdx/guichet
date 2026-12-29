@@ -49,8 +49,10 @@ async function enroll() {
   const child = spawn(program, ["enroll-worker", origin]);
   const done = once(child, "close");
   let result = "";
+  const messages = [];
   child.stdout.on("data", (chunk) => { result += chunk; });
   createInterface({ input: child.stderr }).on("line", (line) => {
+    messages.push(line);
     if (!line.startsWith(origin + "/enroll#")) return;
     enrollmentLink = line;
     const link = new URL(line);
@@ -59,6 +61,13 @@ async function enroll() {
     child.stdin.end(JSON.stringify(credential(enrollmentOptions, true)) + "\n");
   });
   assert.equal((await done)[0], 0);
+  const { rp, user } = enrollmentOptions.publicKey;
+  assert.equal(rp.id, "localhost");
+  assert.equal(rp.name, "Guichet Approvals");
+  assert.equal(user.name, "Guichet Approvals (localhost)");
+  assert.equal(user.displayName, "Guichet Approvals");
+  assert.ok(messages.includes("Passkey verified locally for " + origin + "."));
+  assert.ok(JSON.parse(result).cred.cred_id);
   return { passkey: result.trim(), enrollmentLink, enrollmentOptions };
 }
 

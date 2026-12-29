@@ -11,7 +11,7 @@ pub fn relying_party(origin: &Url) -> Result<Webauthn> {
     let webauthn = WebauthnBuilder::new(host, origin)
         .and_then(|builder| {
             builder
-                .rp_name("guichet approvals")
+                .rp_name("Guichet Approvals")
                 .timeout(std::time::Duration::from_secs(CHALLENGE_SECONDS))
                 .build()
         })
