@@ -48,6 +48,11 @@ export default defineConfig({
   },
 
   themeConfig: {
+    // Shown on the home page and above every other page.
+    notice: {
+      title: "This is a personal project. It isn't meant for others to use yet.",
+      text: "Nothing is released, and anything may change or break without notice.",
+    },
     nav: [
       { text: "GitHub", link: code },
       // Its site doesn't exist yet.

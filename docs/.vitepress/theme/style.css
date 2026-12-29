@@ -107,15 +107,23 @@
   display: block;
 }
 
-/* The home page */
-.early {
-  max-width: 576px;
-  margin-top: 1.2rem;
+.notice {
+  margin-bottom: 2rem;
   border-radius: 8px;
   padding: 0.7rem 1rem;
   background: var(--doubt-bg);
   color: var(--doubt);
-  text-align: left;
+}
+
+/* The home page */
+.VPHero .notice {
+  max-width: 576px;
+  margin: 1.2rem 0 0;
+}
+
+.VPHero .notice strong {
+  display: block;
+  font-size: 1.15rem;
 }
 
 .example {

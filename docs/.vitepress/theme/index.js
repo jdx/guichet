@@ -9,11 +9,16 @@ export default {
   extends: DefaultTheme,
   Layout: {
     setup() {
-      const { frontmatter } = useData();
+      const { frontmatter, theme } = useData();
+      const notice = () => {
+        const { title, text } = theme.value.notice;
+        return h("p", { class: "notice" }, [h("strong", title), " ", text]);
+      };
       return () => {
-        const { early, example } = frontmatter.value;
+        const { example } = frontmatter.value;
         return h(DefaultTheme.Layout, null, {
-          "home-hero-info-after": () => early && h("p", { class: "early", innerHTML: early }),
+          "home-hero-info-after": notice,
+          "doc-before": notice,
           "home-hero-image": example && (() => h("pre", { class: "example", tabindex: 0 }, example)),
           "not-found": () => h(NotFound),
           "layout-bottom": () => h(SearchCode),

@@ -1,12 +1,15 @@
 # guichet
 
+> [!CAUTION]
+> ## This is a personal project. It isn't meant for others to use yet.
+>
+> Nothing is released, and anything may change or break without notice.
+
 guichet saves every GitHub notification you get, shows who is waiting for you, and says
 so when it can't be sure that it has everything. It also lets agents claim what they work
 on, so that two don't do the same work. It never changes anything on GitHub.
 
 The name is French for a service counter, and sounds like "ghee-SHAY".
-
-**This is an early experiment.** There are no releases yet, and everything may change.
 
 ## Documentation
 

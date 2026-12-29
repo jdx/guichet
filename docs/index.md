@@ -10,7 +10,6 @@ hero:
     - text: How it works
       link: /design-catching
       theme: alt
-early: <strong>This is an early experiment.</strong> Nothing is released yet, and everything may change.
 example: |
   $ guichet status
   GitHub lists    214 threads (3 minutes ago)
