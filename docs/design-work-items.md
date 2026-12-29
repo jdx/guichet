@@ -116,8 +116,14 @@ requires it or not. Without any, a pull request can't be ready.
 If GitHub says that merging is blocked, guichet reads the rules of the branch. That is fine
 if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
 adds, and nothing else in them could be the reason. A rule that guichet doesn't know could
-be. The list is for what waits for this approval. The older branch protection settings can't be read, so guichet can't tell there,
-and says so. Where the user may not push, nothing is ready, because they can't merge.
+be. The list is for what waits for this approval. Where the user may not push, nothing is
+ready, because they can't merge.
+
+The older branch protection isn't part of these rules. GitHub shows every token which checks
+it requires, so guichet compares them. It shows the rest only to an administrator's token,
+which guichet doesn't have. So if the older protection requires a review next to
+`owner-approval`, guichet can't see that, and a pull request may be listed as ready too
+early. Require reviews with a ruleset there.
 
 ### Review bots
 

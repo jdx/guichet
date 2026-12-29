@@ -11,8 +11,6 @@ use std::collections::HashMap;
 /// A review bot that hasn't been seen in a repository for this long isn't used there
 /// anymore.
 const FORGOTTEN: SignedDuration = SignedDuration::from_hours(24 * 14);
-/// D1 counts rows written, so it isn't saved each time that one is seen.
-const SEEN_AGAIN: SignedDuration = SignedDuration::from_hours(24);
 /// GitHub is searched every few minutes.
 const LONGEST_WITHOUT_SEARCH: SignedDuration = SignedDuration::from_mins(20);
 /// Looks can be late by this much.
@@ -211,10 +209,9 @@ impl Store {
                     "INSERT INTO reviewers (repo_id, name, seen_at)
                      SELECT ?1, e.key, e.value FROM json_each(?2) e WHERE true
                      ON CONFLICT (repo_id, name) DO UPDATE SET seen_at = excluded.seen_at
-                     WHERE excluded.seen_at > seen_at + ?3",
+                     WHERE excluded.seen_at > seen_at",
                     facts.repo_id,
                     serde_json::to_string(&seen)?,
-                    SEEN_AGAIN.as_secs(),
                 ),
             ])
             .await?;
@@ -507,6 +504,29 @@ mod tests {
         let again = due(&store, 1000).remove(0);
         ready(store.forget_pull(&again)).unwrap();
         assert!(due(&store, 1000).is_empty());
+    }
+
+    #[test]
+    fn each_new_review_counts() {
+        let store = Store::in_memory().unwrap();
+        let hour = 3600;
+        for now in [0, 23 * hour] {
+            search(&store, &[1, 2], now, now);
+            let first = due(&store, now).into_iter().find(|p| p.number == 1);
+            let facts = seen(now, now, vec![]);
+            ready(store.looked_at_pull(&first.unwrap(), &facts, at(now))).unwrap();
+        }
+        // The other one has no review, 13 days after the last one.
+        let now = (14 * 24 + 1) * hour;
+        let second = due(&store, now).into_iter().find(|p| p.number == 2);
+        let mut facts = seen(now, 0, vec![]);
+        facts.reviewers.clear();
+        ready(store.looked_at_pull(&second.unwrap(), &facts, at(now + hour))).unwrap();
+        let pulls = ready(store.pulls(SignedDuration::from_hours(999), at(now))).unwrap();
+        let all = pulls.ready.iter().chain(&pulls.rest);
+        let second = all.into_iter().find(|p| p.url.ends_with("/2")).unwrap();
+        let silent = "reviewer hasn't reviewed the newest commit";
+        assert!(second.why.iter().any(|why| why == silent));
     }
 
     #[test]
