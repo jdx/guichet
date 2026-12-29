@@ -188,11 +188,16 @@ fn one_that_cannot_be_read_is_not_forgotten() {
 #[test]
 fn without_the_log_there_is_none() {
     let setup = setup();
+    let start = setup.start("when-done", &seven()).json();
     let log = setup.dir.path().join(journal::FILE);
     std::fs::remove_file(&log).unwrap();
     std::fs::create_dir(&log).unwrap();
-    let message = setup.refused("when-done", &seven());
-    assert!(message.contains("wasn't saved"), "{message}");
+    let credential = setup.passkey.get(&start["options"]);
+    let late = setup.finish(&start, &seven(), credential).error();
+    let early = setup.start("when-done", &seven()).error();
+    for e in [late, early] {
+        assert!(e.contains("could not read"), "{e}");
+    }
     assert_eq!(setup.pending(), None);
 }
 
@@ -207,4 +212,27 @@ fn a_finished_pull_request_still_waits_for_a_go_ahead() {
     setup.list();
     assert!(setup.github.marks().is_empty());
     assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn a_late_passkey_does_not_undo_a_later_decision() {
+    for (first, second) in [
+        (None, "withdraw"),
+        (None, "approve"),
+        (Some("when-done"), "withdraw"),
+        (None, "when-done"),
+    ] {
+        let setup = setup();
+        if let Some(first) = first {
+            setup.confirm(first, &seven());
+        }
+        let late = setup.start("when-done", &seven()).json();
+        setup.confirm(second, &seven());
+        let before = setup.pending();
+        let credential = setup.passkey.get(&late["options"]);
+        let e = setup.finish(&late, &seven(), credential).error();
+        assert!(e.contains("decided about it meanwhile"), "{second}: {e}");
+        assert_eq!(setup.pending(), before, "{second}");
+        assert_eq!(before.is_some(), second == "when-done");
+    }
 }

@@ -88,8 +88,9 @@ struct Confirmation {
     action: Action,
     targets: Vec<Target>,
     /// What was there when the challenge was made, for [`Action::WhenDone`]. Whatever
-    /// comes later isn't covered, also if it comes before the passkey.
-    go: Option<GoAhead>,
+    /// comes later isn't covered, also if it comes before the passkey. The number is how
+    /// much was decided about the pull request until then.
+    go: Option<(GoAhead, usize)>,
     challenge: PasskeyAuthentication,
 }
 
@@ -153,8 +154,9 @@ impl Desk {
         let passkeys: Vec<_> = passkeys.into_iter().map(|p| p.passkey).collect();
         let (go, covers) = match (action, targets.as_slice()) {
             (Action::WhenDone, [target]) => {
+                let decided = self.decided(target)?;
                 let (go, covers) = self.go_ahead(target)?;
-                (Some(go), covers)
+                (Some((go, decided)), covers)
             }
             (Action::WhenDone, _) => bail!("a go-ahead is for one pull request at a time"),
             _ => (None, Vec::new()),
@@ -172,6 +174,18 @@ impl Desk {
             options,
             covers,
         })
+    }
+
+    /// How many entries the log has about a pull request. An approval, a withdrawal or
+    /// another go-ahead adds one.
+    fn decided(&self, target: &Target) -> Result<usize> {
+        let entries = journal::read(&self.config.dir)?;
+        Ok((entries.iter().flatten())
+            .filter(|entry| {
+                entry.repository.as_ref() == Some(&target.repository)
+                    && entry.number == Some(target.number)
+            })
+            .count())
     }
 
     /// What a go-ahead for `target` would be, and what it excuses.
@@ -225,7 +239,14 @@ impl Desk {
             .used(&result)
             .wrap_err("nothing was changed")?;
         match (go, targets.as_slice()) {
-            (Some(go), [target]) => Ok(vec![self.keep(target, go, id, &passkey)]),
+            (Some((go, decided)), [target]) => {
+                ensure!(
+                    self.decided(target)? == decided,
+                    "something else was decided about it meanwhile. Load the page again. \
+                     Nothing was changed"
+                );
+                Ok(vec![self.keep(target, go, id, &passkey)])
+            }
             _ => Ok(self.settle_all(action, &targets, id, &passkey)),
         }
     }
