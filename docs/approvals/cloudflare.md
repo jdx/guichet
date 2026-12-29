@@ -35,7 +35,7 @@ out of reach of agents. Use a browser they don't control.
    mise run test-approvals
    cargo build --release --locked -p guichet-approve
    cd crates/guichet-approve/worker
-   wrangler deploy
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler deploy
    ```
 
    The first deploy has no credentials. Configure the custom domain and Access
@@ -44,7 +44,7 @@ out of reach of agents. Use a browser they don't control.
    Deploy manually after reviewing changes. The normal CI deployment only
    updates the notification Worker.
 3. From the same directory, set these Worker secrets with
-   `wrangler secret put NAME`. Do not commit values to the repository.
+   `mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put NAME`. Do not commit values to the repository.
 
    | Name | Value |
    | --- | --- |
@@ -62,8 +62,8 @@ out of reach of agents. Use a browser they don't control.
      internal=$(openssl rand -hex 32) && test -n "$internal" &&
        app_key=$(openssl pkcs8 -topk8 -nocrypt -in /path/to/app.pem -outform DER |
          openssl base64 -A) && test -n "$app_key" &&
-       printf '%s' "$internal" | wrangler secret put INTERNAL_KEY &&
-       printf '%s' "$app_key" | wrangler secret put APP_KEY
+       printf '%s' "$internal" | mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put INTERNAL_KEY &&
+       printf '%s' "$app_key" | mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put APP_KEY
    )
    ```
 
@@ -76,7 +76,7 @@ out of reach of agents. Use a browser they don't control.
    (
      set -o pipefail
      passkey=$(../../../target/release/guichet-approve enroll-worker https://approve.example.org) &&
-       test -n "$passkey" && printf '%s' "$passkey" | wrangler secret put PASSKEY
+       test -n "$passkey" && printf '%s' "$passkey" | mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put PASSKEY
    )
    ```
 
