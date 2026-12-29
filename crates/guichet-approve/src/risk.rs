@@ -83,10 +83,11 @@ const DATA_FORMATS: &[&str] = &["hcl", "json", "nix", "toml", "txt", "xml", "yam
 /// `cargo.lock` and `pnpm-lock.yaml`, but not `clock.rs` or `lock.rs`. Many tools have
 /// their own name for it, so this doesn't list them.
 fn is_lock_file(name: &str) -> bool {
-    let words: Vec<&str> = name.split(['.', '-', '_']).collect();
-    let last = words.last().copied().unwrap_or_default();
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+    let format = name.rsplit_once('.').map_or("", |(_, format)| format);
     words.iter().any(|word| LOCK_WORDS.contains(word))
-        && (LOCK_WORDS.contains(&last) || DATA_FORMATS.contains(&last))
+        && (words.last().is_some_and(|last| LOCK_WORDS.contains(last))
+            || DATA_FORMATS.contains(&format))
 }
 
 /// Everything that `path` touches. Paths are compared in lower case.
@@ -161,6 +162,7 @@ mod tests {
             "lockfile",
             "gems.locked",
             "widget.opam.locked",
+            "widget+lock.json",
         ] {
             assert_eq!(risks(path), [Dependencies], "{path}");
         }
@@ -171,6 +173,7 @@ mod tests {
             "src/clock.json",
             "src/lock.rs",
             "src/locked.rs",
+            "src/locked_config_json",
             "src/file_lock.rs",
             "web/unlock-button.tsx",
             "docs/locking.md",
