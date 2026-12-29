@@ -461,6 +461,7 @@ fn about(entry: &Entry) -> Option<About<'_>> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_newer_database_is_refused() {
@@ -483,6 +484,15 @@ mod tests {
         ));
         ready(db.batch(&statements)).unwrap();
         let store = ready(Store::open(Box::new(db))).unwrap();
+        let rows = ready(
+            store
+                .db
+                .batch(&[sql!("SELECT kind, started_at FROM checks")]),
+        )
+        .unwrap();
+        assert_eq!(rows[0].len(), 1);
+        assert_eq!(rows[0][0]["kind"], "full");
+        assert_eq!(rows[0][0]["started_at"], 1);
         assert!(ready(store.page()).unwrap()["report"].is_null());
     }
 
@@ -517,14 +527,22 @@ mod tests {
     fn a_late_list_doesnt_replace_a_newer_one() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::UNIX_EPOCH;
+        let totals = Totals {
+            counted: 1,
+            read: 1,
+            steady: true,
+        };
         let begin = || ready(store.begin_check(Kind::Full, now)).unwrap();
         let (slow, fast) = (begin(), begin());
         for (check, thread) in [(fast, "new"), (slow, "old")] {
             let list = [(thread.to_string(), 1)];
-            ready(store.finish_check(check, now, &Outcome::Ok, None, Some(&list))).unwrap();
+            ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&list))).unwrap();
+            ready(store.save_report(check, now)).unwrap();
         }
-        let rows = ready(store.db.batch(&[sql!("SELECT entries FROM lists")])).unwrap();
+        let sql = sql!("SELECT l.entries, r.check_id FROM lists l JOIN reports r");
+        let rows = ready(store.db.batch(&[sql])).unwrap();
         assert_eq!(rows[0][0]["entries"], r#"[["new",1]]"#);
+        assert_eq!(rows[0][0]["check_id"], fast);
     }
 
     #[test]
