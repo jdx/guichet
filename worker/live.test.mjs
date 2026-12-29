@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { findBrowser, open } from "./browser.mjs";
-import { NOW, item, pull, pulls, row, waiting } from "./examples.mjs";
+import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { errorPage, page } from "./src/page.js";
 
 const program = findBrowser();
@@ -18,6 +18,16 @@ const FASTER = `{
   Date.now = () => start + (now() - start) * ${SPEED};
 }`;
 
+test("a browser that ends is noticed", { skip }, async () => {
+  const own = await open(program);
+  const { run } = await own.tab("data:text/html,x");
+  const never = run("new Promise(() => {})");
+  await Promise.all([assert.rejects(never, /the browser/), own.stop()]);
+  await assert.rejects(run("1"), /the browser/);
+  // This waits for what has already happened.
+  await own.close();
+});
+
 let browser;
 before(async () => {
   if (!skip) browser = await open(program);
@@ -26,7 +36,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, origins: [], ready: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -39,6 +49,7 @@ async function visit(t, items, size) {
     if (request.method === "POST") {
       world.origins.push(request.headers.origin);
       const id = Number(new URLSearchParams(body).get("item"));
+      world.sent.push([id, Number(new URLSearchParams(body).get("until"))]);
       const { loads } = world;
       await new Promise((done) => setTimeout(done, world.slow));
       world.meanwhile = world.loads - loads;
@@ -183,6 +194,33 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
     await until(`!window.same && document.querySelectorAll(".gone").length === 2`);
     assert.deepEqual(world.origins, Array(4).fill(world.origin));
+  });
+
+  test("a tap is about what the user saw, also if others are still on their way", async (t) => {
+    const world = await visit(t, many(4));
+    const { run, until } = world.tab;
+    world.slow = 200;
+    await run(`for (const id of [1, 2, 3]) document.querySelector("#w" + id + " button").click()`);
+    // Someone writes before the answers to the first ones arrive.
+    world.items = world.items.map((it) => (it.id === 3 ? { ...it, since: at(NOW - 60) } : it));
+    await until(`document.querySelectorAll(".gone").length === 3`);
+    assert.deepEqual(world.sent, [1, 2, 3].map((id) => [id, NOW - 3600]));
+  });
+
+  test("the focus stays on a row that is folded away", async (t) => {
+    const world = await visit(t, many(9));
+    const { run, until } = world.tab;
+    const focused = `(({ nodeName, id }) => [nodeName, id])(document.activeElement).concat(document.activeElement.closest(".row")?.id).join()`;
+    await run(`document.querySelector("#w6 button").focus({ preventScroll: true })`);
+    world.items = [item(100), ...world.items];
+    await until(`!!document.querySelector("#more-waiting #w6")`);
+    assert.equal(await run(focused), "BUTTON,,w6");
+    assert.equal(await run(`document.getElementById("more-waiting").open`), true, "it can be seen");
+    // The same for the other control of a row, and the fold is left alone from now on.
+    await run(`document.querySelector("#w5 a.title").focus({ preventScroll: true })`);
+    world.items = [item(101), ...world.items];
+    await until(`!!document.querySelector("#more-waiting #w5")`);
+    assert.equal(await run(focused), "A,,w5");
   });
 
   test("no update gets in the way of a slow tap", async (t) => {

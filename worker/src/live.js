@@ -83,10 +83,24 @@ function inPlace(change) {
   if (kept) scrollBy({ top: kept.element.getBoundingClientRect().top - kept.top, behavior: "instant" });
 }
 
-/** Load the page, or send a form. Throws unless the Worker answers with the page. */
-async function load(form) {
-  const answer = await fetch(form?.getAttribute("action") ?? "/", {
-    ...(form && { method: "POST", body: new URLSearchParams(new FormData(form)) }),
+/** Do `change`, and keep the focus where it is, also in a row that moves into a fold. */
+function inFocus(change) {
+  const focused = document.activeElement;
+  const id = root().contains(focused) && focused.closest("[id]")?.id;
+  const controls = () => [...(document.getElementById(id)?.querySelectorAll("a, button, summary") ?? [])];
+  const nth = id ? controls().indexOf(focused) : -1;
+  change();
+  if (nth < 0 || document.activeElement === focused) return;
+  const control = controls()[nth];
+  // What is closed can't have the focus.
+  for (let fold = control?.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+  control?.focus({ preventScroll: true });
+}
+
+/** Load the page, or send something. Throws unless the Worker answers with the page. */
+async function load(path = "/", body) {
+  const answer = await fetch(path, {
+    ...(body && { method: "POST", body }),
     signal: AbortSignal.timeout(TIMEOUT),
   });
   const html = new DOMParser().parseFromString(await answer.text(), "text/html");
@@ -96,7 +110,7 @@ async function load(form) {
 }
 
 function show({ page, title }) {
-  inPlace(() => match(root(), page));
+  inPlace(() => inFocus(() => match(root(), page)));
   document.title = title;
   updated = Date.now();
 }
@@ -137,14 +151,13 @@ async function update() {
   later(EVERY);
 }
 
-/** One after the other, so that no answer is from before another tap. */
+/** One after the other. Only the answer to the last tap is from after all of them. */
 let taps = Promise.resolve();
-async function tap(form) {
+async function tap(form, path, body, mine) {
   const row = form.closest("[id]")?.id;
   const button = form.querySelector("button");
-  const mine = ++started;
   try {
-    const next = await load(form);
+    const next = await load(path, body);
     if (mine !== started) return;
     show(next);
     document.getElementById(row)?.querySelector("button")?.focus({ preventScroll: true });
@@ -161,10 +174,11 @@ async function tap(form) {
 document.addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target;
+  // It is about what the user sees now, whatever arrives before it is sent.
+  const [path, body, mine] = [form.getAttribute("action"), new URLSearchParams(new FormData(form)), ++started];
   form.querySelector("button").disabled = true;
-  started++;
   tapping++;
-  taps = taps.then(() => tap(form));
+  taps = taps.then(() => tap(form, path, body, mine));
 });
 
 for (const kind of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {

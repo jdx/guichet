@@ -365,14 +365,17 @@ impl Store {
                 ),
                 // GitHub's entry for a security report has no link and no number.
                 sql!(
+                    // A renamed repository is still the same. `repo` is its newest name,
+                    // from the row with the latest time.
                     "SELECT repo, count(DISTINCT key) AS count, max(updated_at) AS newest
                      FROM (SELECT t.key, a.updated_at,
+                         a.payload ->> '$.repository.id' AS repo_id,
                          a.payload ->> '$.repository.full_name' AS repo
                        FROM threads t INDEXED BY threads_unrecognized
                          CROSS JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                        WHERE t.subject_id IS NULL
                          AND a.payload ->> '$.subject.type' = 'RepositoryAdvisory')
-                     WHERE repo IS NOT NULL GROUP BY repo ORDER BY newest DESC, repo"
+                     WHERE repo IS NOT NULL GROUP BY coalesce(repo_id, repo) ORDER BY newest DESC, repo"
                 ),
             ])
             .await?;
@@ -576,6 +579,10 @@ mod tests {
         };
         let found = ready(store.waiting(at(500))).unwrap().security;
         assert_eq!(found, [reports("widget", 2, 300), reports("lathe", 1, 150)]);
+        // The repository gets another name, and one of its reports is written about again.
+        save(&[entry(2, 350, "RepositoryAdvisory", "gadget")]);
+        let found = ready(store.waiting(at(500))).unwrap().security;
+        assert_eq!(found, [reports("gadget", 2, 350), reports("lathe", 1, 150)]);
     }
 
     /// The numbers that are listed, and whether each is done.

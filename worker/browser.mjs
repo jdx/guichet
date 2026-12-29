@@ -21,6 +21,7 @@ export async function open(program) {
   // It only opens pages of the test, and a sandbox isn't possible everywhere.
   const args = ["--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`];
   const child = spawn(program, args, { stdio: ["ignore", "ignore", "pipe"] });
+  const ended = new Promise((done) => child.on("exit", done).on("error", done));
   const address = await new Promise((resolve, reject) => {
     let text = "";
     child.on("error", reject);
@@ -42,11 +43,23 @@ export async function open(program) {
     if (error) reject?.(new Error(error.message));
     else resolve?.(result);
   };
+  socket.onclose = () => {
+    for (const { reject } of waiting.values()) reject(new Error("the browser has ended"));
+    waiting.clear();
+  };
   const send = (method, params, sessionId) =>
     new Promise((resolve, reject) => {
-      waiting.set(++last, { resolve, reject });
-      socket.send(JSON.stringify({ id: last, method, params, sessionId }));
+      if (socket.readyState !== WebSocket.OPEN) throw new Error("the browser has ended");
+      const id = ++last;
+      const late = setTimeout(() => {
+        waiting.delete(id);
+        reject(new Error(`the browser didn't answer ${method}`));
+      }, 20_000);
+      const done = (then) => (value) => (clearTimeout(late), then(value));
+      waiting.set(id, { resolve: done(resolve), reject: done(reject) });
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
+  const stop = () => (child.kill(), ended);
   return {
     /** A new tab. `script` runs in it before the page's own. */
     async tab(url, { width = 390, height = 800, dark = false, script = "" } = {}) {
@@ -80,10 +93,9 @@ export async function open(program) {
       const point = (x, y) => tell("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       return { run, until, picture, point };
     },
+    stop,
     async close() {
-      const ended = new Promise((done) => child.on("exit", done));
-      child.kill();
-      await ended;
+      await stop();
       await rm(profile, { recursive: true, force: true, maxRetries: 5 });
     },
   };
