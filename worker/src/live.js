@@ -11,9 +11,10 @@ const root = () => document.getElementById("page");
 let updated = Date.now();
 let touched = 0;
 let started = 0;
-/** Taps that the Worker hasn't answered yet. */
+/** Taps whose answer isn't on the page yet. */
 let tapping = 0;
 let timer;
+let aging;
 
 /** Make `from` look like `to`, and touch only what is different. */
 function match(from, to) {
@@ -107,17 +108,24 @@ async function load(path = "/", body) {
   const html = new DOMParser().parseFromString(await answer.text(), "text/html");
   const page = html.getElementById("page");
   if (!answer.ok || !page) throw new Error("this isn't the page");
-  return { page, title: html.title };
+  return { page, title: html.title, at: Date.now() };
 }
 
-function show({ page, title }) {
+function show({ page, title, at }) {
   inPlace(() => inFocus(() => match(root(), page)));
   document.title = title;
-  updated = Date.now();
+  updated = at;
+  age();
 }
 
 /** Stop saying that nothing was missed. This moves nothing. */
 const doubt = () => document.getElementById("state")?.classList.add("old");
+
+/** Do that once the page is too old, whatever keeps it from being updated. */
+function age() {
+  clearTimeout(aging);
+  aging = setTimeout(doubt, updated + 2 * EVERY - Date.now());
+}
 
 /** Say that this page is old. */
 function outdated() {
@@ -152,23 +160,41 @@ async function update() {
   later(EVERY);
 }
 
+/** Wait while the user touches the page, unless they haven't since that time. */
+async function calm(since) {
+  for (let wait; touched > since && (wait = touched + UNTOUCHED - Date.now()) > 0; ) {
+    await new Promise((done) => setTimeout(done, wait));
+  }
+}
+
 /** One after the other. Only the answer to the last tap is from after all of them. */
 let taps = Promise.resolve();
-async function tap(form, path, body, mine) {
-  const row = form.closest("[id]")?.id;
+async function tap(form, path, body, mine, sent) {
+  const next = await load(path, body).catch(() => null);
+  if (!next && mine === started) doubt();
+  // The next tap doesn't wait for this.
+  calm(sent).then(() => answered(form, next, mine));
+}
+
+/** Show the answer to a tap. Without `next`, there was none. */
+function answered(form, next, mine) {
   const button = form.querySelector("button");
+  let wait = EVERY;
   try {
-    const next = await load(path, body);
-    if (mine !== started) return;
-    show(next);
-    document.getElementById(row)?.querySelector("button")?.focus({ preventScroll: true });
-  } catch {
-    button.disabled = false;
-    button.textContent = "Didn't work. Try again";
-    if (mine === started) outdated();
+    if (!next) {
+      button.disabled = false;
+      button.textContent = "Didn't work. Try again";
+      if (mine === started) outdated();
+    } else if (mine === started) {
+      const row = form.closest("[id]")?.id;
+      // The button lost the focus when it was disabled. Now the user may have it elsewhere.
+      const isLost = [document.body, button].includes(document.activeElement);
+      show(next);
+      if (isLost) document.getElementById(row)?.querySelector("button")?.focus({ preventScroll: true });
+      wait += next.at - Date.now();
+    }
   } finally {
-    tapping--;
-    later(EVERY);
+    if (!--tapping) later(Math.max(0, wait));
   }
 }
 
@@ -176,10 +202,10 @@ document.addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target;
   // It is about what the user sees now, whatever arrives before it is sent.
-  const [path, body, mine] = [form.getAttribute("action"), new URLSearchParams(new FormData(form)), ++started];
+  const [path, body, mine, sent] = [form.getAttribute("action"), new URLSearchParams(new FormData(form)), ++started, Date.now()];
   form.querySelector("button").disabled = true;
   tapping++;
-  taps = taps.then(() => tap(form, path, body, mine));
+  taps = taps.then(() => tap(form, path, body, mine, sent));
 });
 
 for (const kind of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
@@ -194,6 +220,7 @@ function back() {
   touched = 0;
   later(Math.max(0, EVERY - old));
 }
+age();
 document.addEventListener("visibilitychange", back);
 addEventListener("pageshow", back);
 later(EVERY);

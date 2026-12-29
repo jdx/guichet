@@ -229,9 +229,10 @@ that shows titles.
 
 A small script in the page loads it again every minute and changes only what is different, so
 nothing closes or moves while someone reads. An update waits until the page hasn't been
-touched for some seconds. If one fails, the page stops saying that nothing was missed and
-says how old it is. If the lists can't be read at all, there is an error page and never an
-empty list.
+touched for some seconds, and so does the answer to a tap if something else was touched
+since. If an update fails, the page stops saying that nothing was missed and says how old it
+is. It also stops saying that if there was no update for two minutes. If the lists can't be
+read at all, there is an error page and never an empty list.
 
 Everything on the page is made by the Worker, and all text from GitHub is escaped. The script
 comes from the Worker too. The content security policy allows no other script, and connections

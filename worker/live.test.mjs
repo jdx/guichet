@@ -75,6 +75,13 @@ async function visit(t, items, size) {
   return world;
 }
 const many = (n, first = 1) => Array.from({ length: n }, (_, i) => item(first + i));
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+/** Wait until this is true here, not in the browser. */
+async function eventually(check, what) {
+  for (const end = Date.now() + 10_000; !check(); await sleep(5)) assert.ok(Date.now() < end, `${what} in time`);
+}
+const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
+const TOUCH = `window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`;
 const top = (id) => `document.getElementById("${id}").getBoundingClientRect().top`;
 
 // Each has its own tab and server, so they can run at the same time.
@@ -148,25 +155,28 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("nothing changes while the user touches the page", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
-    await run(`window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`);
+    await run(TOUCH);
     world.items = many(3);
-    await new Promise((done) => setTimeout(done, 2500));
+    // After two minutes, it is too old to say that nothing was missed.
+    await until(`!(${visible("state")})`);
+    await sleep(300);
     assert.equal(await run(`document.getElementById("w3")`), null);
+    assert.equal(await run(visible("old")), false, "nothing moves under their finger");
     await run("clearInterval(touching)");
     await until(`!!document.getElementById("w3")`);
+    assert.equal(await run(visible("state")), true);
   });
 
   test("nor when an update fails while they do", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
-    const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
     Object.assign(world, { down: true, slow: 300 });
     const { asked } = world;
-    while (world.asked === asked) await new Promise((done) => setTimeout(done, 5));
+    await eventually(() => world.asked > asked, "it asks for an update");
     // The answer is on its way.
-    await run(`window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`);
+    await run(TOUCH);
     await until(`!(${visible("state")})`);
-    await new Promise((done) => setTimeout(done, 500));
+    await sleep(500);
     assert.equal(await run(visible("old")), false, "nothing moves under their finger");
     await run("clearInterval(touching)");
     await until(visible("old"));
@@ -223,6 +233,50 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(focused), "A,,w5");
   });
 
+  test("the answer to a tap waits while the user touches something else", async (t) => {
+    const world = await visit(t, many(4));
+    const { run, until } = world.tab;
+    const gone = `document.querySelectorAll(".gone").length`;
+    const { loads } = world;
+    world.slow = 200;
+    await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click(); ${TOUCH}`);
+    await eventually(() => world.loads > loads, "the answer is there");
+    await sleep(300);
+    assert.equal(await run(gone), 0, "nothing moves under their finger");
+    // The next tap doesn't wait for that, and shows both.
+    await run(`clearInterval(touching); document.querySelector("#w2 button").click()`);
+    await until(`${gone} === 2`);
+
+    // The same if it fails.
+    world.down = true;
+    const failed = `document.querySelector("#w3 button").textContent.startsWith("Didn't work")`;
+    await run(`document.querySelector("#w3 button").click(); ${TOUCH}`);
+    await until(`!(${visible("state")})`);
+    await sleep(300);
+    assert.deepEqual([await run(failed), await run(visible("old"))], [false, false]);
+    await run("clearInterval(touching)");
+    await until(`${failed} && ${visible("old")}`);
+  });
+
+  test("a tap takes the focus along, unless the user moves it", async (t) => {
+    const world = await visit(t, many(3));
+    const { run, until } = world.tab;
+    const focused = `document.activeElement.closest(".row")?.id`;
+    const tap = (id) => `document.querySelector("#w${id} button").focus(); document.querySelector("#w${id} button").click()`;
+    const { loads } = world;
+    world.slow = 200;
+    // Also if the answer has to wait.
+    await run(`${tap(1)}; ${TOUCH}`);
+    await eventually(() => world.loads > loads, "the answer is there");
+    await sleep(100);
+    await run("clearInterval(touching)");
+    await until(`document.querySelectorAll(".gone").length === 1`);
+    assert.equal(await run(focused), "w1");
+    await run(`${tap(2)}; document.querySelector("#w3 a.title").focus()`);
+    await until(`document.querySelectorAll(".gone").length === 2`);
+    assert.equal(await run(focused), "w3");
+  });
+
   test("no update gets in the way of a slow tap", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
@@ -239,7 +293,6 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("a page that can't be updated says so, and recovers", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
-    const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
     assert.deepEqual([await run(visible("old")), await run(visible("state"))], [false, true]);
     world.down = true;
     await until(visible("old"));
