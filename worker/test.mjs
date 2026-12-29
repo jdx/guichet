@@ -122,6 +122,8 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(stdout, /Sure: yes/);
 
   // The independent check finds what is saved, and what isn't.
+  // The first check took a while, and someone called for the user meanwhile.
+  db.exec("UPDATE checks SET started_at = started_at - 600 WHERE id = 1");
   const { first } = db.prepare("SELECT min(started_at) AS first FROM checks").get();
   const { last } = db.prepare("SELECT max(saved_at) AS last FROM arrivals").get();
   const record = {

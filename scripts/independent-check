@@ -199,8 +199,8 @@ def worker(config):
 
     opener = urllib.request.build_opener(NoRedirects)
 
-    def ask(path, body=None):
-        data = None if body is None else json.dumps(body).encode()
+    def ask(path, body):
+        data = json.dumps(body).encode()
         with opener.open(urllib.request.Request(url + path, data, headers), timeout=60) as answer:
             return json.load(answer)
 
@@ -209,21 +209,20 @@ def worker(config):
 
 def compare(folder, config):
     ask = worker(config)
-    start = ask("/status")["first_check"]
+    answer = ask("/saved", {"after": 0})
+    start = answer["since"]
     if start is None:
         sys.exit("guichet hasn't checked GitHub yet")
-    start = seconds(start)
     now = time.time()
     saved = collections.defaultdict(dict)
     # The notifications about each issue, pull request and discussion.
     about = collections.defaultdict(list)
-    last = 0
-    while rows := ask("/saved", {"after": last}):
+    while rows := answer["updates"]:
         for row in rows:
             key, updated, at = row["thread_key"], row["updated_at"], row["saved_at"]
             saved[key][updated] = min(at, saved[key].get(updated, at))
             about[row["repo_id"], row["type"], row["ref"]].append((updated, at))
-        last = rows[-1]["id"]
+        answer = ask("/saved", {"after": rows[-1]["id"]})
     days = collections.defaultdict(collections.Counter)
     problems = set()
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
