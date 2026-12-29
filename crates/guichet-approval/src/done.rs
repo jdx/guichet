@@ -479,8 +479,13 @@ fn findings(
             continue;
         }
         let name = post.author.as_ref().map_or("", |by| &by.login);
+        // A link to what wasn't changed is always later, also in the same second.
+        let is_after = |answer: &Post| {
+            answer.written() > post.written()
+                || (post.edited_at.is_none() && answer.written() == post.written())
+        };
         let answers = (seen.posts.iter())
-            .filter(|answer| by_owner(answer) && answer.written() > post.written())
+            .filter(|answer| by_owner(answer) && is_after(answer))
             .filter(|answer| links_to(&answer.body, &post.anchor));
         let answers = newest(answers);
         if answers.is_empty() {

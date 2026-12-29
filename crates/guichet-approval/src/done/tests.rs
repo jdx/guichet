@@ -724,4 +724,13 @@ fn an_edit_counts_as_the_last_word() {
     };
     assert!(matches!(early(None), Verdict::Wait(_)));
     assert_eq!(early(Some(at(6))), Verdict::Mark);
+    // In the same second, only the first text is known to be the one it is about.
+    assert_eq!(early(Some(at(5))), Verdict::Mark);
+    waits("findings without a thread", |_, seen| {
+        let mut review = review(7, bot("coderabbitai"), 3, OLD, found);
+        review.edited_at = Some(at(5));
+        seen.posts.push(review);
+        let answer = format!("Fixed: {link}");
+        seen.posts.push(post(9, person("owner"), 5, &answer));
+    });
 }
