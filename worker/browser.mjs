@@ -20,6 +20,8 @@ export async function open(program) {
   const profile = await mkdtemp(join(tmpdir(), "guichet-browser-"));
   // It only opens pages of the test, and a sandbox isn't possible everywhere.
   const args = ["--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`];
+  // A mouse, also on a machine without one: 2 can hover, and 4 is a fine pointer.
+  args.push("--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4");
   const child = spawn(program, args, { stdio: ["ignore", "ignore", "pipe"] });
   const ended = new Promise((done) => child.on("exit", done).on("error", done));
   const address = await new Promise((resolve, reject) => {
