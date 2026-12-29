@@ -1,6 +1,10 @@
+---
+description: How guichet reads GitHub's notification list, what it saves, and how it can tell that nothing is missing.
+---
+
 # Catching every notification
 
-The first stage of guichet saves every GitHub notification its user gets and
+guichet saves every GitHub notification its user gets and
 can show that none is missing. It only reads from GitHub. It never marks a
 notification as read or done, unsubscribes, comments or changes anything.
 
@@ -253,17 +257,3 @@ database and a server that behaves like GitHub's list.
 | `guichet-store` | The database, and whether it can be complete |
 
 `guichet-github` and `guichet-store` don't depend on each other.
-
-## Growing into a work list
-
-The next stage adds work items without changing what is above:
-
-- Items link to `subjects`, so everything about one issue meets in one place,
-  whichever thread or source it came from.
-- `arrivals` has a `source` column. GitHub App events, ideas typed by the user
-  and other sources are saved the same way.
-- `arrivals` has an empty `outcome` column. Sorting fills it in: joined an item,
-  created one, or hidden by a named rule. "Received" and "accounted for" are
-  then two counts over one table.
-- Sorting reads `arrivals` and never GitHub's list, so it can be stopped,
-  changed or run again without losing anything.

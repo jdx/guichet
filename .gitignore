@@ -2,3 +2,6 @@
 .claude/settings.local.json
 .wrangler
 /worker/build/
+node_modules
+/docs/.vitepress/cache/
+/docs/.vitepress/dist/

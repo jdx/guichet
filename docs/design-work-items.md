@@ -1,3 +1,7 @@
+---
+description: What a work item is, how agents claim one, and how guichet decides who is waiting for its user.
+---
+
 # Work items
 
 guichet's unit is a piece of work, not a notification. A work item says what the
