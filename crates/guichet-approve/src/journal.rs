@@ -152,20 +152,27 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
     Ok(approved)
 }
 
-/// The pull requests that were on top of `number` when they were approved, and
-/// still have such an approval. It counts for the changes of `number` too.
-pub fn on_top(dir: &Path, repository: &str, number: u64) -> Result<BTreeSet<u64>> {
+/// The commits that were approved while they were on top of `number`, by pull
+/// request, and still have an approval. It counts for the changes of `number` too.
+pub fn on_top(
+    dir: &Path,
+    repository: &str,
+    number: u64,
+) -> Result<BTreeMap<u64, BTreeSet<String>>> {
     let approved = approved(dir)?;
-    Ok(read(dir)?
-        .into_iter()
-        .flatten()
-        .filter(|e| e.repository.as_deref() == Some(repository) && e.on.contains(&number))
-        .filter_map(|e| Some((e.number?, e.commit?)))
-        .filter(|(number, commit)| {
-            (approved.get(&(repository.to_string(), *number))).is_some_and(|c| c.contains(commit))
-        })
-        .map(|(number, _)| number)
-        .collect())
+    let mut found: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for entry in read(dir)?.into_iter().flatten() {
+        let (Some(upper), Some(commit)) = (entry.number, entry.commit) else {
+            continue;
+        };
+        if entry.repository.as_deref() == Some(repository)
+            && entry.on.contains(&number)
+            && (approved.get(&(repository.to_string(), upper))).is_some_and(|c| c.contains(&commit))
+        {
+            found.entry(upper).or_default().insert(commit);
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

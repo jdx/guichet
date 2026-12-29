@@ -1067,6 +1067,14 @@ fn withdrawing_includes_what_is_on_top() {
     assert!(page(7).contains("on top are included"));
     assert_eq!(offered(&page(9)), [json!([target(9, &commit('c'))])]);
     assert!(!page(9).contains("on top are included"));
+    // An approval from after it was on top isn't part of that.
+    setup
+        .github
+        .change(9, |p| p["head"]["sha"] = commit('d').into());
+    setup.confirm("approve", &json!([target(9, &commit('d'))]));
+    assert_eq!(offered(&page(7)), [lowest(3)]);
+    let both = json!([target(9, &commit('d')), target(9, &commit('c'))]);
+    assert_eq!(offered(&page(9)), [both]);
     // Once it is withdrawn, it isn't offered again.
     setup.confirm("withdraw", &json!([target(9, &commit('c'))]));
     assert_eq!(offered(&page(7)), [lowest(2)]);

@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use maud::Html as Markup;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
@@ -199,12 +200,18 @@ async fn confirm(
                 page::confirm(&lowest_first(found), &refused)
             }
             Action::Withdraw => {
-                // An approval of what is on top covers these changes too.
-                let mut above = Vec::new();
+                // Approvals of what was on top cover these changes too. Others of the
+                // same pull requests don't.
+                let mut above: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
                 for (repository, number) in &pulls {
                     match journal::on_top(&config.dir, repository, *number) {
-                        Ok(numbers) => {
-                            above.extend(numbers.into_iter().map(|n| (repository.clone(), n)));
+                        Ok(found) => {
+                            for (upper, commits) in found {
+                                let pull = (repository.clone(), upper);
+                                if !pulls.contains(&pull) {
+                                    above.entry(pull).or_default().extend(commits);
+                                }
+                            }
                         }
                         Err(e) => refused.push((
                             format!("What is on top of {repository}#{number}"),
@@ -212,14 +219,13 @@ async fn confirm(
                         )),
                     }
                 }
-                let asked = pulls.len();
-                for pull in above {
-                    if !pulls.contains(&pull) {
-                        pulls.push(pull);
-                    }
-                }
+                pulls.extend(above.keys().cloned());
                 let mut found = read(&pulls, &mut refused, |repository, number| {
-                    approvals(&app.desk, repository, number)
+                    let mut approvals = approvals(&app.desk, repository, number)?;
+                    if let Some(commits) = above.get(&(repository.to_string(), number)) {
+                        (approvals.targets).retain(|target| commits.contains(&target.commit));
+                    }
+                    Ok(approvals)
                 });
                 let mut room = MAX_TARGETS;
                 let mut left = 0;
@@ -228,7 +234,7 @@ async fn confirm(
                     approvals.targets.truncate(room);
                     room -= approvals.targets.len();
                 }
-                page::withdraw(&found, left, pulls.len() > asked, &refused)
+                page::withdraw(&found, left, !above.is_empty(), &refused)
             }
         }
     });
