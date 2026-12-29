@@ -216,11 +216,13 @@ impl Store {
         }
     }
 
-    /// Save the status for the page. `check` is the full read it comes from.
+    /// Save the status for the page. `check` is the full read it comes from. If
+    /// another guichet has saved a newer list, its report stays.
     pub fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
         let report = serde_json::to_string(&Report::new(status(self, now)?))?;
         self.db.batch(&[sql!(
-            "INSERT INTO reports (id, check_id, report) VALUES (1, ?1, ?2)
+            "INSERT INTO reports (id, check_id, report)
+             SELECT 1, check_id, ?2 FROM lists WHERE check_id = ?1
              ON CONFLICT (id) DO UPDATE SET check_id = excluded.check_id, report = excluded.report",
             check,
             report,
@@ -436,13 +438,43 @@ mod tests {
         ));
         db.batch(&statements).unwrap();
         let store = Store::prepare(Box::new(db)).unwrap();
-        store.save_report(1, Timestamp::UNIX_EPOCH).unwrap();
-        store.save_report(1, Timestamp::UNIX_EPOCH).unwrap();
         let rows = store
             .db
             .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")])
             .unwrap();
-        assert_eq!(rows[0][0]["n"], 1);
+        assert_eq!(rows[0][0]["n"], 0);
+    }
+
+    #[test]
+    fn a_late_report_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let totals = Totals {
+            counted: 0,
+            read: 0,
+            steady: true,
+        };
+        let read = || {
+            let check = store.begin_check(Kind::Full, now).unwrap();
+            store
+                .finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))
+                .unwrap();
+            check
+        };
+        let saved = || {
+            let sql = sql!("SELECT check_id FROM reports");
+            let rows = store.db.batch(&[sql]).unwrap().remove(0);
+            rows.iter()
+                .map(|row| row["check_id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (first, second) = (read(), read());
+        store.save_report(first, now).unwrap();
+        assert!(saved().is_empty());
+        for check in [second, second, first] {
+            store.save_report(check, now).unwrap();
+            assert_eq!(saved(), [second]);
+        }
     }
 
     #[test]

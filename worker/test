@@ -20,7 +20,7 @@ trap stop EXIT
 
 # start CONFIG PORT
 start() {
-  wrangler dev --config "$1" --port "$2" --persist-to "$dir/state" --env-file "$dir/env" \
+  wrangler dev worker/src/index.js --config "$1" --port "$2" --persist-to "$dir/state" --env-file "$dir/env" \
     >"$dir/log-$2" 2>&1 </dev/null &
   local worker=$!
   workers+=("$worker")
@@ -42,7 +42,6 @@ cargo test --package guichet -- --ignored d1_ || {
 
 # The same Worker, with someone signed in.
 access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@example.com" } } },'
-sed -e "s|\"main\": \"|\"main\": \"$PWD/worker/|" -e "s|^{|{ $access|" \
-  worker/wrangler.jsonc >"$dir/wrangler.jsonc"
+sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1))
 node --test worker/test.mjs
