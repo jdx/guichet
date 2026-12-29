@@ -35,6 +35,9 @@ async function visit(t, items, size) {
     if (request.method === "POST") {
       world.origins.push(request.headers.origin);
       const id = Number(new URLSearchParams(body).get("item"));
+      const { loads } = world;
+      await new Promise((done) => setTimeout(done, world.slow));
+      world.meanwhile = world.loads - loads;
       world.items = world.items.map((item) => (item.id === id ? { ...item, done: request.url === "/nothing-to-do" } : item));
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
@@ -120,10 +123,27 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
     assert.equal(await run("window.same"), true);
 
+    // The page still updates itself after several taps.
+    world.items = [...world.items, item(50)];
+    await until(`!!document.getElementById("w50")`);
+
     // The same without the script. The browser has to say where the form is from.
     await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
     await until(`!window.same && document.querySelectorAll(".gone").length === 2`);
     assert.deepEqual(world.origins, Array(4).fill(world.origin));
+  });
+
+  test("no update gets in the way of a slow tap", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    // Longer than the time between two updates.
+    world.slow = 1500;
+    await run(`document.querySelector("#w1 button").click()`);
+    await until(`document.querySelectorAll(".gone").length === 1`);
+    assert.equal(world.meanwhile, 0, "it would show the list from before the tap");
+    // Afterwards, it goes on.
+    world.items = many(3);
+    await until(`!!document.getElementById("w3")`);
   });
 
   test("a page that can't be updated says so, and recovers", async (t) => {

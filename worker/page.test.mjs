@@ -33,7 +33,7 @@ test("the page never claims more than it knows", () => {
     [{}, { list: { at: at(NOW - 2701), counted: 1, saved: 1 } }, /complete read of the list was 45 min ago/],
     [{}, { doubts: ["Nothing was checked."] }, /Nothing was checked/],
     [{ waiting: waiting([item(7)], { behind: 1, total: 9 }) }, {}, /still has to look at 1 thing that/],
-    [{ waiting: waiting([item(7)], { behind: 1540, total: 1850 }) }, {}, /1,540 of 1,850 things .* about 3 more hours/],
+    [{ waiting: waiting([item(7)], { behind: 1540, total: 1850 }) }, {}, /1,540 of 1,850 things .* about 3 more hours. The newest and what has waited longest take turns/],
     [{ waiting: waiting([item(7)], { failed: 2 }) }, {}, /couldn't look at 2 things/],
     [{ pulls: undefined }, {}, /hasn't searched for your pull requests/],
     [{ pulls: pulls({ partial: true }) }, {}, /may be missing. The last search for them was 1 min ago/],
@@ -159,6 +159,13 @@ test("at most 50 are approved at once, and never one without what is below", () 
   assert.doesNotMatch(link, /%2F(200|199)(&|$)/);
 });
 
+test("a stack that is too long for one approval leads to the whole list", () => {
+  const below = (n) => Array.from({ length: n }, (_, i) => [i + 1, false]);
+  const top = (n) => part(html(row({ pulls: pulls({ ready: [pull(99, { below: below(n) })] }) })), "pr-example/widget#99");
+  assert.match(top(49), /class="button" href="[^"]+confirm[^"]+"[^>]*>Approve all 50</);
+  assert.match(top(50), /class="button" href="https:\/\/approve\.example\/"[^>]*>Approval page</);
+});
+
 test("what isn't ready says why", () => {
   const page = html(STATES.normal);
   assert.match(text(part(page, "pr-example/lathe#409")), /failed: test \(windows-latest\), and nobody has worked on it for 5 h\|/);
@@ -179,7 +186,10 @@ test("the page shows what is being worked on", () => {
 
 test("the page shows how it knows that nothing is missing", () => {
   const page = (comparison, more) => text(html(row({}, { comparison, ...more })));
-  for (const none of [undefined, null]) assert.match(page(none), /separate check hasn't run yet/);
+  for (const none of [undefined, null]) {
+    assert.match(page(none), /separate check hasn't run yet/);
+    assert.doesNotMatch(page(none), /overdue/);
+  }
   const found = { at: at(NOW - 7200), missing: 0, late: 0, unread: 0 };
   assert.match(page(found), /separate check found nothing missing 2 h ago/);
   assert.match(page({ ...found, missing: 2, late: 1, unread: 3 }), /2 missing, 1 late, 3 not checked/);

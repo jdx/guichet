@@ -11,6 +11,8 @@ const root = () => document.getElementById("page");
 let updated = Date.now();
 let touched = 0;
 let started = 0;
+/** Taps that the Worker hasn't answered yet. */
+let tapping = 0;
 let timer;
 
 /** Make `from` look like `to`, and touch only what is different. */
@@ -98,7 +100,8 @@ function later(after) {
 }
 
 async function update() {
-  if (document.hidden) return;
+  // It would be from before the tap. The next one is planned after the tap.
+  if (document.hidden || tapping) return;
   const wait = touched + UNTOUCHED - Date.now();
   if (wait > 0) return later(wait);
   const mine = ++started;
@@ -129,8 +132,10 @@ async function tap(form) {
     button.disabled = false;
     button.textContent = "Didn't work. Try again";
     if (mine === started) outdated();
+  } finally {
+    tapping--;
+    later(EVERY);
   }
-  later(EVERY);
 }
 
 document.addEventListener("submit", (event) => {
@@ -138,6 +143,7 @@ document.addEventListener("submit", (event) => {
   const form = event.target;
   form.querySelector("button").disabled = true;
   started++;
+  tapping++;
   taps = taps.then(() => tap(form));
 });
 

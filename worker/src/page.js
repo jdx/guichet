@@ -73,7 +73,7 @@ export function holes(row, now) {
   if (behind >= FIRST_START) {
     const hours = Math.max(1, Math.round(behind / LOOKS_AN_HOUR));
     found.push(
-      `guichet still has to look at ${number(behind)} of ${count(total, "thing")} that sent a notification. That takes about ${count(hours, "more hour")}. The newest come first.`,
+      `guichet still has to look at ${number(behind)} of ${count(total, "thing")} that sent a notification. That takes about ${count(hours, "more hour")}. The newest and what has waited longest take turns.`,
     );
   } else if (behind) {
     found.push(`guichet still has to look at ${count(behind, "thing")} that sent a notification.`);
@@ -166,7 +166,9 @@ function readyRow(pull, approvals, now) {
   parts.push(ago(seconds(updated), now));
   const links = approvals.has(url) ? unapproved(pull) : [];
   const label = ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`;
-  const button = links.length
+  const button = links.length > MOST_APPROVALS
+    ? `<a class="button" href="${escape(approvals.list)}" aria-label="Approval page: ${escape(title)}">Approval page</a>`
+    : links.length
     ? `<a class="button" href="${escape(approvals.confirm(links))}" aria-label="${label}: ${escape(title)}">${label}</a>`
     : `<a class="button" href="${escape(url)}" aria-label="Merge on GitHub: ${escape(title)}">Merge on GitHub</a>`;
   return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${parts.join(" · ")}</span>${button}</div>`;
@@ -242,7 +244,7 @@ function proof(row, now, time) {
     }
     // A report from before there was one doesn't have it.
     const compared = comparison && seconds(comparison.at);
-    overdue = now - compared > longest_without_comparison;
+    overdue = Boolean(comparison) && now - compared > longest_without_comparison;
     facts.push(
       comparison
         ? `A second, separate check found ${found(comparison)} ${ago(compared, now)}${overdue ? ". It is overdue" : ""}`
