@@ -295,14 +295,14 @@ impl Store {
         Ok(row)
     }
 
-    /// Save what the independent check found. A look at older records doesn't
-    /// replace a newer result.
+    /// Save what the independent check found. It looks at all its records each time,
+    /// so this replaces what it found before.
     pub async fn compared(&self, found: Comparison, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
                 "INSERT INTO comparison (id, at, missing, late, unread) VALUES (1, ?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET at = excluded.at, missing = excluded.missing,
-               late = excluded.late, unread = excluded.unread WHERE excluded.at >= at",
+               late = excluded.late, unread = excluded.unread",
                 // A clock that is ahead must not hide that the check has stopped.
                 found.at.min(now).as_second(),
                 found.missing,
@@ -844,8 +844,8 @@ mod tests {
         for (sent, saved, doubt) in [
             (found(50, 0), found(50, 0), false),
             (found(60, 3), found(60, 3), true),
-            // It looked at older records.
-            (found(55, 0), found(60, 3), true),
+            // The record that showed it was removed.
+            (found(55, 0), found(55, 0), false),
             // Its clock is ahead.
             (found(9000, 0), found(100, 0), false),
         ] {
