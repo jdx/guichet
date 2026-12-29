@@ -8,13 +8,13 @@ use crate::files;
 use crate::journal::{self, Entry, Event};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use guichet_approval::{AuthenticationResult, CredentialID, Passkey, Uuid};
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use webauthn_rs::prelude::{AuthenticationResult, CredentialID, Passkey, Uuid};
 
 const FILE: &str = "passkeys.json";
 const INVITATION: &str = "invitation.json";

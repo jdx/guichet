@@ -91,6 +91,7 @@ jobs:
           cache-generation: v1
           cache-key-suffix: test-worker
       - run: mise run test-worker
+      - run: mise run test-approvals
 
   final:
     if: ${{ always() && !cancelled() }}

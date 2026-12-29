@@ -115,7 +115,7 @@ prefix_rule(pattern = ["guichet", ["start", "stop", "list", "status"]], decision
 
 If agents use your GitHub account, GitHub can't tell your approval from theirs.
 `guichet-approve` is a separate program that marks commits as approved once you confirm
-them with a passkey. [How it works and how to set it up](docs/approvals/README.md)
+them with a passkey. [Standalone setup](docs/approvals/README.md) · [Self-host on Cloudflare](docs/approvals/cloudflare.md)
 
 ## Status page
 
