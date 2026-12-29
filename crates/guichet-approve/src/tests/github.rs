@@ -1,0 +1,273 @@
+//! A stand-in for GitHub's API, with one repository.
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use jiff::{SignedDuration, Timestamp};
+use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub const APP: u64 = 4242;
+pub const REPOSITORY: &str = "example/widget";
+
+#[derive(Default)]
+pub struct World {
+    pub pulls: BTreeMap<u64, Value>,
+    pub files: Vec<Value>,
+    pub check_runs: Vec<Value>,
+    pub reviews: Vec<Value>,
+    /// Everything that was sent with `POST`, except for tokens.
+    pub posts: Vec<(String, Value)>,
+    /// What each token was limited to.
+    pub tokens: Vec<Value>,
+    /// Answer everything with this status.
+    pub broken: Option<u16>,
+    /// Don't answer what CI says.
+    pub broken_checks: bool,
+    /// Answer only new check runs with this status, after taking them.
+    pub broken_marks: Option<u16>,
+    /// Take approvals at once, but answer them late.
+    pub slow_approvals: bool,
+    /// Take check runs at once, but don't answer them while this is set.
+    pub hold_marks: bool,
+    /// Check runs that are being answered now, and the most there ever were.
+    pub marking: usize,
+    pub most_marking: usize,
+    /// Seconds that GitHub's clock is ahead.
+    pub ahead: i64,
+    /// Listing files takes ten seconds.
+    pub slow_files: bool,
+    /// Don't say what time it is.
+    pub no_date: bool,
+    /// Give the pull request this commit once its files were read.
+    pub push_after_files: Option<String>,
+    /// Someone changed the commit or the base and changed it back, while the
+    /// files were read.
+    pub change_and_restore: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct FakeGitHub(Arc<Mutex<World>>);
+
+pub fn commit(digit: char) -> String {
+    digit.to_string().repeat(40)
+}
+
+impl FakeGitHub {
+    pub fn world(&self) -> MutexGuard<'_, World> {
+        self.0.lock().unwrap()
+    }
+
+    /// Open a pull request, or give it another commit.
+    pub fn push(&self, number: u64, commit: &str) {
+        let pull = json!({
+            "number": number,
+            "title": format!("fix: change {number}"),
+            "state": "open",
+            "draft": false,
+            "merged_at": null,
+            "updated_at": "2026-01-01T00:00:00Z",
+            "user": { "login": "octo-agent" },
+            "head": {
+                "ref": format!("fix-{number}"),
+                "sha": commit,
+                "repo": { "full_name": REPOSITORY, "default_branch": "main" },
+            },
+            "base": {
+                "ref": "main",
+                "sha": "f".repeat(40),
+                "repo": { "full_name": REPOSITORY, "default_branch": "main" },
+            },
+            "auto_merge": null,
+            "additions": 3,
+            "deletions": 1,
+            "changed_files": 1,
+            "commits": 1,
+        });
+        self.world().pulls.insert(number, pull);
+    }
+
+    pub fn change(&self, number: u64, change: impl Fn(&mut Value)) {
+        change(self.world().pulls.get_mut(&number).unwrap());
+    }
+
+    pub fn marks(&self) -> Vec<Value> {
+        self.world().posts.iter().map(|(_, b)| b.clone()).collect()
+    }
+
+    pub fn router(&self) -> Router {
+        Router::new().fallback(answer).with_state(self.clone())
+    }
+}
+
+/// Check the app's proof the way GitHub does.
+fn require_app_login(token: &str) {
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    let decode = |text: &str| BASE64_URL_SAFE_NO_PAD.decode(text).unwrap();
+    let key = crate::github::read_key(&super::test_key()).unwrap();
+    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public().as_ref())
+        .verify(signed.as_bytes(), &decode(signature))
+        .unwrap();
+    let (header, claims) = signed.split_once('.').unwrap();
+    let header: Value = serde_json::from_slice(&decode(header)).unwrap();
+    assert_eq!(header, json!({ "alg": "RS256", "typ": "JWT" }));
+    let claims: Value = serde_json::from_slice(&decode(claims)).unwrap();
+    let time = |name: &str| claims[name].as_i64().unwrap();
+    assert_eq!(claims["iss"], APP.to_string());
+    assert!(time("exp") - time("iat") <= 600);
+}
+
+async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response {
+    let method = request.method().to_string();
+    let query = request.uri().query().unwrap_or_default().to_string();
+    let page: usize = (query.rsplit_once("&page=")).map_or(1, |(_, page)| page.parse().unwrap());
+    let path = request.uri().path().to_string();
+    let login = request.headers()["authorization"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let respond = move || respond(&github, &method, &path, page, &login, body);
+    tokio::task::spawn_blocking(respond).await.unwrap()
+}
+
+fn respond(
+    github: &FakeGitHub,
+    method: &str,
+    path: &str,
+    page: usize,
+    login: &str,
+    body: Value,
+) -> Response {
+    let mut world = github.world();
+    if let Some(status) = world.broken {
+        return (StatusCode::from_u16(status).unwrap(), "down").into_response();
+    }
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let as_app = login.starts_with("Bearer ey");
+    if as_app {
+        require_app_login(login.trim_start_matches("Bearer "));
+    }
+    let mut marking = false;
+    let found = match (method, parts.as_slice()) {
+        ("GET", ["repos", "example", "widget", "installation"]) => {
+            assert!(as_app);
+            json!({ "id": 7, "permissions": {} })
+        }
+        ("POST", ["app", "installations", "7", "access_tokens"]) => {
+            assert!(as_app);
+            world.tokens.push(body.clone());
+            let kind = body["permissions"]["checks"].as_str().unwrap();
+            json!({ "token": format!("token-{kind}"), "expires_at": "2100-01-01T00:00:00Z" })
+        }
+        ("GET", ["repos", "example", "widget", "pulls"]) => {
+            json!(
+                world
+                    .pulls
+                    .values()
+                    .filter(|p| p["state"] == "open")
+                    .collect::<Vec<_>>()
+            )
+        }
+        ("GET", ["repos", "example", "widget", "pulls", number]) => {
+            match world.pulls.get(&number.parse().unwrap()) {
+                Some(pull) => pull.clone(),
+                None => {
+                    let body = Json(json!({ "message": "Not Found" }));
+                    return (StatusCode::NOT_FOUND, body).into_response();
+                }
+            }
+        }
+        ("GET", ["repos", "example", "widget", "pulls", number, "files"]) => {
+            let number = number.parse().unwrap();
+            let sha = world.pulls[&number]["head"]["sha"].clone();
+            let mut files = world.files.clone();
+            if files.is_empty() {
+                files.push(json!({ "filename": "src/lib.rs", "status": "modified" }));
+            }
+            for file in &mut files {
+                if file.get("contents_url").is_none() {
+                    let url = format!("https://api.github.com/x?ref={}", sha.as_str().unwrap());
+                    file["contents_url"] = url.into();
+                }
+            }
+            if let Some(new) = world.push_after_files.take() {
+                world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
+            }
+            if world.slow_files {
+                world.ahead += 10;
+            }
+            if world.change_and_restore {
+                world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
+            }
+            json!(
+                files
+                    .iter()
+                    .skip((page - 1) * 100)
+                    .take(100)
+                    .collect::<Vec<_>>()
+            )
+        }
+        ("GET", ["repos", "example", "widget", "pulls", _, "reviews"]) => json!(world.reviews),
+        ("GET", ["repos", "example", "widget", "commits", sha, "check-runs"]) => {
+            if world.broken_checks {
+                return (StatusCode::BAD_GATEWAY, "down").into_response();
+            }
+            let runs: Vec<_> = world
+                .check_runs
+                .iter()
+                .filter(|r| r["head_sha"] == *sha)
+                .collect();
+            json!({ "total_count": runs.len(), "check_runs": runs })
+        }
+        ("GET", ["repos", "example", "widget", "commits", _, "status"]) => {
+            json!({ "state": "pending", "total_count": 0 })
+        }
+        ("POST", ["repos", "example", "widget", "check-runs"]) => {
+            assert_eq!(login, "Bearer token-write");
+            let id = 1000 + world.posts.len() as u64;
+            let mut run = body.clone();
+            run["id"] = id.into();
+            run["app"] = json!({ "id": APP });
+            world.posts.push((path.to_string(), body));
+            world.check_runs.push(run.clone());
+            if let Some(status) = world.broken_marks {
+                return (StatusCode::from_u16(status).unwrap(), "late").into_response();
+            }
+            marking = true;
+            world.marking += 1;
+            world.most_marking = world.most_marking.max(world.marking);
+            run
+        }
+        _ => panic!("the program must not send {method} {path}"),
+    };
+    if method == "GET" && !as_app {
+        assert_eq!(login, "Bearer token-read");
+    }
+    let late = world.slow_approvals && method == "POST" && found["conclusion"] == "success";
+    let date = if world.no_date {
+        "unknown".to_string()
+    } else {
+        let now = Timestamp::now() + SignedDuration::from_secs(world.ahead);
+        now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    };
+    drop(world);
+    if late {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if marking {
+        while github.world().hold_marks {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        github.world().marking -= 1;
+    }
+    ([("date", date)], Json(found)).into_response()
+}
