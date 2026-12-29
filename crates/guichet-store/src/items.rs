@@ -199,26 +199,54 @@ impl Store {
     /// on it, their claim comes along, unless someone already works on it in its new
     /// place.
     pub async fn moved(&self, old: &Link, item: i64, now: Timestamp) -> Result<()> {
-        let Some(old) = self.find(old).await?.filter(|old| old.id != item) else {
-            return Ok(());
-        };
+        match self.find(old).await? {
+            Some(old) if old.id != item => self.join(old.id, item, now).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// All the places an issue has been in are one group: `moved_to` of each leads to
+    /// the same item, which has none itself and holds the claim. Two groups are joined
+    /// in one transaction, so requests about different moves can come in any order.
+    async fn join(&self, old: i64, new: i64, now: Timestamp) -> Result<()> {
+        macro_rules! join {
+            ($update:literal) => {
+                concat!(
+                    "WITH place (old, new) AS (
+                       SELECT coalesce(o.moved_to, o.id), coalesce(n.moved_to, n.id)
+                       FROM items o, items n WHERE o.id = ?1 AND n.id = ?2)",
+                    $update,
+                )
+            };
+        }
         let statements = [
             sql!(
-                "UPDATE claims SET item_id = ?2 WHERE item_id = ?1 AND ended_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id = ?2 AND ended_at IS NULL)",
-                old.id,
-                item,
+                join!(
+                    "UPDATE claims SET item_id = place.new FROM place
+                     WHERE place.old <> place.new AND item_id = place.old AND ended_at IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM claims c
+                         WHERE c.item_id = place.new AND c.ended_at IS NULL)"
+                ),
+                old,
+                new,
             ),
             sql!(
-                "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL",
-                old.id,
+                join!(
+                    "UPDATE claims SET ended_at = ?3 FROM place
+                     WHERE place.old <> place.new AND item_id = place.old AND ended_at IS NULL"
+                ),
+                old,
+                new,
                 now.as_second(),
             ),
-            // It may have been moved more than once.
             sql!(
-                "UPDATE items SET moved_to = ?2 WHERE id = ?1 OR moved_to = ?1",
-                old.id,
-                item,
+                join!(
+                    "UPDATE items SET moved_to = place.new FROM place
+                     WHERE place.old <> place.new
+                       AND (items.id = place.old OR items.moved_to = place.old)"
+                ),
+                old,
+                new,
             ),
         ];
         self.db.batch(&statements).await?;
@@ -369,6 +397,42 @@ mod tests {
         assert!(matches!(stop(&one), Stopped::NotYours { .. }));
         assert!(matches!(stop(&two), Stopped::Stopped { .. }));
         assert_eq!(ready(store.in_progress()).unwrap(), []);
+    }
+
+    #[test]
+    fn moves_can_be_noticed_in_any_order() {
+        let moves = [(0, 1), (1, 2), (0, 2), (2, 0)];
+        for order in 0..64 {
+            let store = Store::in_memory().unwrap();
+            let places =
+                [7, 9, 11].map(|number| ready(store.item(&subject(number), at(0))).unwrap().id);
+            let claim = |place: usize| {
+                let who = worker("claude", &place.to_string());
+                ready(store.start(places[place], &who, false, at(1))).unwrap()
+            };
+            let held = || ready(store.in_progress()).unwrap().len();
+            // Each place is claimed before anyone knows that they are the same issue.
+            for place in 0..3 {
+                assert_eq!(claim(place), Start::Started);
+            }
+            let seen = [order % 4, order / 4 % 4, order / 16].map(|i| moves[i]);
+            for (old, new) in seen {
+                ready(store.join(places[old], places[new], at(2))).unwrap();
+            }
+            // Moves between the same two places don't say anything about the third.
+            let pairs = seen.map(|(old, new)| old + new);
+            let one_issue = pairs.iter().any(|pair| *pair != pairs[0]);
+            assert_eq!(held(), if one_issue { 1 } else { 2 }, "{order}");
+            if one_issue {
+                for place in places {
+                    let who = worker("claude", "new");
+                    let start = ready(store.start(place, &who, false, at(3))).unwrap();
+                    assert!(matches!(start, Start::Taken(_)), "{order}: {start:?}");
+                }
+                ready(store.stop(places[order % 3], None, at(4))).unwrap();
+                assert_eq!(held(), 0, "{order}");
+            }
+        }
     }
 
     #[test]

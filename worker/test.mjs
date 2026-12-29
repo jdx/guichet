@@ -181,6 +181,15 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   assert.match((await list()).join(), /^https:\/\/github.com\/example\/other\/pull\/3 {2}claude/);
   run = await guichet("one", "stop", "--force", "example/other#3");
   assert.match(run.stdout, /Stopped: claude \(session two\)/);
+
+  // An issue is moved while someone works on it.
+  await guichet("one", "start", link);
+  github.pages["/repos/example/widget/issues/7"] =
+    "https://api.github.com/repos/example/other/issues/3";
+  run = await guichet("two", "start", link);
+  assert.match(run.stdout, /^example\/other#3 is taken: claude \(session one\)/);
+  assert.equal((await list()).length, 1);
+  assert.match((await guichet("one", "stop", link)).stdout, /Stopped: claude \(session one\)/);
 });
 
 test("nobody gets in without a token or a login", { skip: !url }, async () => {
