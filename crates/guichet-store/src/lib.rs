@@ -159,6 +159,9 @@ impl Store {
     /// with the list before can't be repeated once that list is replaced. The list
     /// of a newer check stays.
     ///
+    /// A list says something about a gap only if the one before it is older. If a
+    /// newer check was faster, that check's comparison is the one that counts.
+    ///
     /// Returns how many threads in `list` aren't saved. That is always 0, unless
     /// something else changed the database.
     pub fn finish_check(
@@ -181,7 +184,8 @@ impl Store {
         let change = list.map(|list| self.compare(list)).transpose()?;
         let mut statements = vec![sql!(
             "UPDATE checks SET finished_at = ?2, result = ?3, error = ?4, read = ?5, counted = ?6,
-               overlaps = ?7, removed = ?8,
+               overlaps = iif(EXISTS (SELECT 1 FROM lists WHERE check_id > ?1), NULL, ?7),
+               removed = iif(EXISTS (SELECT 1 FROM lists WHERE check_id > ?1), NULL, ?8),
                new_arrivals = (SELECT count(*) FROM arrivals WHERE check_id = ?1)
              WHERE id = ?1",
             check,
@@ -570,6 +574,42 @@ mod tests {
             .batch(&[sql!("SELECT removed FROM checks ORDER BY id")])
             .unwrap();
         assert_eq!(rows[0][2]["removed"], 1);
+    }
+
+    #[test]
+    fn a_late_list_says_nothing_about_a_gap() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let begin = |second| store.begin_check(Kind::Full, at(second)).unwrap();
+        let finish = |check, keys: &[&str], second| {
+            let list: Vec<Listed> = keys.iter().map(|k| (k.to_string(), 1)).collect();
+            let totals = Totals {
+                counted: list.len() as i64,
+                read: list.len() as i64,
+                steady: true,
+            };
+            store
+                .finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(&list))
+                .unwrap()
+        };
+        let gap = |number: usize| {
+            let status = status(&store, at(100_000)).unwrap();
+            let gap = &status.gaps[number];
+            (gap.covered, gap.removed)
+        };
+        finish(begin(0), &["b", "a"], 5);
+
+        // "new" arrives after the slow one read the list.
+        let (slow, fast) = (begin(10_000), begin(10_010));
+        finish(fast, &["new", "b", "a"], 10_020);
+        finish(slow, &["b", "a"], 10_030);
+        assert_eq!(gap(0), (true, 0));
+
+        // If something was removed, the fast one noticed.
+        let (slow, fast) = (begin(20_000), begin(20_010));
+        finish(fast, &["new", "a"], 20_020);
+        finish(slow, &["new", "a"], 20_030);
+        assert_eq!(gap(1), (true, 1));
     }
 
     #[test]

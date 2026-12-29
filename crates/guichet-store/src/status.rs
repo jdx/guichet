@@ -78,7 +78,8 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                      lag(started_at) OVER (ORDER BY id) AS from_at
                    FROM checks WHERE result = 'ok')
              LEFT JOIN checks f ON f.id = (SELECT min(id) FROM checks
-               WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at)
+               WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at
+                 AND overlaps IS NOT NULL)
              WHERE to_at - from_at > ?1 ORDER BY from_at",
             GAP.as_secs(),
         ),
