@@ -441,6 +441,22 @@ fn a_change_while_the_page_is_made_is_noticed() {
 }
 
 #[test]
+fn as_many_files_as_github_lists_can_be_approved() {
+    let setup = Setup::new();
+    let names: Vec<_> = (0..3001).map(|n| format!("src/{n}.rs")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    setup.github.files(7, &names[..3000]);
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert_eq!(offered(&page), [seven()]);
+    assert!(page.contains("src/2999.rs"));
+
+    setup.github.files(7, &names);
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert!(page.contains("3001 files changed, but lists 3000"));
+    assert!(offered(&page).is_empty());
+}
+
+#[test]
 fn a_base_that_changes_after_the_list_is_noticed() {
     // Its files would be compared with the other branch, which can have the rest.
     let setup = Setup::new();
