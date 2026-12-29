@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Refused, bar, chosen, confirm, follow, result } from "../choice.js";
+import { Refused, bar, chosen, confirm, follow, leftOut, result } from "../choice.js";
 
 const target = (number) => ({
   repository: "example/widget",
@@ -15,6 +15,8 @@ const box = (number, checked, ...on) => ({
   id: `example/widget#${number}`,
   checked,
   dataset: {
+    name: `example/widget #${number}`,
+    risks: "",
     target: JSON.stringify(target(number)),
     with: on.map((n) => `example/widget#${n}`).join(" "),
   },
@@ -131,4 +133,35 @@ test("the result says what happened to each", () => {
   assert.equal(title("approve", unclear, failed), "Approved 0 of 2");
   const sorted = result("approve", [unclear, done, failed]);
   assert.deepEqual([sorted.done, sorted.unclear, sorted.failed], [[done], [unclear], [failed]]);
+});
+
+test("everything that wasn't included is named", () => {
+  const boxes = [box(1, true), box(2, false), box(3, false)];
+  boxes[2].dataset.risks = "workflows";
+  const others = [
+    ["example/widget #4", "It isn't ready"],
+    ["example/widget #5", "This page didn't read it"],
+  ];
+  assert.deepEqual(leftOut(boxes, others, chosen(boxes), false), [
+    [
+      "You left out",
+      [
+        ["example/widget #2", "You didn't tick it"],
+        ["example/widget #3", "Changes workflows"],
+      ],
+    ],
+    ["Not included either", others],
+  ]);
+  // One that isn't ready was approved by its own button.
+  assert.deepEqual(leftOut(boxes, others, [target(4)], true), [
+    [
+      "Not included",
+      [
+        ["example/widget #1", "It still waits for your approval"],
+        ["example/widget #2", "It still waits for your approval"],
+        ["example/widget #3", "Changes workflows"],
+        others[1],
+      ],
+    ],
+  ]);
 });

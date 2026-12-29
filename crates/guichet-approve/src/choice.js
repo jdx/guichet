@@ -54,6 +54,23 @@ export async function confirm(action, targets, send, ask) {
   }
 }
 
+/**
+ * Everything on the page that isn't in `targets`, as titles with rows. `others` are
+ * the names that have no box, and why. `own` is whether a button for only some of them
+ * was used, so that nobody left the rest out on purpose.
+ */
+export function leftOut(boxes, others, targets, own) {
+  const sent = new Set(targets.map((t) => `${t.repository} #${t.number}`));
+  const waiting = boxes.map(({ dataset: { name, risks } }) => {
+    const ordinary = own ? "It still waits for your approval" : "You didn't tick it";
+    return [name, risks ? `Changes ${risks}` : ordinary];
+  });
+  const sections = own
+    ? [["Not included", [...waiting, ...others]]]
+    : [["You left out", waiting], ["Not included either", others]];
+  return sections.map(([title, rows]) => [title, rows.filter(([name]) => !sent.has(name))]);
+}
+
 /** What happened, for the page after it. */
 export function result(action, outcomes) {
   const done = outcomes.filter((o) => o.done);

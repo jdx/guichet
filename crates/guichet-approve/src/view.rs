@@ -378,6 +378,10 @@ fn row(
             new.head.sha == pull.head.sha,
             "it has a new commit. Load the page again"
         );
+        // It can go somewhere else by now, and its files are what is new there.
+        if let Some(problem) = new.problem() {
+            return Err(err!(problem));
+        }
         let (below, changes) = changes(desk, repository, &new)?;
         Ok((new, below, changes))
     });

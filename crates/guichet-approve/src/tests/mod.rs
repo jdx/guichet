@@ -441,6 +441,20 @@ fn a_change_while_the_page_is_made_is_noticed() {
 }
 
 #[test]
+fn a_base_that_changes_after_the_list_is_noticed() {
+    // Its files would be compared with the other branch, which can have the rest.
+    let setup = Setup::new();
+    setup.github.world().retarget_after_list = Some((7, "next".into()));
+    let page = setup.get("/").text;
+    assert!(
+        page.contains("doesn't go into the default branch"),
+        "{page}"
+    );
+    assert!(page.contains("This isn't everything"), "{page}");
+    assert!(offered(&page).is_empty(), "{page}");
+}
+
+#[test]
 fn withdraws_several_commits_of_one_pull_request() {
     let setup = Setup::new();
     setup.confirm("approve", &seven());
@@ -490,7 +504,7 @@ fn withdraws_more_than_fit_at_once() {
     let page = || setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
     let first = page();
     assert!(first.contains("Withdraw 50<"), "{first}");
-    assert!(first.contains("10 more didn't fit"), "{first}");
+    assert!(first.contains("data-more>10 more didn't fit"), "{first}");
     let targets: Vec<_> = (std::iter::once(59).chain(0..49))
         .map(|n| target(7, &format!("{n:040x}")))
         .collect();
@@ -924,6 +938,8 @@ fn the_list_reads_the_files_of_the_newest_ones_only() {
     assert!(page.contains("At least 30 pull requests wait"), "{page}");
     assert!(page.contains("6 that this page didn't read"), "{page}");
     assert_eq!(page.matches("Look at it and approve").count(), 6);
+    let unread = r#"data-why="This page didn't read it""#;
+    assert_eq!(page.matches(unread).count(), 6, "{page}");
 
     // What is on top of an older one is only complete on its own page.
     setup.github.stack(&[7, 135]);
@@ -1126,6 +1142,8 @@ fn what_is_not_ready_is_behind_a_line() {
         assert!(page.contains("1 pull request waits"), "{page}");
         // They can still be approved.
         assert_eq!(offered(behind), [lowest(2), lowest(3)]);
+        let why = r#"data-why="It isn't ready""#;
+        assert_eq!(behind.matches(why).count(), 2, "{page}");
         assert!(!page.contains("CI has passed"), "{page}");
     }
     // If nothing else is left, the page doesn't say that nothing waits.
