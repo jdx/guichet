@@ -54,14 +54,24 @@ impl<G: GitHub> Careful<G> {
             || now.duration_since(self.started) > LONGEST
     }
 
-    /// The same for what comes first in a run, so that something is left for the rest.
+    /// The same for what comes first in a run, so that time and requests are left for the rest.
     pub(crate) fn is_half_spent(&self, now: Timestamp) -> bool {
         self.is_spent(now)
             || self.requests.get() >= MOST_REQUESTS / 2
+            || now.duration_since(self.started) > LONGEST / 2
             || self
                 .share
                 .get()
                 .is_some_and(|share| self.paid.get() >= share / 2)
+    }
+
+    /// What comes next has its half of the requests, even if what came first has used more
+    /// than its own. It only stops between two looks, and one look can take many.
+    pub(crate) fn begin_second_half(&self) {
+        if let Some(share) = self.share.get() {
+            let own = self.paid.get() + (share + 1) / 2;
+            self.share.set(Some(share.max(own)));
+        }
     }
 
     /// The user's name on GitHub: whoever the token belongs to.
@@ -132,6 +142,43 @@ mod tests {
         }
         let all = github.requests.get();
         (all, half.unwrap_or(all))
+    }
+
+    #[test]
+    fn what_comes_first_leaves_time_and_requests() {
+        let now = Timestamp::UNIX_EPOCH;
+        let after = |seconds| now + SignedDuration::from_secs(seconds);
+        let github = Careful::new(Limit(5000, 3600), now);
+        assert!(!github.is_half_spent(after(20)));
+        assert!(github.is_half_spent(after(21)));
+        assert!(!github.is_spent(after(40)));
+        assert!(github.is_spent(after(41)));
+
+        let ask = |github: &Careful<_>, times| {
+            for _ in 0..times {
+                ready(github.get("core", None)).unwrap();
+            }
+        };
+        // A run may make 4 requests now, and the first look took all of them.
+        let github = Careful::new(Limit(1740, 1800), now);
+        ask(&github, 4);
+        assert!(github.is_spent(now));
+        github.begin_second_half();
+        ask(&github, 1);
+        assert!(!github.is_spent(now));
+        ask(&github, 1);
+        assert!(github.is_spent(now));
+        // Without that, nothing is added.
+        let github = Careful::new(Limit(1740, 1800), now);
+        ask(&github, 2);
+        github.begin_second_half();
+        ask(&github, 2);
+        assert!(github.is_spent(now));
+        // What is left to others stays theirs.
+        let github = Careful::new(Limit(1600, 1800), now);
+        ask(&github, 1);
+        github.begin_second_half();
+        assert!(github.is_spent(now));
     }
 
     #[test]

@@ -2,13 +2,14 @@
 
 use crate::budget::Careful;
 use crate::pulls::{APPROVAL_CHECK, REVIEWERS, Settings, run};
+use guichet_core::CHANGE_SETTLES;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Pull, Pulls, Store, ready};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const START: i64 = 1_800_000_000;
@@ -59,6 +60,8 @@ struct World {
     left: Cell<i64>,
     /// How many requests counted in the last minute.
     paid: Cell<i64>,
+    /// How long after the last change each one was looked at the last time.
+    looks: RefCell<BTreeMap<u64, SignedDuration>>,
     store: Store,
 }
 
@@ -81,6 +84,7 @@ impl World {
             now: Cell::new(0),
             left: Cell::new(LIMIT),
             paid: Cell::new(0),
+            looks: RefCell::default(),
             store: Store::in_memory().unwrap(),
         }
     }
@@ -91,7 +95,9 @@ impl World {
             return json!({ "login": "me", "type": "User" });
         }
         if path.starts_with("search") {
-            let items = (1..=PULLS).map(|n| {
+            // One page is full, so guichet asks for the next one.
+            let is_first = path.ends_with("&page=1");
+            let items = (1..=PULLS).filter(|_| is_first).map(|n| {
                 json!({ "repository_url": format!("https://api.github.com/repos/example/r{}", repo(n)),
                     "number": n, "title": "Example", "updated_at": at(state(n, self.active, minute).1) })
             });
@@ -173,6 +179,15 @@ impl World {
 
 impl GitHub for World {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+        // A look begins with this. The same request at its end has an ETag.
+        if let ["repos", _, _, "pulls", number] = path.split('/').collect::<Vec<_>>()[..]
+            && etag.is_none()
+        {
+            let number = number.parse().unwrap();
+            let (_, updated) = state(number, self.active, self.now.get() / 60_000);
+            let age = time(self.now.get()).duration_since(at(updated));
+            self.looks.borrow_mut().insert(number, age);
+        }
         self.now.set(self.now.get() + ANSWER_MS);
         let body = self.body(path).to_string();
         let mut hash = DefaultHasher::new();
@@ -226,8 +241,16 @@ fn hours(active: u64) -> (Option<i64>, i64, BTreeMap<String, u32>) {
         if first.is_none() && !pulls.rest.iter().any(unseen) && quiet.all(is_ready) {
             first = Some(minute);
         }
+        let all = pulls.ready.iter().chain(&pulls.stuck).chain(&pulls.rest);
+        let all: BTreeSet<_> = all.map(number).collect();
+        if !all.into_iter().eq(1..=PULLS) {
+            problem("some are gone".into());
+        }
         for pull in &pulls.ready {
             let n = number(pull);
+            if world.looks.borrow()[&n] < CHANGE_SETTLES {
+                problem("listed as ready after a look that was too early".into());
+            }
             let age = minute - state(n, active, minute).0;
             // The search finds a new commit within five minutes.
             if (7..CHECKS).contains(&age) || matches!(kind(n), Kind::Failed | Kind::Old) {
@@ -259,6 +282,7 @@ fn hours(active: u64) -> (Option<i64>, i64, BTreeMap<String, u32>) {
 #[test]
 fn a_hundred_pull_requests_are_looked_at_in_time() {
     let (first, paid, problems) = hours(20);
+    println!("steady: {first:?} {paid} {problems:?}");
     assert!(problems.is_empty(), "{problems:?}");
     assert!(first.is_some_and(|minute| minute <= 10), "{first:?}");
     assert!(paid < LIMIT / 2, "{paid}");
@@ -267,6 +291,7 @@ fn a_hundred_pull_requests_are_looked_at_in_time() {
 #[test]
 fn a_very_busy_day_stays_below_the_limit() {
     let (first, paid, problems) = hours(60);
+    println!("busy: {first:?} {paid} {problems:?}");
     // Some looks are a few minutes late, but nothing is wrong or forgotten.
     let is_late = |text: &String| text == "late" || text == "Active isn't listed as ready";
     assert!(problems.keys().all(is_late), "{problems:?}");

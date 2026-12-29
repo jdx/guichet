@@ -74,6 +74,7 @@ pub async fn run(
     settings: &Settings<'_>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
+    github.begin_second_half();
     if github.is_spent(clock()) {
         return Ok(());
     }
