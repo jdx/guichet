@@ -384,7 +384,12 @@ fn row(
             }));
         }
         Ok(asks) => asks,
-        Err(e) => return Row::Refused(refused(e)),
+        Err(e) => {
+            let mut refused = refused(e);
+            // Withdrawing removes it.
+            (refused.standing).get_or_insert("It may have a go-ahead");
+            return Row::Refused(refused);
+        }
     };
     if let Some(problem) = pull.problem() {
         return Row::Elsewhere(refused(err!(problem)));

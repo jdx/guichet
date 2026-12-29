@@ -3,6 +3,7 @@
 use super::look::{check_run, comment};
 use super::*;
 use crate::pending::{self, Pending};
+use std::os::unix::fs::PermissionsExt;
 
 fn setup() -> Setup {
     let settings = "
@@ -90,7 +91,12 @@ fn it_covers_what_was_there_before_the_passkey() {
     setup.finish(&start, &seven(), credential);
     let go = setup.pending().unwrap().go;
     assert_eq!(go.commit, commit('a'));
-    assert!(go.posts.contains("issuecomment-1") && !go.posts.contains("issuecomment-2"));
+    let known = |post: &str| {
+        go.posts
+            .iter()
+            .any(|key| key.starts_with(&format!("{post}#")))
+    };
+    assert!(known("issuecomment-1") && !known("issuecomment-2"));
 }
 
 #[test]
@@ -129,7 +135,12 @@ fn it_ends_when_it_is_withdrawn_or_approved() {
     // It ends even if GitHub can't be asked.
     let start = setup.start("withdraw", &seven()).json();
     setup.github.world().broken = Some(503);
-    setup.finish(&start, &seven(), setup.passkey.get(&start["options"]));
+    let done = setup.finish(&start, &seven(), setup.passkey.get(&start["options"]));
+    let message = done.json()["outcomes"][0]["message"].to_string();
+    assert!(
+        message.contains("go-ahead is over all the same"),
+        "{message}"
+    );
     setup.github.world().broken = None;
     assert_eq!(setup.pending(), None);
 
@@ -179,10 +190,29 @@ fn one_that_cannot_be_read_is_not_forgotten() {
     let list = setup.list();
     assert!(list.contains("could not read"), "{list}");
     assert!(offered(&list).is_empty(), "{list}");
+    assert!(list.contains("/confirm?action=withdraw&amp;pr="), "{list}");
     let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
     assert_eq!(offered(&page), [seven()]);
     setup.confirm("withdraw", &seven());
     assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn one_that_may_be_saved_is_not_called_a_failure() {
+    let setup = setup();
+    let dir = setup.dir.path().join("when-done");
+    std::fs::create_dir(&dir).unwrap();
+    // The file can be put there, but not the end of it confirmed.
+    let mode = |mode| std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o300);
+    let done = setup.confirm("when-done", &seven()).json();
+    mode(0o700);
+    let outcome = &done["outcomes"][0];
+    assert_eq!(
+        (&outcome["done"], &outcome["unclear"]),
+        (&false.into(), &true.into())
+    );
+    assert!(setup.pending().is_some());
 }
 
 #[test]

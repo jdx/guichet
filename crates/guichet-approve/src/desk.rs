@@ -285,10 +285,18 @@ impl Desk {
             Ok(()) => (true, "Go-ahead given".to_string()),
             Err(e) => (false, format!("The go-ahead wasn't saved: {e:#}")),
         };
+        // It can fail after the file is in place.
+        let saved = pending::get(&self.config.dir, &target.repository, target.number);
+        let unclear = !done && !saved.is_ok_and(|saved| saved.is_none_or(|p| p.confirmation != id));
+        let message = if unclear {
+            format!("{message}. It may count all the same. Withdraw it to be sure")
+        } else {
+            message
+        };
         Outcome {
             target: target.clone(),
             done,
-            unclear: false,
+            unclear,
             message,
         }
     }
@@ -370,11 +378,17 @@ impl Desk {
         id: &str,
         by: &Named,
     ) -> Result<Outcome, Vec<Target>> {
+        // What can't be read is one too.
+        let saved = pending::get(&self.config.dir, &target.repository, target.number);
+        let mut ended = false;
         let valid = match action {
             Action::Approve => self.can_approve(target, all, settled)?,
             Action::Withdraw => match self.drop_go_ahead(target) {
                 // Whether GitHub can be asked doesn't matter for that.
-                Ok(()) => self.can_withdraw(target),
+                Ok(()) => {
+                    ended = !matches!(saved, Ok(None));
+                    self.can_withdraw(target)
+                }
                 Err(e) => Err(format!("its go-ahead couldn't be ended: {e:#}")),
             },
             Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
@@ -442,6 +456,9 @@ impl Desk {
             }
         };
         let mut message = message;
+        if ended && !done {
+            message += ". Its go-ahead is over all the same";
+        }
         if done && action == Action::Approve {
             // The approval takes its place.
             if let Err(e) = self.drop_go_ahead(target) {
