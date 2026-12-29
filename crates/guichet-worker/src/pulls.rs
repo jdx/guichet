@@ -533,7 +533,8 @@ async fn blocked(
     let path = format!("repos/{repo}/rules/branches/{branch}?per_page=100");
     let answer = follow(github, &path, None).await?;
     let rules: Vec<Rule> = read(&answer)?;
-    if rules.len() >= 100 || answer.last_page().is_some() {
+    // Only a list with more than one page has links. The last page can be missing there.
+    if rules.len() >= 100 || answer.header("link").is_some() {
         return blocked("it has more rules than guichet reads".into());
     }
     let mut approval = false;
@@ -848,6 +849,8 @@ mod tests {
         /// Answer this path differently from the second time on.
         later: RefCell<Option<(String, Value)>>,
         left: Cell<i64>,
+        /// The rules go on, on another page.
+        more_rules: Cell<bool>,
         store: Store,
     }
 
@@ -863,10 +866,14 @@ mod tests {
                 Some(_) => 200,
                 None => 404,
             };
-            let headers = [
+            let mut headers = vec![
                 ("x-ratelimit-limit", "5000".into()),
                 ("x-ratelimit-remaining", self.left.get().to_string()),
             ];
+            if path == RULES && self.more_rules.get() {
+                let next = r#"<https://api.github.com/example?page=2>; rel="next""#;
+                headers.push(("link", next.into()));
+            }
             let body = body.unwrap_or_default().to_string();
             Ok(Response::new(status, &headers, body))
         }
@@ -926,6 +933,7 @@ mod tests {
                 requests: RefCell::default(),
                 later: RefCell::default(),
                 left: Cell::new(5000),
+                more_rules: Cell::new(false),
                 store: Store::in_memory().unwrap(),
             };
             world.answer("user", user("me"));
@@ -1435,6 +1443,13 @@ mod tests {
         let many = vec![json!({ "type": "deletion" }); 99];
         let many = |more: &[Value]| json!([&many[..], more].concat());
         assert_eq!(with(many(&[rule()]), None).0, Settled);
+        for (more, state) in [(false, Ready), (true, Settled)] {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(RULES, json!([rule()]));
+            world.more_rules.set(more);
+            assert_eq!(world.state().0, state);
+        }
 
         // The older branch protection requires checks too.
         for (checks, state) in [
