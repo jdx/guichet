@@ -68,8 +68,10 @@ out of reach of agents. Use a browser they don't control.
 
 4. Check that a signed-out browser cannot view the page. Sign in on your device
    and open `https://approve.example.org/enroll`. Run the following command,
-   substituting your origin. Copy the options into the page, create the passkey,
-   then copy its response back to the terminal within two minutes.
+   substituting your origin. Open the private link it prints on your device,
+   choose **Create passkey**, then **Copy response**. Paste into the waiting
+   terminal and press Enter within two minutes. The command below saves the
+   verified credential as the Worker’s `PASSKEY` secret.
 
    ```sh
    (
@@ -78,6 +80,12 @@ out of reach of agents. Use a browser they don't control.
        test -n "$passkey" && printf '%s' "$passkey" | mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put PASSKEY
    )
    ```
+
+   Keep the link private. Its fragment carries the registration options and
+   stays out of the Worker request. If your terminal wraps the link or you
+   have an older CLI, expand **Already have a link or options?** and paste
+   the complete link or the original JSON. If the browser blocks clipboard
+   access, use **Copy manually**. For an expired link, restart the command.
 
    The CLI verifies the response locally. Only the operator can replace the
    trusted public credential. To revoke it, delete the PASSKEY secret. To

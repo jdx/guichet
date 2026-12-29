@@ -1,17 +1,54 @@
 // Keep browser code independent of helpers injected into the Worker bundle.
 export { default as script } from "./browser.js" with { type: "text" };
+export { default as style } from "./page.css" with { type: "text" };
 
 export const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Guichet approvals</title><script src="/page.js" defer></script></head>
-<body><main><h1>Guichet approvals</h1>
-<form action="/confirm" hidden><label>GitHub pull request URL <input type="url" name="pr" required></label>
-<button>Review</button></form>
-<section hidden><h2>Enroll this device</h2>
-<label>Options from guichet-approve <textarea id="options"></textarea></label>
-<button id="create">Create passkey</button>
-<label>Copy the response to the terminal <textarea id="response" readonly></textarea></label></section>
-<article hidden><h2><a id="pr"></a></h2>
-<p>Check the <a id="diff">exact changes</a> on GitHub before approving.</p>
-<p>Commit <code id="commit"></code></p><button id="approve">Approve this commit with a passkey</button></article>
+<title>Guichet approvals</title><link rel="stylesheet" href="/page.css"><script src="/page.js" defer></script></head>
+<body>
+<header><a href="/">Guichet approvals</a><a href="/enroll">Enroll device</a></header>
+<main>
+<noscript>Enable JavaScript to use passkeys.</noscript>
+<form action="/confirm" hidden>
+  <h1>Review a pull request</h1>
+  <label for="url">GitHub pull request URL</label>
+  <div class="row"><input id="url" type="url" name="pr" required placeholder="https://github.com/example/widget/pull/42">
+  <button class="primary">Review</button></div>
+</form>
+<section hidden>
+  <h1>Enroll this device</h1>
+  <p>Use a passkey to approve commits. You’ll need this browser and a terminal on a trusted computer.</p>
+  <ol>
+    <li id="start">
+      <h2>Start in your terminal</h2>
+      <p>Run this command and open the private link it prints. Finish all three steps within two minutes.</p>
+      <div class="row command"><code id="command"></code><button id="copy-command">Copy command</button></div>
+      <details id="manual"><summary>Already have a link or options?</summary>
+        <label for="options">Paste the link or JSON from your own terminal</label>
+        <textarea id="options" rows="3" spellcheck="false" autocomplete="off"></textarea>
+      </details>
+    </li>
+    <li id="register">
+      <h2>Create a passkey</h2>
+      <p id="hint">Open the link from your terminal to enable this step.</p>
+      <button class="primary" id="create" disabled>Create passkey</button>
+    </li>
+    <li id="finish">
+      <h2>Return to your terminal</h2>
+      <p>Paste the response into the waiting command and press Enter. The command verifies it locally and prints the value for the Worker’s <code>PASSKEY</code> secret.</p>
+      <div id="result" hidden>
+        <div class="row"><button id="copy-response" class="primary">Copy response</button>
+          <a href="/enroll">Start over</a></div>
+        <details id="fallback"><summary>Copy manually</summary>
+          <label for="response">Passkey response</label><textarea id="response" rows="3" readonly></textarea>
+        </details>
+      </div>
+    </li>
+  </ol>
+</section>
+<article hidden>
+  <h2><a id="pr"></a></h2>
+  <p>Check the <a id="diff">exact changes</a> on GitHub before approving.</p>
+  <p>Commit <code id="commit"></code></p><button class="primary" id="approve">Approve this commit with a passkey</button>
+</article>
 <p role="status"></p></main></body></html>`;

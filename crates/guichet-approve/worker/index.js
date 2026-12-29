@@ -1,14 +1,14 @@
 import wasm from "./build/guichet_approval_bg.wasm";
 import { Challenge, initSync } from "./build/guichet_approval.js";
 import { pull, mark } from "./github.js";
-import { page, script } from "./page.js";
+import { page, script, style } from "./page.js";
 
 initSync({ module: wasm });
 
 const denied = () => new Response("Approval unavailable", { status: 403 });
 const headers = {
   "cache-control": "no-store",
-  "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
 };
@@ -21,6 +21,9 @@ export default {
       if (!env.OWNER || identity?.email !== env.OWNER || url.origin !== env.ORIGIN ||
           (url.protocol !== "https:" && url.hostname !== "localhost")) return denied();
       if (request.method === "GET") {
+        if (url.pathname === "/page.css") {
+          return new Response(style, { headers: { ...headers, "content-type": "text/css" } });
+        }
         if (url.pathname === "/page.js") {
           return new Response(script, { headers: { ...headers, "content-type": "text/javascript" } });
         }
