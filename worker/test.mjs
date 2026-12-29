@@ -2,9 +2,10 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { glob, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { GitHub } from "./github.mjs";
@@ -68,21 +69,17 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
   t.after(() => server.close());
 
-  const sql = async (sql, ...params) => {
-    const body = JSON.stringify([{ sql, params }]);
-    const res = await fetch(`${url}/batch`, { method: "POST", headers: { authorization }, body });
-    assert.equal(res.status, 200, await res.clone().text());
-    return (await res.json())[0];
-  };
   // Cloudflare starts it every minute, and it isn't always time for a check.
   const check = async () => {
-    await sql("UPDATE catcher SET next_at = 0");
+    db.exec("UPDATE catcher SET next_at = 0");
     github.requests = [];
     return (await fetch(`${url}/__scheduled`)).status;
   };
   const status = async () => (await fetch(`${url}/status`, { headers: { authorization } })).json();
 
   assert.equal((await status()).sure, false);
+  const db = await database();
+  t.after(() => db.close());
   assert.equal(await check(), 200);
   for (const request of github.requests) {
     assert.equal(request.method, "GET");
@@ -91,7 +88,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   }
   let now = await status();
   assert.deepEqual([now.sure, now.list.counted, now.list.saved], [true, 120, 120], now.doubts);
-  const [{ payload }] = await sql("SELECT payload FROM arrivals WHERE thread_key = '7'");
+  const { payload } = db.prepare("SELECT payload FROM arrivals WHERE thread_key = '7'").get();
   assert.equal(payload, JSON.stringify(github.list[7]));
 
   // It remembers the list, so a quiet minute costs nothing.
@@ -123,20 +120,71 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(stdout, /Saved +122 of them/);
   assert.match(stdout, /Work items +122/);
   assert.match(stdout, /Sure: yes/);
+
+  // The independent check finds what is saved, and what isn't.
+  const { first } = db.prepare("SELECT min(started_at) AS first FROM checks").get();
+  const { last } = db.prepare("SELECT max(saved_at) AS last FROM arrivals").get();
+  const record = {
+    // It allows 20 minutes to save something, which are over now.
+    at: last - 1200,
+    list: github.list.map(({ id, updated_at }) => ({ id, updated_at })),
+    called: [[1, "Issue", 80, at(first), "mention"]],
+    unread: [],
+  };
+  const good = await compare(record);
+  assert.equal(good.code, 0, good.stdout + good.stderr);
+  record.list.push({ id: "999", updated_at: at(first) });
+  record.called.push([1, "Issue", 999, at(first), "mention"]);
+  const bad = await compare(record);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stdout, /^thread 999, .* is missing/m);
+  assert.match(bad.stdout, /^mention at .* in Issue 999 .* isn't saved/m);
 });
 
-/** Run the command the way a session of Claude Code does. */
-async function guichet(session, ...args) {
+/** The local D1, past the Worker, which has no way in for this. */
+async function database() {
+  for await (const file of glob(join(process.env.GUICHET_TEST_STATE, "**/*.sqlite"))) {
+    const db = new DatabaseSync(file, { timeout: 5000 });
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'catcher'").get()) return db;
+    db.close();
+  }
+  throw new Error("there is no local database");
+}
+
+/** Look up a record of the independent check. */
+async function compare(record) {
+  const dir = await configured();
+  try {
+    await writeFile(join(dir, "20270104T000000Z-1.json"), JSON.stringify(record));
+    return await run("scripts/independent-check", ["compare", dir, dir]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+}
+
+/** A directory with guichet's settings. */
+async function configured() {
   const dir = await mkdtemp(join(tmpdir(), "guichet-"));
   await writeFile(join(dir, "config.toml"), `url = "${url}"`);
   await writeFile(join(dir, "token"), token, { mode: 0o600 });
-  const env = { ...process.env, GUICHET_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: session };
-  delete env.CODEX_THREAD_ID;
-  const cli = join(env.CARGO_TARGET_DIR || "target", "debug/guichet");
+  return dir;
+}
+
+async function run(program, args, env = process.env) {
   try {
-    return { code: 0, ...(await promisify(execFile)(cli, args, { env })) };
+    return { code: 0, ...(await promisify(execFile)(program, args, { env })) };
   } catch (error) {
     return error;
+  }
+}
+
+/** Run the command the way a session of Claude Code does. */
+async function guichet(session, ...args) {
+  const dir = await configured();
+  const env = { ...process.env, GUICHET_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: session };
+  delete env.CODEX_THREAD_ID;
+  try {
+    return await run(join(env.CARGO_TARGET_DIR || "target", "debug/guichet"), args, env);
   } finally {
     await rm(dir, { recursive: true });
   }
@@ -171,7 +219,7 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   assert.equal(run.code, 1);
   assert.match(run.stdout, /isn't yours: claude \(session two\)/);
   run = await guichet("two", "start", "example/other#4");
-  assert.match(run.stderr, /GitHub doesn't show example\/other#4/);
+  assert.match(run.stderr, /^Error: GitHub doesn't show example\/other#4 .*\n$/);
 
   const list = async () => (await guichet("one", "list")).stdout.trim().split("\n");
   assert.equal((await list()).length, 2);
@@ -200,12 +248,16 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/batch", "/start", "/stop"]) {
+      for (const path of ["/saved", "/start", "/stop"]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }
     }
   }
+  // The token doesn't open the database itself.
+  const body = JSON.stringify([{ sql: "SELECT 1", params: [] }]);
+  const batch = await fetch(`${url}/batch`, { method: "POST", headers: { authorization }, body });
+  assert.equal(batch.status, 401);
   const page = await fetch(`${signedIn}/`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);

@@ -164,7 +164,7 @@ is a separate script, `scripts/independent-check`, that shares no code with it.
 
 A few times a day, `record` saves GitHub's whole list. It also searches for recent
 mentions, assignments and review requests, which is the second check. `compare`
-then looks everything up in guichet's database and counts, for each day, what is
+then asks the Worker what it saved and when, and counts, for each day, what is
 missing, was saved late or couldn't be checked. All of these should be zero.
 
 ## Access to GitHub
@@ -183,8 +183,8 @@ deployed to the Worker can use it.
 
 ## Access to the database
 
-The database is bound to the Worker, and nothing else needs a way in. The
-`guichet` command asks the Worker, which has one address for each command.
+The database is bound to the Worker, and there is no other way in. The `guichet`
+command asks the Worker, which has one address for each command.
 
 - The token for that is made on the computer that uses it. The Worker only gets
   its SHA-256, so nothing that can be read in Cloudflare opens it.
@@ -192,9 +192,10 @@ The database is bound to the Worker, and nothing else needs a way in. The
   HTTPS, and redirects.
 - The Worker logs nothing about requests.
 
-For now, whoever has the token can also send SQL statements to `POST /batch`, and
-so read and change everything guichet saved. The independent check uses this. It
-goes away once the check has another way in.
+The token doesn't open the notifications themselves. It shows the status, who works
+on what, and for the independent check when each update was saved and which
+repository, type and number it is about, without names, titles or GitHub's JSON. All
+it can change is who works on what.
 
 ### The status page
 

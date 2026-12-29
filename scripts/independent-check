@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Check guichet against GitHub without using any of guichet's code.
+"""Check guichet against GitHub without using guichet's code to read it.
 
     independent-check record DIR        save GitHub's whole notification list,
                                         and each time someone called for you
-    independent-check compare DIR CONF  look up everything recorded in guichet's
-                                        database, day by day
+    independent-check compare DIR CONF  look up everything recorded in what
+                                        guichet saved, day by day
 
 Run `record` a few times a day, at times that have nothing to do with guichet's.
 CONF is the directory with guichet's `config.toml` and `token`. This only reads
-from GitHub and from the database. DIR holds private data: keep it outside any
+from GitHub and from guichet. DIR holds private data: keep it outside any
 repository. `compare` exits with 1 if anything is missing.
 """
 
@@ -182,10 +182,10 @@ def seconds(text):
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
 
 
-def database(config):
-    """Return a function that runs one query through guichet's Worker."""
+def worker(config):
+    """Return a function that asks guichet's Worker."""
     with open(os.path.join(config, "config.toml"), "rb") as file:
-        url = tomllib.load(file)["url"].rstrip("/") + "/batch"
+        url = tomllib.load(file)["url"].rstrip("/")
     if not url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")):
         sys.exit("the address of the Worker has to start with https://")
     with open(os.path.join(config, "token")) as file:
@@ -199,31 +199,31 @@ def database(config):
 
     opener = urllib.request.build_opener(NoRedirects)
 
-    def rows(sql):
-        body = json.dumps([{"sql": sql, "params": []}]).encode()
-        with opener.open(urllib.request.Request(url, body, headers), timeout=60) as answer:
-            return [tuple(row.values()) for row in json.load(answer)[0]]
+    def ask(path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        with opener.open(urllib.request.Request(url + path, data, headers), timeout=60) as answer:
+            return json.load(answer)
 
-    return rows
+    return ask
 
 
 def compare(folder, config):
-    rows = database(config)
-    now = time.time()
-    saved = collections.defaultdict(dict)
-    for key, updated, at in rows("SELECT thread_key, updated_at, saved_at FROM arrivals"):
-        saved[key][updated] = min(at, saved[key].get(updated, at))
-    # The notifications about each issue, pull request and discussion.
-    about = collections.defaultdict(list)
-    for repo, kind, number, updated, at in rows(
-        "SELECT s.repo_id, s.type, s.ref, a.updated_at, a.saved_at FROM subjects s"
-        " JOIN threads t ON t.subject_id = s.id"
-        " JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key"
-    ):
-        about[repo, kind, number].append((updated, at))
-    [(start,)] = rows("SELECT min(started_at) AS start FROM checks")
+    ask = worker(config)
+    start = ask("/status")["first_check"]
     if start is None:
         sys.exit("guichet hasn't checked GitHub yet")
+    start = seconds(start)
+    now = time.time()
+    saved = collections.defaultdict(dict)
+    # The notifications about each issue, pull request and discussion.
+    about = collections.defaultdict(list)
+    last = 0
+    while rows := ask("/saved", {"after": last}):
+        for row in rows:
+            key, updated, at = row["thread_key"], row["updated_at"], row["saved_at"]
+            saved[key][updated] = min(at, saved[key].get(updated, at))
+            about[row["repo_id"], row["type"], row["ref"]].append((updated, at))
+        last = rows[-1]["id"]
     days = collections.defaultdict(collections.Counter)
     problems = set()
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):

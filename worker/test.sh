@@ -9,6 +9,7 @@ port=${GUICHET_TEST_PORT:-8799}
 export GUICHET_TEST_URL=http://127.0.0.1:$port GUICHET_TEST_TOKEN=made-up-token
 export GUICHET_TEST_SIGNED_IN_URL=http://127.0.0.1:$((port + 1))
 export GUICHET_TEST_GITHUB_PORT=$((port + 2))
+export GUICHET_TEST_STATE=$dir/state
 cat >"$dir/env" <<ENV
 TOKEN_SHA256=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
 GITHUB_TOKEN=made-up-github-token

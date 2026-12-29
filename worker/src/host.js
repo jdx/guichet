@@ -14,7 +14,11 @@ export class Host {
 
   /** Run statements in one transaction. Returns the rows of each. */
   async batch(statements) {
-    return JSON.stringify(await batch(this.#env, JSON.parse(statements)));
+    const { DB } = this.#env;
+    const results = await DB.batch(
+      JSON.parse(statements).map(({ sql, params }) => DB.prepare(sql).bind(...params)),
+    );
+    return JSON.stringify(results.map(({ results }) => results));
   }
 
   /** Read `path` from GitHub. guichet never changes anything there, so there is
@@ -40,11 +44,4 @@ export class Host {
       body: await response.text(),
     });
   }
-}
-
-export async function batch(env, statements) {
-  const results = await env.DB.batch(
-    statements.map(({ sql, params }) => env.DB.prepare(sql).bind(...params)),
-  );
-  return results.map(({ results }) => results);
 }

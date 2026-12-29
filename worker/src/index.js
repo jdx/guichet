@@ -2,16 +2,18 @@
 // for that is in `crates/guichet-worker`.
 //
 // `GET /` is the status page, for whoever signed in with Cloudflare Access.
-// What `API` lists is for whoever has the token, such as the `guichet` command.
+// What `API` lists is for whoever has the token: the `guichet` command, and
+// `/saved` for `scripts/independent-check`. None of it reads out what a
+// notification says.
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, initSync, report } from "../build/guichet_worker.js";
-import { batch, Host } from "./host.js";
+import { Host } from "./host.js";
 import { page } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["GET /status", "GET /list", "POST /start", "POST /stop"];
+const API = ["GET /status", "GET /list", "POST /saved", "POST /start", "POST /stop"];
 
 export default {
   async scheduled(_controller, env) {
@@ -29,10 +31,6 @@ export default {
       if (API.includes(route) && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
       }
-      // For the independent check, and for guichet from before it ran here.
-      if (route === "POST /batch" && (await hasToken(request, env))) {
-        return answer(200, await batch(env, await request.json()));
-      }
     } catch (error) {
       return answer(500, { error: String(error?.message ?? error) });
     }
@@ -48,7 +46,7 @@ async function isSignedIn(ctx) {
 }
 
 // The Worker knows only the SHA-256 of the token, so nothing that can be read
-// in Cloudflare opens the database.
+// in Cloudflare lets anyone in.
 async function hasToken(request, env) {
   const [scheme, token] = (request.headers.get("authorization") ?? "").split(" ");
   const expected = env.TOKEN_SHA256?.toLowerCase();

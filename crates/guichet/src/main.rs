@@ -3,6 +3,11 @@ mod client;
 mod config;
 mod session;
 
-fn main() -> eyre::Result<std::process::ExitCode> {
-    cli::run()
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    cli::run().unwrap_or_else(|err| {
+        eprintln!("Error: {err:#}");
+        ExitCode::FAILURE
+    })
 }

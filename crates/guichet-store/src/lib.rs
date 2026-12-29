@@ -278,6 +278,26 @@ impl Store {
         row.ok_or_eyre("the database's answer is incomplete")
     }
 
+    /// What was saved and when, for the independent check, which compares it with
+    /// GitHub. `after` is the last `id` it has. Only numbers and the kind of thing,
+    /// so whoever may ask for this can't read notifications.
+    pub async fn saved(&self, after: i64) -> Result<Vec<Row>> {
+        let mut results = self
+            .db
+            .batch(&[sql!(
+                "SELECT a.id, a.thread_key, a.updated_at, a.saved_at, s.repo_id, s.type, s.ref
+             FROM arrivals a
+               LEFT JOIN threads t ON t.source = a.source AND t.key = a.thread_key
+               LEFT JOIN subjects s ON s.id = t.subject_id
+             WHERE a.id > ?1 ORDER BY a.id LIMIT 10000",
+                after,
+            )])
+            .await?;
+        results
+            .pop()
+            .ok_or_eyre("the database's answer is incomplete")
+    }
+
     /// Save the status for the page. `check` is the full read it comes from. If
     /// another check has saved a newer list, its report stays.
     pub async fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
@@ -841,6 +861,29 @@ mod tests {
             serde_json::to_value(&rows[0]).unwrap(),
             serde_json::json!([{"repo": "example/new", "private": 0, "ref": "7"}])
         );
+    }
+
+    #[test]
+    fn the_independent_check_gets_no_text() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let check = ready(store.begin_check(Kind::Full, now)).unwrap();
+        let body = r#"[{"id":"a","updated_at":"1970-01-01T00:00:12Z","reason":"mention",
+            "repository":{"id":5,"full_name":"example/widget","private":true},
+            "subject":{"type":"Issue","title":"Secret",
+              "url":"https://api.github.com/repos/example/widget/issues/7"}},
+            {"id":"b","updated_at":"1970-01-01T00:00:13Z"}]"#;
+        ready(store.save_page(check, body, now)).unwrap();
+        let saved = |after| serde_json::to_value(ready(store.saved(after)).unwrap()).unwrap();
+        let [first, second] = [
+            serde_json::json!({"id": 1, "thread_key": "a", "updated_at": 12, "saved_at": 0,
+                "repo_id": 5, "type": "Issue", "ref": "7"}),
+            serde_json::json!({"id": 2, "thread_key": "b", "updated_at": 13, "saved_at": 0,
+                "repo_id": null, "type": null, "ref": null}),
+        ];
+        assert_eq!(saved(0), serde_json::json!([first, second]));
+        assert_eq!(saved(1), serde_json::json!([second]));
+        assert_eq!(saved(2), serde_json::json!([]));
     }
 
     #[test]
