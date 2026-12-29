@@ -10,7 +10,7 @@ use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::{Clock, files, parallel};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use eyre::{Result, WrapErr, ensure, eyre};
+use jdx_err::{Result, WrapErr, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -160,9 +160,7 @@ impl Desk {
             challenge,
         } = (self.confirmations)
             .take(id, (self.clock)())
-            .ok_or_else(|| {
-                eyre!("the confirmation has expired or was used. Nothing was changed")
-            })?;
+            .ok_or_else(|| err!("the confirmation has expired or was used. Nothing was changed"))?;
         ensure!(
             shown == targets,
             "the list isn't the one that was confirmed. Nothing was changed"
@@ -172,7 +170,7 @@ impl Desk {
         let result = self
             .webauthn
             .finish_passkey_authentication(credential, &challenge)
-            .map_err(|e| eyre!("the passkey wasn't accepted ({e}). Nothing was changed"))?;
+            .map_err(|e| err!("the passkey wasn't accepted ({e}). Nothing was changed"))?;
         ensure!(
             result.user_verified(),
             "the passkey didn't check who you are. Nothing was changed"
@@ -324,13 +322,13 @@ impl Desk {
             challenge,
         } = (self.registrations)
             .take(id, (self.clock)())
-            .ok_or_else(|| eyre!("this took too long or was used. No passkey was added"))?;
+            .ok_or_else(|| err!("this took too long or was used. No passkey was added"))?;
         require_own_page(credential.response.client_data_json.as_ref())
             .wrap_err("the passkey wasn't accepted. No passkey was added")?;
         let passkey = self
             .webauthn
             .finish_passkey_registration(credential, &challenge)
-            .map_err(|e| eyre!("the passkey wasn't accepted ({e}). No passkey was added"))?;
+            .map_err(|e| err!("the passkey wasn't accepted ({e}). No passkey was added"))?;
         self.passkeys.add(&invitation, passkey, user)?;
         Ok(invitation.name)
     }
@@ -370,7 +368,7 @@ impl<T> Waiting<T> {
         let mut random = [0; 32];
         SystemRandom::new()
             .fill(&mut random)
-            .map_err(|_| eyre!("the system has no random numbers"))?;
+            .map_err(|_| err!("the system has no random numbers"))?;
         let id = BASE64_URL_SAFE_NO_PAD.encode(random);
         let mut all = self.0.lock().unwrap();
         all.retain(|_, (expires, _)| *expires > now);

@@ -1,7 +1,7 @@
 //! Who runs this command.
 
-use eyre::{Result, bail};
 use guichet_core::Worker;
+use jdx_err::{Result, bail};
 
 /// Agents say so in their environment.
 pub fn worker(agent: Option<&str>, var: impl Fn(&str) -> Option<String>) -> Result<Worker> {

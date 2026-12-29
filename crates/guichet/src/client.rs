@@ -1,7 +1,7 @@
 //! guichet's Worker, as seen from here.
 
 use crate::config::Config;
-use eyre::{Result, WrapErr, bail};
+use jdx_err::{Result, WrapErr, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

@@ -2,7 +2,7 @@
 
 use crate::database::sql;
 use crate::{Store, parse};
-use eyre::{Result, bail};
+use jdx_err::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 

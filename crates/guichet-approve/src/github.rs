@@ -8,7 +8,7 @@ use crate::Clock;
 use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use eyre::{Result, WrapErr, bail, ensure, eyre};
+use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::fmt::rfc2822::DateTimeParser;
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::SystemRandom;
@@ -65,9 +65,9 @@ pub enum Conclusion {
 #[derive(Debug)]
 pub enum MarkError {
     /// GitHub didn't take it.
-    Refused(eyre::Report),
+    Refused(jdx_err::Report),
     /// No clear answer arrived, so it may be there.
-    Unconfirmed(eyre::Report),
+    Unconfirmed(jdx_err::Report),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -480,7 +480,7 @@ impl GitHub {
             {
                 Ok(run.id)
             }
-            Ok(_) => Err(MarkError::Unconfirmed(eyre!(
+            Ok(_) => Err(MarkError::Unconfirmed(err!(
                 "GitHub answered with another check run"
             ))),
             Err(e) if (400..500).contains(&answer.status) => Err(MarkError::Refused(e)),
@@ -577,7 +577,7 @@ impl GitHub {
                 text.as_bytes(),
                 &mut signature,
             )
-            .map_err(|_| eyre!("could not sign with the app's key"))?;
+            .map_err(|_| err!("could not sign with the app's key"))?;
         Ok(format!(
             "{text}.{}",
             BASE64_URL_SAFE_NO_PAD.encode(signature)
@@ -619,12 +619,12 @@ impl GitHub {
 
 pub fn read_key(pem: &[u8]) -> Result<RsaKeyPair> {
     let key = PrivateKeyDer::from_pem_slice(pem)
-        .map_err(|_| eyre!("the app's key isn't a private key in PEM form"))?;
+        .map_err(|_| err!("the app's key isn't a private key in PEM form"))?;
     let key = match &key {
         PrivateKeyDer::Pkcs1(key) => RsaKeyPair::from_der(key.secret_pkcs1_der()),
         PrivateKeyDer::Pkcs8(key) => RsaKeyPair::from_pkcs8(key.secret_pkcs8_der()),
         _ => bail!("the app's key isn't an RSA key"),
     };
     // Its error only says what is wrong with the key, never what is in it.
-    key.map_err(|e| eyre!("the app's key can't be used: {e}"))
+    key.map_err(|e| err!("the app's key can't be used: {e}"))
 }

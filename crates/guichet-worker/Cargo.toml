@@ -12,10 +12,10 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-eyre.workspace = true
 guichet-core.workspace = true
 guichet-github.workspace = true
 guichet-store.workspace = true
+jdx-err.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true

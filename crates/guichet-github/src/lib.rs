@@ -4,7 +4,7 @@
 //! operation there is. `worker/src/host.js` sends the requests. It is the only
 //! place with access to the token, and only sends `GET`.
 
-use eyre::Result;
+use jdx_err::Result;
 use serde::Deserialize;
 
 #[allow(async_fn_in_trait)] // nothing here moves between threads

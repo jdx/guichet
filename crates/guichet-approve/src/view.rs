@@ -4,7 +4,7 @@ use crate::desk::{Desk, Target};
 use crate::github::{ChangedFile, Checks, Conclusion, Pull, Reviews};
 use crate::risk::{Risk, risks};
 use crate::{journal, parallel};
-use eyre::{Result, ensure};
+use jdx_err::{Result, ensure};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};

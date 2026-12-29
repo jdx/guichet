@@ -1,13 +1,12 @@
 use crate::client::Client;
 use crate::config::Config;
 use crate::session;
-use eyre::{Result, bail};
 use guichet_core::{
     Claim, Comparison, Gap, InProgress, Link, StartRequest, Started, Status, StopRequest, Stopped,
     Worker, ago,
 };
+use jdx_err::{Result, bail, bail_exit};
 use jiff::Timestamp;
-use std::process::ExitCode;
 
 /// Collects work from any source, sorts it and shows only what needs you
 #[derive(Debug, usage_rs::Cli)]
@@ -83,7 +82,7 @@ struct StopWork {
 #[derive(Debug, usage_rs::Args)]
 struct Usage {}
 
-pub fn run() -> Result<ExitCode> {
+pub fn run() -> Result<()> {
     match Cli::parse().command {
         Commands::List(_) => list(),
         Commands::Start(args) => start(args),
@@ -96,15 +95,18 @@ pub fn run() -> Result<ExitCode> {
             } else {
                 print_status(&status, now);
             }
-            Ok(ExitCode::from(u8::from(!status.sure)))
+            if !status.sure {
+                bail_exit!(1);
+            }
+            Ok(())
         }
         Commands::Completion(args) => {
             args.run("guichet", &mut std::io::stdout())?;
-            Ok(ExitCode::SUCCESS)
+            Ok(())
         }
         Commands::Usage(_) => {
             print!("// @generated from usage-rs metadata\n{}", Cli::to_kdl());
-            Ok(ExitCode::SUCCESS)
+            Ok(())
         }
     }
 }
@@ -116,15 +118,15 @@ fn client() -> Result<Client> {
 // Titles come from strangers and could be written to mislead an agent, so none
 // of these commands prints one.
 
-fn list() -> Result<ExitCode> {
+fn list() -> Result<()> {
     let now = Timestamp::now();
     for InProgress { item, claim } in client()?.get::<Vec<InProgress>>("list")? {
         println!("{}  {}", item.url(), describe(&claim, now));
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
-fn start(args: StartWork) -> Result<ExitCode> {
+fn start(args: StartWork) -> Result<()> {
     let request = StartRequest {
         link: link(args.link)?,
         by: worker(args.agent)?,
@@ -136,7 +138,7 @@ fn start(args: StartWork) -> Result<ExitCode> {
         Started::Taken { item, claim } => {
             println!("{item} is taken: {}", describe(&claim, Timestamp::now()));
             println!("Don't work on it too. Use --take only if that work has stopped.");
-            return Ok(ExitCode::FAILURE);
+            bail_exit!(1);
         }
         Started::Unknown => bail!(
             "GitHub doesn't show {:?} to guichet, so it can't be claimed. That is normal in a \
@@ -144,10 +146,10 @@ fn start(args: StartWork) -> Result<ExitCode> {
             request.link
         ),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
-fn stop(args: StopWork) -> Result<ExitCode> {
+fn stop(args: StopWork) -> Result<()> {
     let request = StopRequest {
         link: link(args.link)?,
         by: match args.force {
@@ -167,11 +169,11 @@ fn stop(args: StopWork) -> Result<ExitCode> {
             };
             println!("{problem}: {}", describe(&claim, Timestamp::now()));
             println!("Use --force only if that work has stopped.");
-            return Ok(ExitCode::FAILURE);
+            bail_exit!(1);
         }
         Stopped::Nobody => println!("Nobody was working on it."),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 fn worker(agent: Option<String>) -> Result<Worker> {

@@ -7,10 +7,9 @@ use crate::text::plain;
 use crate::view::Cache;
 use crate::web::{self, App};
 use crate::{Clock, files};
-use eyre::{Result, WrapErr, bail};
+use jdx_err::{Result, WrapErr, bail, bail_exit};
 use jiff::Timestamp;
 use std::collections::BTreeMap;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -70,7 +69,7 @@ struct ListPasskeys {}
 #[derive(Debug, usage_rs::Args)]
 struct ShowLog {}
 
-pub fn run() -> Result<ExitCode> {
+pub fn run() -> Result<()> {
     let command = Cli::parse().command;
     let config = Config::load()?;
     let clock: Clock = Arc::new(Timestamp::now);
@@ -90,7 +89,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Commands::Log(_) => show_log(&config)?,
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 fn desk(config: Config, clock: &Clock) -> Result<Desk> {
@@ -122,7 +121,7 @@ fn serve(desk: Desk, clock: Clock) -> Result<()> {
     })
 }
 
-fn check(desk: &Desk) -> Result<ExitCode> {
+fn check(desk: &Desk) -> Result<()> {
     let mut good = true;
     let mut report = |what: &str, problems: Vec<String>| {
         if problems.is_empty() {
@@ -133,7 +132,7 @@ fn check(desk: &Desk) -> Result<ExitCode> {
             println!("PROBLEM  {what}: {}", plain(&problem, 1000));
         }
     };
-    let failed = |e: eyre::Report| vec![format!("{e:#}")];
+    let failed = |e: jdx_err::Report| vec![format!("{e:#}")];
     match desk.github.app() {
         Ok(app) if app.id == desk.config.app_id => {
             report(
@@ -158,7 +157,10 @@ fn check(desk: &Desk) -> Result<ExitCode> {
         0 => report("passkeys", vec!["none was added yet".into()]),
         n => report(&format!("passkeys: {n}"), vec![]),
     }
-    Ok(ExitCode::from(u8::from(!good)))
+    if !good {
+        bail_exit!(1);
+    }
+    Ok(())
 }
 
 /// How what the app may do differs from [`PERMISSIONS`].

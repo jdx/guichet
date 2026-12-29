@@ -2,10 +2,10 @@
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
 use crate::{catch, look, work};
-use eyre::{Result, WrapErr, bail, eyre};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
+use jdx_err::{Result, WrapErr, bail, err};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ extern "C" {
 fn answer<T: DeserializeOwned>(result: Result<JsValue, JsValue>) -> Result<T> {
     let text = result.map_err(|err| {
         let message = err.dyn_ref::<js_sys::Error>().map(|e| e.message().into());
-        eyre!("{}", message.unwrap_or_else(|| format!("{err:?}")))
+        err!("{}", message.unwrap_or_else(|| format!("{err:?}")))
     })?;
     serde_json::from_str(&text.as_string().unwrap_or_default()).wrap_err("the answer is unreadable")
 }
@@ -59,7 +59,7 @@ async fn store(host: &Host) -> Result<Store> {
     Store::open(Box::new(host.clone())).await
 }
 
-fn thrown(err: eyre::Report) -> JsError {
+fn thrown(err: jdx_err::Report) -> JsError {
     JsError::new(&format!("{err:#}"))
 }
 

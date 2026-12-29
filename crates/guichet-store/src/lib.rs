@@ -7,8 +7,8 @@ mod status;
 mod turn;
 
 use database::sql;
-use eyre::{OptionExt, Result, WrapErr, bail, eyre};
 use guichet_core::{Comparison, InProgress, Kind, Outcome, Report, Totals};
+use jdx_err::{OptionExt, Result, WrapErr, bail, err};
 use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -301,7 +301,7 @@ impl Store {
             )])
             .await?;
         let row = results.pop().and_then(|mut rows| rows.pop());
-        let mut row = row.ok_or_eyre("the database's answer is incomplete")?;
+        let mut row = row.wrap_err("the database's answer is incomplete")?;
         let work = self.in_progress().await?;
         let work = work.iter().map(|InProgress { item, claim }| {
             json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since })
@@ -352,8 +352,8 @@ impl Store {
             ),
         ];
         let results = self.db.batch(&statements).await?;
-        let [first, updates] = <[_; 2]>::try_from(results)
-            .map_err(|_| eyre!("the database's answer is incomplete"))?;
+        let [first, updates] =
+            <[_; 2]>::try_from(results).map_err(|_| err!("the database's answer is incomplete"))?;
         let since = first.first().and_then(|row| row["started_at"].as_i64());
         Ok(Saved { since, updates })
     }
@@ -575,7 +575,7 @@ fn parse<T: DeserializeOwned>(row: &Row) -> Result<T> {
 }
 
 fn one<T: DeserializeOwned>(rows: &[Row]) -> Result<T> {
-    parse(rows.first().ok_or_eyre("the database's answer is empty")?)
+    parse(rows.first().wrap_err("the database's answer is empty")?)
 }
 
 fn fields(entry: &Entry) -> Fields<'_> {

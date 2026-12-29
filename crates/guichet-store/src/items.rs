@@ -2,8 +2,8 @@
 
 use crate::database::sql;
 use crate::{Row, Statement, Store, one, parse};
-use eyre::Result;
 use guichet_core::{Claim, InProgress, Item, Link, Start, Stopped, Subject, Worker};
+use jdx_err::Result;
 use jiff::Timestamp;
 use serde::Deserialize;
 

@@ -9,8 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-eyre.workspace = true
 guichet-core.workspace = true
+jdx-err = { workspace = true, features = ["cli"] }
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
