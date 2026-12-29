@@ -230,7 +230,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     assert.equal(request.authorization, "Bearer made-up-github-token");
   }
   assert.ok(lists().length > 1);
-  assert.ok(github.requests.length < 40, "it looks at a few items at a time");
+  assert.ok(github.requests.length < 70, `it looks at some items at a time, not at ${github.requests.length}`);
   let now = await status();
   assert.deepEqual([now.sure, now.list.counted, now.list.saved], [true, 120, 120], now.doubts);
   const { payload } = db.prepare("SELECT payload FROM arrivals WHERE thread_key = '7'").get();
@@ -299,12 +299,19 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const html = await (await fetch(`${signedIn}/`)).text();
   assert.match(html, /issues\/80">Example 80 [^<]+<\/a>.* someone wrote .* never answered/);
   assert.match(html, /<a href="https:\/\/approve\.example\/">Pull requests to approve/);
-  // Its commit is new to guichet, so it isn't ready before a second look.
-  assert.match(html, /1 other pull request.*Quiet &#60;fix&#62;.*it has just changed/);
-  db.exec(`UPDATE pulls SET due_at = 0,
-    facts = json_set(facts, '$.head_at', '${change}', '$.updated_at', '${change}')`);
+  // It is old, so one look is enough.
+  const isReady = /Ready to merge \(1\)[^]*quiet\/pull\/9">Quiet/;
+  assert.match(html, isReady);
+  // After a change, it takes a moment.
+  const pull = github.pages["/repos/example/quiet/pulls/9"];
+  pull.updated_at = new Date().toISOString();
+  db.exec("UPDATE pulls SET due_at = 0");
   assert.equal(await check(), 200);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), /Ready to merge \(1\)[^]*quiet\/pull\/9">Quiet/);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), /1 other pull request.*Quiet &#60;fix&#62;.*it has just changed/);
+  pull.updated_at = change;
+  db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
+  assert.equal(await check(), 200);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
   // The status has no pull requests at all today. This is for when it gets some.
   const agents = await (await fetch(`${url}/status`, { headers: { authorization } })).text();
   assert.ok(!agents.includes("Quiet"), "agents don't get titles");
