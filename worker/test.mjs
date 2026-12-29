@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { GitHub } from "./github.mjs";
-import { doubts, render } from "./src/page.js";
+import { approvalPage, doubts, render } from "./src/page.js";
 
 const NOW = 1_800_000_000;
 const at = (seconds) => new Date(seconds * 1000).toISOString();
@@ -94,6 +94,41 @@ test("the page shows who is waiting, and what it doesn't know", () => {
   assert.match(page, /may be incomplete. guichet still has to look at 1 item\. .* 2 items on GitHub/);
 });
 
+test("the page links to where pull requests are approved", () => {
+  const by = { agent: "claude" };
+  const item = (repo, path) => ({ name: "x", url: `https://github.com/${repo}/${path}`, by, since: at(NOW) });
+  const work = [item("example/widget", "pull/7"), item("example/widget", "issues/8"), item("example/other", "pull/9")];
+  const person = { ...item("Example/Widget", "pull/5"), by: "someone" };
+  const items = [person, { ...person, url: "https://github.com/example/widget/pull/6", closed: true }];
+  const html = (setting) => render(row({ work, waiting: { items } }), NOW, undefined, "n", setting);
+  // Every link, wherever it goes, so that an unexpected one is noticed.
+  const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => link);
+  const github = "https://github.com/";
+  const confirm = "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2F";
+
+  assert.deepEqual(links(html("https://approve.example/ example/widget, example/gadget")), [
+    "https://approve.example/",
+    `${github}Example/Widget/pull/5`,
+    `${confirm}Example%2FWidget%2Fpull%2F5`,
+    `${github}example/widget/pull/6`,
+    `${github}example/widget/pull/7`,
+    `${confirm}example%2Fwidget%2Fpull%2F7`,
+    `${github}example/widget/issues/8`,
+    `${github}example/other/pull/9`,
+  ]);
+  const without = [...items, ...work].map(({ url }) => url);
+  assert.deepEqual(links(html(undefined)), without);
+  // Without the setting, the page is as before.
+  for (const none of [undefined, "", " "]) assert.doesNotMatch(html(none), /pprove|APPROVALS/);
+  // A wrong one is said, and never becomes a link.
+  for (const wrong of ["example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
+    assert.match(html(wrong), /APPROVALS doesn&#39;t start with an https address/);
+    assert.deepEqual(links(html(wrong)), without);
+    assert.ok(!html(wrong).includes("javascript:"));
+  }
+  assert.equal(approvalPage("https://approve.example").link("https://github.com/example/widget/pull/7"), undefined);
+});
+
 test("the page shows the independent check once it has run", () => {
   const html = (comparison) => render(row({}, { comparison }), NOW, undefined, "n");
   for (const none of [undefined, null]) assert.doesNotMatch(html(none), /ndependent check/);
@@ -170,6 +205,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
   const html = await (await fetch(`${signedIn}/`)).text();
   assert.match(html, /issues\/80">Example 80 [^<]+<\/a>.* someone wrote .* never answered/);
+  assert.match(html, /<a href="https:\/\/approve\.example\/">Pull requests to approve/);
 
   // It isn't time yet.
   github.requests = [];

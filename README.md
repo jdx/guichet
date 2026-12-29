@@ -141,6 +141,17 @@ mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put MACHINES --name guich
 
 It isn't a secret, but a deploy keeps secrets and removes other settings.
 
+If you [approve pull requests with a passkey](docs/approvals/README.md), the page can link
+to where you do that. Set `APPROVALS` the same way, to the address of that page and the
+repositories it is for:
+
+```text
+https://machine.example.ts.net example/widget example/gadget
+```
+
+The page then links to the list of pull requests to approve, and from each pull request
+it shows in these repositories to its approval. guichet itself can't approve anything.
+
 ## Development
 
 ```bash

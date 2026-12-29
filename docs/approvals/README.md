@@ -35,7 +35,8 @@ It never merges, pushes or changes code, and the app has no permission to.
   again. A pull request with a newer commit is refused, and the others go on.
 - **Links are only links.** Other pages may link to `/confirm?pr=LINK&pr=LINK`. All
   that is taken from there is which pull requests are meant, and only configured
-  repositories count.
+  repositories count. [guichet's status page](../../README.md#status-page) can link here
+  this way.
 - **Text from others stays text.** Titles, branches and file names are escaped, and
   invisible characters are spelled out.
 - **Only pull requests into the default branch.** A check run counts for every pull
@@ -224,4 +225,3 @@ without a result after it means that the program was stopped in between, and
 
 - A merge queue makes commits of its own, which nobody can approve here.
 - It can't approve later commits by itself once they meet some conditions.
-- guichet's own page doesn't link here yet.
