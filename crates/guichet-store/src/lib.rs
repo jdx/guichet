@@ -362,6 +362,8 @@ impl Store {
         #[derive(Deserialize)]
         struct Moved {
             thread_key: String,
+            updated_at: i64,
+            late: i64,
         }
         let results = self
             .db
@@ -369,7 +371,8 @@ impl Store {
                 sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
                 // The + makes SQLite use the index on check_id, and not read them all.
                 sql!(
-                    "SELECT DISTINCT a.thread_key FROM lists l JOIN checks c ON c.id = l.check_id
+                    "SELECT DISTINCT a.thread_key, a.updated_at, a.check_id < l.check_id AS late
+                     FROM lists l JOIN checks c ON c.id = l.check_id
                      JOIN arrivals a ON +a.source = l.source AND a.check_id > l.check_id - ?2
                        AND (a.check_id > l.check_id OR (a.check_id < l.check_id AND a.saved_at >= c.started_at))
                      WHERE l.source = ?1",
@@ -385,7 +388,13 @@ impl Store {
         // What was saved since that list was read, also by a check that began before
         // it. New and changed threads are at the front, so they were ahead of the end.
         let moved: Vec<Moved> = results[1].iter().map(parse).collect::<Result<_>>()?;
-        let moved: HashSet<&str> = moved.iter().map(|m| m.thread_key.as_str()).collect();
+        let listed: HashMap<&str, i64> = before.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+        let moved: HashSet<&str> = moved
+            .iter()
+            // The list may already have what a check that began before it saved.
+            .filter(|m| m.late == 0 || listed.get(m.thread_key.as_str()) < Some(&m.updated_at))
+            .map(|m| m.thread_key.as_str())
+            .collect();
 
         let now: HashMap<&str, i64> = list.iter().map(|(k, at)| (k.as_str(), *at)).collect();
         // A thread with a new time may have moved, so it says nothing about
@@ -541,6 +550,42 @@ mod tests {
         .unwrap();
         assert_eq!(rows[0][2]["removed"], 1);
         assert_eq!(ready(status(&store, at(70))).unwrap().saved.unlisted, 1);
+    }
+
+    #[test]
+    fn what_a_late_check_saved_may_be_in_the_list_already() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let begin = |second| ready(store.begin_check(Kind::Full, at(second))).unwrap();
+        let body = r#"[{"id":"c","updated_at":"1970-01-01T00:00:01Z"}]"#;
+        let list = |keys: &[&str]| -> Vec<Listed> {
+            let time = |key: &str| i64::from(b'd' - key.as_bytes()[0]);
+            keys.iter().map(|k| (k.to_string(), time(k))).collect()
+        };
+        let finish = |check, list: &[Listed], second| {
+            let totals = Totals {
+                counted: list.len() as i64,
+                read: list.len() as i64,
+                steady: true,
+            };
+            ready(store.finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(list)))
+                .unwrap()
+        };
+        let (slow, fast) = (begin(0), begin(10));
+        let saved = ready(store.save_page(slow, body, at(12))).unwrap().entries;
+        assert_eq!(saved, list(&["c"]));
+        finish(fast, &list(&["a", "b", "c"]), 15);
+
+        // "c" is still where the list ended, so "b" was removed.
+        let next = begin(60);
+        finish(next, &list(&["a", "c"]), 65);
+        let rows = ready(
+            store
+                .db
+                .batch(&[sql!("SELECT removed FROM checks ORDER BY id")]),
+        )
+        .unwrap();
+        assert_eq!(rows[0][2]["removed"], 1);
     }
 
     #[test]
