@@ -2,8 +2,8 @@
 
 use crate::config::Config;
 use eyre::{Result, WrapErr, bail};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -41,25 +41,34 @@ impl Client {
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let mut res = self
-            .agent
-            .get(format!("{}/{path}", self.url))
-            .header("authorization", &self.authorization)
-            .call()
-            .wrap_err("could not reach the Worker")?;
-        let status = res.status().as_u16();
-        let body = res
-            .body_mut()
-            .read_to_string()
-            .wrap_err("the Worker's answer broke off")?;
-        match status {
-            200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
-            401 => bail!("the Worker refused the token"),
-            _ => match serde_json::from_str::<Refusal>(&body) {
-                Ok(refusal) => bail!("the Worker answered {status}: {}", refusal.error),
-                Err(_) => bail!("the Worker answered {status}"),
-            },
-        }
+        let request = self.agent.get(format!("{}/{path}", self.url));
+        let request = request.header("authorization", &self.authorization);
+        read(request.call())
+    }
+
+    pub fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
+        let request = self.agent.post(format!("{}/{path}", self.url));
+        let request = request.header("authorization", &self.authorization);
+        read(request.send(serde_json::to_string(body)?))
+    }
+}
+
+fn read<T: DeserializeOwned>(
+    answer: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<T> {
+    let mut res = answer.wrap_err("could not reach the Worker")?;
+    let status = res.status().as_u16();
+    let body = res
+        .body_mut()
+        .read_to_string()
+        .wrap_err("the Worker's answer broke off")?;
+    match status {
+        200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
+        401 => bail!("the Worker refused the token"),
+        _ => match serde_json::from_str::<Refusal>(&body) {
+            Ok(refusal) => bail!("the Worker answered {status}: {}", refusal.error),
+            Err(_) => bail!("the Worker answered {status}"),
+        },
     }
 }
 

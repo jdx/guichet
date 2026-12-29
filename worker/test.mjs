@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -119,14 +119,77 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   now = await status();
   assert.deepEqual([now.sure, now.error, now.list.saved], [true, null, 122]);
 
+  const { stdout } = await guichet("1", "status");
+  assert.match(stdout, /Saved +122 of them/);
+  assert.match(stdout, /Work items +122/);
+  assert.match(stdout, /Sure: yes/);
+});
+
+/** Run the command the way a session of Claude Code does. */
+async function guichet(session, ...args) {
   const dir = await mkdtemp(join(tmpdir(), "guichet-"));
   await writeFile(join(dir, "config.toml"), `url = "${url}"`);
   await writeFile(join(dir, "token"), token, { mode: 0o600 });
-  const env = { ...process.env, GUICHET_CONFIG_DIR: dir };
+  const env = { ...process.env, GUICHET_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: session };
+  delete env.CODEX_THREAD_ID;
   const cli = join(env.CARGO_TARGET_DIR || "target", "debug/guichet");
-  const { stdout } = await promisify(execFile)(cli, ["status"], { env });
-  assert.match(stdout, /Saved +122 of them/);
-  assert.match(stdout, /Sure: yes/);
+  try {
+    return { code: 0, ...(await promisify(execFile)(cli, args, { env })) };
+  } catch (error) {
+    return error;
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+}
+
+test("two sessions don't get the same work", { skip: !url }, async (t) => {
+  const github = new GitHub(0);
+  const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
+  t.after(() => server.close());
+
+  // GitHub doesn't show it, but the test before this one saved a notification.
+  const link = "https://github.com/example/widget/issues/7";
+  let run = await guichet("one", "start", link);
+  assert.equal(run.stdout, `Started example/widget#7. It is yours: ${link}\n`);
+  assert.match((await guichet("one", "start", "example/widget#7")).stdout, /already yours/);
+  run = await guichet("two", "start", link);
+  assert.equal(run.code, 1);
+  assert.match(run.stdout, /is taken: claude \(session one\), started/);
+
+  // GitHub knows this one, but never sent a notification.
+  github.pages = {
+    "/repos/example/other/issues/3": { html_url: "https://github.com/example/other/pull/3" },
+    "/repos/example/other": { id: 2, full_name: "example/other", private: false },
+    "/repos/example/before/issues/3": "https://api.github.com/repos/example/other/issues/3",
+  };
+  run = await guichet("two", "start", "example/other#3");
+  assert.match(run.stdout, /yours: https:\/\/github.com\/example\/other\/pull\/3/);
+  run = await guichet("one", "start", "https://github.com/example/before/issues/3");
+  assert.match(run.stdout, /^example\/other#3 is taken: claude \(session two\)/);
+  assert.ok(github.requests.every((r) => r.method === "GET"));
+  run = await guichet("one", "stop", "example/other#3");
+  assert.equal(run.code, 1);
+  assert.match(run.stdout, /isn't yours: claude \(session two\)/);
+  run = await guichet("two", "start", "example/other#4");
+  assert.match(run.stderr, /GitHub doesn't show example\/other#4/);
+
+  const list = async () => (await guichet("one", "list")).stdout.trim().split("\n");
+  assert.equal((await list()).length, 2);
+  assert.match((await guichet("two", "start", "--take", link)).stdout, /Started/);
+  assert.match((await guichet("two", "stop", link)).stdout, /Stopped: claude \(session two\)/);
+  assert.match((await guichet("two", "stop", link)).stdout, /Nobody/);
+  assert.match((await list()).join(), /^https:\/\/github.com\/example\/other\/pull\/3 {2}claude/);
+  run = await guichet("one", "stop", "--force", "example/other#3");
+  assert.match(run.stdout, /Stopped: claude \(session two\)/);
+
+  // An issue is moved while someone works on it.
+  await guichet("one", "start", link);
+  github.pages["/repos/example/widget/issues/7"] =
+    "https://api.github.com/repos/example/other/issues/3";
+  run = await guichet("two", "start", link);
+  assert.match(run.stdout, /^example\/other#3 is taken: claude \(session one\)/);
+  assert.equal((await list()).length, 1);
+  assert.match((await guichet("one", "stop", link)).stdout, /Stopped: claude \(session one\)/);
 });
 
 test("nobody gets in without a token or a login", { skip: !url }, async () => {
@@ -136,14 +199,16 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   }
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
-      assert.equal(await get(base, "/status", headers), 401);
-      const batch = await fetch(`${base}/batch`, { method: "POST", body: "[]", headers });
-      assert.equal(batch.status, 401);
+      for (const path of ["/status", "/list"]) assert.equal(await get(base, path, headers), 401);
+      for (const path of ["/batch", "/start", "/stop"]) {
+        const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
+        assert.equal(answer.status, 401);
+      }
     }
   }
   const page = await fetch(`${signedIn}/`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
-  // The test before this one left a report in the database.
+  // The first test left a report in the database.
   assert.match(await page.text(), /<dt>GitHub lists<\/dt><dd>122</);
 });

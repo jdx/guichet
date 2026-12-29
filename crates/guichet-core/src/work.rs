@@ -1,0 +1,230 @@
+//! Work items: what they are about, and who works on them.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// A link to an issue, pull request or discussion on GitHub.
+///
+/// The three share their numbers within a repository, so a link of the wrong
+/// kind still means one thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub repo: String,
+    pub number: u64,
+    pub discussion: bool,
+}
+
+impl Link {
+    /// Read a link from the address bar or a comment, or `owner/repository#7`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let link = |owner: &str, name: &str, number: &str, discussion| {
+            let digits = number.bytes().all(|b| b.is_ascii_digit());
+            Some(Self {
+                repo: (is_name(owner) && is_name(name)).then(|| format!("{owner}/{name}"))?,
+                number: number.parse().ok().filter(|n| digits && *n > 0)?,
+                discussion,
+            })
+        };
+        let Some((_, path)) = text.split_once("://") else {
+            let (repo, number) = text.split_once('#')?;
+            let (owner, name) = repo.split_once('/')?;
+            return link(owner, name, number, false);
+        };
+        let path = path.split(['?', '#']).next()?;
+        let mut parts = path.split('/');
+        let host = parts.next()?.to_ascii_lowercase();
+        if !matches!(host.as_str(), "github.com" | "www.github.com") {
+            return None;
+        }
+        let (owner, name) = (parts.next()?, parts.next()?);
+        match parts.next()? {
+            "issues" | "pull" => link(owner, name, parts.next()?, false),
+            "discussions" => link(owner, name, parts.next()?, true),
+            _ => None,
+        }
+    }
+}
+
+/// Only what GitHub allows, because it becomes part of a request's path.
+fn is_name(text: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    !matches!(text, "" | "." | "..") && text.bytes().all(allowed)
+}
+
+/// An issue, pull request or discussion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    pub repo_id: i64,
+    pub repo: String,
+    pub private: bool,
+    /// The type, by GitHub's name for it in notifications.
+    pub kind: String,
+    pub number: u64,
+}
+
+/// A work item that is about something on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: i64,
+    pub repo: String,
+    pub kind: String,
+    pub number: u64,
+}
+
+impl Item {
+    pub fn url(&self) -> String {
+        let path = match self.kind.as_str() {
+            "PullRequest" => "pull",
+            "Discussion" => "discussions",
+            _ => "issues",
+        };
+        format!("https://github.com/{}/{path}/{}", self.repo, self.number)
+    }
+}
+
+impl std::fmt::Display for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}#{}", self.repo, self.number)
+    }
+}
+
+/// Who works on something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worker {
+    pub agent: String,
+    /// Tells two sessions of the same agent apart. Empty if it isn't known.
+    pub session: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claim {
+    pub by: Worker,
+    pub since: Timestamp,
+}
+
+/// What came of claiming an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    Started,
+    /// The same session claimed it before.
+    AlreadyYours,
+    Taken(Claim),
+}
+
+/// `guichet start`, as the Worker gets it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StartRequest {
+    /// As it was typed. The Worker reads it again, because it becomes part of a
+    /// request to GitHub.
+    pub link: String,
+    pub by: Worker,
+    /// End someone else's claim first.
+    pub take: bool,
+}
+
+/// `guichet stop`, as the Worker gets it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StopRequest {
+    pub link: String,
+    /// Only a claim of this worker is ended. `None` ends anyone's.
+    pub by: Option<Worker>,
+}
+
+/// What came of ending a claim. Also the Worker's answer to a [`StopRequest`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Stopped {
+    Stopped {
+        claim: Claim,
+    },
+    /// Someone else has it, and keeps it.
+    NotYours {
+        claim: Claim,
+    },
+    /// Nobody was working on it.
+    Nobody,
+}
+
+/// The Worker's answer to a [`StartRequest`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Started {
+    Started {
+        item: Item,
+    },
+    AlreadyYours {
+        item: Item,
+    },
+    Taken {
+        item: Item,
+        claim: Claim,
+    },
+    /// GitHub has no such thing, or doesn't show it to guichet.
+    Unknown,
+}
+
+/// A claim that is still held, and what it is on.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InProgress {
+    pub item: Item,
+    pub claim: Claim,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_links_people_paste() {
+        for (text, number, discussion) in [
+            ("https://github.com/example/widget/issues/7", 7, false),
+            (
+                " https://github.com/example/widget/pull/8/files#r1 ",
+                8,
+                false,
+            ),
+            (
+                "https://github.com/example/widget/issues/7?x=1#issuecomment-9",
+                7,
+                false,
+            ),
+            (
+                "http://www.github.com/example/widget/discussions/9",
+                9,
+                true,
+            ),
+            ("example/widget#10", 10, false),
+        ] {
+            let link = Link::parse(text).unwrap();
+            assert_eq!(
+                (link.repo.as_str(), link.number, link.discussion),
+                ("example/widget", number, discussion),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_everything_else() {
+        for text in [
+            "",
+            "7",
+            "#7",
+            "widget#7",
+            "example/widget#0",
+            "example/widget#+7",
+            "example/widget/more#7",
+            "example/..#7",
+            "exa%2fmple/widget#7",
+            "https://github.com/example/widget",
+            "https://github.com/example/widget/issues",
+            "https://github.com/example/widget/issues/new",
+            "https://github.com/example/widget/releases/7",
+            "https://github.com.example.com/example/widget/issues/7",
+            "https://gitlab.com/example/widget/issues/7",
+        ] {
+            assert_eq!(Link::parse(text), None, "{text}");
+        }
+    }
+}
