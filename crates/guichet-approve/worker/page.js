@@ -37,7 +37,8 @@ export const page = `<!doctype html>
       <h2>Return to your terminal</h2>
       <p>Paste the response into the waiting command and press Enter. The command verifies it locally and prints the value for the Worker’s <code>PASSKEY</code> secret.</p>
       <div id="result" hidden>
-        <button id="copy-response" class="primary">Copy response</button>
+        <div class="row"><button id="copy-response" class="primary">Copy response</button>
+          <a href="/enroll">Start over</a></div>
         <details id="fallback"><summary>Copy manually</summary>
           <label for="response">Passkey response</label><textarea id="response" rows="3" readonly></textarea>
         </details>

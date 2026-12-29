@@ -136,11 +136,23 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   assert.match(await css.text(), /color-scheme: light dark/);
   // Use the served script without any Worker globals.
   const script = await (await request("/page.js")).text();
+  const html = await (await request("/enroll")).text();
+  assert.match(html, /href="\/enroll">Start over<\/a>/);
+  const selectors = new Set([...html.matchAll(/ id="([^"]+)"/g)].map(match => "#" + match[1]));
+  if (html.includes('role="status"')) selectors.add("[role=status]");
+  for (const tag of ["form", "section"]) {
+    if (html.includes("<" + tag)) selectors.add(tag);
+  }
   let elements = {};
-  const document = { querySelector: selector => elements[selector] ??= {
-    hidden: true, textContent: "", value: "", focus() {}, select() {},
-    classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
-  } };
+  const document = {
+    querySelector(selector) {
+      assert.ok(selectors.has(selector), "Missing element " + selector);
+      return elements[selector] ??= {
+        hidden: true, textContent: "", value: "", focus() {}, select() {},
+        classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+      };
+    },
+  };
   await runInNewContext(script, { document, location: new URL(origin), URL });
   assert.equal(elements.form.hidden, false);
   const PublicKeyCredential = { parseCreationOptionsFromJSON: options => options };
