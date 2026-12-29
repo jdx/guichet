@@ -16,6 +16,7 @@ pub struct Due {
     closed: i64,
     waiting: i64,
     word_at: Option<i64>,
+    settled_at: Option<i64>,
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
     pub repo: String,
@@ -40,6 +41,10 @@ impl Due {
     pub fn word_at(&self) -> Option<Timestamp> {
         Timestamp::from_second(self.word_at?).ok()
     }
+
+    pub fn settled_at(&self) -> Option<Timestamp> {
+        Timestamp::from_second(self.settled_at?).ok()
+    }
 }
 
 /// What a look at GitHub found.
@@ -61,6 +66,9 @@ pub struct State {
     pub answered: Option<bool>,
     /// Who had the last word, and when. Machines don't count.
     pub word: Option<(String, Timestamp)>,
+    /// Closing it answered what was written until then. Only for discussions, because
+    /// GitHub doesn't say when they were closed.
+    pub settled_at: Option<Timestamp>,
     /// It was someone else's, and nobody has answered.
     pub waiting: bool,
 }
@@ -99,7 +107,7 @@ impl Store {
                 sql!(
                     concat!(
                         "SELECT st.subject_id, st.due_at, st.closed, st.waiting, st.word_at, st.word_by,
-                           st.etag,                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+                           st.settled_at,                           st.etag,                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
                         $order,
@@ -152,7 +160,8 @@ impl Store {
             ),
             Look::Seen(state) => sql!(
                 "UPDATE states SET due_at = ?3, etag = ?4, error = NULL, hidden = 0, closed = ?5,
-                   answered = ?6, word_by = ?7, word_at = ?8, waiting = ?9
+                   answered = ?6, word_by = ?7, word_at = ?8, waiting = ?9,
+                   settled_at = ?10
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -163,6 +172,7 @@ impl Store {
                 state.word.as_ref().map(|(who, _)| who.clone()),
                 state.word.as_ref().map(|(_, at)| at.as_second()),
                 i64::from(state.waiting),
+                state.settled_at.map(Timestamp::as_second),
             ),
         };
         self.db.batch(&[save]).await?;
@@ -254,13 +264,17 @@ mod tests {
 
     /// A notification about an issue arrives.
     fn notify(store: &Store, number: u32, second: i64) {
+        notify_at(store, number, second, second);
+    }
+
+    fn notify_at(store: &Store, number: u32, updated: i64, second: i64) {
         let check = ready(store.begin_check(Kind::Quick, at(second))).unwrap();
         let body = format!(
             r#"[{{"id":"{number}","updated_at":"{}","reason":"mention",
               "subject":{{"title":"Example {number}","type":"Issue",
                 "url":"https://api.github.com/repos/example/widget/issues/{number}"}},
               "repository":{{"id":5,"full_name":"example/widget"}}}}]"#,
-            at(second),
+            at(updated),
         );
         ready(store.save_page(check, &body, at(second))).unwrap();
     }
@@ -342,9 +356,11 @@ mod tests {
         let due = ready(store.due(at(90), 1)).unwrap().remove(0);
         ready(store.looked(&due, &waits(80), Some(at(100)))).unwrap();
         let due = ready(store.due(at(100), 1)).unwrap().remove(0);
-        notify(&store, 1, 100);
-        ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
-        assert_eq!(ready(store.due(at(100), 1)).unwrap().len(), 1);
+        for arrivals in 1..=3 {
+            notify_at(&store, 1, 100 + arrivals, 100);
+            ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
+            assert_eq!(ready(store.due(at(100), 1)).unwrap().len(), 1, "{arrivals}");
+        }
     }
 
     #[test]

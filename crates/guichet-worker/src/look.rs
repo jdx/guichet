@@ -188,6 +188,15 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
     };
     let closed_at = thing.closed_at.filter(|_| state.closed);
     let opening = thing.created_at;
+    if state.closed && closed_at.is_none() {
+        // GitHub doesn't say when a discussion was closed. If it was still open at the
+        // last look, that was after everything seen then.
+        state.settled_at = if at.was_closed() {
+            at.settled_at()
+        } else {
+            at.word_at()
+        };
+    }
     let post = Post {
         user: thing.user,
         created_at: Some(opening),
@@ -218,19 +227,12 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
         state.waiting = !people.is_me(&word)
             && match closed_at {
                 Some(closed) => word.at > closed,
-                None => !state.closed || is_after_closing(at, word.at, opening),
+                // If this can't tell, it is better to show too much.
+                None => !state.closed || word.at > state.settled_at.unwrap_or(opening),
             };
         state.word = Some((word.who, word.at));
     }
     Ok(Look::Seen(state))
-}
-
-/// GitHub doesn't say when a discussion was closed, so this compares with the last
-/// look. If that doesn't tell, it is better to show too much.
-fn is_after_closing(at: &Due, word: Timestamp, opening: Timestamp) -> bool {
-    let is_new = at.word_at() < Some(word);
-    // If nobody has written since and it was open then, it was closed after that.
-    word > opening && (is_new || (at.was_closed() && at.was_waiting()))
 }
 
 struct Newest {
@@ -528,17 +530,20 @@ mod tests {
     fn a_new_machine_name_doesnt_bring_back_what_was_closed() {
         let world = World::new();
         world.machines.set("");
-        let comments = [("someone", 200), ("robot", 300)];
-        for (second, closed, waits) in [(1000, None, 1), (2000, Some(1500), 0)] {
-            world.thing("discussions/8", "someone", closed, &comments);
+        let see = |second, closed, comments: &[(&str, i64)]| {
+            world.thing("discussions/8", "someone", closed, comments);
             world.notify("Discussion", 8, second);
             world.run(second).unwrap();
-            assert_eq!(world.waiting().len(), waits);
-        }
+            world.waiting().len()
+        };
+        let comments = [("someone", 200), ("robot", 300), ("robot", 1600)];
+        assert_eq!(see(1000, None, &comments[..2]), 1);
+        assert_eq!(see(2000, Some(1500), &comments[..2]), 0);
+        assert_eq!(see(3000, Some(1500), &comments), 1);
         world.machines.set("robot");
-        world.notify("Discussion", 8, 3000);
-        world.run(3000).unwrap();
+        world.run(3600).unwrap();
         assert_eq!(world.waiting(), []);
+        assert_eq!(see(4000, Some(1500), &comments), 0);
     }
 
     #[test]

@@ -14,6 +14,8 @@ CREATE TABLE states (
   -- The last word that a person had there: who, and when.
   word_by       TEXT,
   word_at       INTEGER,
+  -- Closing a discussion answered what was written until then.
+  settled_at    INTEGER,
   -- It was someone else's, and nobody has answered.
   waiting       INTEGER NOT NULL DEFAULT 0
 ) STRICT;
