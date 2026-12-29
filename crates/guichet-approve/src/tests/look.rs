@@ -216,8 +216,17 @@ fn checks_are_read_as_they_are() {
     assert_eq!(verdict(status("ERROR")), wait("deploy hasn't passed"));
     assert_eq!(verdict(status("SUCCESS")), Verdict::Mark);
     // The mark of this program isn't a reason to give it or not.
-    let mark = check_run(None, "owner-approval", Some("FAILURE"));
-    assert_eq!(verdict(mark), Verdict::Mark);
+    let mark = |app: Value| {
+        let mut run = check_run(None, "owner-approval", Some("FAILURE"));
+        run["checkSuite"]["app"] = app;
+        run
+    };
+    assert_eq!(verdict(mark(Value::Null)), Verdict::Mark);
+    let ours = json!({ "slug": "approvals", "databaseId": APP });
+    assert_eq!(verdict(mark(ours)), Verdict::Mark);
+    // Another app can use the name too.
+    let other = json!({ "slug": "other", "databaseId": APP + 1 });
+    assert_eq!(verdict(mark(other)), wait("owner-approval hasn't passed"));
 }
 
 #[test]
@@ -356,4 +365,32 @@ fn a_closed_one_is_an_error() {
         .change(7, |pull| pull["state"] = "closed".into());
     let e = setup.look(None, Timestamp::now()).unwrap_err();
     assert!(e.to_string().contains("already merged or closed"), "{e}");
+}
+
+#[test]
+fn issues_are_only_believed_with_the_permission_to_read_them() {
+    let setup = setup();
+    setup.look(None, Timestamp::now()).unwrap();
+    let asked: Vec<_> = (setup.github.world().tokens.iter())
+        .map(|token| token["permissions"]["issues"].clone())
+        .collect();
+    // Only the token that asks for them has it.
+    assert_eq!(asked, [Value::Null, json!("read")]);
+
+    let setup = self::setup();
+    setup.github.world().no_issues = true;
+    let e = setup.look(None, Timestamp::now()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("permission to read issues"),
+        "{e:#}"
+    );
+}
+
+#[test]
+fn a_file_without_an_id_is_not_compared() {
+    let setup = setup();
+    let module = json!({ "filename": "vendor/lib", "status": "modified", "sha": null });
+    setup.github.world().files_of.insert(7, vec![module]);
+    let seen = setup.look(None, Timestamp::now()).unwrap().seen;
+    assert_eq!(seen.unread, ["what is in a file"]);
 }

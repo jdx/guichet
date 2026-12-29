@@ -1,6 +1,6 @@
 use crate::config::{Config, KEY_FILE};
 use crate::desk::Desk;
-use crate::github::PERMISSIONS;
+use crate::github::{ISSUES, PERMISSIONS};
 use crate::journal;
 use crate::look::look;
 use crate::passkeys::{INVITATION_TIME, Passkeys, grouped};
@@ -158,11 +158,12 @@ fn check(desk: &Desk) -> Result<()> {
         }
     };
     let failed = |e: jdx_err::Report| vec![format!("{e:#}")];
+    let issues = desk.config.when_done.is_some();
     match desk.github.app() {
         Ok(app) if app.id == desk.config.app_id => {
             report(
                 &format!("app {:?}", app.name),
-                permissions(&app.permissions),
+                permissions(&app.permissions, issues),
             );
         }
         Ok(app) => report("app", vec![format!("GitHub says its id is {}", app.id)]),
@@ -174,7 +175,7 @@ fn check(desk: &Desk) -> Result<()> {
             .installation(repository)
             .and_then(|installation| {
                 desk.github.open_pulls(repository)?;
-                Ok(permissions(&installation.permissions))
+                Ok(permissions(&installation.permissions, issues))
             });
         report(repository, problems.unwrap_or_else(failed));
     }
@@ -193,7 +194,9 @@ fn look_at(desk: &Desk, link: &str, now: Timestamp) -> Result<()> {
         .ok_or_else(|| err!("this isn't a link to a pull request of a configured repository"))?;
     let rules = (desk.config.rules(&repository))
         .ok_or_else(|| err!("when_done isn't set for {repository}"))?;
-    let look = look(&desk.github, &repository, number, &rules.owner, None, now)?;
+    let mut look = look(&desk.github, &repository, number, &rules.owner, None, now)?;
+    // Nobody looked before, but the commit can't be newer than the last change.
+    look.seen.commit_since = look.seen.updated_at;
     let seen = &look.seen;
     println!(
         "{repository}#{number} at {}: {} files, {} checks, {} comments and reviews, {} threads",
@@ -218,9 +221,10 @@ fn look_at(desk: &Desk, link: &str, now: Timestamp) -> Result<()> {
     Ok(())
 }
 
-/// How what the app may do differs from [`PERMISSIONS`].
-fn permissions(actual: &BTreeMap<String, String>) -> Vec<String> {
-    let expected: BTreeMap<_, _> = PERMISSIONS.iter().copied().collect();
+/// How what the app may do differs from [`PERMISSIONS`], with [`ISSUES`] if they are read.
+fn permissions(actual: &BTreeMap<String, String>, issues: bool) -> Vec<String> {
+    let issues = issues.then_some(ISSUES);
+    let expected: BTreeMap<_, _> = PERMISSIONS.iter().copied().chain(issues).collect();
     let mut problems = Vec::new();
     for (name, level) in actual {
         match expected.get(name.as_str()) {
@@ -380,14 +384,20 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        assert!(permissions(&map(PERMISSIONS)).is_empty());
+        assert!(permissions(&map(PERMISSIONS), false).is_empty());
+        let lacks = ["it lacks a permission: issues: read"];
+        assert_eq!(permissions(&map(PERMISSIONS), true), lacks);
+        let all: Vec<_> = PERMISSIONS.iter().copied().chain([ISSUES]).collect();
+        assert!(permissions(&map(&all), true).is_empty());
+        let more = ["it may do more than it needs: issues: read"];
+        assert_eq!(permissions(&map(&all), false), more);
         let actual = map(&[
             ("checks", "write"),
             ("contents", "write"),
             ("pull_requests", "write"),
         ]);
         assert_eq!(
-            permissions(&actual),
+            permissions(&actual, false),
             [
                 "it may do more than it needs: contents: write",
                 "it may do more than it needs: pull_requests: write",

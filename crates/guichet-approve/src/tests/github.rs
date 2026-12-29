@@ -74,6 +74,8 @@ pub struct World {
     pub query_errors: Vec<Value>,
     /// Give the pull request this commit once GraphQL has answered.
     pub push_after_query: Option<String>,
+    /// The app may not read issues.
+    pub no_issues: bool,
     /// How often GraphQL was asked.
     pub queries: usize,
     /// Don't require review threads to be resolved.
@@ -106,6 +108,7 @@ fn graphql(world: &mut World, body: &Value) -> Value {
     let contexts = list(&talk("checks"), &variables["checks"]);
     let mut answer = json!({
         "headRefOid": pull["head"]["sha"],
+        "baseRefName": pull["base"]["ref"],
         "updatedAt": pull["updated_at"],
         "isDraft": pull["draft"],
         "state": "OPEN",
@@ -297,8 +300,16 @@ fn respond(
         }
         ("POST", ["app", "installations", "7", "access_tokens"]) => {
             assert!(as_app);
+            let issues = body["permissions"].get("issues").is_some();
+            if issues && world.no_issues {
+                let e = json!({ "message": "The permissions requested are not granted" });
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(e)).into_response();
+            }
             world.tokens.push(body.clone());
-            let kind = body["permissions"]["checks"].as_str().unwrap();
+            let kind = match issues {
+                true => "issues",
+                false => body["permissions"]["checks"].as_str().unwrap(),
+            };
             json!({ "token": format!("token-{kind}"), "expires_at": "2100-01-01T00:00:00Z" })
         }
         ("GET", ["repos", "example", "widget", "pulls"]) => {
@@ -327,7 +338,7 @@ fn respond(
             }
         }
         ("POST", ["graphql"]) => {
-            assert_eq!(login, "Bearer token-read");
+            assert_eq!(login, "Bearer token-issues");
             graphql(&mut world, &body)
         }
         ("GET", ["repos", "example", "widget", "rules", "branches", "main"]) => json!([
@@ -369,6 +380,9 @@ fn respond(
                 files.push(json!({ "filename": "src/lib.rs", "status": "modified" }));
             }
             for file in &mut files {
+                if file.get("sha").is_none() {
+                    file["sha"] = "d".repeat(40).into();
+                }
                 if file.get("contents_url").is_none() {
                     let url = format!("https://api.github.com/x?ref={}", sha.as_str().unwrap());
                     file["contents_url"] = url.into();

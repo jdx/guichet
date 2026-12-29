@@ -45,6 +45,8 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
     ("pull_requests", "read"),
     ("statuses", "read"),
 ];
+/// What it also needs for "merge when it's done".
+pub const ISSUES: (&str, &str) = ("issues", "read");
 
 pub struct GitHub {
     agent: ureq::Agent,
@@ -53,7 +55,8 @@ pub struct GitHub {
     check_name: String,
     key: RsaKeyPair,
     clock: Clock,
-    read_tokens: Mutex<HashMap<String, Token>>,
+    /// By repository, and whether they can read issues.
+    read_tokens: Mutex<HashMap<(String, bool), Token>>,
 }
 
 /// Has no `Debug`, so that it can't end up in a message.
@@ -360,7 +363,7 @@ impl GitHub {
     }
 
     pub fn pull(&self, repository: &str, number: u64) -> Result<Pull> {
-        let token = self.read_token(repository)?;
+        let token = self.read_token(repository, false)?;
         let path = format!("/repos/{repository}/pulls/{number}");
         let answer = self.send("GET", &path, &token, None)?;
         let mut pull = answer.parse::<Pull>()?.validate(repository, Some(number))?;
@@ -606,8 +609,9 @@ impl GitHub {
         Ok(reviews)
     }
 
-    pub fn check_name(&self) -> &str {
-        &self.check_name
+    /// The name of the mark, and the app that it is from.
+    pub fn own_check(&self) -> (&str, u64) {
+        (&self.check_name, self.app_id)
     }
 
     /// Whether a rule refuses to merge into `branch` while a review thread is open.
@@ -653,7 +657,8 @@ impl GitHub {
             #[serde(default)]
             path: Vec<Value>,
         }
-        let token = self.read_token(repository)?;
+        // Without the permission, the list of issues could be empty and look complete.
+        let token = self.read_token(repository, true)?;
         let body = json!({ "query": query, "variables": variables });
         let reply: Reply = self
             .send("POST", "/graphql", &token, Some(&body))?
@@ -722,7 +727,7 @@ impl GitHub {
     }
 
     fn read<T: DeserializeOwned>(&self, repository: &str, path: &str) -> Result<T> {
-        let token = self.read_token(repository)?;
+        let token = self.read_token(repository, false)?;
         self.send("GET", path, &token, None)?.parse()
     }
 
@@ -742,11 +747,12 @@ impl GitHub {
         Ok((all, false))
     }
 
-    fn read_token(&self, repository: &str) -> Result<String> {
-        let cached = |tokens: &HashMap<String, Token>| {
+    fn read_token(&self, repository: &str, issues: bool) -> Result<String> {
+        let key = (repository.to_string(), issues);
+        let cached = |tokens: &HashMap<(String, bool), Token>| {
             let soon = (self.clock)() + SignedDuration::from_mins(5);
             tokens
-                .get(repository)
+                .get(&key)
                 .filter(|t| t.expires_at > soon)
                 .map(|t| t.token.clone())
         };
@@ -755,15 +761,23 @@ impl GitHub {
         if let Some(token) = cached(&tokens) {
             return Ok(token);
         }
-        let token = self.token(
-            repository,
-            &[
-                ("checks", "read"),
-                ("pull_requests", "read"),
-                ("statuses", "read"),
-            ],
-        )?;
-        tokens.insert(repository.to_string(), token.clone());
+        let mut permissions = vec![
+            ("checks", "read"),
+            ("pull_requests", "read"),
+            ("statuses", "read"),
+        ];
+        if issues {
+            permissions.push(ISSUES);
+        }
+        let token = self.token(repository, &permissions);
+        let token = if issues {
+            token.wrap_err(
+                "the app needs the permission to read issues for \"merge when it's done\"",
+            )?
+        } else {
+            token?
+        };
+        tokens.insert(key, token.clone());
         Ok(token.token)
     }
 

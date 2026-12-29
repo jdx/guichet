@@ -22,14 +22,14 @@ query($owner: String!, $name: String!, $number: Int!,
       $comments: String, $reviews: String, $threads: String, $checks: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      headRefOid updatedAt isDraft state mergeable body
+      headRefOid baseRefName updatedAt isDraft state mergeable body
       autoMergeRequest { enabledAt }
       closingIssuesReferences(first: 50) { totalCount nodes { url author { login } } }
       commits(last: 1) { nodes { commit { oid statusCheckRollup {
         contexts(first: 100, after: $checks) { pageInfo { hasNextPage endCursor } nodes {
           __typename
           ... on CheckRun { name status conclusion title summary completedAt
-            checkSuite { app { slug } } }
+            checkSuite { app { databaseId slug } } }
           ... on StatusContext { context state createdAt }
         } }
       } } } }
@@ -76,6 +76,7 @@ struct RepositoryData {
 #[serde(rename_all = "camelCase")]
 struct PullData {
     head_ref_oid: String,
+    base_ref_name: String,
     updated_at: Timestamp,
     is_draft: bool,
     state: String,
@@ -167,7 +168,9 @@ struct Suite {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AppData {
+    database_id: Option<u64>,
     slug: String,
 }
 
@@ -252,7 +255,12 @@ pub fn look(
             if !complete {
                 unread.push(FILES.into());
             }
-            files.into_iter().map(Change::from).collect()
+            let changes: Vec<_> = files.into_iter().map(Change::from).collect();
+            // A later version of it would look the same.
+            if changes.iter().any(|change| change.blob.is_empty()) {
+                unread.push("what is in a file".into());
+            }
+            changes
         }
         // It can't go on anyway.
         None => Vec::new(),
@@ -263,6 +271,7 @@ pub fn look(
     // Otherwise the files and the rest would be about different commits.
     ensure!(
         answer.head_ref_oid == pull.head.sha
+            && answer.base_ref_name == pull.base.branch
             && answer.updated_at == pull.updated_at()
             && answer.state == "OPEN",
         "it changed while it was being read"
@@ -275,7 +284,7 @@ pub fn look(
         );
         let contexts = commit.status_check_rollup.map(|r| r.contexts.nodes);
         checks
-            .extend((contexts.into_iter().flatten()).filter_map(|c| check(c, github.check_name())));
+            .extend((contexts.into_iter().flatten()).filter_map(|c| check(c, github.own_check())));
     }
     let threads = (answer.review_threads.nodes.into_iter())
         .map(|thread| {
@@ -440,11 +449,18 @@ impl<T> List<T> {
     }
 }
 
-/// `None` for the mark of this program. That goes by the name, because GitHub doesn't always
-/// say which app a check is from. The rule on the branch takes only the right one.
-fn check(context: Context, own: &str) -> Option<Check> {
+/// `None` for the mark of this program, which has the name and the app in `own`. GitHub
+/// doesn't always say which app a check is from. Then the name has to do.
+fn check(context: Context, own: (&str, u64)) -> Option<Check> {
     Some(match context {
-        Context::CheckRun { name, .. } if name == own => return None,
+        Context::CheckRun {
+            name, check_suite, ..
+        } if name == own.0
+            && (check_suite.app.as_ref().and_then(|app| app.database_id))
+                .is_none_or(|app| app == own.1) =>
+        {
+            return None;
+        }
         Context::CheckRun {
             name,
             status,
@@ -522,7 +538,8 @@ fn post(data: PostData, review: bool) -> Post {
 ///
 /// GitHub only knows those that a merge closes. The description can also have links to
 /// others, and to discussions. Who wrote those isn't known here, so they count as someone
-/// else's. A short `#7` isn't looked at, because it is mostly another pull request.
+/// else's. So does `fixes example/widget#7`, unless GitHub knows it: the app may not see
+/// that repository. A short `#7` isn't looked at, because it is mostly a pull request.
 fn are_own(issues: &Issues, body: &str, owner: &str) -> bool {
     let mut own = Vec::new();
     for issue in &issues.nodes {
@@ -546,7 +563,24 @@ fn are_own(issues: &Issues, body: &str, owner: &str) -> bool {
         number.starts_with(|c: char| c.is_ascii_digit())
             && !own.iter().any(|own| own.eq_ignore_ascii_case(&url))
     });
-    issues.nodes.len() == issues.total_count && !others
+    let words: Vec<_> = body.split_whitespace().collect();
+    let closes = words.windows(2).any(|pair| {
+        let word = pair[0].trim_end_matches(':').to_lowercase();
+        let keywords = [
+            "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+        ];
+        let Some((name, number)) = pair[1].split_once('#') else {
+            return false;
+        };
+        let end = number.find(|c: char| !c.is_ascii_digit());
+        let number = &number[..end.unwrap_or(number.len())];
+        let url = format!("https://github.com/{name}/issues/{number}");
+        keywords.contains(&&*word)
+            && name.contains('/')
+            && !number.is_empty()
+            && !own.iter().any(|own| own.eq_ignore_ascii_case(&url))
+    });
+    issues.nodes.len() == issues.total_count && !others && !closes
 }
 
 #[cfg(test)]
@@ -578,6 +612,18 @@ mod tests {
         assert!(!own(vec![issue(5, Some("someone"))], ""));
         assert!(!own(vec![issue(5, None)], ""));
         assert!(!own(vec![None], ""));
+        // GitHub says nothing about a repository that the app may not see.
+        for body in [
+            "Fixes example/other#6",
+            "Text.\n\nresolves: example/other#6.",
+        ] {
+            assert!(!own(vec![], body), "{body}");
+        }
+        assert!(own(
+            vec![issue(5, Some("owner"))],
+            "Fixes example/widget#5."
+        ));
+        assert!(own(vec![], "This fixes what example/other#6 broke."));
         for link in [
             "issues/6",
             "issues/55",
