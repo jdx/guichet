@@ -11,6 +11,7 @@ use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub const APP: u64 = 4242;
 pub const REPOSITORY: &str = "example/widget";
@@ -146,6 +147,15 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
     tokio::task::spawn_blocking(respond).await.unwrap()
 }
 
+/// Wait while `held` says so. Not forever, or a test that fails before it lets go
+/// would never end.
+fn hold(github: &FakeGitHub, mut held: impl FnMut(&mut World) -> bool) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while held(&mut github.world()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn respond(
     github: &FakeGitHub,
     method: &str,
@@ -272,18 +282,16 @@ fn respond(
     };
     drop(world);
     if late {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     }
     if parts.last() == Some(&"files") {
-        while github.world().hold_files {
-            github.world().holding_files = true;
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        hold(github, |world| {
+            world.holding_files = true;
+            world.hold_files
+        });
     }
     if marking {
-        while github.world().hold_marks {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        hold(github, |world| world.hold_marks);
         github.world().marking -= 1;
     }
     ([("date", date)], Json(found)).into_response()
