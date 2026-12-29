@@ -8,7 +8,7 @@ export class GitHub {
   list = [];
   requests = [];
   /** What else there is to read, by path. A string is a redirect. */
-  pages = {};
+  pages = { "/search/issues": { total_count: 0, incomplete_results: false, items: [] } };
   down = false;
 
   constructor(threads) {

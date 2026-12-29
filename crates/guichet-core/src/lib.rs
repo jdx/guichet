@@ -1,10 +1,12 @@
 //! Types shared by the guichet crates.
 
+mod pulls;
 mod work;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+pub use pulls::{Around, Blocker, Facts, PullState, Talk, is_stuck, judge};
 pub use work::{
     Claim, InProgress, Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject,
     Worker,

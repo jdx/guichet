@@ -78,6 +78,7 @@ database, including notifications from private repositories. See
 | `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
 | `states` | Each issue, pull request and discussion: who had the last word there. See [Work items](design-work-items.md#who-is-waiting) |
+| `pulls`, `pull_search`, `reviewers` | The user's open pull requests, the last search for them, and which bots review where. See [Work items](design-work-items.md#the-users-pull-requests) |
 | `items`, `claims` | Each piece of work, and who works on it. See [Work items](design-work-items.md) |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
 | `reports` | The status after the last complete full read, for the status page |

@@ -34,6 +34,16 @@ mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put MACHINES --name guich
 
 It isn't a secret, but a deploy keeps secrets and removes other settings.
 
+## Your pull requests
+
+guichet also sees [how far along your pull requests are](design-work-items.md#the-users-pull-requests).
+Two more settings are for that, and are set the same way:
+
+| Setting | What it is | Without it |
+| --- | --- | --- |
+| `REVIEWERS` | The review bots: the names of their GitHub Apps, with commas | `coderabbitai, cursor, greptile-apps` |
+| `APPROVAL_CHECK` | The check that says that you have approved a commit | `owner-approval` |
+
 ## Link to approvals
 
 If you [approve pull requests with a passkey](approvals/README.md), the page can link
