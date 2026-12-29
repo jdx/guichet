@@ -123,7 +123,8 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   await writeFile(join(dir, "config.toml"), `url = "${url}"`);
   await writeFile(join(dir, "token"), token, { mode: 0o600 });
   const env = { ...process.env, GUICHET_CONFIG_DIR: dir };
-  const { stdout } = await promisify(execFile)("target/debug/guichet", ["status"], { env });
+  const cli = join(env.CARGO_TARGET_DIR || "target", "debug/guichet");
+  const { stdout } = await promisify(execFile)(cli, ["status"], { env });
   assert.match(stdout, /Saved +122 of them/);
   assert.match(stdout, /Sure: yes/);
 });

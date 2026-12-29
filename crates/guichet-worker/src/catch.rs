@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const QUICK_EVERY: SignedDuration = SignedDuration::from_secs(60);
-/// Cloudflare starts a check once a minute, but not to the second.
+/// Cloudflare starts a check once a minute, but not to the second. One that starts
+/// a little early must not be skipped, or the next would be a minute late.
 const EARLY: SignedDuration = SignedDuration::from_secs(30);
 const LONGEST_WAIT: SignedDuration = SignedDuration::from_mins(15);
 const PER_PAGE: usize = 50;
