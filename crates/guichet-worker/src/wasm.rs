@@ -8,7 +8,7 @@ use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -107,13 +107,13 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
     run.await.map_err(thrown)
 }
 
-/// What the status page shows, as JSON.
+/// What the status page shows, as JSON. A pull request that needs work is stuck after
+/// `stuck_hours`.
 #[wasm_bindgen]
-pub async fn report(host: Host) -> Result<String, JsError> {
+pub async fn report(host: Host, stuck_hours: u32) -> Result<String, JsError> {
     let run = async {
-        Ok(serde_json::to_string(
-            &store(&host).await?.page(clock()).await?,
-        )?)
+        let stuck_after = SignedDuration::from_hours(stuck_hours.into());
+        json(&store(&host).await?.page(stuck_after, clock()).await?)
     };
     run.await.map_err(thrown)
 }

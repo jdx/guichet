@@ -100,8 +100,10 @@ that guichet can't read, doesn't know or saw too long ago keeps a pull request f
 ready. After a new commit, it waits for five minutes, because checks need some time to show
 up. Before it calls one ready, it asks GitHub once more if anything has changed.
 
-One that needs work is **stuck** if nobody has claimed it and nothing has changed for some
-hours. It needs work if CI has failed or it has a conflict or open findings.
+One that needs work is **stuck** if nobody has claimed it and nothing has changed for 4
+hours, or as many as the `STUCK_HOURS` setting says. The status page lists the ready and
+the stuck ones, and the others below them with the reasons why they aren't ready. A pull
+request needs work if CI has failed or it has a conflict or open findings.
 
 ### Finding them
 
@@ -181,4 +183,5 @@ status page shows titles.
   say where an issue came from.
 - A closed issue still has an item.
 - A last word like "thanks" needs no answer, but can't be taken off the list yet.
-- Something that never sent a notification isn't on the list.
+- Something that never sent a notification isn't on the list of who is waiting.
+- guichet doesn't merge what is ready.

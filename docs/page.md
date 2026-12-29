@@ -1,11 +1,12 @@
 ---
-description: The page that shows who is waiting for you and what is being worked on, and how to open it only for yourself.
+description: The page that shows who is waiting for you, which pull requests are ready to merge and what is being worked on, and how to open it only for yourself.
 ---
 
 # The page
 
-The Worker shows a page with who is waiting for you, what is being worked on and whether
-[anything can be missing](status.md), for whoever signs in.
+The Worker shows a page for whoever signs in: who is waiting for you, which of your pull
+requests are ready to merge or stuck, what is being worked on and whether
+[anything can be missing](status.md).
 
 ## Open it for yourself
 
@@ -36,13 +37,15 @@ It isn't a secret, but a deploy keeps secrets and removes other settings.
 
 ## Your pull requests
 
-guichet also sees [how far along your pull requests are](design-work-items.md#the-users-pull-requests).
-Two more settings are for that, and are set the same way:
+A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
+guichet doesn't merge anything, and can't see private repositories. More settings are for
+that, and are set the same way:
 
 | Setting | What it is | Without it |
 | --- | --- | --- |
 | `REVIEWERS` | The review bots: the names of their GitHub Apps, with commas | `coderabbitai, cursor, greptile-apps` |
 | `APPROVAL_CHECK` | The check that says that you have approved a commit | `owner-approval` |
+| `STUCK_HOURS` | After how many hours without a change one is stuck, if it needs work and nobody has claimed it | `4` |
 
 ## Link to approvals
 

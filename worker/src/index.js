@@ -10,7 +10,7 @@
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, initSync, report } from "../build/guichet_worker.js";
 import { Host } from "./host.js";
-import { page } from "./page.js";
+import { page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
@@ -30,7 +30,8 @@ export default {
     const route = `${request.method} ${pathname}`;
     try {
       if (route === "GET /" && (await isSignedIn(ctx))) {
-        return page(JSON.parse(await report(new Host(env))), request.cf?.timezone, env.APPROVALS);
+        const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+        return page(row, request.cf?.timezone, env);
       }
       if (API.includes(route) && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
