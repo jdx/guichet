@@ -119,7 +119,9 @@ fn stack(pulls: &mut [Placed]) {
             let mut next = VecDeque::from([upper]);
             while let Some(at) = next.pop_front() {
                 let Some(numbers) = &at.below else {
-                    unready.get_or_insert("guichet doesn't know yet what it is on top of".into());
+                    unready.get_or_insert(
+                        "guichet doesn't know everything that it is on top of".into(),
+                    );
                     continue;
                 };
                 for number in numbers {
@@ -618,7 +620,7 @@ mod tests {
         // The last look was by a version of guichet that didn't ask.
         let before = lists(&|f, _| f.below = None);
         assert_eq!(names(&before.ready), ["example/widget#1"]);
-        assert!(before.rest[0].why[0].contains("doesn't know yet what it is on top of"));
+        assert!(before.rest[0].why[0].contains("doesn't know everything that it is on top of"));
 
         let circle = lists(&|f, n| f.below = Some(vec![n % 3 + 1]));
         assert!(circle.ready.iter().all(|pull| pull.below.len() == 2));

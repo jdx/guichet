@@ -118,8 +118,8 @@ pub struct Facts {
     pub updated_at: Timestamp,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
-    /// The open pull requests of that branch, whoever opened them. `None` if the look was by
-    /// a version of guichet that didn't ask.
+    /// The open pull requests of that branch, whoever opened them. `None` if there are more
+    /// than guichet reads, or the look was by a version that didn't ask.
     #[serde(default)]
     pub below: Option<Vec<u64>>,
     /// `None` if the look was by a version of guichet that didn't ask.
