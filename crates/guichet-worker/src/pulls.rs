@@ -198,15 +198,6 @@ struct Label {
 #[derive(Deserialize)]
 struct Head {
     sha: String,
-    #[serde(rename = "ref")]
-    branch: String,
-    /// `None` if the fork was deleted.
-    repo: Option<HeadRepository>,
-}
-
-#[derive(Deserialize)]
-struct HeadRepository {
-    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -276,24 +267,41 @@ async fn look(
     }
     let before = at.facts.as_ref().filter(|f| f.head == pull.head.sha);
     let base = pull.base;
-    let is_here = |repo: &HeadRepository| repo.id == base.repo.id;
-    let branch = pull.head.repo.as_ref().is_some_and(is_here);
+    let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
+    let below = match &onto {
+        Some(branch) => below(github, &at.repo, branch).await?,
+        None => Vec::new(),
+    };
     Ok(Some(Facts {
         repo_id: base.repo.id,
         head_at: before.map_or(now, |f| f.head_at),
         head: pull.head.sha,
         looked_at: now,
         updated_at: pull.updated_at,
-        branch: branch.then_some(pull.head.branch),
+        below: Some(below),
         size: Some(pull.size),
         release: pull.labels.iter().any(|label| label.name == "release"),
-        onto: Some(base.branch).filter(|branch| *branch != base.repo.default_branch),
+        onto,
         finished: checks.finished,
         approved: checks.approved == Some(true),
         reviewers: checks.reviewers,
         checks: blockers,
         talk,
     }))
+}
+
+/// The open pull requests that want to merge this branch of the repository, also drafts and
+/// those of others.
+async fn below(github: &impl GitHub, repo: &str, branch: &str) -> Result<Vec<u64>> {
+    #[derive(Deserialize)]
+    struct Lower {
+        number: u64,
+    }
+    let (owner, _) = repo.split_once('/').unwrap_or_default();
+    let head = escape(branch);
+    let path = format!("repos/{repo}/pulls?state=open&head={owner}:{head}&per_page=100");
+    let found: Vec<Lower> = read(&follow(github, &path, None).await?)?;
+    Ok(found.into_iter().map(|lower| lower.number).collect())
 }
 
 /// The user may push to a repository. An organization's members don't always.
@@ -1023,7 +1031,7 @@ mod tests {
         json!({ "state": "open", "draft": false, "updated_at": time(-60),
             "author_association": "OWNER", "mergeable": true,
             "mergeable_state": "clean", "additions": 41, "deletions": 9, "labels": [],
-            "head": { "sha": "abc", "ref": "fix", "repo": { "id": 5 } },
+            "head": { "sha": "abc" },
             "base": { "ref": "main", "repo": { "id": 5, "default_branch": "main" } } })
     }
 
@@ -1037,28 +1045,32 @@ mod tests {
     }
 
     #[test]
-    fn it_knows_the_size_the_branch_and_a_release() {
+    fn it_knows_the_size_what_is_below_and_a_release() {
         let seen = |change: Value| {
             let world = World::new();
             world.change(PULL, change);
+            let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
+            world.answer(
+                below,
+                json!([{ "number": 5, "draft": true }, { "number": 6 }]),
+            );
             world.run(0).unwrap();
             let far = Timestamp::from_second(i64::from(u32::MAX)).unwrap();
             let mut due = ready(world.store.due_pulls(far, 9)).unwrap();
-            due.remove(0).facts.unwrap()
+            due.remove(0).facts
         };
-        let facts = seen(json!({}));
+        let facts = seen(json!({})).unwrap();
         let size = facts.size.unwrap();
         assert_eq!((size.additions, size.deletions), (41, 9));
+        assert_eq!((facts.below, facts.release), (Some(vec![]), false));
+        let release = json!({ "labels": [{ "name": "bug" }, { "name": "release" }] });
+        assert!(seen(release).unwrap().release);
+        let onto = |branch| json!({ "base": { "ref": branch, "repo": { "id": 5, "default_branch": "main" } } });
+        let facts = seen(onto("a/b")).unwrap();
         assert_eq!(
-            (facts.branch.as_deref(), facts.release),
-            (Some("fix"), false)
+            (facts.onto.as_deref(), facts.below),
+            (Some("a/b"), Some(vec![5, 6]))
         );
-        assert!(seen(json!({ "labels": [{ "name": "bug" }, { "name": "release" }] })).release);
-        // A branch of a fork can have any name, also that of a branch here.
-        for repo in [json!({ "id": 6 }), Value::Null] {
-            let head = json!({ "sha": "abc", "ref": "fix", "repo": repo });
-            assert_eq!(seen(json!({ "head": head })).branch, None);
-        }
     }
 
     #[test]
@@ -1075,7 +1087,7 @@ mod tests {
         world.answer(SEARCH, search(&[(7, 9)]));
         world.change(
             PULL,
-            json!({ "head": { "sha": "def", "ref": "fix", "repo": { "id": 5 } }, "updated_at": time(9) }),
+            json!({ "head": { "sha": "def" }, "updated_at": time(9) }),
         );
         world.answer(&RUNS.replace("abc", "def"), runs(&[]));
         world.answer(

@@ -95,56 +95,67 @@ enum List {
     Rest,
 }
 
-/// A pull request, and what tells which others it is on top of.
+/// A pull request, and which others it is on top of, if guichet has asked GitHub.
 struct Placed {
     list: List,
     repo: String,
     number: u64,
-    branch: Option<String>,
+    below: Option<Vec<u64>>,
     pull: Pull,
 }
 
 /// Say what each pull request is on top of. One that is on top of something that isn't
-/// ready isn't ready either, because approving or merging it takes the other one along.
+/// known to be ready isn't ready either, because approving or merging it takes the other one
+/// along. Drafts and those of others are never in `pulls`.
 fn stack(pulls: &mut [Placed]) {
-    let by_branch: HashMap<(&str, &str), usize> = pulls
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| Some(((p.repo.as_str(), p.branch.as_deref()?), i)))
-        .collect();
-    let below = |of: usize| {
-        let mut found: Vec<usize> = Vec::new();
-        let mut at = of;
-        while let Some(onto) = &pulls[at].pull.onto
-            && let Some(lower) = by_branch.get(&(pulls[at].repo.as_str(), onto.as_str()))
-            && *lower != of
-            && !found.contains(lower)
-        {
-            found.push(*lower);
-            at = *lower;
-        }
-        found
+    let stacks: Vec<(Vec<Lower>, Option<String>)> = {
+        let known: HashMap<(&str, u64), &Placed> = pulls
+            .iter()
+            .map(|p| ((p.repo.as_str(), p.number), p))
+            .collect();
+        let stack = |upper: &Placed| {
+            let mut below: Vec<Lower> = Vec::new();
+            let mut unready = None;
+            let mut next = vec![upper];
+            while let Some(at) = next.pop() {
+                let Some(numbers) = &at.below else {
+                    unready.get_or_insert("guichet doesn't know yet what it is on top of".into());
+                    continue;
+                };
+                for number in numbers {
+                    if *number == upper.number || below.iter().any(|l| l.number == *number) {
+                        continue;
+                    }
+                    let lower = known.get(&(at.repo.as_str(), *number));
+                    if lower.is_none_or(|lower| lower.list != List::Ready) {
+                        let why = format!("it is on top of #{number}, which isn't ready");
+                        unready.get_or_insert(why);
+                    }
+                    let item = Item {
+                        id: 0,
+                        repo: at.repo.clone(),
+                        kind: "PullRequest".into(),
+                        number: *number,
+                    };
+                    below.push(Lower {
+                        number: *number,
+                        url: item.url(),
+                        approved: lower.is_some_and(|lower| lower.pull.approved),
+                    });
+                    next.extend(lower);
+                }
+            }
+            (below, unready)
+        };
+        pulls.iter().map(stack).collect()
     };
-    let stacks: Vec<Vec<usize>> = (0..pulls.len()).map(below).collect();
-    let is_ready: Vec<bool> = pulls.iter().map(|p| p.list == List::Ready).collect();
-    for (i, stack) in stacks.iter().enumerate() {
-        let lower = stack.iter().map(|lower| Lower {
-            number: pulls[*lower].number,
-            url: pulls[*lower].pull.url.clone(),
-            approved: pulls[*lower].pull.approved,
-        });
-        let lower = lower.collect();
-        let unready = stack.iter().find(|lower| !is_ready[**lower]);
-        if let Some(unready) = unready.filter(|_| is_ready[i]) {
-            let why = format!(
-                "it is on top of #{}, which isn't ready",
-                pulls[*unready].number
-            );
-            pulls[i].list = List::Rest;
-            pulls[i].pull.state = PullState::Settled;
-            pulls[i].pull.why.push(why);
+    for (placed, (below, unready)) in pulls.iter_mut().zip(stacks) {
+        placed.pull.below = below;
+        if let Some(why) = unready.filter(|_| placed.list == List::Ready) {
+            placed.list = List::Rest;
+            placed.pull.state = PullState::Settled;
+            placed.pull.why.push(why);
         }
-        pulls[i].pull.below = lower;
     }
 }
 
@@ -431,7 +442,8 @@ impl Store {
                 list,
                 repo: row.repo,
                 number: row.number,
-                branch: facts.and_then(|f| f.branch),
+                // Nothing is below one that goes into the default branch.
+                below: facts.and_then(|f| f.below.or(f.onto.is_none().then(Vec::new))),
                 pull,
             });
         }
@@ -483,7 +495,7 @@ mod tests {
             looked_at: at(now),
             updated_at: at(updated),
             onto: None,
-            branch: None,
+            below: Some(Vec::new()),
             size: None,
             release: false,
             finished: true,
@@ -552,19 +564,18 @@ mod tests {
 
     #[test]
     fn a_stack_is_only_as_ready_as_what_is_below() {
-        // Each is on top of the one before, and its branch has its number.
-        let lists = |unready: Option<u64>, branches: &dyn Fn(&mut Facts, u64)| {
+        // Each is on top of the one before.
+        let lists = |change: &dyn Fn(&mut Facts, u64)| {
             let store = Store::in_memory().unwrap();
             let old = NOW - 9000;
             search(&store, &[1, 2, 3], old, NOW);
             for at_pull in due(&store, NOW) {
                 let n = at_pull.number;
-                let blocked = (unready == Some(n)).then_some(Blocker::ChecksRunning(1));
-                let mut facts = seen(NOW, old, blocked.into_iter().collect());
-                facts.branch = Some(n.to_string());
-                facts.onto = (n > 1).then(|| (n - 1).to_string());
+                let mut facts = seen(NOW, old, Vec::new());
+                facts.onto = (n > 1).then(|| "other".into());
+                facts.below = Some((1..n).rev().take(1).collect());
                 facts.approved = n == 1;
-                branches(&mut facts, n);
+                change(&mut facts, n);
                 ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
             }
             ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap()
@@ -572,24 +583,46 @@ mod tests {
         let below = |pull: &Pull| -> Vec<(u64, bool)> {
             pull.below.iter().map(|l| (l.number, l.approved)).collect()
         };
-        let all = lists(None, &|_, _| {});
+        let all = lists(&|_, _| {});
         let stacks: Vec<_> = all.ready.iter().map(below).collect();
         assert_eq!(
             stacks,
             [vec![], vec![(1, true)], vec![(2, false), (1, true)]]
         );
+        assert_eq!(all.ready[1].below[0].url, all.ready[0].url);
 
-        let some = lists(Some(2), &|_, _| {});
+        let some = lists(&|f, n| {
+            if n == 2 {
+                f.checks.push(Blocker::ChecksRunning(1));
+            }
+        });
         assert_eq!(names(&some.ready), ["example/widget#1"]);
         assert_eq!(names(&some.rest), ["example/widget#2", "example/widget#3"]);
         assert_eq!(some.rest[1].why, ["it is on top of #2, which isn't ready"]);
         assert_eq!(some.rest[1].state, PullState::Settled);
 
-        // A branch that isn't a pull request's, and branches that go in a circle.
-        let other = lists(None, &|f, _| f.branch = None);
-        assert!(other.ready.iter().all(|pull| pull.below.is_empty()));
-        let circle = lists(None, &|f, n| f.onto = Some((n % 3 + 1).to_string()));
+        // A draft, or one of someone else, which guichet doesn't have. Two can also have the
+        // same branch.
+        for below in [vec![9], vec![1, 9], vec![9, 1]] {
+            let draft = lists(&|f, n| {
+                if n == 2 {
+                    f.below = Some(below.clone());
+                }
+            });
+            assert_eq!(names(&draft.ready), ["example/widget#1"]);
+            for pull in &draft.rest {
+                assert_eq!(pull.why, ["it is on top of #9, which isn't ready"]);
+            }
+        }
+
+        // The last look was by a version of guichet that didn't ask.
+        let before = lists(&|f, _| f.below = None);
+        assert_eq!(names(&before.ready), ["example/widget#1"]);
+        assert!(before.rest[0].why[0].contains("doesn't know yet what it is on top of"));
+
+        let circle = lists(&|f, n| f.below = Some(vec![n % 3 + 1]));
         assert!(circle.ready.iter().all(|pull| pull.below.len() == 2));
+        assert_eq!(circle.ready.len(), 3);
     }
 
     #[test]

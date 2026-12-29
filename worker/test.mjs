@@ -282,7 +282,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     author_association: "OWNER",
     mergeable: true,
     mergeable_state: "clean",
-    head: { sha: "abc", ref: "fix", repo: { id: 7 } },
+    head: { sha: "abc" },
     additions: 41,
     deletions: 9,
     labels: [],

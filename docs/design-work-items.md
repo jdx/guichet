@@ -168,8 +168,8 @@ under a new heading.
 
 A pull request can go into the branch of another open one. Its commits contain those of the
 other, so whoever approves or merges it takes the other one along. So it isn't ready while
-anything below it isn't. guichet recognizes this by the names of the branches, and only
-within one repository.
+anything below it isn't. If a pull request doesn't go into the default branch, guichet asks
+GitHub which open ones that branch belongs to. Drafts and those of others are never ready.
 
 ### What it costs
 

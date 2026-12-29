@@ -118,9 +118,10 @@ pub struct Facts {
     pub updated_at: Timestamp,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
-    /// Its own branch, if that is in the same repository. Others can be on top of it.
+    /// The open pull requests of that branch, whoever opened them. `None` if the look was by
+    /// a version of guichet that didn't ask.
     #[serde(default)]
-    pub branch: Option<String>,
+    pub below: Option<Vec<u64>>,
     /// `None` if the look was by a version of guichet that didn't ask.
     #[serde(default)]
     pub size: Option<Size>,
@@ -255,7 +256,7 @@ mod tests {
             looked_at: at(NOW - 60),
             updated_at: at(NOW - 8000),
             onto: None,
-            branch: None,
+            below: Some(Vec::new()),
             size: None,
             release: false,
             finished: true,
