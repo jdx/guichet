@@ -175,7 +175,7 @@ impl Pull {
     /// A check run belongs to a commit and counts for every pull request with
     /// that commit. One into another branch could look harmless there, and the
     /// same commit could then go into the default branch. In a stack, that is
-    /// what [`GitHub::below`] is for.
+    /// what [`Api::below`] is for.
     pub fn problem(&self) -> Option<String> {
         let default = self.base.repo.as_ref().map(|r| r.default_branch.as_str());
         if self.merged_at.is_some() {
