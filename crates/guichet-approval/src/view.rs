@@ -1,12 +1,13 @@
 //! What the pages show, all of it read from GitHub, and what can be approved together.
 
-use crate::desk::Target;
+use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{Api, ChangedFile, Checks, Conclusion, Host, Pull, Reviews, UNAVAILABLE};
+use crate::journal::{self, Entry};
 use crate::risk::{Risk, risks};
 use futures_util::stream::{self, StreamExt};
 use jdx_err::{Report, Result, ensure, err};
 use jiff::Timestamp;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How many are read at the same time. A Worker can't have more than six connections
 /// open, and lets the others wait.
@@ -397,6 +398,118 @@ pub async fn state<H: Host>(api: Api<'_, H>, repository: &str, pull: &Pull) -> S
         checks: checks.map_err(|e| format!("{e:#}")),
         reviews: reviews.map_err(|e| format!("{e:#}")),
     }
+}
+
+/// Everything that a link asks to take back.
+pub struct Withdrawable {
+    pub approvals: Vec<Approvals>,
+    /// How many approvals don't fit in one confirmation.
+    pub left: usize,
+    pub refused: Vec<Refused>,
+}
+
+/// Read what can be taken back. Approvals of what was on top cover these changes too, so
+/// they are included. Others of the same pull requests aren't.
+pub async fn withdrawable<H: Host>(
+    api: Api<'_, H>,
+    entries: Result<Vec<Entry>>,
+    pulls: &[(String, u64)],
+    mut refused: Vec<Refused>,
+    has_go_ahead: impl Fn(&str, u64) -> bool,
+) -> Withdrawable {
+    let mut pulls = pulls.to_vec();
+    let mut above: BTreeMap<_, (BTreeSet<_>, Vec<_>)> = BTreeMap::new();
+    for (repository, number) in &pulls {
+        let on_top = match &entries {
+            Ok(entries) => journal::on_top(entries, repository, *number),
+            Err(e) => {
+                refused.push(Refused {
+                    what: format!("What is on top of {repository} #{number}"),
+                    reason: format!("{e:#}"),
+                    ..Default::default()
+                });
+                continue;
+            }
+        };
+        for (upper, commits) in on_top {
+            let pull = (repository.clone(), upper);
+            if !pulls.contains(&pull) {
+                let (all, on) = above.entry(pull).or_default();
+                all.extend(commits);
+                on.push(*number);
+            }
+        }
+    }
+    pulls.extend(above.keys().cloned());
+    let approved = entries.as_ref().map(|entries| journal::approved(entries));
+    let mut found = read(&pulls, &mut refused, async |repository, number| {
+        let key = (repository.to_string(), number);
+        let has_go_ahead = has_go_ahead(repository, number);
+        let commits = match &approved {
+            Ok(approved) => approved.get(&key).cloned().unwrap_or_default(),
+            // Ending the go-ahead doesn't need the log.
+            Err(_) if has_go_ahead => BTreeSet::new(),
+            Err(e) => return Err(err!("{e:#}")),
+        };
+        let mut approvals = approvals(api, repository, number, commits, has_go_ahead).await?;
+        if let Some((commits, on)) = above.get(&key) {
+            (approvals.targets).retain(|target| commits.contains(&target.commit));
+            approvals.on = on.clone();
+        }
+        Ok(approvals)
+    })
+    .await;
+    let mut room = MAX_TARGETS;
+    let mut left = 0;
+    for approvals in &mut found {
+        left += approvals.targets.len().saturating_sub(room);
+        approvals.targets.truncate(room);
+        room -= approvals.targets.len();
+    }
+    Withdrawable {
+        approvals: found,
+        left,
+        refused,
+    }
+}
+
+/// GitHub is asked about the newest commit. `commits` are those that the log knows.
+async fn approvals<H: Host>(
+    api: Api<'_, H>,
+    repository: &str,
+    number: u64,
+    mut commits: BTreeSet<String>,
+    has_go_ahead: bool,
+) -> Result<Approvals> {
+    let pull = api.pull(repository, number).await?;
+    ensure!(
+        pull.state == "open" && pull.merged_at.is_none(),
+        "it is already merged or closed"
+    );
+    // If GitHub doesn't say, it is offered too. Taking back an approval that isn't
+    // there does no harm.
+    let checks = api.checks(repository, &pull.head.sha).await;
+    if checks.map_or(true, |c| c.mark == Some(Conclusion::Success)) {
+        commits.insert(pull.head.sha.clone());
+    }
+    // Withdrawing ends its go-ahead too.
+    if has_go_ahead {
+        commits.insert(pull.head.sha.clone());
+    }
+    ensure!(!commits.is_empty(), "it has no approval");
+    // The newest commit first, because it can be merged right now.
+    let mut commits: Vec<_> = commits.into_iter().collect();
+    commits.sort_by_key(|commit| *commit != pull.head.sha);
+    let target = |commit| Target {
+        repository: repository.to_string(),
+        number,
+        commit,
+    };
+    Ok(Approvals {
+        targets: commits.into_iter().map(target).collect(),
+        on: Vec::new(),
+        pull,
+    })
 }
 
 /// Those that a pull request is on top of, and what it changes itself. It is an

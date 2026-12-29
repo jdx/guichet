@@ -182,10 +182,7 @@ impl Config {
 
     /// The name of a repository as it is configured, if it is.
     pub fn repository(&self, name: &str) -> Option<&str> {
-        self.repositories
-            .iter()
-            .find(|r| r.eq_ignore_ascii_case(name))
-            .map(String::as_str)
+        guichet_approval::link::repository(&self.repositories, name)
     }
 
     /// The rules for "merge it when it's done", if it is on for this repository.
@@ -203,19 +200,9 @@ impl Config {
         })
     }
 
-    /// The pull request that a link is about. Links come from outside, so only
-    /// the one spelling that GitHub uses is taken, and only configured
-    /// repositories.
+    /// The pull request that a link is about.
     pub fn pull(&self, link: &str) -> Option<(String, u64)> {
-        let path = link.strip_prefix("https://github.com/")?;
-        let (repository, number) = path.split_once("/pull/")?;
-        if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        Some((
-            self.repository(repository)?.to_string(),
-            number.parse().ok()?,
-        ))
+        guichet_approval::link::pull(&self.repositories, link)
     }
 }
 

@@ -107,10 +107,6 @@ impl GitHub {
         wait(Api(self).pull(repository, number))
     }
 
-    pub fn below(&self, repository: &str, pull: &Pull) -> Result<Vec<Pull>> {
-        wait(Api(self).below(repository, pull))
-    }
-
     pub fn files(
         &self,
         repository: &str,
@@ -120,6 +116,7 @@ impl GitHub {
         wait(Api(self).files(repository, pull, below, true))
     }
 
+    #[cfg(test)]
     pub fn checks(&self, repository: &str, commit: &str) -> Result<Checks> {
         wait(Api(self).checks(repository, commit))
     }

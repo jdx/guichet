@@ -4,10 +4,9 @@
 //! Nobody logs in: whoever can reach the page can look at it. Every change
 //! needs a passkey.
 
+use crate::Clock;
 use crate::desk::Desk;
-use crate::github::wait;
-use crate::view::{Cache, Refused, approvals, asked, read};
-use crate::{Clock, journal};
+use crate::view::{Cache, asked, withdrawable};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
@@ -18,11 +17,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use guichet_approval::desk::{Action, MAX_TARGETS, Target};
+use guichet_approval::link::Wanted;
 use guichet_approval::page::{self, Markup};
 use guichet_approval::{PublicKeyCredential, RegisterPublicKeyCredential};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -156,89 +155,25 @@ async fn home(State(app): Shared) -> Response {
     })
 }
 
-/// Takes `pr`, a link that can be there many times, and `action`. Other pages
-/// can link here. Only the links are taken from them.
+/// Other pages can link here. Only the links are taken from them.
 async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, StatusCode> {
-    let mut action = Action::Approve;
-    let mut links: Vec<String> = Vec::new();
-    for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-        match (&*name, &*value) {
-            ("pr", "") => {}
-            ("pr", link) if !links.iter().any(|l| l == link) => links.push(link.to_string()),
-            ("action", "withdraw") => action = Action::Withdraw,
-            ("action", "approve") | ("pr", _) => {}
-            _ => return Err(StatusCode::BAD_REQUEST),
-        }
-    }
-    if links.len() > MAX_TARGETS {
+    let wanted = Wanted::from_query(&query.unwrap_or_default()).ok_or(StatusCode::BAD_REQUEST)?;
+    if wanted.links.len() > MAX_TARGETS {
         return Ok(Html(page::too_many()).into_response());
     }
-    let reading = match links.len() {
-        0 => return Ok(Html(page::nothing(app.desk.config.guichet.as_ref())).into_response()),
-        1 => "this pull request".to_string(),
-        n => format!("{n} pull requests"),
-    };
+    if wanted.links.is_empty() {
+        return Ok(Html(page::nothing(app.desk.config.guichet.as_ref())).into_response());
+    }
+    let reading = wanted.reading();
     Ok(slow(app, &reading, move |app| {
         let config = &app.desk.config;
-        let single = links.len() == 1;
-        let mut pulls: Vec<_> = Vec::new();
-        let mut refused = Vec::new();
-        for link in links {
-            match config.pull(&link) {
-                Some(pull) if pulls.contains(&pull) => {}
-                Some(pull) => pulls.push(pull),
-                None => refused.push(Refused {
-                    what: link,
-                    reason: "This isn't a pull request in a configured repository".into(),
-                    ..Default::default()
-                }),
-            }
-        }
-        match action {
-            Action::Approve | Action::WhenDone => {
-                page::confirm(&asked(&app.desk, &pulls, refused), single, &config.site())
-            }
-            Action::Withdraw => {
-                // Approvals of what was on top cover these changes too. Others of the
-                // same pull requests don't.
-                let mut above: BTreeMap<_, (BTreeSet<_>, Vec<_>)> = BTreeMap::new();
-                for (repository, number) in &pulls {
-                    match journal::on_top(&config.dir, repository, *number) {
-                        Ok(found) => {
-                            for (upper, commits) in found {
-                                let pull = (repository.clone(), upper);
-                                if !pulls.contains(&pull) {
-                                    let (all, on) = above.entry(pull).or_default();
-                                    all.extend(commits);
-                                    on.push(*number);
-                                }
-                            }
-                        }
-                        Err(e) => refused.push(Refused {
-                            what: format!("What is on top of {repository} #{number}"),
-                            reason: format!("{e:#}"),
-                            ..Default::default()
-                        }),
-                    }
-                }
-                pulls.extend(above.keys().cloned());
-                let mut found = wait(read(&pulls, &mut refused, async |repository, number| {
-                    let mut approvals = approvals(&app.desk, repository, number).await?;
-                    if let Some((commits, on)) = above.get(&(repository.to_string(), number)) {
-                        (approvals.targets).retain(|target| commits.contains(&target.commit));
-                        approvals.on = on.clone();
-                    }
-                    Ok(approvals)
-                }));
-                let mut room = MAX_TARGETS;
-                let mut left = 0;
-                for approvals in &mut found {
-                    left += approvals.targets.len().saturating_sub(room);
-                    approvals.targets.truncate(room);
-                    room -= approvals.targets.len();
-                }
-                page::withdraw(&found, left, &refused)
-            }
+        let (pulls, refused) = wanted.pulls(&config.repositories);
+        if wanted.withdraw {
+            let found = withdrawable(&app.desk, &pulls, refused);
+            page::withdraw(&found.approvals, found.left, &found.refused)
+        } else {
+            let single = wanted.links.len() == 1;
+            page::confirm(&asked(&app.desk, &pulls, refused), single, &config.site())
         }
     }))
 }
