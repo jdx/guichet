@@ -165,7 +165,9 @@ def record(folder):
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
     called, unread = called_for(since)
-    data = {"at": int(now.timestamp()), "list": whole_list(), "called": called, "unread": unread}
+    data = {"list": whole_list(), "called": called, "unread": unread}
+    # What came while this was reading has until then plus the allowed delay.
+    data["at"] = int(time.time())
     path = os.path.join(folder, now.strftime("%Y%m%dT%H%M%SZ.json"))
     with open(path + ".partial", "w") as file:
         json.dump(data, file)
