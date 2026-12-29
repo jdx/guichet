@@ -49,6 +49,24 @@ pub struct GoAhead {
     pub for_others: bool,
 }
 
+impl GoAhead {
+    /// One for exactly what was just seen.
+    pub fn new(seen: &Seen) -> Self {
+        let threads = || seen.threads.iter();
+        let remarks = threads().flat_map(|thread| &thread.posts);
+        Self {
+            at: seen.now,
+            commit: seen.commit.clone(),
+            changes: seen.changes.clone(),
+            posts: seen.posts.iter().chain(remarks).map(Post::key).collect(),
+            resolved: (threads().filter(|t| t.resolved))
+                .map(|thread| thread.id.clone())
+                .collect(),
+            for_others: seen.for_others,
+        }
+    }
+}
+
 /// What a pull request does to one file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {

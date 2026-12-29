@@ -11,6 +11,7 @@ mod desk;
 mod files;
 mod github;
 mod journal;
+mod look;
 mod page;
 mod passkeys;
 mod text;

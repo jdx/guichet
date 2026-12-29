@@ -196,6 +196,24 @@ fn a_harmless_fix_is_covered() {
 }
 
 #[test]
+fn a_go_ahead_covers_what_was_there() {
+    let (_, mut seen) = world();
+    seen.changes
+        .push(change(".github/workflows/ci.yml", "@@\n+a"));
+    seen.posts.push(post(2, person("someone"), 15, "Wait."));
+    seen.threads
+        .push(thread(bot("cursor"), OLD, "Not changing this."));
+    seen.for_others = true;
+    let go = GoAhead::new(&seen);
+    assert_eq!(judge(&go, &seen, &rules()), Verdict::Mark);
+    // It isn't a go-ahead for what is still open.
+    seen.threads[0].resolved = false;
+    let go = GoAhead::new(&seen);
+    let open = Verdict::Wait(vec!["review threads that aren't resolved: 1".into()]);
+    assert_eq!(judge(&go, &seen, &rules()), open);
+}
+
+#[test]
 fn a_persons_word_asks_the_owner() {
     asks("someone wrote", |_, s| {
         s.posts.push(post(2, person("someone"), 15, "Wait."))

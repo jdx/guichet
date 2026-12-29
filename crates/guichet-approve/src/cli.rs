@@ -2,12 +2,14 @@ use crate::config::{Config, KEY_FILE};
 use crate::desk::Desk;
 use crate::github::PERMISSIONS;
 use crate::journal;
+use crate::look::look;
 use crate::passkeys::{INVITATION_TIME, Passkeys, grouped};
 use crate::text::plain;
 use crate::view::Cache;
 use crate::web::{self, App};
 use crate::{Clock, files};
-use jdx_err::{Result, WrapErr, bail, bail_exit};
+use guichet_approval::done::{GoAhead, Verdict, judge};
+use jdx_err::{Result, WrapErr, bail, bail_exit, err};
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,6 +33,7 @@ enum Commands {
     Serve(Serve),
     EnrollWorker(EnrollWorker),
     Check(Check),
+    Look(LookAt),
     AddPasskey(AddPasskey),
     RemovePasskey(RemovePasskey),
     Passkeys(ListPasskeys),
@@ -53,6 +56,15 @@ struct Serve {}
 /// Exits with 1 if something is wrong.
 #[derive(Debug, usage_rs::Args)]
 struct Check {}
+
+/// Show what "merge it when it's done" would wait for
+///
+/// It only reads. What it shows is for a go-ahead that is given now.
+#[derive(Debug, usage_rs::Args)]
+struct LookAt {
+    /// The link to the pull request
+    link: String,
+}
 
 /// Allow one passkey to be added on the page
 ///
@@ -89,6 +101,7 @@ pub fn run() -> Result<()> {
         Commands::EnrollWorker(_) => unreachable!(),
         Commands::Serve(_) => serve(desk(config, &clock)?, clock)?,
         Commands::Check(_) => return check(&desk(config, &clock)?),
+        Commands::Look(args) => look_at(&desk(config, &clock)?, &args.link, clock())?,
         Commands::AddPasskey(args) => add_passkey(&config, &passkeys, &args.name)?,
         Commands::RemovePasskey(args) => {
             passkeys.remove(&args.name)?;
@@ -171,6 +184,36 @@ fn check(desk: &Desk) -> Result<()> {
     }
     if !good {
         bail_exit!(1);
+    }
+    Ok(())
+}
+
+fn look_at(desk: &Desk, link: &str, now: Timestamp) -> Result<()> {
+    let (repository, number) = (desk.config.pull(link))
+        .ok_or_else(|| err!("this isn't a link to a pull request of a configured repository"))?;
+    let rules = (desk.config.rules(&repository))
+        .ok_or_else(|| err!("when_done isn't set for {repository}"))?;
+    let look = look(&desk.github, &repository, number, &rules.owner, None, now)?;
+    let seen = &look.seen;
+    println!(
+        "{repository}#{number} at {}: {} files, {} checks, {} comments and reviews, {} threads",
+        &seen.commit[..10],
+        seen.changes.len(),
+        seen.checks.len(),
+        seen.posts.len(),
+        seen.threads.len()
+    );
+    if seen.for_others {
+        println!("It is someone else's work or for their issue, or that isn't known");
+    }
+    let (what, reasons) = match judge(&GoAhead::new(seen), seen, &rules) {
+        Verdict::Mark => ("It would be approved", vec![]),
+        Verdict::Wait(reasons) => ("It would wait", reasons),
+        Verdict::Ask(reasons) => ("It would ask you again", reasons),
+    };
+    println!("{what}");
+    for reason in reasons {
+        println!("- {}", plain(&reason, 1000));
     }
     Ok(())
 }

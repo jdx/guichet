@@ -67,6 +67,80 @@ pub struct World {
     /// Someone changed the commit or the base of this one and changed it back,
     /// while files were read.
     pub change_and_restore: Option<u64>,
+    /// What GraphQL says about every pull request, over what `graphql` says by itself.
+    /// Its lists are given out in pages.
+    pub talk: BTreeMap<&'static str, Value>,
+    /// What GraphQL complains about.
+    pub query_errors: Vec<Value>,
+    /// Give the pull request this commit once GraphQL has answered.
+    pub push_after_query: Option<String>,
+    /// How often GraphQL was asked.
+    pub queries: usize,
+    /// Don't require review threads to be resolved.
+    pub threads_are_free: bool,
+}
+
+/// A page of a list, the way GraphQL gives it.
+fn list(all: &Value, after: &Value) -> Value {
+    let all = all.as_array().cloned().unwrap_or_default();
+    let start = after.as_str().map_or(0, |after| after.parse().unwrap());
+    let nodes: Vec<_> = all.iter().skip(start).take(100).cloned().collect();
+    let end = start + nodes.len();
+    json!({
+        "pageInfo": { "hasNextPage": end < all.len(), "endCursor": (end > 0).then(|| end.to_string()) },
+        "nodes": nodes,
+    })
+}
+
+fn graphql(world: &mut World, body: &Value) -> Value {
+    // It has the same address and method for changes.
+    assert!(body["query"].as_str().unwrap().trim().starts_with("query("));
+    world.queries += 1;
+    let variables = &body["variables"];
+    assert_eq!(
+        [&variables["owner"], &variables["name"]],
+        ["example", "widget"]
+    );
+    let pull = &world.pulls[&variables["number"].as_u64().unwrap()];
+    let talk = |name| world.talk.get(name).cloned().unwrap_or_default();
+    let contexts = list(&talk("checks"), &variables["checks"]);
+    let mut answer = json!({
+        "headRefOid": pull["head"]["sha"],
+        "updatedAt": pull["updated_at"],
+        "isDraft": pull["draft"],
+        "state": "OPEN",
+        "mergeable": "MERGEABLE",
+        "body": "",
+        "autoMergeRequest": { "enabledAt": "2026-01-01T00:00:00Z" },
+        "closingIssuesReferences": { "totalCount": 0, "nodes": [] },
+        "commits": { "nodes": [{ "commit": {
+            "oid": pull["head"]["sha"],
+            "statusCheckRollup": { "contexts": contexts },
+        } }] },
+        "comments": list(&talk("comments"), &variables["comments"]),
+        "reviews": list(&talk("reviews"), &variables["reviews"]),
+        "reviewThreads": list(&talk("threads"), &variables["threads"]),
+    });
+    for name in [
+        "body",
+        "mergeable",
+        "autoMergeRequest",
+        "closingIssuesReferences",
+    ] {
+        if let Some(value) = world.talk.get(name) {
+            answer[name] = value.clone();
+        }
+    }
+    if let Some(new) = world.push_after_query.take() {
+        for pull in world.pulls.values_mut() {
+            pull["head"]["sha"] = new.clone().into();
+        }
+    }
+    let mut reply = json!({ "data": { "repository": { "pullRequest": answer } } });
+    if !world.query_errors.is_empty() {
+        reply["errors"] = json!(world.query_errors);
+    }
+    reply
 }
 
 #[derive(Clone, Default)]
@@ -252,6 +326,16 @@ fn respond(
                 }
             }
         }
+        ("POST", ["graphql"]) => {
+            assert_eq!(login, "Bearer token-read");
+            graphql(&mut world, &body)
+        }
+        ("GET", ["repos", "example", "widget", "rules", "branches", "main"]) => json!([
+            { "type": "deletion" },
+            { "type": "pull_request", "parameters": {
+                "required_review_thread_resolution": !world.threads_are_free,
+            } },
+        ]),
         ("GET", ["repos", "example", "widget", "stacks", number]) => {
             let mut pulls: Vec<_> = (world.pulls.values())
                 .filter(|p| p["stack"]["number"].as_u64() == number.parse().ok())
