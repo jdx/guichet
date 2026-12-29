@@ -545,6 +545,7 @@ fn going(one: &Going) -> Markup {
         since,
         waits,
         stuck,
+        standing,
     } = one;
     let link = link(&target.repository, target.number);
     html! {
@@ -556,6 +557,7 @@ fn going(one: &Going) -> Markup {
                 @if *stuck {
                     p.bad { "Nothing has looked at it for more than 10 minutes, so it can't merge now" }
                 }
+                @if let Some(standing) = standing { p.careful { (standing) } }
                 @if !waits.is_empty() {
                     p.meta { "Waits for: " bdi { (plain(&waits.join(", "), MAX_PATH)) } }
                 }

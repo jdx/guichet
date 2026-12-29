@@ -97,6 +97,8 @@ pub struct Going {
     pub waits: Vec<String>,
     /// Whether nobody has looked at it for a while.
     pub stuck: bool,
+    /// Why it may have an approval to take back.
+    pub standing: Option<&'static str>,
 }
 
 /// A pull request that GitHub merged because of a go-ahead.
@@ -441,6 +443,7 @@ fn row(
         Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
             let known = desk.progress.of(&pending);
             let since = known.looked_at.unwrap_or(pending.go.at);
+            let standing = state.standing(approved_before);
             return Row::Going(Box::new(Going {
                 one: Approved {
                     target: Target::of(repository, pull),
@@ -449,6 +452,7 @@ fn row(
                 },
                 since: pending.go.commit,
                 waits: known.waits,
+                standing,
                 stuck: (desk.clock)().duration_since(since) > SignedDuration::from_mins(10),
             }));
         }

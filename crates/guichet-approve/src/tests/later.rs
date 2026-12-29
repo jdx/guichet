@@ -610,3 +610,17 @@ fn a_new_go_ahead_does_not_replace_one_that_cannot_be_read() {
     assert!(message.contains("Withdraw it to be sure"), "{message}");
     assert_eq!(std::fs::read(file.path()).unwrap(), b"{");
 }
+
+#[test]
+fn an_earlier_approval_is_still_pointed_out() {
+    let setup = empty();
+    setup.confirm("approve", &seven());
+    setup.github.push(7, &commit('b'));
+    setup.confirm("when-done", &json!([target(7, &commit('b'))]));
+    let list = setup.list();
+    assert!(list.contains("Merge when they're done"), "{list}");
+    assert!(
+        list.contains("An earlier commit is still approved"),
+        "{list}"
+    );
+}
