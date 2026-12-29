@@ -2,12 +2,12 @@
 // list; the page adds what only the time of reading can tell.
 
 /**
- * `row` is what `Store::page` in `guichet-store` returns, and `approvals` is the
- * setting that `approvalPage` reads.
+ * `row` is what `Store::page` in `guichet-store` returns, and `settings` has the ones
+ * that `approvalPage` and `stuckHours` read.
  */
-export function page(row, timeZone, approvals) {
+export function page(row, timeZone, settings) {
   const nonce = crypto.randomUUID();
-  return new Response(render(row, Date.now() / 1000, timeZone, nonce, approvals), {
+  return new Response(render(row, Date.now() / 1000, timeZone, nonce, settings), {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -59,6 +59,13 @@ export function approvalPage(setting) {
   };
 }
 
+/** After how many hours a pull request that needs work is stuck, from a setting. */
+export function stuckHours(setting) {
+  const hours = Number(setting?.trim() || 4);
+  if (Number.isInteger(hours) && hours >= 0 && hours <= 8760) return { hours };
+  return { hours: 4, problem: "The setting STUCK_HOURS isn't a whole number of hours, so it is 4." };
+}
+
 /** What the independent check found, in a few words. */
 function found({ missing, late, unread }) {
   const parts = [`${missing || "nothing"} missing`];
@@ -67,8 +74,9 @@ function found({ missing, late, unread }) {
   return parts.join(", ");
 }
 
-export function render(row, now, timeZone, nonce, setting) {
-  const approvals = approvalPage(setting);
+export function render(row, now, timeZone, nonce, settings = {}) {
+  const approvals = approvalPage(settings.APPROVALS);
+  const stuckAfter = stuckHours(settings.STUCK_HOURS);
   const approve = (url) => {
     const link = approvals.link(url);
     return link ? ` · <a href="${escape(link)}">Approve</a>` : "";
@@ -128,6 +136,23 @@ export function render(row, now, timeZone, nonce, setting) {
   const holes = [];
   if (behind) holes.push(`guichet still has to look at ${count(behind, "item")}.`);
   if (unknown) holes.push(`It can't see the state of ${count(unknown, "item")} on GitHub.`);
+  // There is none before the first look.
+  const { ready = [], stuck = [], rest = [], searched, partial = true, behind: late = 0 } = row.pulls ?? {};
+  const pull = ({ name, url, title, state, why, updated, approved, onto }) => {
+    const parts = [escape(name), `changed ${ago(Date.parse(updated) / 1000, now)}`];
+    if (onto) parts.push(`goes into ${escape(onto)}`);
+    if (approved) parts.push("approved");
+    if (state !== "ready") parts.push(escape(state));
+    const link = `<a href="${escape(url)}">${escape(title)}</a>`;
+    const reasons = why.length ? `<br><small>${escape(why.join(" · "))}</small>` : "";
+    return `<li>${link}${state === "ready" && !approved ? approve(url) : ""}<br><small>${parts.join(" · ")}</small>${reasons}</li>`;
+  };
+  const pulls = (list, none) =>
+    list.length ? `<ul class="work">${list.map(pull).join("")}</ul>` : `<p>${none}</p>`;
+  const missing = ["guichet can't see pull requests in private repositories."];
+  if (!searched) missing.push("It hasn't searched for yours yet.");
+  else if (partial) missing.push(`Some may be missing: the last search was ${ago(Date.parse(searched) / 1000, now)}.`);
+  if (late) missing.push(`It still has to look at ${count(late, "pull request")}.`);
   const items = (list) => `<ul>${list.map((text) => `<li>${escape(text)}</li>`).join("")}</ul>`;
   return `<!doctype html>
 <html lang="en">
@@ -151,6 +176,7 @@ export function render(row, now, timeZone, nonce, setting) {
   .work { list-style: none; padding: 0; }
   .work li { margin: .8rem 0; }
   small { opacity: .7; }
+  summary { cursor: pointer; }
 </style>
 <h1>${why.length ? `<span class="no">Not sure</span>` : "<span>Sure</span>"}</h1>
 <p>${why.length ? "guichet may have missed something:" : "guichet has every notification that GitHub lists."}</p>
@@ -162,6 +188,14 @@ ${approvals.problem ? `<p>${escape(approvals.problem)}</p>` : ""}
 <h2>Waiting for you${waits.length ? ` (${waits.length})` : ""}</h2>
 ${holes.length ? `<p>This list may be incomplete. ${holes.join(" ")}</p>` : ""}
 ${waits.length ? `<ul class="work">${waits.join("")}</ul>` : "<p>Nobody.</p>"}
+<h2>Ready to merge${ready.length ? ` (${ready.length})` : ""}</h2>
+<p><small>${missing.join(" ")}</small></p>
+${pulls(ready, "None.")}
+<h2>Stuck${stuck.length ? ` (${stuck.length})` : ""}</h2>
+<p><small>Yours that need work, that nobody has claimed and that haven't changed for ${count(stuckAfter.hours, "hour")}.</small></p>
+${stuckAfter.problem ? `<p>${escape(stuckAfter.problem)}</p>` : ""}
+${pulls(stuck, "None.")}
+${rest.length ? `<details><summary>${count(rest.length, "other pull request")}</summary>${pulls(rest)}</details>` : ""}
 <h2>In progress</h2>
 ${work.length ? `<ul class="work">${work.join("")}</ul>` : "<p>Nobody has claimed anything.</p>"}
 <h2>Details</h2>

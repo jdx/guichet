@@ -1,0 +1,1657 @@
+//! Finding the user's open pull requests, and seeing how far along they are.
+//!
+//! Anything unexpected keeps one from being ready. GitHub's REST API doesn't say whether
+//! a review thread is resolved, and guichet can't use the other one, which only takes
+//! `POST`. `talk` describes what counts instead.
+
+use crate::budget::{Careful, MOST_REQUESTS};
+use crate::look::{People, Post, User, Word, read};
+use crate::work::follow;
+use guichet_core::{Blocker, Facts, Talk};
+use guichet_github::GitHub;
+use guichet_store::{DuePull, Found, Store};
+use jdx_err::{Result, WrapErr, bail};
+use jiff::{SignedDuration, Timestamp};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+
+/// The names of the review bots' apps, unless a setting says otherwise.
+pub const REVIEWERS: &str = "coderabbitai, cursor, greptile-apps";
+/// The check that `guichet-approve` adds, unless a setting says otherwise.
+pub const APPROVAL_CHECK: &str = "owner-approval";
+
+const SEARCH_EVERY: SignedDuration = SignedDuration::from_mins(5);
+/// Something is running, or has just changed.
+const SOON: SignedDuration = SignedDuration::from_mins(5);
+const WHILE_READY: SignedDuration = SignedDuration::from_mins(10);
+/// A conflict or a check that ran again doesn't show up in the search.
+const OTHERWISE: SignedDuration = SignedDuration::from_mins(30);
+/// The same if nothing has changed there for a day or longer.
+const WHILE_QUIET: SignedDuration = SignedDuration::from_hours(2);
+/// What was written is read again after this long, even if GitHub says that nothing
+/// changed.
+const TALK_LASTS: SignedDuration = SignedDuration::from_hours(1);
+/// GitHub lists at most 1000 results of a search.
+const SEARCH_PAGES: i64 = 10;
+/// A longer list of checks or comments isn't read, and counts as unreadable. So one pull
+/// request can't use up what a run may ask for.
+const MOST_PAGES: i64 = 3;
+
+/// What the user can change.
+pub struct Settings<'a> {
+    /// The names of machines that GitHub takes for people, with commas.
+    pub machines: &'a str,
+    /// The names of the review bots' apps, with commas.
+    pub reviewers: &'a str,
+    /// The name of the check that says that the user has approved a commit.
+    pub approval_check: &'a str,
+}
+
+impl Settings<'_> {
+    fn reviewers(&self) -> impl Iterator<Item = &str> {
+        let names = self.reviewers.split(',').map(str::trim);
+        names.filter(|name| !name.is_empty())
+    }
+
+    /// The name of the review bot, if it is one.
+    fn reviewer(&self, name: &str) -> Option<&str> {
+        self.reviewers().find(|r| r.eq_ignore_ascii_case(name))
+    }
+
+    /// The same for the account that a review bot writes with.
+    fn reviewer_account(&self, user: Option<&User>) -> Option<&str> {
+        let user = user.filter(|user| user.kind == "Bot")?;
+        self.reviewer(user.login.strip_suffix("[bot]")?)
+    }
+}
+
+/// Search if it is time to, and look at what is due. An `Err` is about the run, or about
+/// the last pull request, which is tried again later.
+pub async fn run(
+    github: &Careful<impl GitHub>,
+    store: &Store,
+    settings: &Settings<'_>,
+    clock: impl Fn() -> Timestamp,
+) -> Result<()> {
+    github.begin_second_half();
+    if github.is_spent(clock()) {
+        return Ok(());
+    }
+    if store.should_search(clock()).await? {
+        let now = clock();
+        match search(github).await {
+            Ok((found, partial)) => {
+                let next = now + SEARCH_EVERY;
+                store.searched(&found, partial, now, next).await?;
+            }
+            Err(err) => {
+                let next = now + SEARCH_EVERY;
+                store.search_failed(&format!("{err:#}"), next).await?;
+                return Err(err);
+            }
+        }
+    }
+    let due = store.due_pulls(clock(), MOST_REQUESTS as usize).await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let me = github.me().await?;
+    let people = People::new(&me, settings.machines);
+    for at in &due {
+        let now = clock();
+        if github.is_spent(now) {
+            break;
+        }
+        match look(github, at, &people, settings, now).await {
+            Ok(None) => store.forget_pull(at).await?,
+            Ok(Some(facts)) => {
+                store
+                    .looked_at_pull(at, &facts, now + again(&facts, now))
+                    .await?;
+            }
+            Err(err) => {
+                store
+                    .pull_failed(at, &format!("{err:#}"), now + OTHERWISE)
+                    .await?;
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How long to wait until the next look. The longer nothing has changed, the longer that is,
+/// except while it is ready. Then a mistake is worse.
+fn again(facts: &Facts, now: Timestamp) -> SignedDuration {
+    let quiet = now.duration_since(facts.updated_at);
+    let runs = |b: &Blocker| {
+        matches!(
+            b,
+            Blocker::Reviewing(_) | Blocker::ChecksRunning(_) | Blocker::Unknown(_)
+        )
+    };
+    if facts.is_fresh() {
+        // Once is enough, but only after that time.
+        now.duration_until(facts.settled_at())
+            .max(SignedDuration::from_mins(1))
+    } else if facts.checks.iter().any(runs) {
+        (quiet / 6).clamp(SOON, OTHERWISE)
+    } else if !facts.finished {
+        (quiet / 6).clamp(SOON, WHILE_QUIET)
+    } else if facts.checks.is_empty() && facts.talk.blockers.is_empty() {
+        WHILE_READY
+    } else {
+        (quiet / 12).clamp(OTHERWISE, WHILE_QUIET)
+    }
+}
+
+/// All the open pull requests of the user that GitHub shows to guichet, except drafts,
+/// and whether some may be missing.
+async fn search(github: &Careful<impl GitHub>) -> Result<(Vec<Found>, bool)> {
+    #[derive(Deserialize)]
+    struct Page {
+        total_count: usize,
+        incomplete_results: bool,
+        items: Vec<Hit>,
+    }
+    #[derive(Deserialize)]
+    struct Hit {
+        repository_url: String,
+        number: u64,
+        title: String,
+        updated_at: Timestamp,
+    }
+    let me = github.me().await?;
+    let query = format!("is:pr+is:open+draft:false+archived:false+author:{me}");
+    let mut found: BTreeMap<(String, u64), Found> = BTreeMap::new();
+    let mut partial = false;
+    for page in 1..=SEARCH_PAGES {
+        let path =
+            format!("search/issues?q={query}&sort=created&order=asc&per_page=100&page={page}");
+        let answer: Page = read(&github.get(&path, None).await?)?;
+        partial |= answer.incomplete_results;
+        let last = answer.items.len() < 100;
+        for hit in answer.items {
+            let Some((_, repo)) = hit.repository_url.split_once("/repos/") else {
+                bail!("GitHub answered with a repository that guichet doesn't know");
+            };
+            let pull = Found {
+                repo: repo.into(),
+                number: hit.number,
+                title: hit.title,
+                updated_at: hit.updated_at,
+            };
+            found.insert((pull.repo.clone(), pull.number), pull);
+        }
+        if last || page == SEARCH_PAGES {
+            partial |= found.len() < answer.total_count;
+            break;
+        }
+    }
+    Ok((found.into_values().collect(), partial))
+}
+
+#[derive(Deserialize)]
+struct PullRequest {
+    state: String,
+    draft: bool,
+    updated_at: Timestamp,
+    author_association: String,
+    mergeable: Option<bool>,
+    mergeable_state: Option<String>,
+    head: Head,
+    base: Base,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct Base {
+    #[serde(rename = "ref")]
+    branch: String,
+    repo: Repository,
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    id: i64,
+    default_branch: String,
+}
+
+/// See how far along a pull request is. `None` if it is closed or a draft.
+async fn look(
+    github: &impl GitHub,
+    at: &DuePull,
+    people: &People<'_>,
+    settings: &Settings<'_>,
+    now: Timestamp,
+) -> Result<Option<Facts>> {
+    let path = format!("repos/{}/pulls/{}", at.repo, at.number);
+    let answer = follow(github, &path, None).await?;
+    let pull: PullRequest = read(&answer)?;
+    if pull.state != "open" || pull.draft {
+        return Ok(None);
+    }
+    let checks = checks(github, &at.repo, &pull.head.sha, settings).await?;
+    let talk = match &at.facts {
+        // Commits, comments, reviews and edits of them all change `updated_at`.
+        Some(before)
+            if before.updated_at == pull.updated_at
+                && !before.is_fresh()
+                && now.duration_since(before.talk.read_at) < TALK_LASTS =>
+        {
+            before.talk.clone()
+        }
+        _ => talk(github, at, people, settings, now).await?,
+    };
+    let mut blockers = checks.blockers;
+    if let Some(blocker) = obstacle(&pull, checks.approved) {
+        blockers.push(blocker);
+    }
+    let ready = blockers.is_empty() && talk.blockers.is_empty();
+    let state = pull.mergeable_state.as_deref();
+    if ready && state == Some("blocked") {
+        let branch = &pull.base.branch;
+        let threads = talk.threads > 0;
+        let why = blocked(github, &at.repo, branch, &checks.passed, threads, settings).await?;
+        blockers.extend(why);
+    }
+    if ready {
+        if pull.author_association != "OWNER" && !can_merge(github, &at.repo).await? {
+            let why = "only others can merge it in this project";
+            blockers.push(Blocker::Blocked(why.into()));
+        }
+        // There may be a new commit, comment or conflict since the first request.
+        let still = follow(github, &path, answer.header("etag")).await?;
+        let facts = |p: &PullRequest| {
+            let merge = (p.mergeable, p.mergeable_state.clone());
+            (p.head.sha.clone(), p.updated_at, merge)
+        };
+        if still.status != 304 && facts(&read(&still)?) != facts(&pull) {
+            blockers.push(Blocker::Unknown("it changed while guichet looked".into()));
+        }
+    }
+    let before = at.facts.as_ref().filter(|f| f.head == pull.head.sha);
+    // A push changes `updated_at` too, and the checks begin after it. So the commit is at
+    // least as old as both say.
+    let pushed = checks
+        .began
+        .max(Some(pull.updated_at))
+        .unwrap_or(now)
+        .min(now);
+    let base = pull.base;
+    Ok(Some(Facts {
+        repo_id: base.repo.id,
+        head_at: before.map_or(pushed, |f| f.head_at.min(pushed)),
+        head: pull.head.sha,
+        looked_at: now,
+        updated_at: pull.updated_at,
+        onto: Some(base.branch).filter(|branch| *branch != base.repo.default_branch),
+        finished: checks.finished,
+        approved: checks.approved == Some(true),
+        reviewers: checks.reviewers,
+        checks: blockers,
+        talk,
+    }))
+}
+
+/// The user may push to a repository. An organization's members don't always.
+async fn can_merge(github: &impl GitHub, repo: &str) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        permissions: Permissions,
+    }
+    #[derive(Default, Deserialize)]
+    struct Permissions {
+        push: bool,
+    }
+    let answer: Answer = read(&follow(github, &format!("repos/{repo}"), None).await?)?;
+    Ok(answer.permissions.push)
+}
+
+/// Why GitHub wouldn't merge it, as far as `mergeable_state` says. What `blocked` means
+/// takes another request.
+fn obstacle(pull: &PullRequest, approved: Option<bool>) -> Option<Blocker> {
+    let state = pull.mergeable_state.as_deref().unwrap_or("unknown");
+    match (pull.mergeable, state) {
+        (Some(false), _) | (_, "dirty") => Some(Blocker::Conflict),
+        (Some(true), "clean" | "has_hooks" | "blocked") => None,
+        // An approval that isn't required, and that the user hasn't given or took back.
+        (Some(true), "unstable") if approved == Some(false) => None,
+        (Some(true), "unstable") => Some(Blocker::Blocked(
+            "GitHub says that something hasn't passed".into(),
+        )),
+        (_, "behind") => Some(Blocker::Blocked("it has to be updated first".into())),
+        _ => Some(Blocker::Unknown(
+            "GitHub doesn't know yet if it can be merged".into(),
+        )),
+    }
+}
+
+/// What checks and commit statuses say about a commit.
+#[derive(Default)]
+struct Checks {
+    blockers: Vec<Blocker>,
+    finished: bool,
+    passed: Vec<Passed>,
+    reviewers: BTreeMap<String, Timestamp>,
+    /// `None` if there is no such check.
+    approved: Option<bool>,
+    /// When the first one began.
+    began: Option<Timestamp>,
+}
+
+/// A check that passed, and the app that it is from. GitHub doesn't say the app of a commit
+/// status.
+struct Passed {
+    name: String,
+    app: Option<i64>,
+}
+
+/// A check that has to pass before merging.
+#[derive(Deserialize)]
+struct Required {
+    context: String,
+    /// Only a check from this app counts.
+    #[serde(alias = "app_id")]
+    integration_id: Option<i64>,
+}
+
+impl Required {
+    fn is_met(&self, passed: &[Passed]) -> bool {
+        // -1 is any app too.
+        let app = self.integration_id.filter(|id| *id >= 0);
+        passed
+            .iter()
+            .any(|p| p.name == self.context && (app.is_none() || p.app == app))
+    }
+}
+
+#[derive(Deserialize)]
+struct CheckRun {
+    name: String,
+    head_sha: String,
+    /// Missing until it begins.
+    started_at: Option<Timestamp>,
+    conclusion: Option<String>,
+    app: Option<App>,
+    output: Output,
+}
+
+#[derive(Deserialize)]
+struct App {
+    id: i64,
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct Output {
+    title: Option<String>,
+    summary: Option<String>,
+}
+
+async fn checks(
+    github: &impl GitHub,
+    repo: &str,
+    head: &str,
+    settings: &Settings<'_>,
+) -> Result<Checks> {
+    #[derive(Deserialize)]
+    struct Runs {
+        total_count: usize,
+        check_runs: Vec<CheckRun>,
+    }
+    #[derive(Deserialize)]
+    struct Statuses {
+        total_count: usize,
+        statuses: Vec<Status>,
+    }
+    #[derive(Deserialize)]
+    struct Status {
+        context: String,
+        state: String,
+    }
+    let path = format!("repos/{repo}/commits/{head}");
+    let mut runs: Vec<CheckRun> = Vec::new();
+    for page in 1..=MOST_PAGES {
+        let path = format!("{path}/check-runs?per_page=100&page={page}");
+        let answer: Runs = read(&follow(github, &path, None).await?)?;
+        let last = answer.check_runs.is_empty();
+        runs.extend(answer.check_runs);
+        if runs.len() >= answer.total_count {
+            break;
+        }
+        if last || page == MOST_PAGES {
+            bail!("GitHub didn't list every check");
+        }
+    }
+    let path = format!("{path}/status?per_page=100");
+    let statuses: Statuses = read(&follow(github, &path, None).await?)?;
+    if statuses.statuses.len() < statuses.total_count {
+        bail!("GitHub didn't list every commit status");
+    }
+
+    let mut checks = Checks {
+        began: runs.iter().filter_map(|run| run.started_at).min(),
+        ..Checks::default()
+    };
+    let mut running = 0;
+    let mut failed = Vec::new();
+    for run in runs {
+        if run.head_sha != head {
+            bail!("GitHub answered with another commit");
+        }
+        let conclusion = run.conclusion.as_deref();
+        let slug = run.app.as_ref().map_or("", |app| &app.slug);
+        let app = run.app.as_ref().map(|app| app.id);
+        if run.name == settings.approval_check {
+            checks.approved = Some(conclusion == Some("success"));
+        } else if let Some(name) = settings.reviewer(slug) {
+            // One that hasn't begun doesn't show that the bot still reviews here.
+            let started = run.started_at.unwrap_or(Timestamp::UNIX_EPOCH);
+            let began = checks.reviewers.entry(name.into()).or_insert(started);
+            *began = started.max(*began);
+            checks.finished |= conclusion.is_some();
+            let unfinished = unfinished(name, &run);
+            // GitHub's rules can require it too.
+            if unfinished.is_none() {
+                checks.passed.push(Passed {
+                    name: run.name,
+                    app,
+                });
+            }
+            checks.blockers.extend(unfinished);
+        } else {
+            checks.finished |= conclusion.is_some();
+            match conclusion {
+                None => running += 1,
+                Some("success" | "neutral" | "skipped") => {
+                    checks.passed.push(Passed {
+                        name: run.name,
+                        app,
+                    });
+                }
+                Some(_) => failed.push(run.name),
+            }
+        }
+    }
+    for Status { context, state } in statuses.statuses {
+        checks.finished |= state != "pending";
+        match state.as_str() {
+            "pending" => running += 1,
+            "success" => checks.passed.push(Passed {
+                name: context,
+                app: None,
+            }),
+            _ => failed.push(context),
+        }
+    }
+    if !failed.is_empty() {
+        checks.blockers.push(Blocker::ChecksFailed(failed));
+    }
+    if running > 0 {
+        checks.blockers.push(Blocker::ChecksRunning(running));
+    }
+    Ok(checks)
+}
+
+/// Why the check of a review bot doesn't count as a finished review.
+///
+/// The conclusion doesn't tell. CodeRabbit is `neutral` when it is rate-limited, and
+/// Bugbot when it has findings. So only what is known to mean a review is one.
+fn unfinished(name: &str, run: &CheckRun) -> Option<Blocker> {
+    let title = run.output.title.as_deref().unwrap_or_default();
+    let summary = run.output.summary.as_deref().unwrap_or_default();
+    let done = match run.conclusion.as_deref() {
+        None => return Some(Blocker::Reviewing(name.into())),
+        Some("success") => true,
+        // Bugbot. Its findings have threads.
+        Some("neutral") => ["completed review", "no file changed since the last review"]
+            .iter()
+            .any(|result| summary.contains(result)),
+        // CodeRabbit. The user has decided that it doesn't review these.
+        Some("skipped") => matches!(
+            title,
+            "No files to review" | "Review skipped: ignored keyword in the PR title"
+        ),
+        Some(_) => false,
+    };
+    let why = match title {
+        "" => run.conclusion.as_deref().unwrap_or_default(),
+        title => title,
+    };
+    (!done).then(|| Blocker::Unreviewed(name.into(), why.chars().take(100).collect()))
+}
+
+/// GitHub doesn't allow merging, although no check is running or has failed. That is
+/// fine if only the user's approval is missing. Any rule that could be another reason
+/// counts as one, because GitHub doesn't say which it is.
+async fn blocked(
+    github: &impl GitHub,
+    repo: &str,
+    branch: &str,
+    passed: &[Passed],
+    has_threads: bool,
+    settings: &Settings<'_>,
+) -> Result<Option<Blocker>> {
+    #[derive(Deserialize)]
+    struct Rule {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        parameters: Option<Parameters>,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Parameters {
+        required_status_checks: Vec<Required>,
+        strict_required_status_checks_policy: bool,
+        required_reviewers: Vec<serde::de::IgnoredAny>,
+        required_review_thread_resolution: bool,
+        required_approving_review_count: i64,
+        require_code_owner_review: bool,
+        require_last_push_approval: bool,
+    }
+    let blocked = |why: String| Ok(Some(Blocker::Blocked(why)));
+    let hasnt_passed = |name: &str| blocked(format!("the required check {name} hasn't passed"));
+    let branch = escape(branch);
+    let path = format!("repos/{repo}/rules/branches/{branch}?per_page=100");
+    let answer = follow(github, &path, None).await?;
+    let rules: Vec<Rule> = read(&answer)?;
+    // Only a list with more than one page has links. The last page can be missing there.
+    if rules.len() >= 100 || answer.header("link").is_some() {
+        return blocked("it has more rules than guichet reads".into());
+    }
+    let mut approval = false;
+    for Rule { kind, parameters } in rules {
+        match kind.as_str() {
+            // These don't get in the way of merging, or are looked at below.
+            "creation"
+            | "deletion"
+            | "non_fast_forward"
+            | "required_linear_history"
+            | "required_status_checks"
+            | "pull_request" => {}
+            _ => return blocked(format!("GitHub's rule {kind} may not allow merging it")),
+        }
+        let rule = parameters.unwrap_or_default();
+        for check in rule.required_status_checks {
+            if check.context == settings.approval_check {
+                approval = true;
+            } else if !check.is_met(passed) {
+                return hasnt_passed(&check.context);
+            }
+        }
+        if rule.strict_required_status_checks_policy {
+            return blocked("it may have to be updated first".into());
+        }
+        if rule.required_review_thread_resolution && has_threads {
+            return blocked("a review thread may have to be resolved first".into());
+        }
+        if rule.required_approving_review_count > 0
+            || rule.require_code_owner_review
+            || rule.require_last_push_approval
+            || !rule.required_reviewers.is_empty()
+        {
+            return blocked("GitHub may require a review by someone else".into());
+        }
+    }
+    if !approval {
+        return blocked("GitHub doesn't allow merging it, and guichet can't see why".into());
+    }
+
+    // The older branch protection isn't in the rules. Without an administrator's token,
+    // GitHub only shows which checks it requires.
+    #[derive(Deserialize)]
+    struct Branch {
+        protection: Protection,
+    }
+    #[derive(Deserialize)]
+    struct Protection {
+        required_status_checks: Classic,
+    }
+    #[derive(Deserialize)]
+    struct Classic {
+        checks: Vec<Required>,
+    }
+    let path = format!("repos/{repo}/branches/{branch}");
+    let answer: Branch = read(&follow(github, &path, None).await?)?;
+    for check in answer.protection.required_status_checks.checks {
+        if check.context != settings.approval_check && !check.is_met(passed) {
+            return hasnt_passed(&check.context);
+        }
+    }
+    Ok(None)
+}
+
+/// A branch's name as a part of a path.
+fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(byte.into()),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A comment or a review, with its text.
+#[derive(Deserialize)]
+struct Text {
+    #[serde(flatten)]
+    post: Post,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    updated_at: Option<Timestamp>,
+    /// Only a review has one.
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// A comment on the code.
+#[derive(Deserialize)]
+struct Remark {
+    id: i64,
+    /// The first comment of its thread.
+    #[serde(default)]
+    in_reply_to_id: Option<i64>,
+    user: Option<User>,
+    created_at: Timestamp,
+    body: String,
+}
+
+/// Read what was written, and find what is still open:
+///
+/// - A review thread, until the user had the last word in it, or the bot that began it
+///   says that it is done.
+/// - Findings that a review bot wrote in a review or a comment without a thread, until
+///   the user has written about them.
+/// - A person who had the last word, or whose latest review asks for changes.
+async fn talk(
+    github: &impl GitHub,
+    at: &DuePull,
+    people: &People<'_>,
+    settings: &Settings<'_>,
+    now: Timestamp,
+) -> Result<Talk> {
+    let DuePull { repo, number, .. } = at;
+    let remarks: Vec<Remark> =
+        all(github, &format!("repos/{repo}/pulls/{number}/comments")).await?;
+    let mut texts: Vec<Text> = all(github, &format!("repos/{repo}/pulls/{number}/reviews")).await?;
+    texts.extend(all(github, &format!("repos/{repo}/issues/{number}/comments")).await?);
+
+    let mut reviewers: BTreeMap<String, Timestamp> = BTreeMap::new();
+    let remarked = remarks
+        .iter()
+        .map(|r| (r.user.as_ref(), Some(r.created_at)));
+    let written = texts
+        .iter()
+        .map(|t| (t.post.user.as_ref(), t.post.created_at));
+    for (user, at) in remarked.chain(written) {
+        if let (Some(name), Some(at)) = (settings.reviewer_account(user), at) {
+            let last = reviewers.entry(name.into()).or_insert(at);
+            *last = at.max(*last);
+        }
+    }
+
+    let mut blockers = Vec::new();
+    let mut threads: BTreeMap<i64, Vec<&Remark>> = BTreeMap::new();
+    for remark in &remarks {
+        let thread = remark.in_reply_to_id.unwrap_or(remark.id);
+        threads.entry(thread).or_default().push(remark);
+    }
+    let count = threads.len();
+    let mut open = 0;
+    for mut thread in threads.into_values() {
+        thread.sort_by_key(|remark| remark.id);
+        open += usize::from(is_open(&thread, people));
+    }
+    if open > 0 {
+        blockers.push(Blocker::Threads(open));
+    }
+
+    // The user's last answer to findings without a thread.
+    let answered = texts
+        .iter()
+        .filter(|text| people.is_mine(&text.post) && answers(text, &reviewers))
+        .filter_map(|text| text.post.created_at)
+        .max();
+    let mut findings: Vec<&str> = Vec::new();
+    for text in &texts {
+        let Some(name) = settings.reviewer_account(text.post.user.as_ref()) else {
+            continue;
+        };
+        // A bot can add findings to a comment that it wrote before.
+        let written = text.updated_at.max(text.post.created_at);
+        let is_new = answered.is_none_or(|answered| written.is_none_or(|at| at >= answered));
+        let body = text.body.as_deref().unwrap_or_default();
+        if is_new && !findings.contains(&name) && has_findings(body, text.state.is_some()) {
+            findings.push(name);
+        }
+    }
+    blockers.extend(
+        findings
+            .into_iter()
+            .map(|name| Blocker::Findings(name.into())),
+    );
+
+    // Someone's approval without a text isn't a word.
+    let mut opinions: BTreeMap<String, bool> = BTreeMap::new();
+    let mut last: Option<Word> = None;
+    texts.sort_by_key(|text| text.post.created_at);
+    for text in texts {
+        let state = text.state.unwrap_or_default();
+        let silent = state == "APPROVED" && text.body.as_deref().unwrap_or_default().is_empty();
+        let Some(word) = people.word(text.post) else {
+            continue;
+        };
+        if matches!(&*state, "APPROVED" | "DISMISSED" | "CHANGES_REQUESTED") {
+            opinions.insert(word.who.clone(), state == "CHANGES_REQUESTED");
+        }
+        if !silent {
+            last = Some(word);
+        }
+    }
+    let waiting = last.filter(|word| !people.is_me(word)).map(|word| word.who);
+    let against = opinions.into_iter().find(|(_, against)| *against);
+    let person = waiting.or(against.map(|(who, _)| who));
+    blockers.extend(person.map(Blocker::Person));
+    Ok(Talk {
+        read_at: now,
+        blockers,
+        reviewers,
+        threads: count,
+    })
+}
+
+/// Every entry of a list, or an error.
+async fn all<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Vec<T>> {
+    let mut entries = Vec::new();
+    for page in 1..=MOST_PAGES {
+        let path = format!("{path}?per_page=100&page={page}");
+        let more: Vec<T> = read(&follow(github, &path, None).await?)
+            .wrap_err("guichet couldn't read what was written")?;
+        let last = more.len() < 100;
+        entries.extend(more);
+        if last {
+            return Ok(entries);
+        }
+    }
+    bail!("there are too many comments")
+}
+
+/// `thread` has the oldest comment first.
+fn is_open(thread: &[&Remark], people: &People<'_>) -> bool {
+    let (Some(first), Some(last)) = (thread.first(), thread.last()) else {
+        return false;
+    };
+    let by = |remark: &Remark| remark.user.as_ref().map(|user| user.login.clone());
+    let bot = first.user.as_ref().is_some_and(|user| user.kind == "Bot");
+    // CodeRabbit writes these into its own comments.
+    let done = bot
+        && (first.body.contains("<review_comment_addressed>")
+            || by(first) == by(last) && last.body.contains("<review_comment_withdrawn>"));
+    let mine = last
+        .user
+        .as_ref()
+        .is_some_and(|user| people.is_my_name(&user.login));
+    !(done || mine)
+}
+
+/// The user writes about a review here, and doesn't just give a bot a command.
+fn answers(text: &Text, reviewers: &BTreeMap<String, Timestamp>) -> bool {
+    let body = text.body.as_deref().unwrap_or_default().to_lowercase();
+    let about = |name: &str| {
+        let name = name.to_lowercase();
+        body.contains(name.trim_end_matches("ai").trim_end_matches("-apps"))
+    };
+    !body.trim_start().starts_with(['@', '/'])
+        && (body.contains("finding") || reviewers.keys().any(|name| about(name)))
+}
+
+/// A review bot wrote findings here that may have no thread. In a review, everything that
+/// guichet doesn't know is one.
+fn has_findings(body: &str, is_review: bool) -> bool {
+    let lower = body.to_lowercase();
+    let named = [
+        "architecture findings",
+        "outside the diff",
+        "outside diff",
+        "nitpick comments",
+        "additional comments",
+        "## actionable comments",
+    ];
+    if named.iter().any(|name| lower.contains(name)) {
+        return true;
+    }
+    if !is_review || body.trim().is_empty() {
+        return false;
+    }
+    let known = [
+        "<!-- coderabbit-ai-generated",
+        "<!-- BUGBOT_REVIEW",
+        "<!-- greptile-",
+    ];
+    let headings = ["## Review comments", "#### Inline Comments"];
+    let mut lines = body.lines().map(str::trim);
+    !known
+        .iter()
+        .any(|start| body.trim_start().starts_with(start))
+        || lines.any(|line| line.starts_with("##") && !headings.contains(&line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guichet_core::PullState::{self, *};
+    use guichet_github::Response;
+    use guichet_store::{Pulls, ready};
+    use serde_json::{Value, json};
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    const PULL: &str = "repos/example/widget/pulls/7";
+    const RUNS: &str = "repos/example/widget/commits/abc/check-runs?per_page=100&page=1";
+    const STATUS: &str = "repos/example/widget/commits/abc/status?per_page=100";
+    const THREADS: &str = "repos/example/widget/pulls/7/comments?per_page=100&page=1";
+    const REVIEWS: &str = "repos/example/widget/pulls/7/reviews?per_page=100&page=1";
+    const COMMENTS: &str = "repos/example/widget/issues/7/comments?per_page=100&page=1";
+    const RULES: &str = "repos/example/widget/rules/branches/main?per_page=100";
+    const BRANCH: &str = "repos/example/widget/branches/main";
+    const SEARCH: &str = "search/issues?q=is:pr+is:open+draft:false+archived:false+author:me&sort=created&order=asc&per_page=100&page=1";
+    const START: i64 = 1_800_000_000;
+
+    fn time(minute: i64) -> Timestamp {
+        Timestamp::from_second(START + minute * 60).unwrap()
+    }
+
+    /// GitHub with one pull request that is ready.
+    struct World {
+        pages: RefCell<HashMap<String, Value>>,
+        requests: RefCell<Vec<String>>,
+        /// Answer this path differently from the second time on.
+        later: RefCell<Option<(String, Value)>>,
+        left: Cell<i64>,
+        /// The rules go on, on another page.
+        more_rules: Cell<bool>,
+        store: Store,
+    }
+
+    impl GitHub for World {
+        async fn get(&self, path: &str, _: Option<&str>) -> Result<Response> {
+            self.requests.borrow_mut().push(path.into());
+            let body = self.pages.borrow().get(path).cloned();
+            if let Some((_, page)) = self.later.borrow_mut().take_if(|(p, _)| p == path) {
+                self.pages.borrow_mut().insert(path.into(), page);
+            }
+            let status = match &body {
+                Some(Value::Null) => 500,
+                Some(_) => 200,
+                None => 404,
+            };
+            let mut headers = vec![
+                ("x-ratelimit-limit", "5000".into()),
+                ("x-ratelimit-remaining", self.left.get().to_string()),
+            ];
+            if path == RULES && self.more_rules.get() {
+                let next = r#"<https://api.github.com/example?page=2>; rel="next""#;
+                headers.push(("link", next.into()));
+            }
+            let body = body.unwrap_or_default().to_string();
+            Ok(Response::new(status, &headers, body))
+        }
+    }
+
+    fn user(name: &str) -> Value {
+        let kind = if name.ends_with("[bot]") {
+            "Bot"
+        } else {
+            "User"
+        };
+        json!({ "login": name, "type": kind })
+    }
+
+    fn run(app: &str, name: &str, conclusion: Option<&str>, title: &str) -> Value {
+        json!({ "name": name, "head_sha": "abc", "started_at": time(-60), "conclusion": conclusion, "app": { "id": app.len(), "slug": app },
+            "output": { "title": title, "summary": null } })
+    }
+
+    fn classic(checks: Value) -> Value {
+        json!({ "protection": { "required_status_checks": { "checks": checks } } })
+    }
+
+    fn test_run(conclusion: Option<&str>) -> Value {
+        run("github-actions", "test", conclusion, "")
+    }
+
+    fn rabbit(conclusion: Option<&str>, title: &str) -> Value {
+        run("coderabbitai", "CodeRabbit", conclusion, title)
+    }
+
+    fn runs(list: &[Value]) -> Value {
+        json!({ "total_count": list.len(), "check_runs": list })
+    }
+
+    fn remark(id: i64, thread: Option<i64>, by: &str, body: &str) -> Value {
+        json!({ "id": id, "in_reply_to_id": thread, "user": user(by),
+            "created_at": time(-70), "body": body })
+    }
+
+    /// A comment, or a review if it has a state.
+    fn text(by: &str, minute: i64, state: Option<&str>, body: &str) -> Value {
+        match state {
+            Some(state) => {
+                json!({ "user": user(by), "submitted_at": time(minute), "state": state, "body": body })
+            }
+            None => {
+                json!({ "user": user(by), "created_at": time(minute), "updated_at": time(minute), "body": body })
+            }
+        }
+    }
+
+    impl World {
+        fn new() -> Self {
+            let world = Self {
+                pages: RefCell::default(),
+                requests: RefCell::default(),
+                later: RefCell::default(),
+                left: Cell::new(5000),
+                more_rules: Cell::new(false),
+                store: Store::in_memory().unwrap(),
+            };
+            world.answer("user", user("me"));
+            world.answer(SEARCH, search(&[(7, -60)]));
+            world.answer(PULL, pull());
+            let checks = [
+                test_run(Some("success")),
+                rabbit(Some("success"), "Finished"),
+            ];
+            world.answer(RUNS, runs(&checks));
+            world.answer(STATUS, json!({ "total_count": 0, "statuses": [] }));
+            world.answer(BRANCH, classic(json!([])));
+            for path in [THREADS, REVIEWS, COMMENTS] {
+                world.answer(path, json!([]));
+            }
+            world
+        }
+
+        fn answer(&self, path: &str, body: Value) {
+            self.pages.borrow_mut().insert(path.into(), body);
+        }
+
+        fn change(&self, path: &str, change: Value) {
+            let mut pages = self.pages.borrow_mut();
+            let page = pages.get_mut(path).unwrap().as_object_mut().unwrap();
+            page.extend(change.as_object().unwrap().clone());
+        }
+
+        /// Run once, and say what was asked for.
+        fn run(&self, minute: i64) -> Result<Vec<String>> {
+            self.requests.borrow_mut().clear();
+            let settings = Settings {
+                machines: "robot",
+                reviewers: REVIEWERS,
+                approval_check: APPROVAL_CHECK,
+            };
+            let clock = || time(minute);
+            let github = Careful::new(self, clock());
+            ready(super::run(&github, &self.store, &settings, clock))?;
+            Ok(self.requests.borrow().clone())
+        }
+
+        fn pulls(&self, minute: i64) -> Pulls {
+            let hours = SignedDuration::from_hours(4);
+            ready(self.store.pulls(hours, time(minute))).unwrap()
+        }
+
+        fn now(&self, minute: i64) -> (PullState, String) {
+            let pulls = self.pulls(minute);
+            let mut all = pulls.ready.into_iter().chain(pulls.stuck).chain(pulls.rest);
+            let pull = all.next().unwrap();
+            (pull.state, pull.why.join("; "))
+        }
+
+        /// Its state once the commit isn't new anymore.
+        fn state(&self) -> (PullState, String) {
+            // A look that fails is part of some tests.
+            let _ = self.run(0);
+            let _ = self.run(5);
+            self.now(5)
+        }
+    }
+
+    fn pull() -> Value {
+        json!({ "state": "open", "draft": false, "updated_at": time(-60),
+            "author_association": "OWNER", "mergeable": true,
+            "mergeable_state": "clean", "head": { "sha": "abc" },
+            "base": { "ref": "main", "repo": { "id": 5, "default_branch": "main" } } })
+    }
+
+    fn search(list: &[(u64, i64)]) -> Value {
+        let items = list.iter().map(|(number, minute)| {
+            json!({ "repository_url": "https://api.github.com/repos/example/widget",
+                "number": number, "title": "Example", "updated_at": time(*minute) })
+        });
+        json!({ "total_count": list.len(), "incomplete_results": false,
+            "items": items.collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn a_new_commit_isnt_ready_right_away() {
+        let world = World::new();
+        world.answer(SEARCH, search(&[(7, -1)]));
+        world.change(PULL, json!({ "updated_at": time(-1) }));
+        // GitHub may not show all of it yet.
+        assert_eq!(world.run(0).unwrap(), ["user", SEARCH]);
+        assert_eq!(world.run(1).unwrap().len(), 8);
+        assert_eq!(world.now(1), (Working, "it has just changed".into()));
+        assert!(world.run(3).unwrap().is_empty());
+        let late = "it had just changed when guichet looked";
+        assert_eq!(world.now(4), (Working, late.into()));
+        // What was written is read again, as long as something may still arrive.
+        assert_eq!(world.run(4).unwrap().len(), 8);
+        assert_eq!(world.now(4), (Ready, String::new()));
+        assert_eq!(world.pulls(4).ready[0].name, "example/widget#7");
+
+        // Another commit, before guichet looks: the search says that something changed.
+        world.answer(SEARCH, search(&[(7, 9)]));
+        world.change(
+            PULL,
+            json!({ "head": { "sha": "def" }, "updated_at": time(9) }),
+        );
+        world.answer(&RUNS.replace("abc", "def"), runs(&[]));
+        world.answer(
+            &STATUS.replace("abc", "def"),
+            json!({ "total_count": 0, "statuses": [] }),
+        );
+        world.run(10).unwrap();
+        assert_eq!(world.now(10).1, "it changed after guichet's last look");
+        world.run(11).unwrap();
+        let (state, why) = world.now(11);
+        assert_eq!(state, Working);
+        assert!(
+            why.contains("no check of the newest commit has finished"),
+            "{why}"
+        );
+        // No review of it has begun either.
+        assert!(
+            why.contains("coderabbitai hasn't reviewed the newest commit"),
+            "{why}"
+        );
+        world.run(20).unwrap();
+        assert_eq!(world.now(20).0, Working);
+    }
+
+    #[test]
+    fn an_old_one_is_ready_at_the_first_look() {
+        let world = World::new();
+        assert_eq!(world.run(0).unwrap().len(), 9);
+        assert_eq!(world.now(0), (Ready, String::new()));
+        // Unless its checks have only just begun, whatever GitHub says about the rest.
+        let world = World::new();
+        let mut test = test_run(Some("success"));
+        test["started_at"] = json!(time(-2));
+        world.answer(RUNS, runs(&[test]));
+        world.run(0).unwrap();
+        assert_eq!(world.now(0), (Working, "it has just changed".into()));
+        world.run(3).unwrap();
+        assert_eq!(world.now(3).0, Ready);
+    }
+
+    #[test]
+    fn what_is_quiet_is_looked_at_less_often() {
+        // When it is looked at after the first time.
+        let looks = |hours: i64, change: Value, conclusion: Option<&str>| {
+            let world = World::new();
+            world.answer(SEARCH, search(&[(7, -60 * hours)]));
+            world.change(PULL, json!({ "updated_at": time(-60 * hours) }));
+            world.change(PULL, change);
+            world.answer(RUNS, runs(&[test_run(conclusion)]));
+            let looks = |minute: &i64| world.run(*minute).unwrap().iter().any(|path| path == PULL);
+            (0..=130).filter(looks).skip(1).take(2).collect::<Vec<_>>()
+        };
+        assert_eq!(looks(1, json!({}), Some("failure")), [30, 60]);
+        assert_eq!(looks(48, json!({}), Some("failure")), [120]);
+        assert_eq!(looks(48, json!({}), None), [30, 60]);
+        assert_eq!(
+            looks(48, json!({ "mergeable": null }), Some("success")),
+            [30, 60]
+        );
+        // Being wrong is worst while it is ready.
+        assert_eq!(looks(48, json!({}), Some("success")), [10, 20]);
+    }
+
+    #[test]
+    fn a_commit_during_the_look_is_noticed() {
+        let world = World::new();
+        let mut later = pull();
+        later["head"]["sha"] = "def".into();
+        *world.later.borrow_mut() = Some((PULL.into(), later));
+        world.run(0).unwrap();
+        assert_eq!(
+            world.now(0),
+            (Working, "it changed while guichet looked".into())
+        );
+    }
+
+    #[test]
+    fn a_change_that_guichet_hasnt_looked_at_is_not_ready() {
+        let world = World::new();
+        assert_eq!(world.state().0, Ready);
+        // The search has seen it, and then the limit is used up.
+        world.answer(SEARCH, search(&[(7, 9)]));
+        world.left.set(100);
+        world.run(10).unwrap();
+        assert_eq!(
+            world.now(10),
+            (Working, "it changed after guichet's last look".into())
+        );
+        // If nothing works anymore, the list doesn't stay as it was.
+        let world = World::new();
+        assert_eq!(world.state().0, Ready);
+        assert_eq!(world.now(45).0, Ready);
+        assert_eq!(
+            world.now(46),
+            (Working, "guichet hasn't looked at it for a while".into())
+        );
+        assert!(world.pulls(46).partial);
+        assert_eq!(world.pulls(46).behind, 1);
+    }
+
+    #[test]
+    fn a_review_bot_has_to_finish() {
+        let with = |run: Value| {
+            let world = World::new();
+            world.answer(RUNS, runs(&[test_run(Some("success")), run]));
+            world.state()
+        };
+        let bugbot = |conclusion, summary: &str| {
+            let mut run = run("cursor", "Cursor Bugbot", Some(conclusion), "Bugbot Review");
+            run["output"]["summary"] = summary.into();
+            with(run)
+        };
+        let running = "coderabbitai is still reviewing".to_string();
+        assert_eq!(
+            with(rabbit(None, "Review in progress")),
+            (Settling, running)
+        );
+        for (conclusion, title) in [
+            ("neutral", "Review rate limited"),
+            ("skipped", "Review paused"),
+            ("cancelled", "Review cancelled"),
+            ("failure", "Something new"),
+            ("skipped", "Something new"),
+        ] {
+            let why = format!("coderabbitai didn't finish: {title}");
+            assert_eq!(with(rabbit(Some(conclusion), title)), (Settling, why));
+        }
+        assert_eq!(bugbot("neutral", "Bugbot is out of credits.").0, Settling);
+        // GitHub doesn't say when a check began before it has.
+        for (conclusion, why) in [
+            (None, "coderabbitai is still reviewing"),
+            (Some("cancelled"), "coderabbitai didn't finish: Queued"),
+        ] {
+            let mut queued = rabbit(conclusion, "Queued");
+            queued["started_at"] = Value::Null;
+            assert_eq!(with(queued), (Settling, why.into()));
+        }
+
+        assert_eq!(with(rabbit(Some("skipped"), "No files to review")).0, Ready);
+        let title = "Review skipped: ignored keyword in the PR title";
+        assert_eq!(with(rabbit(Some("skipped"), title)).0, Ready);
+        assert_eq!(
+            bugbot(
+                "neutral",
+                "Bugbot completed review and found 1 potential issue."
+            )
+            .0,
+            Ready
+        );
+        let skipped = "Bugbot skipped this commit because no file changed since the last review.";
+        assert_eq!(bugbot("neutral", skipped).0, Ready);
+    }
+
+    #[test]
+    fn a_review_bot_that_never_answers_is_missed() {
+        let world = World::new();
+        // It has written something here, but not about the newest commit.
+        let review = text("greptile-apps[bot]", -70, Some("COMMENTED"), "");
+        world.answer(REVIEWS, json!([review]));
+        let why = "greptile-apps hasn't reviewed the newest commit".to_string();
+        assert_eq!(world.state(), (Settling, why));
+
+        // Or only somewhere else in the repository.
+        let world = World::new();
+        world.answer(SEARCH, search(&[(7, -60), (8, -60)]));
+        let other = |path: &str| path.replace("/7", "/8").replace("abc", "def");
+        let mut pull = pull();
+        pull["head"]["sha"] = "def".into();
+        world.answer(&other(PULL), pull);
+        let mut bugbot = run("cursor", "Cursor Bugbot", Some("success"), "");
+        bugbot["head_sha"] = "def".into();
+        world.answer(&other(RUNS), runs(&[bugbot]));
+        world.answer(&other(STATUS), json!({ "total_count": 0, "statuses": [] }));
+        for path in [THREADS, REVIEWS, COMMENTS] {
+            world.answer(&other(path), json!([]));
+        }
+        world.run(0).unwrap();
+        world.run(5).unwrap();
+        let pulls = world.pulls(5);
+        assert!(pulls.ready.is_empty());
+        let why: Vec<_> = pulls.rest.iter().map(|p| p.why.join("; ")).collect();
+        let silent = |name: &str| format!("{name} hasn't reviewed the newest commit");
+        assert_eq!(why, [silent("cursor"), silent("coderabbitai")]);
+        // After two weeks without a review, a bot isn't used there anymore.
+        let later = 60 * 24 * 15;
+        world.run(later).unwrap();
+        world.run(later + 5).unwrap();
+        assert_eq!(world.pulls(later + 5).ready.len(), 2);
+    }
+
+    #[test]
+    fn a_thread_is_open_until_the_user_had_the_last_word() {
+        let bot = "coderabbitai[bot]";
+        let with = |remarks: &[Value]| {
+            let world = World::new();
+            world.answer(THREADS, json!(remarks));
+            world.state()
+        };
+        let found = || remark(1, None, bot, "A bug.");
+        let one = (Settling, "1 review thread without your answer".to_string());
+        assert_eq!(with(&[found()]), one);
+        assert_eq!(with(&[remark(1, None, "someone", "Why?")]), one);
+        let reply = || remark(3, Some(1), "Me", "Fixed.");
+        assert_eq!(with(&[found(), reply()]).0, Ready);
+        // In another order, and with a second thread.
+        assert_eq!(with(&[reply(), found()]).0, Ready);
+        assert_eq!(
+            with(&[found(), remark(2, None, bot, "Another."), reply()]),
+            one
+        );
+        assert_eq!(
+            with(&[found(), reply(), remark(4, Some(1), bot, "It isn't.")]),
+            one
+        );
+        let withdrawn = remark(4, Some(1), bot, "<!-- <review_comment_withdrawn> -->");
+        assert_eq!(with(&[found(), reply(), withdrawn]).0, Ready);
+        let done = "A bug.\n<!-- <review_comment_addressed> -->";
+        assert_eq!(with(&[remark(1, None, bot, done)]).0, Ready);
+        assert_eq!(with(&[remark(1, None, "someone", done)]), one);
+    }
+
+    #[test]
+    fn findings_without_a_thread_need_a_look() {
+        let bot = "coderabbitai[bot]";
+        let with = |reviews: &[Value], comments: &[Value]| {
+            let world = World::new();
+            world.answer(REVIEWS, json!(reviews));
+            world.answer(COMMENTS, json!(comments));
+            world.state()
+        };
+        let look = "needs a look: coderabbitai wrote findings without a thread";
+        let look = (Settling, look.to_string());
+        let start = "<!-- coderabbit-ai-generated:v1 -->\n## Review comments\n";
+        let review = |body: &str| text(bot, -70, Some("COMMENTED"), &format!("{start}{body}"));
+        assert_eq!(
+            with(&[review("#### Inline Comments\nA list.")], &[]).0,
+            Ready
+        );
+        for body in [
+            "#### Architecture Findings",
+            "### Outside the diff (1)",
+            "#### Something new",
+        ] {
+            assert_eq!(with(&[review(body)], &[]), look, "{body}");
+        }
+        assert_eq!(
+            with(&[text(bot, -70, Some("COMMENTED"), "Another layout")], &[]),
+            look
+        );
+
+        let found = || review("#### Architecture Findings");
+        let answer = |minute, body: &str| text("me", minute, None, body);
+        assert_eq!(
+            with(&[found()], &[answer(-60, "On CodeRabbit's review: fixed.")]).0,
+            Ready
+        );
+        assert_eq!(
+            with(&[found()], &[answer(-60, "Both findings are fixed.")]).0,
+            Ready
+        );
+        for body in ["Rebased.", "@coderabbitai review"] {
+            assert_eq!(with(&[found()], &[answer(-60, body)]), look, "{body}");
+        }
+        assert_eq!(with(&[found()], &[answer(-80, "No findings.")]), look);
+        // A comment that the bot has edited since.
+        let mut summary = text(bot, -90, None, "**Architecture findings**");
+        summary["updated_at"] = json!(time(-50));
+        let comments = [summary, answer(-60, "On the findings: fixed.")];
+        assert_eq!(with(&[], &comments), look);
+        assert_eq!(
+            with(&[], &[text(bot, -90, None, "## Walkthrough")]).0,
+            Ready
+        );
+    }
+
+    #[test]
+    fn a_person_is_answered_first() {
+        let with = |reviews: &[Value], comments: &[Value]| {
+            let world = World::new();
+            world.answer(REVIEWS, json!(reviews));
+            world.answer(COMMENTS, json!(comments));
+            world.state()
+        };
+        let waits = (Settling, "someone is waiting for an answer".to_string());
+        let comment = |by, minute| text(by, minute, None, "Hm.");
+        assert_eq!(with(&[], &[comment("someone", -80)]), waits);
+        assert_eq!(
+            with(&[], &[comment("someone", -80), comment("me", -70)]).0,
+            Ready
+        );
+        assert_eq!(with(&[], &[comment("robot", -80)]).0, Ready);
+        let review = |minute, state| text("someone", minute, Some(state), "");
+        assert_eq!(with(&[review(-80, "APPROVED")], &[]).0, Ready);
+        let against = review(-80, "CHANGES_REQUESTED");
+        let answer = [comment("me", -70)];
+        assert_eq!(with(std::slice::from_ref(&against), &answer), waits);
+        assert_eq!(with(&[against, review(-60, "APPROVED")], &answer).0, Ready);
+    }
+
+    #[test]
+    fn ci_has_to_be_green() {
+        let with = |run: Value, status: Option<&str>| {
+            let world = World::new();
+            world.answer(RUNS, runs(&[run, rabbit(Some("success"), "Finished")]));
+            let list = Vec::from_iter(status.map(|s| json!({ "context": "build", "state": s })));
+            world.answer(
+                STATUS,
+                json!({ "total_count": list.len(), "statuses": list }),
+            );
+            world.state()
+        };
+        let green = || test_run(Some("success"));
+        assert_eq!(with(green(), Some("success")).0, Ready);
+        for fine in ["neutral", "skipped"] {
+            assert_eq!(with(test_run(Some(fine)), None).0, Ready);
+        }
+        let running = (Settled, "1 check still running".to_string());
+        assert_eq!(with(test_run(None), None), running);
+        assert_eq!(with(green(), Some("pending")), running);
+        for bad in [
+            "failure",
+            "cancelled",
+            "timed_out",
+            "action_required",
+            "something_new",
+        ] {
+            assert_eq!(
+                with(test_run(Some(bad)), None),
+                (Settled, "failed: test".into())
+            );
+        }
+        assert_eq!(
+            with(green(), Some("error")),
+            (Settled, "failed: build".into())
+        );
+
+        let world = World::new();
+        world.answer(RUNS, runs(&[]));
+        assert_eq!(world.state().0, Working);
+    }
+
+    #[test]
+    fn github_has_to_allow_merging() {
+        let with = |mergeable: Option<bool>, state: &str| {
+            let world = World::new();
+            world.change(
+                PULL,
+                json!({ "mergeable": mergeable, "mergeable_state": state }),
+            );
+            world.state()
+        };
+        let conflict = (Settled, "it has a conflict".to_string());
+        assert_eq!(with(Some(false), "dirty"), conflict);
+        assert_eq!(with(Some(false), "clean"), conflict);
+        for (mergeable, state) in [
+            (None, "unknown"),
+            (None, "clean"),
+            (Some(true), "something_new"),
+        ] {
+            assert_eq!(with(mergeable, state).0, Working, "{state}");
+        }
+        for state in ["behind", "unstable"] {
+            assert_eq!(with(Some(true), state).0, Settled, "{state}");
+        }
+        assert_eq!(with(Some(true), "has_hooks").0, Ready);
+        // Only the owner is sure to have the permission.
+        for association in ["MEMBER", "COLLABORATOR", "CONTRIBUTOR"] {
+            for (push, state) in [(true, Ready), (false, Settled)] {
+                let world = World::new();
+                world.change(PULL, json!({ "author_association": association }));
+                let repo = json!({ "permissions": { "push": push } });
+                world.answer("repos/example/widget", repo);
+                assert_eq!(world.state().0, state, "{association}");
+            }
+        }
+        // The rules can't be read, so guichet can't know why it is blocked.
+        assert_eq!(with(Some(true), "blocked").0, Working);
+    }
+
+    #[test]
+    fn a_bots_name_is_found_in_any_case() {
+        let text = |body: &str| -> Text {
+            serde_json::from_value(json!({ "user": user("me"), "created_at": time(0),
+                "body": body }))
+            .unwrap()
+        };
+        let reviewers = BTreeMap::from([("CodeRabbitAI".into(), time(0))]);
+        assert!(answers(&text("On CodeRabbit's review: fixed."), &reviewers));
+        assert!(!answers(&text("Thanks!"), &reviewers));
+    }
+
+    #[test]
+    fn waiting_for_the_users_approval_doesnt_matter() {
+        let with = |rules: Value, approval: Option<Value>| {
+            let world = World::new();
+            let checks = [
+                test_run(Some("success")),
+                rabbit(Some("success"), "Finished"),
+            ];
+            world.answer(
+                RUNS,
+                runs(&checks.into_iter().chain(approval).collect::<Vec<_>>()),
+            );
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(RULES, rules);
+            world.state()
+        };
+        let required = |names: &[&str]| {
+            let checks: Vec<_> = names.iter().map(|n| json!({ "context": n })).collect();
+            json!({ "type": "required_status_checks", "parameters": { "required_status_checks": checks } })
+        };
+        let approval = |c| run("my-app", "owner-approval", c, "");
+        let rule = || required(&["owner-approval", "test"]);
+        let deletion = json!({ "type": "deletion" });
+        assert_eq!(with(json!([deletion, rule()]), None).0, Ready);
+        // The user took it back.
+        assert_eq!(
+            with(json!([rule()]), Some(approval(Some("failure")))).0,
+            Ready
+        );
+
+        let (state, why) = with(json!([required(&["owner-approval", "final"])]), None);
+        assert_eq!(
+            (state, &*why),
+            (Settled, "the required check final hasn't passed")
+        );
+        let unclear = "GitHub doesn't allow merging it, and guichet can't see why";
+        assert_eq!(with(json!([]), None), (Settled, unclear.into()));
+        let review = json!({ "type": "pull_request",
+            "parameters": { "required_approving_review_count": 1 } });
+        assert_eq!(with(json!([rule(), review]), None).0, Settled);
+        // Whatever else could be the reason, known or not.
+        let mut strict = rule();
+        strict["parameters"]["strict_required_status_checks_policy"] = json!(true);
+        assert_eq!(with(json!([strict]), None).0, Settled);
+        for kind in ["required_deployments", "update", "something_new"] {
+            let other = json!({ "type": kind, "parameters": {} });
+            assert_eq!(with(json!([rule(), other]), None).0, Settled, "{kind}");
+        }
+        // A review bot's check can be required too.
+        let bot = required(&["owner-approval", "CodeRabbit"]);
+        assert_eq!(with(json!([bot]), None).0, Ready);
+
+        // The check has to be from the right app.
+        let from = |app: i64| {
+            json!({ "type": "required_status_checks", "parameters": { "required_status_checks":
+                [{ "context": "owner-approval" }, { "context": "test", "integration_id": app }] } })
+        };
+        let github_actions = "github-actions".len() as i64;
+        assert_eq!(with(json!([from(github_actions)]), None).0, Ready);
+        assert_eq!(with(json!([from(1)]), None).0, Settled);
+        // There may be more rules on another page.
+        let many = vec![json!({ "type": "deletion" }); 99];
+        let many = |more: &[Value]| json!([&many[..], more].concat());
+        assert_eq!(with(many(&[rule()]), None).0, Settled);
+        for (more, state) in [(false, Ready), (true, Settled)] {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(RULES, json!([rule()]));
+            world.more_rules.set(more);
+            assert_eq!(world.state().0, state);
+        }
+
+        // The older branch protection requires checks too.
+        for (checks, state) in [
+            (json!([{ "context": "test", "app_id": null }]), Ready),
+            (json!([{ "context": "test", "app_id": -1 }]), Ready),
+            (json!([{ "context": "test", "app_id": 1 }]), Settled),
+            (json!([{ "context": "final", "app_id": null }]), Settled),
+        ] {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(RULES, json!([rule()]));
+            world.answer(BRANCH, classic(checks));
+            assert_eq!(world.state().0, state);
+        }
+
+        // An answered thread may still have to be resolved.
+        for (threads, state) in [
+            (json!([]), Ready),
+            (json!([remark(1, None, "me", "")]), Settled),
+        ] {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(THREADS, threads);
+            let resolve = json!({ "type": "pull_request",
+                "parameters": { "required_review_thread_resolution": true } });
+            world.answer(RULES, json!([rule(), resolve]));
+            assert_eq!(world.state().0, state);
+        }
+
+        // It is approved, and GitHub will merge it.
+        let world = World::new();
+        let checks = [test_run(Some("success")), approval(Some("success"))];
+        world.answer(RUNS, runs(&checks));
+        assert_eq!(world.state().0, Ready);
+        assert!(world.pulls(5).ready[0].approved);
+        // An approval alone isn't a check of the commit.
+        world.answer(RUNS, runs(&[approval(Some("success"))]));
+        world.run(15).unwrap();
+        assert_eq!(world.now(15).0, Working);
+    }
+
+    #[test]
+    fn what_cant_be_read_is_not_ready() {
+        for path in [PULL, RUNS, STATUS, THREADS, REVIEWS, COMMENTS] {
+            for broken in [Value::Null, json!({}), json!({ "total_count": 9 })] {
+                let world = World::new();
+                assert_eq!(world.state().0, Ready);
+                // It was ready at the last look.
+                world.answer(path, broken);
+                assert!(world.run(80).is_err(), "{path}");
+                let (state, why) = world.now(80);
+                assert_eq!(state, Working);
+                assert!(why.contains("guichet couldn't read it"), "{why}");
+            }
+        }
+        let world = World::new();
+        let missing = json!({ "total_count": 2, "check_runs": [test_run(Some("success"))] });
+        world.answer(RUNS, missing);
+        assert_eq!(world.state().0, Working);
+    }
+
+    #[test]
+    fn closed_ones_and_drafts_leave_the_list() {
+        for change in [json!({ "state": "closed" }), json!({ "draft": true })] {
+            let world = World::new();
+            assert_eq!(world.state().0, Ready);
+            world.change(PULL, change);
+            world.run(15).unwrap();
+            assert!(world.pulls(15).ready.is_empty());
+        }
+        let world = World::new();
+        assert_eq!(world.state().0, Ready);
+        // GitHub says that it couldn't find everything.
+        world.answer(SEARCH, search(&[]));
+        world.change(SEARCH, json!({ "incomplete_results": true }));
+        world.run(10).unwrap();
+        assert_eq!(
+            (world.pulls(10).ready.len(), world.pulls(10).partial),
+            (1, true)
+        );
+        world.answer(SEARCH, search(&[]));
+        world.run(15).unwrap();
+        assert_eq!(
+            (world.pulls(15).ready.len(), world.pulls(15).partial),
+            (0, false)
+        );
+    }
+
+    #[test]
+    fn a_quiet_pull_request_costs_little() {
+        let world = World::new();
+        world.state();
+        assert!(world.run(6).unwrap().is_empty());
+        // What was written isn't read again.
+        world.answer(SEARCH, search(&[(7, -60)]));
+        assert_eq!(
+            world.run(15).unwrap(),
+            ["user", SEARCH, PULL, RUNS, STATUS, PULL]
+        );
+        // A very long list isn't read to its end.
+        let many = vec![remark(1, None, "me", ""); 100];
+        for page in 1..=9 {
+            world.answer(
+                &format!("{}{page}", THREADS.trim_end_matches('1')),
+                json!(many),
+            );
+        }
+        world.change(PULL, json!({ "updated_at": time(20) }));
+        assert!(world.run(25).is_err());
+        assert_eq!(world.requests.borrow().len(), 8);
+        // Most of the limit is for others.
+        world.left.set(1600);
+        assert_eq!(world.run(60).unwrap(), ["user", SEARCH]);
+    }
+
+    #[test]
+    fn a_failed_search_keeps_the_list_and_is_repeated() {
+        let world = World::new();
+        assert_eq!(world.state().0, Ready);
+        world.answer(SEARCH, Value::Null);
+        assert!(world.run(10).is_err());
+        assert_eq!(world.now(10).0, Ready);
+        // It isn't searched again right away, so the looks get their turn.
+        assert!(!world.run(12).unwrap().iter().any(|path| path == SEARCH));
+        assert!(world.run(15).is_err());
+        assert!(world.pulls(26).partial);
+    }
+}

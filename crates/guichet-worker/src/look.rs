@@ -3,6 +3,7 @@
 //! A notification only says that something happened. Whether someone is waiting for
 //! the user is on GitHub, and the user's own answers never send one.
 
+use crate::budget::{Careful, MOST_REQUESTS};
 use crate::work::follow;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
@@ -10,14 +11,7 @@ use jdx_err::{Result, WrapErr, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::cell::Cell;
 
-/// The user's agents share GitHub's hourly limit, so this uses little of it.
-const MOST_REQUESTS: u32 = 30;
-/// Below one part in this many of the hourly limit, the rest is left to others.
-const LEAVE: i64 = 3;
-/// The next run starts a minute after this one.
-const LONGEST: SignedDuration = SignedDuration::from_secs(40);
 /// Nothing tells guichet that the user has answered, so it looks again.
 const AGAIN: SignedDuration = SignedDuration::from_mins(10);
 /// For some seconds after a review, GitHub can still answer as if nothing changed.
@@ -32,33 +26,23 @@ const MOST_PAGES: i64 = 10;
 ///
 /// `machines` are the names of machines that GitHub takes for people, with commas.
 pub async fn run(
-    github: &impl GitHub,
+    github: &Careful<impl GitHub>,
     store: &Store,
     machines: &str,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
-    let started = clock();
-    let due = store.due(started, MOST_REQUESTS as usize).await?;
+    let due = store.due(clock(), MOST_REQUESTS as usize).await?;
     if due.is_empty() {
         return Ok(());
     }
-    let github = Careful {
-        github,
-        requests: Cell::new(0),
-        low: Cell::new(false),
-    };
-    let me: User = read(&github.get("user", None).await?)?;
-    let people = People {
-        me: &me.login,
-        machines: machines.split(',').map(str::trim).collect(),
-    };
+    let me = github.me().await?;
+    let people = People::new(&me, machines);
     for at in &due {
         let now = clock();
-        let enough = github.low.get() || github.requests.get() >= MOST_REQUESTS;
-        if enough || now.duration_since(started) > LONGEST {
+        if github.is_half_spent(now) {
             break;
         }
-        match look(&github, at, &people, now).await {
+        match look(github, at, &people, now).await {
             Ok(look) => {
                 let waits = match &look {
                     Look::Seen(state) => state.waiting,
@@ -84,30 +68,11 @@ pub async fn run(
     Ok(())
 }
 
-/// Counts requests, and notices when little of the hourly limit is left.
-struct Careful<'a, G> {
-    github: &'a G,
-    requests: Cell<u32>,
-    low: Cell<bool>,
-}
-
-impl<G: GitHub> GitHub for Careful<'_, G> {
-    async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
-        self.requests.set(self.requests.get() + 1);
-        let res = self.github.get(path, etag).await?;
-        let limit = res.number("x-ratelimit-limit");
-        if let (Some(limit), Some(left)) = (limit, res.number("x-ratelimit-remaining")) {
-            self.low.set(left < limit / LEAVE);
-        }
-        Ok(res)
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
-struct User {
-    login: String,
+pub(crate) struct User {
+    pub login: String,
     #[serde(rename = "type")]
-    kind: String,
+    pub kind: String,
 }
 
 /// An issue, pull request or discussion.
@@ -125,27 +90,42 @@ struct Thing {
 
 /// A comment or a review.
 #[derive(Deserialize)]
-struct Post {
-    user: Option<User>,
+pub(crate) struct Post {
+    pub user: Option<User>,
     /// A review that isn't submitted yet has no time.
     #[serde(alias = "submitted_at")]
-    created_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
 }
 
 /// What a person wrote.
-struct Word {
-    who: String,
-    at: Timestamp,
+pub(crate) struct Word {
+    pub who: String,
+    pub at: Timestamp,
 }
 
-struct People<'a> {
+pub(crate) struct People<'a> {
     me: &'a str,
     machines: Vec<&'a str>,
 }
 
-impl People<'_> {
-    fn is_me(&self, word: &Word) -> bool {
-        word.who.eq_ignore_ascii_case(self.me)
+impl<'a> People<'a> {
+    /// `machines` are separated by commas.
+    pub fn new(me: &'a str, machines: &'a str) -> Self {
+        let machines = machines.split(',').map(str::trim).collect();
+        Self { me, machines }
+    }
+
+    pub fn is_me(&self, word: &Word) -> bool {
+        self.is_my_name(&word.who)
+    }
+
+    pub fn is_my_name(&self, who: &str) -> bool {
+        who.eq_ignore_ascii_case(self.me)
+    }
+
+    pub fn is_mine(&self, post: &Post) -> bool {
+        let user = post.user.as_ref();
+        user.is_some_and(|user| self.is_my_name(&user.login))
     }
 
     fn is_machine(&self, who: &str) -> bool {
@@ -153,7 +133,7 @@ impl People<'_> {
     }
 
     /// `None` if a machine wrote it.
-    fn word(&self, post: Post) -> Option<Word> {
+    pub fn word(&self, post: Post) -> Option<Word> {
         let who = match post.user {
             Some(user) if user.kind == "User" => user.login,
             Some(_) => return None,
@@ -284,7 +264,7 @@ async fn newest(
     }))
 }
 
-fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
+pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
     if res.status != 200 {
         bail!("GitHub answered {}", res.status);
     }
@@ -296,7 +276,7 @@ mod tests {
     use super::*;
     use guichet_core::Kind;
     use guichet_store::ready;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     /// Answers with these bodies, and with 404 to everything else. The `ETag` is the
@@ -401,7 +381,8 @@ mod tests {
         /// Run once, and say what was asked for.
         fn run(&self, second: i64) -> Result<Vec<String>> {
             self.fake.requests.borrow_mut().clear();
-            ready(run(&self.fake, &self.store, self.machines.get(), || {
+            let github = Careful::new(&self.fake, time(second));
+            ready(run(&github, &self.store, self.machines.get(), || {
                 time(second)
             }))?;
             Ok(self.fake.requests.borrow().clone())
@@ -644,7 +625,7 @@ mod tests {
     #[test]
     fn it_leaves_most_of_the_limit_to_others() {
         let world = World::new();
-        for number in 1..=40 {
+        for number in 1..=60 {
             world.thing(
                 &format!("issues/{number}"),
                 "someone",
@@ -654,7 +635,8 @@ mod tests {
             world.notify("Issue", number, 1000);
         }
         let asked = world.run(1000).unwrap().len();
-        assert!((30..=32).contains(&asked), "{asked}");
+        // The other half is for pull requests.
+        assert!((50..=52).contains(&asked), "{asked}");
         world.fake.left.set(1600);
         assert_eq!(world.run(1060).unwrap().len(), 1);
     }

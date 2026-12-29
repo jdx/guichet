@@ -78,6 +78,7 @@ database, including notifications from private repositories. See
 | `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
 | `states` | Each issue, pull request and discussion: who had the last word there. See [Work items](design-work-items.md#who-is-waiting) |
+| `pulls`, `pull_search`, `reviewers` | The user's open pull requests, the last search for them, and which bots review where. See [Work items](design-work-items.md#the-users-pull-requests) |
 | `items`, `claims` | Each piece of work, and who works on it. See [Work items](design-work-items.md) |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
 | `reports` | The status after the last complete full read, for the status page |
@@ -172,8 +173,9 @@ mentions, assignments and review requests, which is the second check. `compare`
 then asks the Worker what it saved and when, and counts, for each day, what is
 missing, was saved late or couldn't be checked. All of these should be zero.
 
-It also tells the Worker how many different things that were. If anything isn't
-saved, guichet isn't sure anymore. guichet's own checks don't depend on this one, so
+It also tells the Worker how many different things that were, and the names of up to 20
+that are missing, such as `example/widget#7`. If anything isn't saved, guichet isn't sure
+anymore, and the page and `guichet status` name it. guichet's own checks don't depend on this one, so
 if it is overdue, the page and `guichet status` only say so.
 
 ## Access to GitHub
@@ -220,7 +222,8 @@ successful check or full read is too old, or if the report isn't from the latest
 full read. What the independent check found is part of the report, so it can take
 until the next full read to show.
 
-Who is waiting and what is being worked on is read each time. This is the only place
+Who is waiting, how far along pull requests are and what is being worked on is read each
+time. This is the only place
 that shows titles.
 
 ### Deploying

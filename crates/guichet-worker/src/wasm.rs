@@ -1,12 +1,14 @@
 //! The border to JavaScript. Everything crosses it as JSON.
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
-use crate::{catch, look, work};
+use crate::budget::Careful;
+use crate::pulls::Settings;
+use crate::{catch, look, pulls, work};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -63,11 +65,29 @@ fn thrown(err: jdx_err::Report) -> JsError {
     JsError::new(&format!("{err:#}"))
 }
 
-/// Run the check that is due, and then look at what the notifications are about.
-/// Returns whether nothing went wrong.
+/// The Worker's settings. All of them are optional.
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct Env {
+    machines: Option<String>,
+    reviewers: Option<String>,
+    approval_check: Option<String>,
+}
+
+/// Run the check that is due, and then look at what the notifications are about, and at
+/// the user's pull requests. Returns whether nothing went wrong.
 #[wasm_bindgen]
-pub async fn check(host: Host, machines: String) -> Result<bool, JsError> {
+pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
     let run = async {
+        let env: Env = serde_json::from_str(&settings)?;
+        let settings = Settings {
+            machines: env.machines.as_deref().unwrap_or_default(),
+            reviewers: env.reviewers.as_deref().unwrap_or(pulls::REVIEWERS),
+            approval_check: env
+                .approval_check
+                .as_deref()
+                .unwrap_or(pulls::APPROVAL_CHECK),
+        };
         let store = store(&host).await?;
         // Another check is running, or GitHub asked for a pause.
         let Some(report) = catch::run(host.clone(), &store, clock).await? else {
@@ -77,19 +97,23 @@ pub async fn check(host: Host, machines: String) -> Result<bool, JsError> {
         if matches!(report.outcome, Outcome::Failed(_)) {
             return Ok(false);
         }
-        look::run(&host, &store, &machines, clock).await?;
+        let github = Careful::new(host.clone(), clock());
+        let looked = look::run(&github, &store, settings.machines, clock).await;
+        // One thing that can't be read must not hold up everything else.
+        pulls::run(&github, &store, &settings, clock).await?;
+        looked?;
         Ok(report.warning.is_none())
     };
     run.await.map_err(thrown)
 }
 
-/// What the status page shows, as JSON.
+/// What the status page shows, as JSON. A pull request that needs work is stuck after
+/// `stuck_hours`.
 #[wasm_bindgen]
-pub async fn report(host: Host) -> Result<String, JsError> {
+pub async fn report(host: Host, stuck_hours: u32) -> Result<String, JsError> {
     let run = async {
-        Ok(serde_json::to_string(
-            &store(&host).await?.page(clock()).await?,
-        )?)
+        let stuck_after = SignedDuration::from_hours(stuck_hours.into());
+        json(&store(&host).await?.page(stuck_after, clock()).await?)
     };
     run.await.map_err(thrown)
 }

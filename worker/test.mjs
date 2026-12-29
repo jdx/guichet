@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { GitHub } from "./github.mjs";
-import { approvalPage, doubts, render } from "./src/page.js";
+import { approvalPage, doubts, render, stuckHours } from "./src/page.js";
 
 const NOW = 1_800_000_000;
 const at = (seconds) => new Date(seconds * 1000).toISOString();
@@ -94,15 +94,16 @@ test("the page shows who is waiting, and what it doesn't know", () => {
   assert.match(page, /may be incomplete. guichet still has to look at 1 item\. .* 2 items on GitHub/);
 });
 
+/** Every link, wherever it goes, so that an unexpected one is noticed. */
+const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => link);
+
 test("the page links to where pull requests are approved", () => {
   const by = { agent: "claude" };
   const item = (repo, path) => ({ name: "x", url: `https://github.com/${repo}/${path}`, by, since: at(NOW) });
   const work = [item("example/widget", "pull/7"), item("example/widget", "issues/8"), item("example/other", "pull/9")];
   const person = { ...item("Example/Widget", "pull/5"), by: "someone" };
   const items = [person, { ...person, url: "https://github.com/example/widget/pull/6", closed: true }];
-  const html = (setting) => render(row({ work, waiting: { items } }), NOW, undefined, "n", setting);
-  // Every link, wherever it goes, so that an unexpected one is noticed.
-  const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => link);
+  const html = (setting) => render(row({ work, waiting: { items } }), NOW, undefined, "n", { APPROVALS: setting });
   const github = "https://github.com/";
   const confirm = "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2F";
 
@@ -127,6 +128,61 @@ test("the page links to where pull requests are approved", () => {
     assert.ok(!html(wrong).includes("javascript:"));
   }
   assert.equal(approvalPage("https://approve.example").link("https://github.com/example/widget/pull/7"), undefined);
+});
+
+test("the page shows which pull requests are ready and stuck", () => {
+  const html = (pulls, settings) => render(row({ pulls }), NOW, undefined, "n", settings);
+  const pull = (number, state, why, change) => ({
+    name: `example/widget#${number}`,
+    url: `https://github.com/example/widget/pull/${number}`,
+    title: "<b>Fix</b>",
+    state,
+    why,
+    updated: at(NOW - 18000),
+    approved: false,
+    onto: null,
+    ...change,
+  });
+  const some = {
+    ready: [pull(1, "ready", []), pull(2, "ready", [], { approved: true, onto: "<i>" })],
+    stuck: [pull(3, "settled", ["failed: <u>", "it has a conflict"])],
+    rest: [pull(4, "settling", ["a bot is still reviewing"])],
+    searched: at(NOW - 60),
+    partial: false,
+    behind: 0,
+  };
+  const page = html(some, { APPROVALS: "https://approve.example example/widget" });
+  assert.match(page, /Ready to merge \(2\)/);
+  assert.match(page, /pull\/1">&#60;b&#62;Fix.*confirm\?pr=[^"]*pull%2F1">Approve<.*#1 · changed 5 hours ago</);
+  assert.match(page, /#2 · changed 5 hours ago · goes into &#60;i&#62; · approved</);
+  // One that is approved, or isn't ready, has no link to approve it.
+  const all = [1, 2, 3, 4].map((number) => `https://github.com/example/widget/pull/${number}`);
+  const confirm = "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F1";
+  assert.deepEqual(links(page), ["https://approve.example/", all[0], confirm, ...all.slice(1)]);
+  assert.deepEqual(links(html(some, { APPROVALS: "https://approve.example example/other" })), [
+    "https://approve.example/",
+    ...all,
+  ]);
+  for (const none of [undefined, "", "http://approve.example example/widget", "javascript:alert(1) example/widget"]) {
+    assert.deepEqual(links(html(some, { APPROVALS: none })), all);
+  }
+  assert.match(page, /Stuck \(1\)/);
+  assert.match(page, /changed for 4 hours/);
+  assert.match(page, /#3 · changed 5 hours ago · settled<\/small><br><small>failed: &#60;u&#62; · it has a conflict/);
+  assert.match(page, /<summary>1 other pull request<\/summary>.*#4 .* · settling<.*a bot is still reviewing/);
+
+  // It says what it can't see.
+  assert.match(page, /can't see pull requests in private repositories\.</);
+  assert.match(html({ ...some, partial: true, behind: 2 }), /Some may be missing: the last search was 1 minute ago\. It still has to look at 2 pull requests/);
+  for (const none of [undefined, { ...some, ready: [], stuck: [], searched: null, partial: true }]) {
+    assert.match(html(none), /It hasn't searched for yours yet\.<\/small><\/p>\s*<p>None\.</);
+  }
+
+  assert.match(html(some, { STUCK_HOURS: "1" }), /changed for 1 hour\./);
+  assert.deepEqual([undefined, "", " 12 ", "0"].map((s) => stuckHours(s).hours), [4, 4, 12, 0]);
+  for (const wrong of ["soon", "-1", "1e9", "0.5"]) {
+    assert.match(html(some, { STUCK_HOURS: wrong }), /changed for 4 hours[^]*STUCK_HOURS isn&#39;t a whole number/);
+  }
 });
 
 test("the page shows the independent check once it has run", () => {
@@ -174,7 +230,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     assert.equal(request.authorization, "Bearer made-up-github-token");
   }
   assert.ok(lists().length > 1);
-  assert.ok(github.requests.length < 40, "it looks at a few items at a time");
+  assert.ok(github.requests.length < 70, `it looks at some items at a time, not at ${github.requests.length}`);
   let now = await status();
   assert.deepEqual([now.sure, now.list.counted, now.list.saved], [true, 120, 120], now.doubts);
   const { payload } = db.prepare("SELECT payload FROM arrivals WHERE thread_key = '7'").get();
@@ -195,6 +251,43 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   github.pages["/repos/example/widget/issues/80/comments"] = [
     { user: { login: "robot", type: "User" }, created_at: "2026-01-02T00:00:00Z" },
   ];
+  // The user has a pull request that never sent a notification.
+  const change = "2026-01-01T00:00:00Z";
+  const user = { login: "me", type: "User" };
+  github.pages["/search/issues"] = {
+    total_count: 1,
+    incomplete_results: false,
+    items: [
+      {
+        repository_url: "https://api.github.com/repos/example/quiet",
+        number: 9,
+        title: "Quiet <fix>",
+        updated_at: change,
+      },
+    ],
+  };
+  github.pages["/repos/example/quiet/pulls/9"] = {
+    state: "open",
+    draft: false,
+    updated_at: change,
+    user,
+    author_association: "OWNER",
+    mergeable: true,
+    mergeable_state: "clean",
+    head: { sha: "abc" },
+    base: { ref: "main", repo: { id: 7, default_branch: "main" } },
+  };
+  github.pages["/repos/example/quiet/commits/abc/check-runs"] = {
+    total_count: 1,
+    check_runs: [
+      { name: "test", head_sha: "abc", started_at: change, conclusion: "success", app: { id: 1, slug: "ci" }, output: { title: null, summary: null } },
+    ],
+  };
+  github.pages["/repos/example/quiet/commits/abc/status"] = { total_count: 0, statuses: [] };
+  for (const path of ["pulls/9/comments", "pulls/9/reviews", "issues/9/comments"]) {
+    github.pages[`/repos/example/quiet/${path}`] = [];
+  }
+  db.exec("UPDATE pull_search SET next_at = 0");
   // Only what is new is looked at next.
   db.exec("UPDATE states SET due_at = NULL");
   github.notify(500);
@@ -206,6 +299,22 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const html = await (await fetch(`${signedIn}/`)).text();
   assert.match(html, /issues\/80">Example 80 [^<]+<\/a>.* someone wrote .* never answered/);
   assert.match(html, /<a href="https:\/\/approve\.example\/">Pull requests to approve/);
+  // It is old, so one look is enough.
+  const isReady = /Ready to merge \(1\)[^]*quiet\/pull\/9">Quiet/;
+  assert.match(html, isReady);
+  // After a change, it takes a moment.
+  const pull = github.pages["/repos/example/quiet/pulls/9"];
+  pull.updated_at = new Date().toISOString();
+  db.exec("UPDATE pulls SET due_at = 0");
+  assert.equal(await check(), 200);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), /1 other pull request.*Quiet &#60;fix&#62;.*it has just changed/);
+  pull.updated_at = change;
+  db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
+  assert.equal(await check(), 200);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  // The status has no pull requests at all today. This is for when it gets some.
+  const agents = await (await fetch(`${url}/status`, { headers: { authorization } })).text();
+  assert.ok(!agents.includes("Quiet"), "agents don't get titles");
 
   // It isn't time yet.
   github.requests = [];
@@ -243,7 +352,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   // Moving the first check left a gap, which is another reason not to be sure.
   const doubted = () => now.doubts.some((doubt) => /independent check/.test(doubt));
   now = await status();
-  const found = { at: at(last - 1200).replace(".000", ""), missing: 0, late: 0, unread: 0 };
+  const found = { at: at(last - 1200).replace(".000", ""), missing: 0, late: 0, unread: 0, names: [] };
   assert.deepEqual([doubted(), now.comparison], [false, found]);
   record.list.push({ id: "999", updated_at: at(first) });
   record.called.push([1, "Issue", 999, at(first), "mention"]);
@@ -255,10 +364,26 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(bad.stdout, /^thread 999, .* is missing/m);
   assert.match(bad.stdout, /^mention at .* in Issue 999 .* isn't saved/m);
   now = await status();
-  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2, unread: 1 }]);
+  const { names } = now.comparison;
+  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2, unread: 1, names }]);
+  const call = `the mention of ${at(first)} in example/widget#999`;
+  assert.deepEqual(names.toSorted(), ["example/widget#999", call]);
+  // Without an answer from GitHub, the names say less.
+  assert.equal((await compare({ ...record, answers: {} })).code, 1);
+  assert.ok((await status()).comparison.names.includes("notification 999"));
+  // A release has no number that anyone knows.
+  const release = {
+    repository: { full_name: "example/widget" },
+    subject: { type: "Release", url: "https://api.github.com/repos/example/widget/releases/123" },
+  };
+  await compare({ ...record, answers: { "notifications/threads/999": release } });
+  assert.ok((await status()).comparison.names.includes("notification 999 (Release in example/widget)"));
+  assert.equal((await compare(record, { ...record, unread: unread(2) })).code, 1);
   const early = await compare({ ...record, at: last + 86400 });
   assert.match(early.stderr, /answered 500: .*in the future/);
-  assert.match((await guichet("1", "status")).stdout, /Compared +2 missing, 0 late, 1 not checked/);
+  const said = (await guichet("1", "status")).stdout;
+  assert.match(said, /Compared +2 missing, 0 late, 1 not checked/);
+  assert.ok(said.includes(`something that isn't saved: ${names.join("; ")}.`), said);
 });
 
 /** The local D1, past the Worker, which has no way in for this. */
@@ -274,11 +399,27 @@ async function database() {
 /** Look up records of the independent check. */
 async function compare(...records) {
   const dir = await configured();
+  // It asks GitHub what is missing. This stands in for `gh`.
+  const answers = {
+    "repositories/1": { full_name: "example/widget" },
+    "notifications/threads/999": {
+      repository: { full_name: "example/widget" },
+      subject: { type: "Issue", url: "https://api.github.com/repos/example/widget/issues/999" },
+    },
+  };
+  const known = records[0].answers ?? answers;
+  const gh = `#!/usr/bin/env python3
+import json, sys
+found = json.loads(${JSON.stringify(JSON.stringify(known))}).get(sys.argv[-1])
+sys.exit(1) if found is None else print(json.dumps(found))
+`;
+  await writeFile(join(dir, "gh"), gh, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
   try {
     for (const [i, record] of records.entries()) {
       await writeFile(join(dir, `20270104T000000Z-${i}.json`), JSON.stringify(record));
     }
-    return await run("scripts/independent-check", ["compare", dir, dir]);
+    return await run("scripts/independent-check", ["compare", dir, dir], env);
   } finally {
     await rm(dir, { recursive: true });
   }

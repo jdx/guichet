@@ -16,13 +16,13 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
+use guichet_approval::{PublicKeyCredential, RegisterPublicKeyCredential};
 use maud::Html as Markup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
-use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 const SCRIPT: &str = include_str!("page.js");
 const CHOICE: &str = include_str!("choice.js");

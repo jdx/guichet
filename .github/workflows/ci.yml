@@ -51,11 +51,8 @@ jobs:
           fi
 
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # macOS runs once a day, in macos.yml: its runners are scarce.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -91,6 +88,7 @@ jobs:
           cache-generation: v1
           cache-key-suffix: test-worker
       - run: mise run test-worker
+      - run: mise run test-approvals
 
   docs:
     runs-on: ubuntu-latest

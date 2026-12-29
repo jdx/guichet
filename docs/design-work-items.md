@@ -74,14 +74,115 @@ after the check that found it, and once more two minutes later. GitHub can take 
 seconds to show a review. The user's own answers send no notification. So it looks
 at everything on the list again every 10 minutes. That is free while nothing changed.
 
-Looking never gets in the way of catching. It takes at most about 30 requests a minute,
-and stops when a third of GitHub's hourly limit is left, because other programs share
-it. What is new and what has waited longest take turns. After the first start, it takes
-a few hours to go through everything.
+Looking never gets in the way of catching. It takes at most about 50 requests a minute, and
+less if little of GitHub's hourly limit is left. [What it costs](#what-it-costs) has the
+details. What is new and what has waited longest take turns. After the first start, it can
+take some hours to go through everything.
 
 The page says how many items are overdue for a look, and how many the Worker can't see,
 such as those in private repositories. A look that failed is tried again after half an
 hour.
+
+## The user's pull requests
+
+guichet knows how far along each open pull request of the user is. Drafts don't count.
+It never merges anything, and no AI is involved:
+
+| State | Meaning |
+| --- | --- |
+| **Working** | Nothing is known to be finished yet, or it is claimed and its newest commit is less than 30 minutes old |
+| **Settling** | A review isn't finished, a finding is open, or a person waits for an answer |
+| **Settled** | Only CI, a conflict or a rule on GitHub is left |
+| **Ready** | None of that. The user can merge it |
+
+One that is shown as ready too early is much worse than one that is missing. So anything
+that guichet can't read, doesn't know or saw too long ago keeps a pull request from being
+ready. After a new commit, it waits for five minutes, because checks need some time to show
+up. GitHub's own times tell how old a commit is at least, so an older pull request doesn't
+have to wait. Before it calls one ready, it asks GitHub once more if anything has changed.
+
+One that needs work is **stuck** if nobody has claimed it and nothing has changed for 4
+hours, or as many as the `STUCK_HOURS` setting says. The status page lists the ready and
+the stuck ones, and the others below them with the reasons why they aren't ready. A pull
+request needs work if CI has failed or it has a conflict or open findings.
+
+### Finding them
+
+The user's own pull requests often send no notification. So the Worker searches for the
+open ones every five minutes, by author. What isn't found anymore leaves the list, unless
+GitHub says that the search was incomplete. The search shows the Worker only what its token
+can see, so pull requests in private repositories are missing.
+
+### CI and merging
+
+Every check and commit status of the newest commit has to have passed, whether GitHub
+requires it or not. Without any, a pull request can't be ready.
+
+If GitHub says that merging is blocked, guichet reads the rules of the branch. That is fine
+if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
+adds, and nothing else in them could be the reason. A rule that guichet doesn't know could
+be. The list is for what waits for this approval. Where the user may not push, nothing is
+ready, because they can't merge.
+
+The older branch protection isn't part of these rules. GitHub shows every token which checks
+it requires, so guichet compares them. It shows the rest only to an administrator's token,
+which guichet doesn't have. So if the older protection requires a review next to
+`owner-approval`, guichet can't see that, and a pull request may be listed as ready too
+early. Require reviews with a ruleset there.
+
+### Review bots
+
+A review bot has finished if its check run on the newest commit says so. guichet accepts
+only results that it knows, because a rate-limited review ends as `neutral`, like one with
+findings. So a review that was paused, rate-limited or cancelled isn't finished. A review
+that the bot skips because of the title, or because there are no files to review, is.
+
+A bot that has reviewed anything in the repository in the last two weeks is expected to
+review each pull request there. While it has no check on the newest commit, the review is
+missing. If a bot hasn't reviewed anything there yet, guichet can't miss it.
+
+### Findings
+
+GitHub's REST API doesn't say if a review thread is resolved. Only the GraphQL API does,
+which takes nothing but `POST`, and [guichet only sends `GET`](design-catching.md#access-to-github).
+So a thread counts as open until one of these is true:
+
+- The user had the last word in it. Agents write with the user's account.
+- The bot that began it has marked it as addressed or withdrawn, as CodeRabbit does.
+
+In about 2,400 threads of the user's pull requests, this was wrong in the dangerous
+direction 8 times, mostly after the user had declined a finding. In the other direction,
+about one in six resolved threads counts as open. An answer makes it count as closed.
+
+Some findings have no thread, because a bot wrote them into the text of a review or a
+comment. guichet recognizes them by their headings, and treats a layout that it doesn't
+know in a review as findings too. They need a look until the user writes a comment about
+them, which has to mention the bot or the word "finding". guichet can't tell if that comment
+answers all of them. It also can't see findings that a bot writes into an ordinary comment
+under a new heading.
+
+### What it costs
+
+This shares each run with [who is waiting](#who-is-waiting), which comes first but
+starts nothing new after half of the requests or half of the time. A third of GitHub's
+hourly limit is left to others and to catching. The Worker spreads the rest over the
+hour, up to about 100 requests a minute. If there is a lot to do at once, it may use
+twice its even share, and gets less later.
+
+A look takes about seven requests, and three if nothing was written since the last one. A
+list of more than 300 checks or comments counts as unreadable, so that one pull request can't
+use up the budget. When guichet looks again depends on what it found:
+
+| | Next look |
+| --- | --- |
+| Something changed | Once GitHub shows all of it: 2 minutes later, or 5 after a new commit |
+| Something is running, or GitHub doesn't know yet if it can be merged | 5 to 30 minutes, longer if nothing has changed for a while |
+| No check has finished | 5 minutes to 2 hours, in the same way |
+| Ready | 10 minutes |
+| Anything else | 30 minutes, or up to 2 hours if nothing has changed for a day |
+
+`crates/guichet-worker/src/load.rs` simulates a hundred open pull requests with steady
+changes, and checks that this keeps up.
 
 ## Text from strangers
 
@@ -98,4 +199,5 @@ status page shows titles.
   say where an issue came from.
 - A closed issue still has an item.
 - A last word like "thanks" needs no answer, but can't be taken off the list yet.
-- Something that never sent a notification isn't on the list.
+- Something that never sent a notification isn't on the list of who is waiting.
+- guichet doesn't merge what is ready.

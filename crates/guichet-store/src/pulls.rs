@@ -1,0 +1,561 @@
+//! The user's open pull requests, and how far along they are.
+
+use crate::database::sql;
+use crate::{Store, one, parse};
+use guichet_core::{Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, is_stuck, judge};
+use jdx_err::Result;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// A review bot that hasn't been seen in a repository for this long isn't used there
+/// anymore.
+const FORGOTTEN: SignedDuration = SignedDuration::from_hours(24 * 14);
+/// GitHub is searched every few minutes.
+const LONGEST_WITHOUT_SEARCH: SignedDuration = SignedDuration::from_mins(20);
+/// Looks can be late by this much.
+const BEHIND: SignedDuration = SignedDuration::from_mins(5);
+
+/// When to look again after a change during a look. The search can be ahead of what
+/// GitHub shows, so this isn't right away.
+const CHANGED: SignedDuration = SignedDuration::from_mins(2);
+
+/// An open pull request of the user, as GitHub's search lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Found {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    #[serde(serialize_with = "seconds")]
+    pub updated_at: Timestamp,
+}
+
+fn seconds<S: serde::Serializer>(at: &Timestamp, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_i64(at.as_second())
+}
+
+/// A pull request to look at.
+#[derive(Debug, Clone)]
+pub struct DuePull {
+    pub repo: String,
+    pub number: u64,
+    updated_at: i64,
+    due_at: i64,
+    /// What the last look found.
+    pub facts: Option<Facts>,
+}
+
+/// For the page: how far along the user's pull requests are, and how sure that is.
+#[derive(Debug, Serialize)]
+pub struct Pulls {
+    pub ready: Vec<Pull>,
+    pub stuck: Vec<Pull>,
+    /// All the others.
+    pub rest: Vec<Pull>,
+    /// When GitHub was last searched for them. Without a time, never.
+    pub searched: Option<Timestamp>,
+    /// That is too long ago, or GitHub couldn't list all.
+    pub partial: bool,
+    /// So many should have been looked at by now.
+    pub behind: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Pull {
+    pub name: String,
+    pub url: String,
+    pub title: String,
+    pub state: PullState,
+    /// Why it isn't ready.
+    pub why: Vec<String>,
+    pub updated: Timestamp,
+    pub approved: bool,
+    /// The branch it goes into, if that isn't the default branch.
+    pub onto: Option<String>,
+}
+
+/// Facts from another version of guichet may be unreadable. Then it has to look again.
+fn facts(text: Option<&str>) -> Option<Facts> {
+    serde_json::from_str(text?).ok()
+}
+
+impl Store {
+    /// It is time to search for the user's pull requests.
+    pub async fn should_search(&self, now: Timestamp) -> Result<bool> {
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT id FROM pull_search WHERE next_at <= ?1",
+                now.as_second(),
+            )])
+            .await?;
+        Ok(!results[0].is_empty())
+    }
+
+    /// Save what a search found. What isn't in there is closed or a draft now, unless
+    /// the search was `partial`. What changed is due once GitHub shows all of the change.
+    pub async fn searched(
+        &self,
+        found: &[Found],
+        partial: bool,
+        now: Timestamp,
+        next: Timestamp,
+    ) -> Result<()> {
+        let list = serde_json::to_string(found)?;
+        self.db
+            .batch(&[
+                sql!(
+                    "INSERT INTO pulls (repo, number, title, updated_at, due_at)
+                     SELECT e.value ->> '$.repo', e.value ->> '$.number', e.value ->> '$.title',
+                       e.value ->> '$.updated_at', max(?2, (e.value ->> '$.updated_at') + ?3)
+                     FROM json_each(?1) e WHERE true
+                     ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
+                       updated_at = max(updated_at, excluded.updated_at),
+                       due_at = iif(excluded.updated_at > updated_at,
+                         min(due_at, excluded.due_at), due_at)
+                     WHERE excluded.updated_at > updated_at OR excluded.title <> title",
+                    list,
+                    now.as_second(),
+                    CHANGE_SETTLES.as_secs(),
+                ),
+                sql!(
+                    "DELETE FROM pulls WHERE ?2 = 0 AND (repo, number) NOT IN
+                       (SELECT e.value ->> '$.repo', e.value ->> '$.number' FROM json_each(?1) e)",
+                    list,
+                    i64::from(partial),
+                ),
+                sql!(
+                    "UPDATE pull_search SET found_at = ?1, partial = ?2, next_at = ?3, error = NULL",
+                    now.as_second(),
+                    i64::from(partial),
+                    next.as_second(),
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
+    /// A search failed. Try again at `next`.
+    pub async fn search_failed(&self, error: &str, next: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE pull_search SET next_at = ?1, error = ?2",
+                next.as_second(),
+                error,
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// The pull requests to look at now, at most `most`. What is due longest comes first,
+    /// and then what changed last.
+    pub async fn due_pulls(&self, now: Timestamp, most: usize) -> Result<Vec<DuePull>> {
+        #[derive(Deserialize)]
+        struct DueRow {
+            repo: String,
+            number: u64,
+            updated_at: i64,
+            due_at: i64,
+            facts: Option<String>,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT repo, number, updated_at, due_at, facts FROM pulls
+                 WHERE due_at <= ?1 ORDER BY due_at, updated_at DESC, repo, number LIMIT ?2",
+                now.as_second(),
+                most as i64,
+            )])
+            .await?;
+        let due = |row| -> Result<DuePull> {
+            let row: DueRow = parse(row)?;
+            Ok(DuePull {
+                repo: row.repo,
+                number: row.number,
+                updated_at: row.updated_at,
+                due_at: row.due_at,
+                facts: facts(row.facts.as_deref()),
+            })
+        };
+        results[0].iter().map(due).collect()
+    }
+
+    /// Save what a look found, and when to look again. That is soon if something has
+    /// changed meanwhile. This does nothing if another look was faster.
+    pub async fn looked_at_pull(
+        &self,
+        at: &DuePull,
+        facts: &Facts,
+        again: Timestamp,
+    ) -> Result<()> {
+        // Reading an old review again doesn't make it newer.
+        let mut seen: HashMap<&str, i64> = HashMap::new();
+        for (name, at) in facts.reviewers.iter().chain(&facts.talk.reviewers) {
+            let last = seen.entry(name).or_insert(i64::MIN);
+            *last = at.as_second().max(*last);
+        }
+        self.db
+            .batch(&[
+                sql!(
+                    "UPDATE pulls SET facts = ?3, error = NULL, updated_at = max(updated_at, ?4),
+                       due_at = iif(updated_at > ?4, min(?6, ?7), ?6)
+                     WHERE repo = ?1 AND number = ?2 AND due_at = ?5",
+                    at.repo,
+                    at.number as i64,
+                    serde_json::to_string(facts)?,
+                    facts.updated_at.as_second(),
+                    at.due_at,
+                    again.as_second(),
+                    (facts.looked_at + CHANGED).as_second(),
+                ),
+                sql!(
+                    "INSERT INTO reviewers (repo_id, name, seen_at)
+                     SELECT ?1, e.key, e.value FROM json_each(?2) e WHERE true
+                     ON CONFLICT (repo_id, name) DO UPDATE SET seen_at = excluded.seen_at
+                     WHERE excluded.seen_at > seen_at",
+                    facts.repo_id,
+                    serde_json::to_string(&seen)?,
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
+    /// A look failed, so nothing is certain anymore. Try again at `again`.
+    pub async fn pull_failed(&self, at: &DuePull, error: &str, again: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE pulls SET error = ?3, due_at = ?4
+                 WHERE repo = ?1 AND number = ?2 AND due_at = ?5",
+                at.repo,
+                at.number as i64,
+                error,
+                again.as_second(),
+                at.due_at,
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// It is closed or a draft now. This does nothing if it changed after that look began,
+    /// because it may be open again.
+    pub async fn forget_pull(&self, at: &DuePull) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "DELETE FROM pulls
+                 WHERE repo = ?1 AND number = ?2 AND due_at = ?3 AND updated_at = ?4",
+                at.repo,
+                at.number as i64,
+                at.due_at,
+                at.updated_at,
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// How far along the user's pull requests are. One that needs work is stuck if nobody
+    /// has claimed it and nothing has changed for `stuck_after`.
+    pub async fn pulls(&self, stuck_after: SignedDuration, now: Timestamp) -> Result<Pulls> {
+        #[derive(Deserialize)]
+        struct PullRow {
+            repo: String,
+            number: u64,
+            title: String,
+            updated_at: i64,
+            due_at: i64,
+            facts: Option<String>,
+            error: Option<String>,
+            claimed: i64,
+        }
+        #[derive(Deserialize)]
+        struct Search {
+            found_at: Option<i64>,
+            partial: i64,
+        }
+        #[derive(Deserialize)]
+        struct Reviewer {
+            repo_id: i64,
+            name: String,
+        }
+        let results = self
+            .db
+            .batch(&[
+                // The repository's number is only known after a look. A pull request that
+                // nobody has looked at is neither ready nor stuck anyway.
+                sql!(
+                    "SELECT p.repo, p.number, p.title, p.updated_at, p.due_at, p.facts, p.error,
+                       EXISTS (SELECT 1 FROM subjects s JOIN items i ON i.subject_id = s.id
+                           JOIN claims c ON c.item_id = coalesce(i.moved_to, i.id)
+                         WHERE s.repo_id = p.facts ->> '$.repo_id' AND s.type = 'PullRequest'
+                           AND s.ref = CAST(p.number AS TEXT) AND c.ended_at IS NULL) AS claimed
+                     FROM pulls p ORDER BY p.updated_at DESC, p.repo, p.number"
+                ),
+                sql!("SELECT found_at, partial FROM pull_search"),
+                sql!(
+                    "SELECT repo_id, name FROM reviewers WHERE seen_at > ?1 ORDER BY name",
+                    (now - FORGOTTEN).as_second(),
+                ),
+            ])
+            .await?;
+        let mut reviewers: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in &results[2] {
+            let row: Reviewer = parse(row)?;
+            reviewers.entry(row.repo_id).or_default().push(row.name);
+        }
+        let search: Search = one(&results[1])?;
+        let searched = search.found_at.map(Timestamp::from_second).transpose()?;
+        let is_recent = |at| now.duration_since(at) <= LONGEST_WITHOUT_SEARCH;
+        let mut pulls = Pulls {
+            ready: Vec::new(),
+            stuck: Vec::new(),
+            rest: Vec::new(),
+            searched,
+            partial: search.partial != 0 || !searched.is_some_and(is_recent),
+            behind: 0,
+        };
+        for row in &results[0] {
+            let row: PullRow = parse(row)?;
+            let facts = facts(row.facts.as_deref());
+            let updated = Timestamp::from_second(row.updated_at)?;
+            let claimed = row.claimed != 0;
+            let around = Around {
+                changed: facts.as_ref().is_some_and(|f| updated > f.updated_at),
+                error: row.error,
+                claimed,
+                reviewers: facts
+                    .as_ref()
+                    .and_then(|f| reviewers.get(&f.repo_id).cloned())
+                    .unwrap_or_default(),
+            };
+            if row.due_at < (now - BEHIND).as_second() {
+                pulls.behind += 1;
+            }
+            let (state, blockers) = judge(facts.as_ref(), &around, now);
+            let list = match state {
+                PullState::Ready => &mut pulls.ready,
+                _ if is_stuck(&blockers, claimed, updated, stuck_after, now) => &mut pulls.stuck,
+                _ => &mut pulls.rest,
+            };
+            let item = Item {
+                id: 0,
+                repo: row.repo,
+                kind: "PullRequest".into(),
+                number: row.number,
+            };
+            list.push(Pull {
+                name: item.to_string(),
+                url: item.url(),
+                title: row.title,
+                state,
+                why: blockers.iter().map(Blocker::to_string).collect(),
+                updated,
+                approved: facts.as_ref().is_some_and(|f| f.approved),
+                onto: facts.and_then(|f| f.onto),
+            });
+        }
+        Ok(pulls)
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::ready;
+    use guichet_core::{Subject, Talk, Worker};
+    use std::collections::BTreeMap;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    const NOW: i64 = 1_000_000;
+
+    fn search(store: &Store, numbers: &[u64], updated: i64, now: i64) {
+        let found = numbers.iter().map(|number| Found {
+            repo: "example/widget".into(),
+            number: *number,
+            title: format!("Example {number}"),
+            updated_at: at(updated),
+        });
+        let found: Vec<_> = found.collect();
+        ready(store.searched(&found, false, at(now), at(now + 300))).unwrap();
+    }
+
+    fn due(store: &Store, now: i64) -> Vec<DuePull> {
+        ready(store.due_pulls(at(now), 9)).unwrap()
+    }
+
+    fn seen(now: i64, updated: i64, checks: Vec<Blocker>) -> Facts {
+        Facts {
+            repo_id: 5,
+            head: "abc".into(),
+            head_at: at(updated),
+            looked_at: at(now),
+            updated_at: at(updated),
+            onto: None,
+            finished: true,
+            approved: false,
+            reviewers: BTreeMap::from([("reviewer".into(), at(updated))]),
+            checks,
+            talk: Talk {
+                read_at: at(now),
+                blockers: Vec::new(),
+                reviewers: BTreeMap::new(),
+                threads: 0,
+            },
+        }
+    }
+
+    fn names(list: &[Pull]) -> Vec<&str> {
+        list.iter().map(|pull| &*pull.name).collect()
+    }
+
+    #[test]
+    fn each_one_is_in_one_list() {
+        let store = Store::in_memory().unwrap();
+        let old = NOW - 14_400;
+        search(&store, &[1, 2, 3], old, NOW);
+        for at_pull in due(&store, NOW) {
+            let checks = match at_pull.number {
+                1 => Vec::new(),
+                2 => vec![Blocker::Conflict],
+                _ => vec![Blocker::ChecksRunning(1)],
+            };
+            let facts = seen(NOW, old, checks);
+            ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
+        }
+        let pulls = |hours| {
+            let hours = SignedDuration::from_hours(hours);
+            ready(store.pulls(hours, at(NOW))).unwrap()
+        };
+        let all = pulls(4);
+        assert_eq!(names(&all.ready), ["example/widget#1"]);
+        assert_eq!(names(&all.stuck), ["example/widget#2"]);
+        assert_eq!(names(&all.rest), ["example/widget#3"]);
+        assert_eq!(all.stuck[0].why, ["it has a conflict"]);
+        assert_eq!(all.ready[0].title, "Example 1");
+        assert_eq!((all.partial, all.behind), (false, 0));
+        assert!(pulls(5).stuck.is_empty());
+
+        // Someone works on it, although it never sent a notification.
+        let subject = Subject {
+            repo_id: 5,
+            repo: "example/renamed".into(),
+            private: false,
+            kind: "PullRequest".into(),
+            number: 2,
+        };
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        let item = ready(store.item(&subject, at(NOW))).unwrap();
+        ready(store.start(item.id, &who, false, at(NOW))).unwrap();
+        assert!(pulls(4).stuck.is_empty());
+        assert_eq!(pulls(4).rest.len(), 2);
+        ready(store.stop(item.id, Some(&who), at(NOW))).unwrap();
+        assert_eq!(pulls(4).stuck.len(), 1);
+    }
+
+    #[test]
+    fn a_change_during_a_look_isnt_lost() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], 100, 1000);
+        let at_pull = due(&store, 1000).remove(0);
+        ready(store.looked_at_pull(&at_pull, &seen(1000, 100, vec![]), at(5000))).unwrap();
+        assert!(due(&store, 4999).is_empty());
+        // The same search result again is nothing new.
+        search(&store, &[1], 100, 1300);
+        assert!(due(&store, 1300).is_empty());
+        // GitHub may not show all of a change right away.
+        search(&store, &[1], 1500, 1600);
+        assert!(due(&store, 1619).is_empty());
+        let slow = due(&store, 1620).remove(0);
+        search(&store, &[1], 1800, 1900);
+        ready(store.looked_at_pull(&slow, &seen(1620, 1500, vec![]), at(5000))).unwrap();
+        let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1900))).unwrap();
+        assert_eq!(pulls.rest[0].why[0], "it changed after guichet's last look");
+        assert_eq!(due(&store, 1740).len(), 1);
+    }
+
+    #[test]
+    fn a_review_bot_is_forgotten_after_its_last_review() {
+        let store = Store::in_memory().unwrap();
+        let day = 86_400;
+        for today in (1..=20).map(|n| n * day) {
+            search(&store, &[1, 2], 0, today);
+            for at_pull in due(&store, today) {
+                let mut facts = seen(today, 0, vec![]);
+                // It reviewed the first one long ago, and never the second one.
+                if at_pull.number == 2 {
+                    facts.reviewers.clear();
+                }
+                ready(store.looked_at_pull(&at_pull, &facts, at(today + 600))).unwrap();
+            }
+            let pulls = ready(store.pulls(SignedDuration::from_hours(999), at(today + 400)));
+            let expected = if today < 14 * day { 1 } else { 2 };
+            assert_eq!(pulls.unwrap().ready.len(), expected, "{today}");
+        }
+    }
+
+    #[test]
+    fn a_reopened_one_isnt_forgotten() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], 100, 1000);
+        let slow = due(&store, 1000).remove(0);
+        // It is still due since then, but has changed.
+        search(&store, &[1], 900, 1000);
+        ready(store.forget_pull(&slow)).unwrap();
+        let again = due(&store, 1000).remove(0);
+        ready(store.forget_pull(&again)).unwrap();
+        assert!(due(&store, 1000).is_empty());
+    }
+
+    #[test]
+    fn each_new_review_counts() {
+        let store = Store::in_memory().unwrap();
+        let hour = 3600;
+        for now in [0, 23 * hour] {
+            search(&store, &[1, 2], now, now);
+            let first = due(&store, now + 120).into_iter().find(|p| p.number == 1);
+            let facts = seen(now, now, vec![]);
+            ready(store.looked_at_pull(&first.unwrap(), &facts, at(now))).unwrap();
+        }
+        // The other one has no review, 13 days after the last one.
+        let now = (14 * 24 + 1) * hour;
+        let second = due(&store, now).into_iter().find(|p| p.number == 2);
+        let mut facts = seen(now, 0, vec![]);
+        facts.reviewers.clear();
+        ready(store.looked_at_pull(&second.unwrap(), &facts, at(now + hour))).unwrap();
+        let pulls = ready(store.pulls(SignedDuration::from_hours(999), at(now))).unwrap();
+        let all = pulls.ready.iter().chain(&pulls.rest);
+        let second = all.into_iter().find(|p| p.url.ends_with("/2")).unwrap();
+        let silent = "reviewer hasn't reviewed the newest commit";
+        assert!(second.why.iter().any(|why| why == silent));
+    }
+
+    #[test]
+    fn a_slow_look_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], 100, 1000);
+        let slow = due(&store, 1000).remove(0);
+        ready(store.pull_failed(&slow, "GitHub answered 500", at(3000))).unwrap();
+        ready(store.looked_at_pull(&slow, &seen(1000, 100, vec![]), at(5000))).unwrap();
+        ready(store.forget_pull(&slow)).unwrap();
+        let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1000))).unwrap();
+        assert!(pulls.ready.is_empty());
+        assert!(pulls.rest[0].why[0].contains("GitHub answered 500"));
+        assert_eq!(due(&store, 3000).len(), 1);
+    }
+
+    #[test]
+    fn facts_from_another_version_are_no_facts() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], 100, 1000);
+        let change = sql!("UPDATE pulls SET facts = '{\"repo_id\":5}'");
+        ready(store.db.batch(&[change])).unwrap();
+        let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1000))).unwrap();
+        assert_eq!(pulls.rest[0].state, PullState::Working);
+        assert!(due(&store, 1000)[0].facts.is_none());
+    }
+}

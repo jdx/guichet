@@ -2,6 +2,7 @@
 
 mod database;
 mod items;
+mod pulls;
 mod states;
 mod status;
 mod turn;
@@ -19,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
 pub use database::{Memory, ready};
+pub use pulls::{DuePull, Found, Pull, Pulls};
 pub use states::{Due, Look, State, Waiting, WaitingItem};
 pub use status::status;
 pub use turn::Turn;
@@ -29,15 +31,20 @@ const CLOCKS: SignedDuration = SignedDuration::from_mins(5);
 /// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
 
+/// How many missing things have their names saved.
+const MOST_NAMES: usize = 20;
+
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
     include_str!("items.sql"),
     include_str!("comparison.sql"),
     include_str!("states.sql"),
+    include_str!("pulls.sql"),
+    include_str!("missing.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -287,8 +294,9 @@ impl Store {
     }
 
     /// What the status page shows: the last report, what changed since, what waits for
-    /// the user, and what is being worked on.
-    pub async fn page(&self, now: Timestamp) -> Result<Row> {
+    /// the user, how far along their pull requests are, and what is being worked on.
+    /// `stuck_after` is for [`Store::pulls`].
+    pub async fn page(&self, stuck_after: SignedDuration, now: Timestamp) -> Result<Row> {
         let mut results = self
             .db
             .batch(&[sql!(
@@ -309,6 +317,8 @@ impl Store {
         row.insert("work".into(), work.collect());
         let waiting = serde_json::to_value(self.waiting(now).await?)?;
         row.insert("waiting".into(), waiting);
+        let pulls = serde_json::to_value(self.pulls(stuck_after, now).await?)?;
+        row.insert("pulls".into(), pulls);
         Ok(row)
     }
 
@@ -322,15 +332,20 @@ impl Store {
                 found.at
             );
         }
+        // It is shown in full, so a mistake there can't make the page endless.
+        let short = |name: &String| name.chars().take(200).collect::<String>();
+        let names: Vec<_> = found.names.iter().take(MOST_NAMES).map(short).collect();
         self.db
             .batch(&[sql!(
-                "INSERT INTO comparison (id, at, missing, late, unread) VALUES (1, ?1, ?2, ?3, ?4)
+                "INSERT INTO comparison (id, at, missing, late, unread, names)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (id) DO UPDATE SET at = excluded.at, missing = excluded.missing,
-               late = excluded.late, unread = excluded.unread",
+               late = excluded.late, unread = excluded.unread, names = excluded.names",
                 found.at.min(now).as_second(),
                 found.missing,
                 found.late,
                 found.unread,
+                serde_json::to_string(&names)?,
             )])
             .await?;
         Ok(())
@@ -657,7 +672,10 @@ mod tests {
         assert_eq!(rows[0].len(), 1);
         assert_eq!(rows[0][0]["kind"], "full");
         assert_eq!(rows[0][0]["started_at"], 1);
-        assert!(ready(store.page(Timestamp::UNIX_EPOCH)).unwrap()["report"].is_null());
+        assert!(
+            ready(store.page(SignedDuration::ZERO, Timestamp::UNIX_EPOCH)).unwrap()["report"]
+                .is_null()
+        );
         let sql = sql!("SELECT subject_id, thread_id, created_at FROM items ORDER BY id");
         assert_eq!(
             json!(ready(store.db.batch(&[sql])).unwrap()[0]),
@@ -853,7 +871,10 @@ mod tests {
             ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
             check
         };
-        let current = || ready(store.page(Timestamp::UNIX_EPOCH)).unwrap()["current"].clone();
+        let current = || {
+            ready(store.page(SignedDuration::ZERO, Timestamp::UNIX_EPOCH)).unwrap()["current"]
+                .clone()
+        };
         let (first, second) = (read(), read());
         ready(store.save_report(first, now)).unwrap();
         assert!(current().is_null());
@@ -875,11 +896,17 @@ mod tests {
             missing,
             late: 2,
             unread: 0,
+            names: vec![],
+        };
+        let doubt = || {
+            let doubts = ready(status(&store, at(100))).unwrap().doubts;
+            doubts
+                .into_iter()
+                .find(|doubt| doubt.contains("independent check"))
         };
         let status = || {
             let status = ready(status(&store, at(100))).unwrap();
-            let doubt = "The independent check found something that isn't saved.".to_string();
-            (status.comparison, status.doubts.contains(&doubt))
+            (status.comparison, doubt().is_some())
         };
         assert_eq!(status(), (None, false));
         for (sent, saved, doubt) in [
@@ -896,6 +923,26 @@ mod tests {
         ready(store.compared(found(401, 1), at(100))).unwrap_err();
         assert_eq!(status(), (Some(found(100, 0)), false));
         assert!(!found(0, 0).is_overdue(at(12 * 3600)));
+
+        let named = |missing, names: &[&str]| {
+            let names = names.iter().map(|name| name.to_string()).collect();
+            let sent = Comparison {
+                names,
+                ..found(70, missing)
+            };
+            ready(store.compared(sent, at(100))).unwrap();
+            doubt().unwrap()
+        };
+        let start = "The independent check found something that isn't saved";
+        assert_eq!(named(1, &[]), format!("{start}."));
+        let (a, b) = ("example/widget#7", "example/gadget#8");
+        assert_eq!(named(1, &[a]), format!("{start}: {a}."));
+        assert_eq!(named(5, &[a, b]), format!("{start}: {a}; {b}; and 3 more."));
+        let long = "x".repeat(999);
+        let doubt = named(30, &[long.as_str(); 30]);
+        assert_eq!(doubt.matches(&"x".repeat(200)).count(), 20);
+        assert!(doubt.ends_with("x; and 10 more."));
+        assert!(doubt.len() < 20 * 203 + 100);
         assert!(found(0, 0).is_overdue(at(12 * 3600 + 1)));
     }
 

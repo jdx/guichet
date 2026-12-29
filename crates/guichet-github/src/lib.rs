@@ -21,6 +21,12 @@ impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
     }
 }
 
+impl<T: GitHub + ?Sized> GitHub for &T {
+    async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+        (**self).get(path, etag).await
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Response {
     pub status: u16,
