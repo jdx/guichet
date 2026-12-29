@@ -456,6 +456,12 @@ fn withdraws_without_knowing_what_ci_says() {
     let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
     assert!(page.contains("Withdraw 2 approvals"), "{page}");
     assert!(page.find(&commit('b')) < page.find(&commit('a')), "{page}");
+    // The list leads there, even if the log doesn't know of any approval.
+    std::fs::remove_file(setup.dir.path().join(journal::FILE)).unwrap();
+    setup.app.listing.clear();
+    let list = setup.get("/").text;
+    assert!(list.contains("it may already be approved"), "{list}");
+    assert!(list.contains("action=withdraw"), "{list}");
     assert_eq!(
         setup.confirm("withdraw", &seven()).json()["outcomes"][0]["done"],
         true
@@ -882,6 +888,12 @@ fn nothing_is_approved_without_the_log() {
         "{message}"
     );
     assert!(setup.github.marks().is_empty());
+    setup.app.listing.clear();
+    let list = setup.get("/").text;
+    assert!(
+        list.contains("Earlier commits can have approvals"),
+        "{list}"
+    );
 }
 
 #[test]

@@ -14,6 +14,8 @@ const FRESH: SignedDuration = SignedDuration::from_secs(15);
 
 /// The open pull requests of every configured repository.
 pub struct Listing {
+    /// Why approvals of older commits aren't known.
+    pub log_problem: Option<String>,
     pub repositories: Vec<(String, Result<Section, String>)>,
 }
 
@@ -73,8 +75,11 @@ impl Cache {
 }
 
 fn list(desk: &Desk) -> Listing {
-    // The list is still useful without it. Withdrawing says what is wrong.
-    let approved = journal::approved(&desk.config.dir).unwrap_or_default();
+    // The list is still useful without it.
+    let (approved, log_problem) = match journal::approved(&desk.config.dir) {
+        Ok(approved) => (approved, None),
+        Err(e) => (Default::default(), Some(format!("{e:#}"))),
+    };
     let repositories = desk
         .config
         .repositories
@@ -97,7 +102,10 @@ fn list(desk: &Desk) -> Listing {
             (repository.clone(), section)
         })
         .collect();
-    Listing { repositories }
+    Listing {
+        log_problem,
+        repositories,
+    }
 }
 
 fn state(desk: &Desk, repository: &str, pull: &Pull) -> State {

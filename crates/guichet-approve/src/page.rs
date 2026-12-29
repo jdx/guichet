@@ -58,6 +58,12 @@ pub fn list(listing: &Listing) -> Markup {
     layout(
         "Waiting for approval",
         html! {
+            @if let Some(problem) = &listing.log_problem {
+                p.bad {
+                    "Earlier commits can have approvals that aren't shown here: "
+                    (plain(problem, MAX_PATH))
+                }
+            }
             @if none { p { "No pull request is open." } }
             form action="/confirm" method="get" {
                 @for (repository, section) in &listing.repositories {
@@ -91,8 +97,12 @@ fn section(repository: &str, section: &Section) -> Markup {
                     } @else if row.approved_before {
                         span.warn { "an earlier commit is still approved" } " "
                         (withdraw_link(&link))
-                    } @else if let Some(problem) = row.pull.problem() {
-                        span.quiet { "Can't be approved: " (problem) }
+                    } @else if row.state.checks.is_err() {
+                        span.warn { "it may already be approved" } " "
+                        (withdraw_link(&link))
+                    }
+                    @if let Some(problem) = row.pull.problem() {
+                        p.quiet { "Can't be approved: " (problem) }
                     }
                     label {
                         @if waiting(row) {
