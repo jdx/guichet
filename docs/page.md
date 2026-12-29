@@ -36,7 +36,7 @@ It isn't a secret, but a deploy keeps secrets and removes other settings.
 
 ## Your pull requests
 
-guichet also sees [how far along your pull requests are](design-work-items.md#the-user-s-pull-requests).
+guichet also sees [how far along your pull requests are](design-work-items.md#the-users-pull-requests).
 Two more settings are for that, and are set the same way:
 
 | Setting | What it is | Without it |
