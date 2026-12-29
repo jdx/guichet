@@ -36,18 +36,18 @@ query($owner: String!, $name: String!, $number: Int!,
       comments(first: 100, after: $comments) {
         pageInfo { hasNextPage endCursor }
         nodes { url createdAt lastEditedAt body
-          author { __typename login } editor { login } }
+          author { __typename login } editor { __typename login } }
       }
       reviews(first: 100, after: $reviews) {
         pageInfo { hasNextPage endCursor }
         nodes { url createdAt lastEditedAt body
-          author { __typename login } editor { login } commit { oid } }
+          author { __typename login } editor { __typename login } commit { oid } }
       }
       reviewThreads(first: 100, after: $threads) {
         pageInfo { hasNextPage endCursor }
         nodes { id isResolved resolvedBy { login }
           comments(first: 50) { totalCount nodes { url createdAt lastEditedAt body
-            author { __typename login } editor { login } originalCommit { oid } } }
+            author { __typename login } editor { __typename login } originalCommit { oid } } }
         }
       }
     }
@@ -194,7 +194,7 @@ struct PostData {
     last_edited_at: Option<Timestamp>,
     body: String,
     author: Option<Actor>,
-    editor: Option<Login>,
+    editor: Option<Actor>,
     /// Only a review has one.
     #[serde(default)]
     commit: Option<Oid>,
@@ -516,17 +516,19 @@ fn account_named(login: &str) -> Account {
 }
 
 fn post(data: PostData, review: bool) -> Post {
-    let author = data.author.map(|by| Account {
+    let account = |by: Actor| Account {
         bot: by.kind == "Bot",
         login: account_named(&by.login).login,
-    });
-    let edited_by = data.editor.map(|by| account_named(&by.login).login);
+    };
+    let author = data.author.map(account);
+    // A person can have the name of a bot.
+    let edited_by = data.editor.map(account);
     Post {
         // The rest of the link changes with the name of the repository.
         anchor: (data.url.rsplit_once('#')).map_or(data.url.clone(), |(_, end)| end.into()),
         // An edit by nobody could be by anybody.
         edited_by_other: data.last_edited_at.is_some()
-            && (edited_by.is_none() || edited_by != author.as_ref().map(|by| by.login.clone())),
+            && (edited_by.is_none() || edited_by != author),
         author,
         at: data.created_at,
         edited_at: data.last_edited_at,
@@ -553,7 +555,9 @@ fn are_own(issues: &Issues, body: &str, owner: &str) -> bool {
             _ => return false,
         }
     }
-    let others = body.split("https://github.com/").skip(1).any(|link| {
+    // Also with `http`, `www` or capital letters, which GitHub makes links of too.
+    let lower = body.to_ascii_lowercase();
+    let others = lower.split("github.com/").skip(1).any(|link| {
         let end = link.find(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c)));
         let path = &link[..end.unwrap_or(link.len())];
         let parts: Vec<_> = path.split('/').collect();
@@ -614,6 +618,12 @@ mod tests {
         assert!(!own(vec![issue(5, Some("someone"))], ""));
         assert!(!own(vec![issue(5, None)], ""));
         assert!(!own(vec![None], ""));
+        for body in [
+            "See https://GitHub.com/example/widget/issues/3",
+            "See HTTP://www.github.com/example/widget/Discussions/3.",
+        ] {
+            assert!(!own(vec![], body), "{body}");
+        }
         // GitHub says nothing about a repository that the app may not see.
         for body in [
             "Fixes example/other#6",

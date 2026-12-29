@@ -175,7 +175,11 @@ fn check(desk: &Desk) -> Result<()> {
             .installation(repository)
             .and_then(|installation| {
                 desk.github.open_pulls(repository)?;
-                Ok(permissions(&installation.permissions, issues))
+                // Another repository of the same installation can need it.
+                let actual = &installation.permissions;
+                let needed = desk.config.rules(repository).is_some();
+                let issues = issues && (needed || actual.contains_key(ISSUES.0));
+                Ok(permissions(actual, issues))
             });
         report(repository, problems.unwrap_or_else(failed));
     }

@@ -123,10 +123,13 @@ fn a_later_look_notices_what_is_new() {
     edited["lastEditedAt"] = "2026-01-01T00:00:05Z".into();
     setup.talk("comments", json!([edited]));
     asks("changed what coderabbitai wrote");
-    edited["editor"] = json!({ "login": "octo-agent" });
+    edited["editor"] = json!({ "__typename": "User", "login": "octo-agent" });
     setup.talk("comments", json!([edited]));
     asks("changed what coderabbitai wrote");
-    edited["editor"] = json!({ "login": "coderabbitai" });
+    edited["editor"] = json!({ "__typename": "User", "login": "coderabbitai" });
+    setup.talk("comments", json!([edited]));
+    asks("changed what coderabbitai wrote");
+    edited["editor"] = json!({ "__typename": "Bot", "login": "coderabbitai" });
     setup.talk("comments", json!([edited]));
     assert_eq!(setup.verdict(&first), Verdict::Mark);
     let mut gone = comment(1, "User", "");
