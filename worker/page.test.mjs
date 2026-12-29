@@ -150,30 +150,35 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   }
 });
 
-test("a page for single approvals only gets what it accepts", () => {
-  const APPROVALS = "https://approve.example single example/widget";
+test("the approval page on Cloudflare gets several too, but has no list", () => {
   const ready = [
     pull(1),
     pull(2, { below: [[1, false]], onto: "one" }),
     pull(3, { below: [[9, true]], onto: "nine" }),
     pull(4, { approved: true, onto: "five" }),
-    pull(5),
     pull(6, { repo: "example/other", onto: "six" }),
+    pull(200, { below: Array.from({ length: 50 }, (_, i) => [100 + i, false]), onto: "many" }),
   ];
-  const page = html(row({ pulls: pulls({ ready, rest: [pull(7, { why: ["made up"] })] }) }), { APPROVALS });
-  const button = (number, repo = "widget") => /class="button" href="([^"]+)"[^>]*>([^<]+)</.exec(part(page, `pr-example/${repo}#${number}`)).slice(1);
-  const github = (number, repo = "widget") => `https://github.com/example/${repo}/pull/${number}`;
-  assert.deepEqual(button(1), [confirm(1), "Approve"]);
-  assert.deepEqual(button(2), [github(2), "Open on GitHub"]);
-  assert.deepEqual(button(3), [github(3), "Open on GitHub"]);
-  assert.deepEqual(button(4), [github(4), "Merge on GitHub"]);
-  assert.deepEqual(button(6, "other"), [github(6, "other"), "Merge on GitHub"]);
-  // It has no list, and takes one at a time.
-  assert.deepEqual(links(page).filter((link) => link.startsWith("https://approve.example")), [confirm(1), confirm(5)]);
-  assert.ok(!page.includes("The setting"));
+  // `single` is the word from when it took one at a time.
+  for (const word of ["cloudflare", "single"]) {
+    const APPROVALS = `https://approve.example ${word} example/widget`;
+    const page = html(row({ pulls: pulls({ ready, rest: [pull(7, { why: ["made up"] })] }) }), { APPROVALS });
+    const button = (number, repo = "widget") => /class="button" href="([^"]+)"[^>]*>([^<]+)</.exec(part(page, `pr-example/${repo}#${number}`)).slice(1);
+    const github = (number, repo = "widget") => `https://github.com/example/${repo}/pull/${number}`;
+    assert.deepEqual(button(1), [confirm(1), "Approve"]);
+    assert.deepEqual(button(2), [confirm(1, 2), "Approve both"]);
+    assert.deepEqual(button(3), [confirm(3), "Approve"]);
+    assert.deepEqual(button(4), [github(4), "Merge on GitHub"]);
+    assert.deepEqual(button(6, "other"), [github(6, "other"), "Merge on GitHub"]);
+    assert.deepEqual(button(200), [github(200), "Open on GitHub"]);
+    const approvals = links(page).filter((link) => link.startsWith("https://approve.example"));
+    assert.deepEqual(approvals, [confirm(1), confirm(1, 2), confirm(3), confirm(1, 2, 3)]);
+    assert.match(page, /It needs your sign-in and your passkey/);
+    assert.ok(!page.includes("The setting"));
+  }
 
-  const wrong = html(row({ pulls: pulls({ ready }) }), { APPROVALS: "https://approve.example singel example/widget" });
-  assert.match(wrong, /The setting APPROVALS has &#34;singel&#34;, which isn&#39;t a repository/);
+  const wrong = html(row({ pulls: pulls({ ready }) }), { APPROVALS: "https://approve.example cloudflair example/widget" });
+  assert.match(wrong, /The setting APPROVALS has &#34;cloudflair&#34;, which isn&#39;t a repository/);
 });
 
 test("at most 50 are approved at once, and never one without what is below", () => {
