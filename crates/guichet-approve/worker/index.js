@@ -83,8 +83,8 @@ export class ApprovalDesk {
         const id = crypto.randomUUID();
         this.take()?.challenge.free();
         const lifetime = challenge.lifetime() * 1000;
-        // Cloudflare clears the memory of an idle object after about ten seconds. A
-        // waiting timer keeps it, for as long as a confirmation is valid.
+        // Cloudflare clears the memory of an idle object within seconds. A waiting timer
+        // keeps it, for as long as a confirmation is valid.
         const timer = setTimeout(() => this.take()?.challenge.free(), lifetime);
         this.pending = { id, target, challenge, timer, expires: Date.now() + lifetime };
         return Response.json({ id, target, options: JSON.parse(challenge.options()) }, { headers });
