@@ -4,9 +4,10 @@
 //! Nobody logs in: whoever can reach the page can look at it. Every change
 //! needs a passkey.
 
-use crate::desk::{Action, Desk, MAX_TARGETS, Target};
+use crate::desk::Desk;
+use crate::github::wait;
 use crate::view::{Cache, Refused, approvals, asked, read};
-use crate::{Clock, journal, page};
+use crate::{Clock, journal};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
@@ -16,17 +17,14 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
+use guichet_approval::desk::{Action, MAX_TARGETS, Target};
+use guichet_approval::page::{self, Markup};
 use guichet_approval::{PublicKeyCredential, RegisterPublicKeyCredential};
-use maud::Html as Markup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
-
-const SCRIPT: &str = include_str!("page.js");
-const CHOICE: &str = include_str!("choice.js");
-const STYLE: &str = include_str!("page.css");
 
 /// Nothing from elsewhere is loaded, and nobody can put the page in a frame.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
@@ -45,9 +43,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/", get(home))
         .route("/confirm", get(confirm))
         .route("/passkeys/new", get(new_passkey))
-        .route("/page.js", get(|| asset("text/javascript", SCRIPT)))
-        .route("/choice.js", get(|| asset("text/javascript", CHOICE)))
-        .route("/page.css", get(|| asset("text/css", STYLE)))
+        .route("/page.js", get(|| asset("text/javascript", page::SCRIPT)))
+        .route("/choice.js", get(|| asset("text/javascript", page::CHOICE)))
+        .route("/page.css", get(|| asset("text/css", page::STYLE)))
         .route("/api/confirm/start", post(confirm_start))
         .route("/api/confirm/finish", post(confirm_finish))
         .route("/api/passkeys/start", post(passkey_start))
@@ -154,7 +152,7 @@ fn slow(
 async fn home(State(app): Shared) -> Response {
     slow(app, "the open pull requests", |app| {
         let listing = app.listing.get(&app.desk, (app.clock)());
-        page::list(&listing, &app.desk.config)
+        page::list(&listing, &app.desk.config.site())
     })
 }
 
@@ -198,7 +196,7 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
         }
         match action {
             Action::Approve | Action::WhenDone => {
-                page::confirm(&asked(&app.desk, &pulls, refused), single, config)
+                page::confirm(&asked(&app.desk, &pulls, refused), single, &config.site())
             }
             Action::Withdraw => {
                 // Approvals of what was on top cover these changes too. Others of the
@@ -224,14 +222,14 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
                     }
                 }
                 pulls.extend(above.keys().cloned());
-                let mut found = read(&pulls, &mut refused, |repository, number| {
-                    let mut approvals = approvals(&app.desk, repository, number)?;
+                let mut found = wait(read(&pulls, &mut refused, async |repository, number| {
+                    let mut approvals = approvals(&app.desk, repository, number).await?;
                     if let Some((commits, on)) = above.get(&(repository.to_string(), number)) {
                         (approvals.targets).retain(|target| commits.contains(&target.commit));
                         approvals.on = on.clone();
                     }
                     Ok(approvals)
-                });
+                }));
                 let mut room = MAX_TARGETS;
                 let mut left = 0;
                 for approvals in &mut found {

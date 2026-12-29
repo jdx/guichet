@@ -9,7 +9,6 @@ use crate::Clock;
 use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use futures_util::FutureExt;
 pub use guichet_approval::github::*;
 use jdx_err::{Result, WrapErr, bail, err};
 use jiff::{SignedDuration, Timestamp};
@@ -21,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the app may be allowed to do. More is reported as a problem.
@@ -34,7 +33,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
 /// What it also needs for "merge when it's done".
 pub const ISSUES: (&str, &str) = ("issues", "read");
 
-pub struct GitHub {
+#[derive(Clone)]
+pub struct GitHub(Arc<Connection>);
+
+pub struct Connection {
     agent: ureq::Agent,
     api: String,
     app_id: u64,
@@ -65,6 +67,14 @@ pub struct Installation {
     pub permissions: BTreeMap<String, String>,
 }
 
+impl std::ops::Deref for GitHub {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0
+    }
+}
+
 impl GitHub {
     pub fn new(config: &Config, key_pem: &[u8], clock: Clock) -> Result<Self> {
         let agent = ureq::Agent::config_builder()
@@ -78,7 +88,7 @@ impl GitHub {
             .user_agent("guichet-approve")
             .build()
             .into();
-        Ok(Self {
+        Ok(Self(Arc::new(Connection {
             agent,
             api: config.api.clone(),
             app_id: config.app_id,
@@ -86,28 +96,19 @@ impl GitHub {
             key: read_key(key_pem)?,
             clock,
             read_tokens: Mutex::default(),
-        })
-    }
-
-    pub fn app(&self) -> Result<App> {
-        self.send("GET", "/app", &self.app_login()?, None)?.parse()
-    }
-
-    pub fn installation(&self, repository: &str) -> Result<Installation> {
-        let path = format!("/repos/{repository}/installation");
-        self.send("GET", &path, &self.app_login()?, None)?.parse()
+        })))
     }
 
     pub fn open_pulls(&self, repository: &str) -> Result<(Vec<Pull>, bool)> {
-        ready(Api(self).open_pulls(repository))
+        wait(Api(self).open_pulls(repository))
     }
 
     pub fn pull(&self, repository: &str, number: u64) -> Result<Pull> {
-        ready(Api(self).pull(repository, number))
+        wait(Api(self).pull(repository, number))
     }
 
     pub fn below(&self, repository: &str, pull: &Pull) -> Result<Vec<Pull>> {
-        ready(Api(self).below(repository, pull))
+        wait(Api(self).below(repository, pull))
     }
 
     pub fn files(
@@ -116,19 +117,15 @@ impl GitHub {
         pull: &Pull,
         below: &[Pull],
     ) -> Result<(Vec<ChangedFile>, bool)> {
-        ready(Api(self).files(repository, pull, below))
+        wait(Api(self).files(repository, pull, below, true))
     }
 
     pub fn checks(&self, repository: &str, commit: &str) -> Result<Checks> {
-        ready(Api(self).checks(repository, commit))
-    }
-
-    pub fn reviews(&self, repository: &str, number: u64) -> Result<Reviews> {
-        ready(Api(self).reviews(repository, number))
+        wait(Api(self).checks(repository, commit))
     }
 
     pub fn threads_block(&self, repository: &str, branch: &str) -> Result<bool> {
-        ready(Api(self).threads_block(repository, branch))
+        wait(Api(self).threads_block(repository, branch))
     }
 
     /// Add the check run to a commit. Returns its id.
@@ -140,7 +137,18 @@ impl GitHub {
         why: Why,
         confirmation: &str,
     ) -> Result<u64, MarkError> {
-        ready(Api(self).mark(repository, commit, conclusion, why, confirmation))
+        wait(Api(self).mark(repository, commit, conclusion, why, confirmation))
+    }
+}
+
+impl Connection {
+    pub fn app(&self) -> Result<App> {
+        self.send("GET", "/app", &self.app_login()?, None)?.parse()
+    }
+
+    pub fn installation(&self, repository: &str) -> Result<Installation> {
+        let path = format!("/repos/{repository}/installation");
+        self.send("GET", &path, &self.app_login()?, None)?.parse()
     }
 
     /// Ask with GraphQL. Fields named in `optional` can be missing in the answer, if
@@ -296,14 +304,27 @@ impl GitHub {
 
 impl Host for GitHub {
     async fn read(&self, repository: &str, path: &str) -> Result<Answer> {
-        let token = self.read_token(repository, false)?;
-        self.send("GET", path, &token, None)
+        let (connection, repository, path) =
+            (self.0.clone(), repository.to_string(), path.to_string());
+        let answer = on_a_thread(move || {
+            let token = connection.read_token(&repository, false)?;
+            connection.send("GET", &path, &token, None)
+        });
+        answer
+            .await
+            .unwrap_or_else(|| Err(err!("the program failed")))
     }
 
     async fn send_mark(&self, repository: &str, body: &Value) -> Result<Answer, MarkError> {
-        let token = (self.token(repository, &[("checks", "write")])).map_err(MarkError::Refused)?;
-        let path = format!("/repos/{repository}/check-runs");
-        (self.send("POST", &path, &token.token, Some(body))).map_err(MarkError::Unconfirmed)
+        let (connection, repository, body) = (self.0.clone(), repository.to_string(), body.clone());
+        let answer = on_a_thread(move || {
+            let token = (connection.token(&repository, &[("checks", "write")]))
+                .map_err(MarkError::Refused)?;
+            let path = format!("/repos/{repository}/check-runs");
+            (connection.send("POST", &path, &token.token, Some(&body)))
+                .map_err(MarkError::Unconfirmed)
+        });
+        (answer.await).unwrap_or_else(|| Err(MarkError::Unconfirmed(err!("the program failed"))))
     }
 
     fn own_check(&self) -> (&str, u64) {
@@ -311,11 +332,17 @@ impl Host for GitHub {
     }
 }
 
-/// The result of something that waits only for [`GitHub`], which blocks until it has an
-/// answer.
-fn ready<T>(work: impl Future<Output = T>) -> T {
-    work.now_or_never()
-        .expect("a blocking host never makes anyone wait")
+/// Run something that blocks, without blocking whoever waits for it. `None` if it failed.
+async fn on_a_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    // Without a thread, the sender is gone, and so is the answer.
+    let _ = std::thread::Builder::new().spawn(move || sender.send(f()));
+    receiver.await.ok()
+}
+
+/// Block until something that asks GitHub is ready.
+pub fn wait<T>(work: impl Future<Output = T>) -> T {
+    futures_executor::block_on(work)
 }
 
 pub fn read_key(pem: &[u8]) -> Result<RsaKeyPair> {

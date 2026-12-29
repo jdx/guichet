@@ -306,6 +306,14 @@ impl Answer {
 /// Reads GitHub through a [`Host`].
 pub struct Api<'a, H>(pub &'a H);
 
+impl<H> Clone for Api<'_, H> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<H> Copy for Api<'_, H> {}
+
 impl<H: Host> Api<'_, H> {
     /// The open pull requests, and whether that is all of them.
     pub async fn open_pulls(&self, repository: &str) -> Result<(Vec<Pull>, bool)> {
@@ -444,16 +452,23 @@ impl<H: Host> Api<'_, H> {
     /// around the time. Most entries name their commit too, which is checked as
     /// well. A push to the branch below doesn't change it, so the last one in
     /// `below` has to stay the same too.
+    ///
+    /// `patches` is whether to keep what changed in each. That can be a lot.
     pub async fn files(
         &self,
         repository: &str,
         pull: &Pull,
         below: &[Pull],
+        patches: bool,
     ) -> Result<(Vec<ChangedFile>, bool)> {
         let path = format!("/repos/{repository}/pulls/{}/files", pull.number);
         // Whether there is another page doesn't matter. GitHub's count is right even if
         // it is more than the list can have.
-        let (files, _) = self.pages::<ChangedFile>(repository, &path).await?;
+        let keep = |mut file: ChangedFile| {
+            file.patch = file.patch.filter(|_| patches);
+            file
+        };
+        let (files, _) = self.pages_of(repository, &path, keep).await?;
         let commit = format!("ref={}", pull.head.sha);
         let same = |f: &ChangedFile| {
             // A deleted file is only in the commit before.
@@ -594,13 +609,23 @@ impl<H: Host> Api<'_, H> {
         repository: &str,
         path: &str,
     ) -> Result<(Vec<T>, bool)> {
+        self.pages_of(repository, path, |entry| entry).await
+    }
+
+    /// The same, with only what `keep` leaves of each entry.
+    async fn pages_of<T: DeserializeOwned>(
+        &self,
+        repository: &str,
+        path: &str,
+        keep: impl Fn(T) -> T,
+    ) -> Result<(Vec<T>, bool)> {
         let separator = if path.contains('?') { '&' } else { '?' };
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
             let path = format!("{path}{separator}per_page={PAGE}&page={page}");
             let entries: Vec<T> = self.read(repository, &path).await?;
             let last = entries.len() < PAGE;
-            all.extend(entries);
+            all.extend(entries.into_iter().map(&keep));
             if last {
                 return Ok((all, true));
             }

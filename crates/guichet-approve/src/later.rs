@@ -6,12 +6,13 @@
 //! looking until GitHub has merged, and takes the mark back if anything is new.
 
 use crate::desk::Desk;
+use crate::files;
 use crate::github::{Conclusion, MarkError, Pull, Why};
 use crate::journal::{self, Entry, Event};
 use crate::look::{Look, look, look_at};
 use crate::pending::{self, Pending};
-use crate::{files, text::plain};
 use guichet_approval::done::{Rules, Verdict, judge};
+use guichet_approval::text::plain;
 use jdx_err::{Result, ensure};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::HashMap;

@@ -13,62 +13,19 @@ use crate::pending::{self, Pending};
 use crate::{Clock, files, parallel};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+pub use guichet_approval::desk::*;
 use guichet_approval::done::{GoAhead, Verdict, excused, judge};
 use guichet_approval::*;
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 const CHALLENGE_TIME: SignedDuration = SignedDuration::from_secs(CHALLENGE_SECONDS as i64);
-/// Pull requests in one confirmation.
-pub const MAX_TARGETS: usize = 50;
 /// Challenges waiting at the same time.
 const MAX_WAITING: usize = 1000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    Approve,
-    Withdraw,
-    /// Merge it when it's done.
-    #[serde(rename = "when-done")]
-    WhenDone,
-}
-
-/// One commit of one pull request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Target {
-    pub repository: String,
-    pub number: u64,
-    pub commit: String,
-}
-
-impl Target {
-    /// The newest commit of `pull`.
-    pub fn of(repository: &str, pull: &Pull) -> Self {
-        Self {
-            repository: repository.to_string(),
-            number: pull.number,
-            commit: pull.head.sha.clone(),
-        }
-    }
-}
-
-/// What happened to one [`Target`].
-#[derive(Debug, Serialize)]
-pub struct Outcome {
-    #[serde(flatten)]
-    pub target: Target,
-    pub done: bool,
-    /// Whether GitHub gave no clear answer, so that it may be done.
-    pub unclear: bool,
-    pub message: String,
-}
 
 pub struct Desk {
     pub config: Config,

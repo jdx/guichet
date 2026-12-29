@@ -3,9 +3,13 @@
 //!
 //! [`done`] decides what an earlier confirmation covers.
 
+pub mod desk;
 pub mod done;
 pub mod github;
+pub mod page;
 pub mod risk;
+pub mod text;
+pub mod view;
 
 use jdx_err::{Result, WrapErr, ensure, err};
 use serde::Deserialize;

@@ -23,7 +23,7 @@ run = "cargo build"
 description = "Run the tests"
 tools = { node = "24" }
 run = [
-  "node --test crates/guichet-approve/src/tests/choice.test.mjs",
+  "node --test crates/guichet-approval/src/tests/choice.test.mjs",
   "cargo test --workspace",
 ]
 
