@@ -215,7 +215,7 @@ pub fn judge(go: &GoAhead, seen: &Seen, rules: &Rules) -> Verdict {
         ask.push("it doesn't go straight into the default branch".into());
     }
     if !seen.threads_block {
-        ask.push("the repository doesn't require review threads to be resolved".into());
+        ask.push("no active ruleset requires review threads to be resolved".into());
     }
 
     words(go, seen, rules, &mut ask);
