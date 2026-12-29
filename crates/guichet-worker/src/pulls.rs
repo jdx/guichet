@@ -27,6 +27,8 @@ const SOON: SignedDuration = SignedDuration::from_mins(5);
 const WHILE_READY: SignedDuration = SignedDuration::from_mins(10);
 /// A conflict or a check that ran again doesn't show up in the search.
 const OTHERWISE: SignedDuration = SignedDuration::from_mins(30);
+/// The same if nothing has changed there for a day or longer.
+const WHILE_QUIET: SignedDuration = SignedDuration::from_hours(2);
 /// What was written is read again after this long, even if GitHub says that nothing
 /// changed.
 const TALK_LASTS: SignedDuration = SignedDuration::from_hours(1);
@@ -72,6 +74,7 @@ pub async fn run(
     settings: &Settings<'_>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
+    github.begin_second_half();
     if github.is_spent(clock()) {
         return Ok(());
     }
@@ -104,7 +107,7 @@ pub async fn run(
             Ok(None) => store.forget_pull(at).await?,
             Ok(Some(facts)) => {
                 store
-                    .looked_at_pull(at, &facts, now + again(&facts))
+                    .looked_at_pull(at, &facts, now + again(&facts, now))
                     .await?;
             }
             Err(err) => {
@@ -118,14 +121,28 @@ pub async fn run(
     Ok(())
 }
 
-fn again(facts: &Facts) -> SignedDuration {
-    let runs = |b: &Blocker| matches!(b, Blocker::Reviewing(_) | Blocker::ChecksRunning(_));
-    if facts.is_fresh() || !facts.finished || facts.checks.iter().any(runs) {
-        SOON
+/// How long to wait until the next look. The longer nothing has changed, the longer that is,
+/// except while it is ready. Then a mistake is worse.
+fn again(facts: &Facts, now: Timestamp) -> SignedDuration {
+    let quiet = now.duration_since(facts.updated_at);
+    let runs = |b: &Blocker| {
+        matches!(
+            b,
+            Blocker::Reviewing(_) | Blocker::ChecksRunning(_) | Blocker::Unknown(_)
+        )
+    };
+    if facts.is_fresh() {
+        // Once is enough, but only after that time.
+        now.duration_until(facts.settled_at())
+            .max(SignedDuration::from_mins(1))
+    } else if facts.checks.iter().any(runs) {
+        (quiet / 6).clamp(SOON, OTHERWISE)
+    } else if !facts.finished {
+        (quiet / 6).clamp(SOON, WHILE_QUIET)
     } else if facts.checks.is_empty() && facts.talk.blockers.is_empty() {
         WHILE_READY
     } else {
-        OTHERWISE
+        (quiet / 12).clamp(OTHERWISE, WHILE_QUIET)
     }
 }
 
@@ -222,7 +239,8 @@ async fn look(
     now: Timestamp,
 ) -> Result<Option<Facts>> {
     let path = format!("repos/{}/pulls/{}", at.repo, at.number);
-    let pull: PullRequest = read(&follow(github, &path, None).await?)?;
+    let answer = follow(github, &path, None).await?;
+    let pull: PullRequest = read(&answer)?;
     if pull.state != "open" || pull.draft {
         return Ok(None);
     }
@@ -256,16 +274,23 @@ async fn look(
             blockers.push(Blocker::Blocked(why.into()));
         }
         // There may be a new commit, comment or conflict since the first request.
-        let still: PullRequest = read(&follow(github, &path, None).await?)?;
+        let still = follow(github, &path, answer.header("etag")).await?;
         let facts = |p: &PullRequest| {
             let merge = (p.mergeable, p.mergeable_state.clone());
             (p.head.sha.clone(), p.updated_at, merge)
         };
-        if facts(&still) != facts(&pull) {
+        if still.status != 304 && facts(&read(&still)?) != facts(&pull) {
             blockers.push(Blocker::Unknown("it changed while guichet looked".into()));
         }
     }
     let before = at.facts.as_ref().filter(|f| f.head == pull.head.sha);
+    // A push changes `updated_at` too, and the checks begin after it. So the commit is at
+    // least as old as both say.
+    let pushed = checks
+        .began
+        .max(Some(pull.updated_at))
+        .unwrap_or(now)
+        .min(now);
     let base = pull.base;
     let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
     let below = match &onto {
@@ -274,7 +299,7 @@ async fn look(
     };
     Ok(Some(Facts {
         repo_id: base.repo.id,
-        head_at: before.map_or(now, |f| f.head_at),
+        head_at: before.map_or(pushed, |f| f.head_at.min(pushed)),
         head: pull.head.sha,
         looked_at: now,
         updated_at: pull.updated_at,
@@ -370,6 +395,8 @@ struct Checks {
     reviewers: BTreeMap<String, Timestamp>,
     /// `None` if there is no such check.
     approved: Option<bool>,
+    /// When the first one began.
+    began: Option<Timestamp>,
 }
 
 /// A check that passed, and the app that it is from. GitHub doesn't say the app of a commit
@@ -462,7 +489,10 @@ async fn checks(
         bail!("GitHub didn't list every commit status");
     }
 
-    let mut checks = Checks::default();
+    let mut checks = Checks {
+        began: runs.iter().filter_map(|run| run.started_at).min(),
+        ..Checks::default()
+    };
     let mut running = 0;
     let mut failed = Vec::new();
     for run in runs {
@@ -1127,12 +1157,19 @@ mod tests {
     #[test]
     fn a_new_commit_isnt_ready_right_away() {
         let world = World::new();
-        assert_eq!(world.run(0).unwrap().len(), 9);
-        assert_eq!(world.now(0), (Working, "it has just changed".into()));
+        world.answer(SEARCH, search(&[(7, -1)]));
+        world.change(PULL, json!({ "updated_at": time(-1) }));
+        // GitHub may not show all of it yet.
+        assert_eq!(world.run(0).unwrap(), ["user", SEARCH]);
+        assert_eq!(world.run(1).unwrap().len(), 8);
+        assert_eq!(world.now(1), (Working, "it has just changed".into()));
+        assert!(world.run(3).unwrap().is_empty());
+        let late = "it had just changed when guichet looked";
+        assert_eq!(world.now(4), (Working, late.into()));
         // What was written is read again, as long as something may still arrive.
-        world.run(5).unwrap();
-        assert_eq!(world.now(5), (Ready, String::new()));
-        assert_eq!(world.pulls(5).ready[0].name, "example/widget#7");
+        assert_eq!(world.run(4).unwrap().len(), 8);
+        assert_eq!(world.now(4), (Ready, String::new()));
+        assert_eq!(world.pulls(4).ready[0].name, "example/widget#7");
 
         // Another commit, before guichet looks: the search says that something changed.
         world.answer(SEARCH, search(&[(7, 9)]));
@@ -1146,7 +1183,9 @@ mod tests {
             json!({ "total_count": 0, "statuses": [] }),
         );
         world.run(10).unwrap();
-        let (state, why) = world.now(10);
+        assert_eq!(world.now(10).1, "it changed after guichet's last look");
+        world.run(11).unwrap();
+        let (state, why) = world.now(11);
         assert_eq!(state, Working);
         assert!(
             why.contains("no check of the newest commit has finished"),
@@ -1162,15 +1201,53 @@ mod tests {
     }
 
     #[test]
+    fn an_old_one_is_ready_at_the_first_look() {
+        let world = World::new();
+        assert_eq!(world.run(0).unwrap().len(), 9);
+        assert_eq!(world.now(0), (Ready, String::new()));
+        // Unless its checks have only just begun, whatever GitHub says about the rest.
+        let world = World::new();
+        let mut test = test_run(Some("success"));
+        test["started_at"] = json!(time(-2));
+        world.answer(RUNS, runs(&[test]));
+        world.run(0).unwrap();
+        assert_eq!(world.now(0), (Working, "it has just changed".into()));
+        world.run(3).unwrap();
+        assert_eq!(world.now(3).0, Ready);
+    }
+
+    #[test]
+    fn what_is_quiet_is_looked_at_less_often() {
+        // When it is looked at after the first time.
+        let looks = |hours: i64, change: Value, conclusion: Option<&str>| {
+            let world = World::new();
+            world.answer(SEARCH, search(&[(7, -60 * hours)]));
+            world.change(PULL, json!({ "updated_at": time(-60 * hours) }));
+            world.change(PULL, change);
+            world.answer(RUNS, runs(&[test_run(conclusion)]));
+            let looks = |minute: &i64| world.run(*minute).unwrap().iter().any(|path| path == PULL);
+            (0..=130).filter(looks).skip(1).take(2).collect::<Vec<_>>()
+        };
+        assert_eq!(looks(1, json!({}), Some("failure")), [30, 60]);
+        assert_eq!(looks(48, json!({}), Some("failure")), [120]);
+        assert_eq!(looks(48, json!({}), None), [30, 60]);
+        assert_eq!(
+            looks(48, json!({ "mergeable": null }), Some("success")),
+            [30, 60]
+        );
+        // Being wrong is worst while it is ready.
+        assert_eq!(looks(48, json!({}), Some("success")), [10, 20]);
+    }
+
+    #[test]
     fn a_commit_during_the_look_is_noticed() {
         let world = World::new();
-        world.run(0).unwrap();
         let mut later = pull();
         later["head"]["sha"] = "def".into();
         *world.later.borrow_mut() = Some((PULL.into(), later));
-        world.run(5).unwrap();
+        world.run(0).unwrap();
         assert_eq!(
-            world.now(5),
+            world.now(0),
             (Working, "it changed while guichet looked".into())
         );
     }
@@ -1190,13 +1267,13 @@ mod tests {
         // If nothing works anymore, the list doesn't stay as it was.
         let world = World::new();
         assert_eq!(world.state().0, Ready);
-        assert_eq!(world.now(49).0, Ready);
+        assert_eq!(world.now(45).0, Ready);
         assert_eq!(
-            world.now(51),
+            world.now(46),
             (Working, "guichet hasn't looked at it for a while".into())
         );
-        assert!(world.pulls(51).partial);
-        assert_eq!(world.pulls(51).behind, 1);
+        assert!(world.pulls(46).partial);
+        assert_eq!(world.pulls(46).behind, 1);
     }
 
     #[test]

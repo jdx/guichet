@@ -10,6 +10,9 @@ merges by itself. It is for people whose agents work with the same GitHub accoun
 they do: GitHub can't tell the two apart, so the approval has to come from somewhere
 that agents can't reach.
 
+This guide covers the standalone server. You can also
+[self-host a single-owner approval Worker on Cloudflare](cloudflare.md).
+
 ## How it works
 
 1. The page lists the open pull requests of the configured repositories, with their

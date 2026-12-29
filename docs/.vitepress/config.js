@@ -66,6 +66,7 @@ export default defineConfig({
           { text: "The page", link: "/page" },
           { text: "Working on something", link: "/working" },
           { text: "Approving pull requests", link: "/approvals/" },
+          { text: "Approvals on Cloudflare", link: "/approvals/cloudflare" },
           { text: "Is anything missing?", link: "/status" },
         ],
       },
