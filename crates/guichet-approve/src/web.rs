@@ -172,7 +172,7 @@ async fn confirm(
                 let ask = |repository: &str, number| {
                     let details = details(&app.desk, repository, number)?;
                     match details.pull.problem() {
-                        Some(problem) => Err(eyre::eyre!(problem)),
+                        Some(problem) => Err(jdx_err::err!(problem)),
                         None => Ok(details),
                     }
                 };
@@ -292,7 +292,7 @@ fn lowest_first(mut rest: Vec<Details>) -> Vec<Details> {
 fn read<T: Send>(
     pulls: &[(String, u64)],
     refused: &mut Vec<(String, String)>,
-    f: impl Fn(&str, u64) -> eyre::Result<T> + Sync,
+    f: impl Fn(&str, u64) -> jdx_err::Result<T> + Sync,
 ) -> Vec<T> {
     let results = crate::parallel(pulls, |(repository, number)| {
         f(repository, *number).map_err(|e| (format!("{repository}#{number}"), format!("{e:#}")))
@@ -321,7 +321,7 @@ type Answer = Result<Json<Value>, (StatusCode, Json<Value>)>;
 async fn answer<T: Send + 'static>(
     app: Arc<App>,
     body: Result<Json<T>, JsonRejection>,
-    f: impl FnOnce(&App, T) -> eyre::Result<Value> + Send + 'static,
+    f: impl FnOnce(&App, T) -> jdx_err::Result<Value> + Send + 'static,
 ) -> Answer {
     let refuse = |status, e: String| (status, Json(json!({ "error": e })));
     let Json(body) = body.map_err(|e| refuse(e.status(), e.body_text()))?;

@@ -3,11 +3,14 @@ mod client;
 mod config;
 mod session;
 
+use jdx_err::{PanicHook, Renderer};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    cli::run().unwrap_or_else(|err| {
-        eprintln!("Error: {err:#}");
-        ExitCode::FAILURE
-    })
+    PanicHook::new()
+        .app("guichet", env!("CARGO_PKG_VERSION"))
+        .issues_url("https://github.com/jdx/guichet/issues")
+        .install();
+
+    Renderer::new().handle_exit(cli::run())
 }

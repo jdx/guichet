@@ -4,9 +4,9 @@
 //! the user is on GitHub, and the user's own answers never send one.
 
 use crate::work::follow;
-use eyre::{Result, WrapErr, bail};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
+use jdx_err::{Result, WrapErr, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

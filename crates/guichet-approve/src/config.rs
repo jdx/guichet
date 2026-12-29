@@ -1,7 +1,7 @@
 //! What the program needs to know, from `config.toml` in its directory.
 
 use crate::files::require_private;
-use eyre::{Result, WrapErr, bail, ensure};
+use jdx_err::{Result, WrapErr, bail, ensure};
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

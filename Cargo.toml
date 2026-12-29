@@ -16,7 +16,7 @@ guichet-core = { version = "=0.1.0", path = "crates/guichet-core" }
 guichet-github = { version = "=0.1.0", path = "crates/guichet-github" }
 guichet-store = { version = "=0.1.0", path = "crates/guichet-store" }
 
-eyre = "0.6"
+jdx-err = "0.1"
 jiff = { version = "1", features = ["serde"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 js-sys = "0.3"

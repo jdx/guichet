@@ -21,8 +21,13 @@ mod web;
 #[cfg(test)]
 mod tests;
 
-fn main() -> eyre::Result<std::process::ExitCode> {
-    cli::run()
+fn main() -> std::process::ExitCode {
+    jdx_err::PanicHook::new()
+        .app("guichet-approve", env!("CARGO_PKG_VERSION"))
+        .issues_url("https://github.com/jdx/guichet/issues")
+        .install();
+
+    jdx_err::Renderer::new().handle_exit(cli::run())
 }
 
 /// Where the time comes from, so that tests can move it.

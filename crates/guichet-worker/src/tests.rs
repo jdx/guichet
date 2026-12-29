@@ -2,10 +2,10 @@
 //! ordered by a time that isn't in the entries, and moving while it is read.
 
 use crate::catch::{Catcher, Memory, Report, run};
-use eyre::{Result, bail};
 use guichet_core::{FULL_EVERY, Kind, Outcome, Status};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Store, ready, status};
+use jdx_err::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

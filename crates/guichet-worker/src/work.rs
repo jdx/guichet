@@ -1,9 +1,9 @@
 //! What `guichet start`, `stop` and `list` ask for.
 
-use eyre::{Result, WrapErr, bail};
 use guichet_core::{Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject};
 use guichet_github::{GitHub, Response};
 use guichet_store::Store;
+use jdx_err::{Result, WrapErr, bail};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

@@ -15,7 +15,7 @@ axum = { version = "0.8", default-features = false, features = [
   "tokio",
 ] }
 base64 = "0.22"
-eyre.workspace = true
+jdx-err = { workspace = true, features = ["cli"] }
 jiff.workspace = true
 maud = "0.28"
 ring = "0.17"

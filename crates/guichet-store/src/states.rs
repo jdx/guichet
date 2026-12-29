@@ -3,8 +3,8 @@
 
 use crate::database::sql;
 use crate::{Store, one, parse};
-use eyre::Result;
 use guichet_core::Item;
+use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 

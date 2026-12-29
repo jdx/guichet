@@ -3,7 +3,7 @@
 //! One JSON object per line in `approvals.jsonl`. Nothing in here is secret,
 //! but private repositories are named in it.
 
-use eyre::{Result, WrapErr};
+use jdx_err::{Result, WrapErr};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

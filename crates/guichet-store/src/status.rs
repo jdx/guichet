@@ -2,8 +2,8 @@
 
 use crate::database::sql;
 use crate::{Store, one, parse};
-use eyre::Result;
 use guichet_core::{Comparison, GAP, Gap, LONGEST_WITHOUT_LIST, List, Saved, Status, ago};
+use jdx_err::Result;
 use jiff::Timestamp;
 use serde::Deserialize;
 

@@ -8,7 +8,7 @@ use crate::files;
 use crate::journal::{self, Entry, Event};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use eyre::{Result, WrapErr, bail, ensure, eyre};
+use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -97,7 +97,7 @@ impl Passkeys {
     pub fn invitation(&self, code: &str) -> Result<Invitation> {
         let invitation = read::<Invitation>(&self.dir.join(INVITATION))?
             .filter(|i| i.expires > (self.clock)() && i.code == hash(&normalize(code)));
-        invitation.ok_or_else(|| eyre!("the code is wrong or has expired"))
+        invitation.ok_or_else(|| err!("the code is wrong or has expired"))
     }
 
     /// Use up an invitation and save the passkey.
@@ -150,7 +150,7 @@ impl Passkeys {
             .passkeys
             .iter_mut()
             .find(|p| p.passkey.cred_id() == id)
-            .ok_or_else(|| eyre!("this passkey was removed"))?;
+            .ok_or_else(|| err!("this passkey was removed"))?;
         let changed = named.passkey.update_credential(result) == Some(true);
         let named = named.clone();
         if changed {
@@ -204,7 +204,7 @@ fn new_code() -> Result<String> {
     let mut random = [0; 12];
     SystemRandom::new()
         .fill(&mut random)
-        .map_err(|_| eyre!("the system has no random numbers"))?;
+        .map_err(|_| err!("the system has no random numbers"))?;
     Ok(random
         .iter()
         .map(|b| ALPHABET[usize::from(b % 32)] as char)

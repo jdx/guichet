@@ -1,6 +1,6 @@
 //! Where guichet's Worker is, and the token for it.
 
-use eyre::{Result, WrapErr, bail};
+use jdx_err::{Result, WrapErr, bail};
 use serde::Deserialize;
 use std::fs::File;
 use std::io::Read;

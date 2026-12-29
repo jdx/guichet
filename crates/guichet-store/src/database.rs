@@ -1,7 +1,7 @@
 //! Where the statements run: D1, or SQLite in memory for tests. Both run the
 //! same SQL.
 
-use eyre::Result;
+use jdx_err::Result;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::pin::Pin;
@@ -39,7 +39,7 @@ pub use memory::{Memory, ready};
 #[cfg(feature = "sqlite")]
 mod memory {
     use super::*;
-    use eyre::bail;
+    use jdx_err::bail;
     use std::task::{Context, Poll, Waker};
     use std::{cell::Cell, rc::Rc};
 

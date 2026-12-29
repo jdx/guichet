@@ -3,10 +3,10 @@
 //! Cloudflare starts [`run`] every minute, perhaps on another machine each time.
 //! So what a [`Catcher`] remembers is kept in the database in between.
 
-use eyre::{Result, bail};
 use guichet_core::{FULL_EVERY, GAP, Kind, Outcome, Totals};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Listed, Page, Store};
+use jdx_err::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
