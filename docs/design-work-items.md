@@ -70,7 +70,8 @@ at everything on the list again every 10 minutes. That is free while nothing cha
 
 Looking never gets in the way of catching. It takes at most about 30 requests a minute,
 and stops when a third of GitHub's hourly limit is left, because other programs share
-it. So after the first start, it takes a few hours to go through everything.
+it. What is new and what has waited longest take turns. After the first start, it takes
+a few hours to go through everything.
 
 The page says how many items are overdue for a look, and how many the Worker can't see,
 such as those in private repositories. A look that failed is tried again after half an

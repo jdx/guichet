@@ -85,10 +85,11 @@ export function render(row, now, timeZone, nonce) {
   });
   const { items: waiting = [], behind = 0, unknown = 0 } = row.waiting ?? {};
   const waits = waiting.map(({ name, url, title, by, since, closed, answered }) => {
-    const state = closed ? "it was closed" : answered ? "answered before" : "never answered";
+    const reply = { true: "answered before", false: "never answered" }[answered];
+    const state = closed ? "it was closed" : reply;
     const link = `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
     const when = ago(Date.parse(since) / 1000, now);
-    return `<li>${link}<br><small>${escape(name)} · ${escape(by)} wrote ${when} · ${state}</small></li>`;
+    return `<li>${link}<br><small>${escape(name)} · ${escape(by)} wrote ${when}${state ? ` · ${state}` : ""}</small></li>`;
   });
   const holes = [];
   if (behind) holes.push(`guichet still has to look at ${count(behind, "item")}.`);

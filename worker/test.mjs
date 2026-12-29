@@ -89,6 +89,7 @@ test("the page shows who is waiting, and what it doesn't know", () => {
   assert.match(page, /issues\/7">&#60;b&#62;Help/);
   assert.match(page, /#7 · someone wrote 2 hours ago · never answered/);
   assert.match(page, /· answered before/);
+  assert.match(html({ items: [{ ...item, answered: null }] }), /wrote 2 hours ago<\/small>/);
   assert.match(page, /issues\/7">example\/widget#7<.*· it was closed/);
   assert.match(page, /may be incomplete. guichet still has to look at 1 item\. .* 2 items on GitHub/);
 });
@@ -159,6 +160,8 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   github.pages["/repos/example/widget/issues/80/comments"] = [
     { user: { login: "robot", type: "User" }, created_at: "2026-01-02T00:00:00Z" },
   ];
+  // Only what is new is looked at next.
+  db.exec("UPDATE states SET due_at = NULL");
   github.notify(500);
   github.notify(80);
   github.notify(501, { type: "SomethingNew" });

@@ -55,8 +55,8 @@ pub enum Look {
 pub struct State {
     pub etag: Option<String>,
     pub closed: bool,
-    /// The user has written something there.
-    pub answered: bool,
+    /// The user has written something there. `None` if guichet can't tell.
+    pub answered: Option<bool>,
     /// Who had the last word, and when. Machines don't count.
     pub word: Option<(String, Timestamp)>,
     /// It was someone else's, and nobody has answered.
@@ -82,27 +82,44 @@ pub struct WaitingItem {
     pub by: String,
     pub since: Timestamp,
     pub closed: bool,
-    pub answered: bool,
+    pub answered: Option<bool>,
 }
 
 /// GitHub is asked once a minute, so an item can be due for that long.
 const BEHIND: SignedDuration = SignedDuration::from_mins(3);
 
 impl Store {
-    /// What to look at now, at most `most`. What is new comes first.
+    /// What to look at now, at most `most`: in turns the newest and what has waited
+    /// longest, so that neither keeps the other out.
     pub async fn due(&self, now: Timestamp, most: usize) -> Result<Vec<Due>> {
-        let results = self
-            .db
-            .batch(&[sql!(
-                "SELECT st.subject_id, st.due_at, st.closed, st.waiting, st.word_at, st.etag, s.repo, s.type,
-                   CAST(s.ref AS INTEGER) AS number
-                 FROM states st JOIN subjects s ON s.id = st.subject_id
-                 WHERE st.due_at <= ?1 ORDER BY st.due_at DESC LIMIT ?2",
-                now.as_second(),
-                most as i64,
-            )])
-            .await?;
-        results[0].iter().map(parse).collect()
+        macro_rules! due {
+            ($order:literal) => {
+                sql!(
+                    concat!(
+                        "SELECT st.subject_id, st.due_at, st.closed, st.waiting, st.word_at, st.etag,
+                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+                         FROM states st JOIN subjects s ON s.id = st.subject_id
+                         WHERE st.due_at <= ?1 ORDER BY st.due_at ",
+                        $order,
+                        " LIMIT ?2"
+                    ),
+                    now.as_second(),
+                    most as i64,
+                )
+            };
+        }
+        let results = self.db.batch(&[due!("DESC"), due!("ASC")]).await?;
+        let mut due: Vec<Due> = Vec::new();
+        for (new, old) in results[0].iter().zip(&results[1]) {
+            for row in [new, old] {
+                let row: Due = parse(row)?;
+                if due.iter().all(|d| d.subject_id != row.subject_id) {
+                    due.push(row);
+                }
+            }
+        }
+        due.truncate(most);
+        Ok(due)
     }
 
     /// Save what a look found, and when to look again. This does nothing if there was a
@@ -140,7 +157,7 @@ impl Store {
                 again,
                 state.etag,
                 i64::from(state.closed),
-                i64::from(state.answered),
+                state.answered.map(i64::from),
                 state.word.as_ref().map(|(who, _)| who.clone()),
                 state.word.as_ref().map(|(_, at)| at.as_second()),
                 i64::from(state.waiting),
@@ -163,7 +180,7 @@ impl Store {
             word_by: String,
             word_at: i64,
             closed: i64,
-            answered: i64,
+            answered: Option<i64>,
         }
         #[derive(Deserialize)]
         struct Counts {
@@ -175,7 +192,7 @@ impl Store {
             .batch(&[
                 sql!(
                     "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-                       st.word_by, st.word_at, st.closed, st.answered,
+                       st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
                        (SELECT a.payload ->> '$.subject.title'
                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                         WHERE t.subject_id = s.id ORDER BY a.id DESC LIMIT 1) AS title
@@ -184,7 +201,10 @@ impl Store {
                      WHERE st.waiting
                        AND NOT EXISTS (SELECT 1 FROM claims c
                          WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL)
-                     ORDER BY st.word_at DESC"
+                     -- The old and the new place of a moved issue are one. The other
+                     -- columns are from the row with the latest word.
+                     GROUP BY coalesce(i.moved_to, i.id)
+                     ORDER BY word_at DESC"
                 ),
                 sql!(
                     "SELECT (SELECT count(*) FROM states WHERE due_at <= ?1) AS behind,
@@ -208,7 +228,7 @@ impl Store {
                 by: row.word_by,
                 since: Timestamp::from_second(row.word_at)?,
                 closed: row.closed != 0,
-                answered: row.answered != 0,
+                answered: row.answered.map(|answered| answered != 0),
             })
         };
         let counts: Counts = one(&results[1])?;
@@ -297,6 +317,51 @@ mod tests {
         ready(store.looked(&due, &waits(90), Some(at(900)))).unwrap();
         assert!(ready(store.waiting(at(0))).unwrap().items.is_empty());
         assert!(ready(store.due(at(999), 1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_new_and_what_has_waited_longest_take_turns() {
+        let store = Store::in_memory().unwrap();
+        for number in 1..=5 {
+            notify(&store, number, 100 + i64::from(number));
+        }
+        let due = |most| {
+            let due = ready(store.due(at(200), most)).unwrap();
+            due.iter().map(|d| d.number).collect::<Vec<_>>()
+        };
+        assert_eq!(due(9), [5, 1, 4, 2, 3]);
+        assert_eq!(due(3), [5, 1, 4]);
+    }
+
+    #[test]
+    fn a_notification_in_the_same_second_isnt_lost() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 90);
+        let due = ready(store.due(at(90), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &waits(80), Some(at(100)))).unwrap();
+        let due = ready(store.due(at(100), 1)).unwrap().remove(0);
+        notify(&store, 1, 100);
+        ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
+        assert_eq!(ready(store.due(at(100), 1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_moved_issue_is_listed_once() {
+        let store = Store::in_memory().unwrap();
+        for number in [1, 2] {
+            notify(&store, number, 100);
+            let due = ready(store.due(at(100), 9)).unwrap();
+            let due = due.iter().find(|d| d.number == u64::from(number)).unwrap();
+            ready(store.looked(due, &waits(50 + i64::from(number)), Some(at(900)))).unwrap();
+        }
+        let link = |text| guichet_core::Link::parse(text).unwrap();
+        let new = ready(store.find(&link("example/widget#2")))
+            .unwrap()
+            .unwrap();
+        ready(store.moved(&link("example/widget#1"), new.id, at(100))).unwrap();
+        let items = ready(store.waiting(at(0))).unwrap().items;
+        let names: Vec<_> = items.iter().map(|i| (&i.name[..], i.since)).collect();
+        assert_eq!(names, [("example/widget#2", at(52))]);
     }
 
     #[test]

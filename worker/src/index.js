@@ -18,7 +18,8 @@ const API = ["GET /status", "GET /list", "POST /saved", "POST /compared", "POST 
 
 export default {
   async scheduled(_controller, env) {
-    // What went wrong is in the database. This marks the run in Cloudflare too.
+    // What went wrong with the check is in the database. This marks the run in
+    // Cloudflare too.
     if (!(await check(new Host(env), env.MACHINES ?? ""))) throw new Error("the check failed; see the status page");
   },
 

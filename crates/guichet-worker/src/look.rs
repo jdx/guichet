@@ -22,6 +22,8 @@ const LONGEST: SignedDuration = SignedDuration::from_secs(40);
 const AGAIN: SignedDuration = SignedDuration::from_mins(10);
 const AFTER_FAILURE: SignedDuration = SignedDuration::from_mins(30);
 const PER_PAGE: i64 = 100;
+/// So many pages with nothing but machines are read for one item.
+const MOST_PAGES: i64 = 10;
 
 /// Look at what is due. An `Err` is about the run, or about the last item. That one
 /// is tried again later, so it can't hold up the others.
@@ -63,6 +65,8 @@ pub async fn run(
                 };
                 store.looked(at, &look, waits.then(|| now + AGAIN)).await?;
             }
+            // Most likely, GitHub fails or refuses. So this doesn't ask for the next one
+            // right away.
             Err(err) => {
                 let failed = Look::Failed(format!("{err:#}"));
                 store.looked(at, &failed, Some(now + AFTER_FAILURE)).await?;
@@ -177,14 +181,22 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
     };
     let mut words = Vec::from_iter(people.word(post));
     let last = (thing.comments + PER_PAGE - 1) / PER_PAGE;
-    words.extend(newest(github, people, &format!("{path}/comments"), last).await?);
+    let comments = newest(github, people, &format!("{path}/comments"), last).await?;
+    words.extend(comments.words);
+    let mut all = comments.all;
     if at.kind == "PullRequest" {
+        // GitHub lists each comment on the code as a review too, also replies.
         let path = format!("repos/{}/pulls/{}/reviews", at.repo, at.number);
-        words.extend(newest(github, people, &path, 1).await?);
+        let reviews = newest(github, people, &path, 1).await?;
+        words.extend(reviews.words);
+        all &= reviews.all;
     }
 
-    // Nobody writes a hundred comments without an answer.
-    state.answered = last > 1 || words.iter().any(|word| people.is_me(word));
+    state.answered = if words.iter().any(|word| people.is_me(word)) {
+        Some(true)
+    } else {
+        all.then_some(false)
+    };
     if let Some(word) = words.into_iter().max_by_key(|word| word.at) {
         state.waiting = !people.is_me(&word)
             && match closed_at {
@@ -207,6 +219,12 @@ fn is_after_closing(at: &Due, word: Timestamp, opening: Timestamp) -> bool {
     }
 }
 
+struct Newest {
+    words: Vec<Word>,
+    /// There is nothing older from people.
+    all: bool,
+}
+
 /// What people wrote on the last page that has anything from them. The oldest entries
 /// are on the first page.
 async fn newest(
@@ -214,10 +232,17 @@ async fn newest(
     people: &People<'_>,
     path: &str,
     last: i64,
-) -> Result<Vec<Word>> {
+) -> Result<Newest> {
     let mut number = last;
     let mut knows_last = false;
+    let mut pages = 0;
     while number > 0 {
+        if pages == MOST_PAGES {
+            bail!(
+                "only machines wrote the last {} entries",
+                MOST_PAGES * PER_PAGE
+            );
+        }
         let page = format!("{path}?per_page={PER_PAGE}&page={number}");
         let res = follow(github, &page, None).await?;
         // There can be more pages than expected.
@@ -227,14 +252,19 @@ async fn newest(
             number = last;
             continue;
         }
+        pages += 1;
         let posts: Vec<Post> = read(&res)?;
         let words: Vec<Word> = posts.into_iter().filter_map(|p| people.word(p)).collect();
         if !words.is_empty() {
-            return Ok(words);
+            let all = number == 1;
+            return Ok(Newest { words, all });
         }
         number -= 1;
     }
-    Ok(Vec::new())
+    Ok(Newest {
+        words: Vec::new(),
+        all: true,
+    })
 }
 
 fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
@@ -358,7 +388,7 @@ mod tests {
             Ok(self.fake.requests.borrow().clone())
         }
 
-        fn waiting(&self) -> Vec<(String, i64, bool)> {
+        fn waiting(&self) -> Vec<(String, i64, Option<bool>)> {
             let waiting = ready(self.store.waiting(time(0))).unwrap();
             let items = waiting.items.into_iter();
             items
@@ -388,7 +418,7 @@ mod tests {
             world.run(1000).unwrap();
             world.waiting().pop()
         };
-        let waits = |who: &str, since, answered| Some((who.to_string(), since, answered));
+        let waits = |who: &str, since, answered| Some((who.to_string(), since, Some(answered)));
         let cases: [(&str, Option<i64>, Comments, _); 12] = [
             ("someone", None, &[], waits("someone", 100, false)),
             ("me", None, &[], None),
@@ -428,6 +458,18 @@ mod tests {
         }
         // The last page has only machines.
         assert_eq!(issue("me", None, &long), waits("someone", 150, true));
+        // The first page isn't read, so the user may have answered there.
+        let long = [("someone", 200); 120];
+        let unknown = Some(("someone".to_string(), 200, None));
+        assert_eq!(issue("someone", None, &long), unknown);
+        // It gives up at some point, and the page counts it.
+        let machines: Vec<_> = (0..1100).map(|i| ("ci[bot]", 200 + i)).collect();
+        let world = World::new();
+        world.thing("issues/7", "someone", None, &machines);
+        world.notify("Issue", 7, 1000);
+        assert!(world.run(1000).is_err());
+        assert_eq!(world.fake.requests.borrow().len(), 12);
+        assert_eq!(ready(world.store.waiting(time(0))).unwrap().unknown, 1);
     }
 
     #[test]
@@ -479,7 +521,7 @@ mod tests {
         );
         world.notify("PullRequest", 7, 1000);
         world.run(1000).unwrap();
-        assert_eq!(world.waiting(), [("someone".to_string(), 220, true)]);
+        assert_eq!(world.waiting(), [("someone".to_string(), 220, Some(true))]);
     }
 
     #[test]

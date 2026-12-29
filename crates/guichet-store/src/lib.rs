@@ -465,7 +465,9 @@ impl Store {
                        JOIN subjects s ON s.id = t.subject_id
                      WHERE a.check_id = ?1 AND a.saved_at = ?2
                        AND s.type IN ('Issue', 'PullRequest', 'Discussion')
-                     ON CONFLICT (subject_id) DO UPDATE SET due_at = excluded.due_at",
+                     ON CONFLICT (subject_id) DO UPDATE SET due_at =
+                       -- A look that is under way sees that something changed.
+                       iif(due_at = excluded.due_at, due_at - 1, excluded.due_at)",
                     check,
                     now.as_second(),
                 ),
