@@ -41,6 +41,7 @@ fn seconds<S: serde::Serializer>(at: &Timestamp, to: S) -> std::result::Result<S
 pub struct DuePull {
     pub repo: String,
     pub number: u64,
+    updated_at: i64,
     due_at: i64,
     /// What the last look found.
     pub facts: Option<Facts>,
@@ -152,13 +153,14 @@ impl Store {
         struct DueRow {
             repo: String,
             number: u64,
+            updated_at: i64,
             due_at: i64,
             facts: Option<String>,
         }
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT repo, number, due_at, facts FROM pulls
+                "SELECT repo, number, updated_at, due_at, facts FROM pulls
                  WHERE due_at <= ?1 ORDER BY due_at, repo, number LIMIT ?2",
                 now.as_second(),
                 most as i64,
@@ -169,6 +171,7 @@ impl Store {
             Ok(DuePull {
                 repo: row.repo,
                 number: row.number,
+                updated_at: row.updated_at,
                 due_at: row.due_at,
                 facts: facts(row.facts.as_deref()),
             })
@@ -234,14 +237,17 @@ impl Store {
         Ok(())
     }
 
-    /// It is closed or a draft now.
+    /// It is closed or a draft now. This does nothing if it changed after that look began,
+    /// because it may be open again.
     pub async fn forget_pull(&self, at: &DuePull) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "DELETE FROM pulls WHERE repo = ?1 AND number = ?2 AND due_at = ?3",
+                "DELETE FROM pulls
+                 WHERE repo = ?1 AND number = ?2 AND due_at = ?3 AND updated_at = ?4",
                 at.repo,
                 at.number as i64,
                 at.due_at,
+                at.updated_at,
             )])
             .await?;
         Ok(())
@@ -488,6 +494,19 @@ mod tests {
             let expected = if today < 14 * day { 1 } else { 2 };
             assert_eq!(pulls.unwrap().ready.len(), expected, "{today}");
         }
+    }
+
+    #[test]
+    fn a_reopened_one_isnt_forgotten() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], 100, 1000);
+        let slow = due(&store, 1000).remove(0);
+        // It is still due since then, but has changed.
+        search(&store, &[1], 900, 1000);
+        ready(store.forget_pull(&slow)).unwrap();
+        let again = due(&store, 1000).remove(0);
+        ready(store.forget_pull(&again)).unwrap();
+        assert!(due(&store, 1000).is_empty());
     }
 
     #[test]

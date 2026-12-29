@@ -323,7 +323,8 @@ struct Checks {
 struct CheckRun {
     name: String,
     head_sha: String,
-    started_at: Timestamp,
+    /// Missing until it begins.
+    started_at: Option<Timestamp>,
     conclusion: Option<String>,
     app: Option<App>,
     output: Output,
@@ -393,11 +394,10 @@ async fn checks(
         if run.name == settings.approval_check {
             checks.approved = Some(conclusion == Some("success"));
         } else if let Some(name) = settings.reviewer(slug) {
-            let began = checks
-                .reviewers
-                .entry(name.into())
-                .or_insert(run.started_at);
-            *began = run.started_at.max(*began);
+            // One that hasn't begun doesn't show that the bot still reviews here.
+            let started = run.started_at.unwrap_or(Timestamp::UNIX_EPOCH);
+            let began = checks.reviewers.entry(name.into()).or_insert(started);
+            *began = started.max(*began);
             checks.finished |= conclusion.is_some();
             let unfinished = unfinished(name, &run);
             // GitHub's rules can require it too.
@@ -1037,6 +1037,15 @@ mod tests {
             assert_eq!(with(rabbit(Some(conclusion), title)), (Settling, why));
         }
         assert_eq!(bugbot("neutral", "Bugbot is out of credits.").0, Settling);
+        // GitHub doesn't say when a check began before it has.
+        for (conclusion, why) in [
+            (None, "coderabbitai is still reviewing"),
+            (Some("cancelled"), "coderabbitai didn't finish: Queued"),
+        ] {
+            let mut queued = rabbit(conclusion, "Queued");
+            queued["started_at"] = Value::Null;
+            assert_eq!(with(queued), (Settling, why.into()));
+        }
 
         assert_eq!(with(rabbit(Some("skipped"), "No files to review")).0, Ready);
         let title = "Review skipped: ignored keyword in the PR title";
