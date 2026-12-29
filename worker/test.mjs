@@ -362,8 +362,15 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const call = `the mention of ${at(first)} in example/widget#999`;
   assert.deepEqual(names.toSorted(), ["example/widget#999", call]);
   // Without an answer from GitHub, the names say less.
-  assert.equal((await compare({ ...record, nameless: true })).code, 1);
+  assert.equal((await compare({ ...record, answers: {} })).code, 1);
   assert.ok((await status()).comparison.names.includes("notification 999"));
+  // A release has no number that anyone knows.
+  const release = {
+    repository: { full_name: "example/widget" },
+    subject: { type: "Release", url: "https://api.github.com/repos/example/widget/releases/123" },
+  };
+  await compare({ ...record, answers: { "notifications/threads/999": release } });
+  assert.ok((await status()).comparison.names.includes("notification 999 (Release in example/widget)"));
   assert.equal((await compare(record, { ...record, unread: unread(2) })).code, 1);
   const early = await compare({ ...record, at: last + 86400 });
   assert.match(early.stderr, /answered 500: .*in the future/);
@@ -393,7 +400,7 @@ async function compare(...records) {
       subject: { type: "Issue", url: "https://api.github.com/repos/example/widget/issues/999" },
     },
   };
-  const known = records.some((record) => record.nameless) ? {} : answers;
+  const known = records[0].answers ?? answers;
   const gh = `#!/usr/bin/env python3
 import json, sys
 found = json.loads(${JSON.stringify(JSON.stringify(known))}).get(sys.argv[-1])

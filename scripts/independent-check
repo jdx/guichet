@@ -237,9 +237,12 @@ def describe(thing):
         thread = look_up(f"notifications/threads/{thing}")
         if not thread:
             return f"notification {thing}"
+        where, kind = thread["repository"]["full_name"], thread["subject"]["type"]
         number = re.search(r"/(\d+)$", thread["subject"]["url"] or "")
-        what = f"#{number[1]}" if number else f", {thread['subject']['type']}"
-        return f"{thread['repository']['full_name']}{what}"
+        # The address of a release ends with a number too, but nobody can look for that.
+        if number and kind in ("Issue", "PullRequest", "Discussion"):
+            return f"{where}#{number[1]}"
+        return f"notification {thing} ({kind} in {where})"
     repo, kind, number, at, what = thing
     known = look_up(f"repositories/{repo}")
     where = f"{known['full_name']}#{number}" if known else f"{kind} {number} of repository {repo}"
@@ -324,7 +327,9 @@ def compare(folder, config):
     if not days:
         return 1
     at = datetime.fromtimestamp(newest, timezone.utc).isoformat()
-    names = [describe(thing) for thing in sorted(found["missing"], key=str)[:MOST_NAMES]]
+    # GitHub may not answer, and the result shouldn't have to wait for each of them.
+    with ThreadPoolExecutor(4) as pool:
+        names = list(pool.map(describe, sorted(found["missing"], key=str)[:MOST_NAMES]))
     for what in names:
         print(f"missing: {what}")
     ask("/compared", {"at": at, "names": names, **{part: len(things) for part, things in found.items()}})
