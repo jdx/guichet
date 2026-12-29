@@ -39,3 +39,10 @@ Titles follow [Conventional Commits](https://www.conventionalcommits.org):
 `feat(status): show gaps`, `fix(catch): ...`, `docs: ...`, `chore: ...`. Describe
 the final result for someone who hasn't read the diff, and keep pull requests
 small.
+
+<!-- entire-agent:begin -->
+
+Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
+@.entire/agent-guide.md
+
+<!-- entire-agent:end -->
