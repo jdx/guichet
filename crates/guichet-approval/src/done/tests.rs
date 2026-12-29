@@ -789,3 +789,25 @@ fn a_required_check_can_be_from_a_review_bot() {
     assert_eq!(judge("success"), Verdict::Mark);
     assert!(matches!(judge("neutral"), Verdict::Wait(_)));
 }
+
+#[test]
+fn a_finding_in_the_thread_of_someone_else_counts() {
+    let settled = |thread: &Thread| is_settled(thread, &world().1, &rules());
+    // `thread` has an answer of the owner at the end.
+    let finding = thread(bot("cursor"), OLD, "Not changing this.").posts[0].clone();
+    for by in [person("owner"), bot("coderabbitai")] {
+        let mut mixed = thread(by.clone(), OLD, "Fixed.");
+        assert!(settled(&mixed), "{by:?}");
+        mixed.posts.push(Post {
+            anchor: "discussion_r9".into(),
+            at: at(30),
+            ..finding.clone()
+        });
+        assert!(!settled(&mixed), "{by:?}");
+        // The one that began it can't answer for the other.
+        mixed.resolved_by = by;
+        assert!(!settled(&mixed));
+        mixed.resolved_by = bot("cursor");
+        assert_eq!(settled(&mixed), mixed.posts[0].author == person("owner"));
+    }
+}

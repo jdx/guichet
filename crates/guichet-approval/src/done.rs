@@ -516,19 +516,29 @@ fn links_to(text: &str, anchor: &str) -> bool {
 
 /// Whether a resolved thread is done without the owner. An agent can resolve any of them.
 fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
-    let Some(first) = thread.posts.first() else {
-        return false;
-    };
-    let Some(author) = &first.author else {
-        return false;
-    };
     let is_owner = |by: &Account| !by.bot && by.login == rules.owner;
-    if is_owner(author) || thread.resolved_by.as_ref() == Some(author) {
+    let others =
+        || (thread.posts.iter()).filter(|post| !post.author.as_ref().is_some_and(is_owner));
+    // Whoever began it. A review bot can also write a finding into the thread of someone
+    // else, or of the owner.
+    let bots = others()
+        .skip(1)
+        .filter(|post| post.by_bot(&rules.reviewers));
+    !thread.posts.is_empty()
+        && (others().take(1).chain(bots)).all(|post| {
+            (post.author.as_ref()).is_some_and(|author| is_settled_for(author, thread, seen, rules))
+        })
+}
+
+/// Whether nothing is left of what `author` wrote in a resolved thread.
+fn is_settled_for(author: &Account, thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
+    if thread.resolved_by.as_ref() == Some(author) {
         return true;
     }
-    if !first.by_bot(&rules.reviewers) {
+    if !(author.bot && rules.reviewers.contains(&author.login)) {
         return false;
     }
+    let is_owner = |by: &Account| !by.bot && by.login == rules.owner;
     let by_author = || (thread.posts.iter()).filter(|post| post.author.as_ref() == Some(author));
     // CodeRabbit writes these into its own comments. What it said last counts, because it
     // can change its mind.
