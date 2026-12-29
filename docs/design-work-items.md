@@ -30,6 +30,8 @@ stops, an end, so the history stays.
   the same.
 - **A claim doesn't expire.** guichet can't see whether a session still runs. It shows
   how old the claim is, and `--take` hands the item over.
+- **Only its own session ends a claim,** unless `--force` is used. So a session that
+  didn't get the item, or doesn't know if it did, can't end someone else's claim.
 
 ## Links
 
@@ -53,5 +55,7 @@ that agents run print only the repository, number and link, never a title.
 
 - An item is about one subject. An issue and the pull request that fixes it
   have an item each.
-- If an issue is moved while someone works on it, the claim stays at the old place.
+- If an issue is moved while someone works on it, their claim follows as soon as
+  anyone uses the old link. Until then, the new link doesn't show it: GitHub doesn't
+  say where an issue came from.
 - Items have no state besides being worked on or not. A closed issue still has one.

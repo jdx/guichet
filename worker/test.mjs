@@ -167,6 +167,9 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   run = await guichet("one", "start", "https://github.com/example/before/issues/3");
   assert.match(run.stdout, /^example\/other#3 is taken: claude \(session two\)/);
   assert.ok(github.requests.every((r) => r.method === "GET"));
+  run = await guichet("one", "stop", "example/other#3");
+  assert.equal(run.code, 1);
+  assert.match(run.stdout, /isn't yours: claude \(session two\)/);
   run = await guichet("two", "start", "example/other#4");
   assert.match(run.stderr, /GitHub doesn't show example\/other#4/);
 
@@ -176,6 +179,8 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   assert.match((await guichet("two", "stop", link)).stdout, /Stopped: claude \(session two\)/);
   assert.match((await guichet("two", "stop", link)).stdout, /Nobody/);
   assert.match((await list()).join(), /^https:\/\/github.com\/example\/other\/pull\/3 {2}claude/);
+  run = await guichet("one", "stop", "--force", "example/other#3");
+  assert.match(run.stdout, /Stopped: claude \(session two\)/);
 });
 
 test("nobody gets in without a token or a login", { skip: !url }, async () => {

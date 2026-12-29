@@ -7,6 +7,9 @@ CREATE TABLE items (
   CHECK (subject_id IS NULL OR thread_id IS NULL)
 ) STRICT;
 
+-- To find an item by its link.
+CREATE INDEX subjects_by_link ON subjects (ref, lower(repo));
+
 -- Who worked on an item, and when. A claim without an end is still held.
 CREATE TABLE claims (
   id         INTEGER PRIMARY KEY,

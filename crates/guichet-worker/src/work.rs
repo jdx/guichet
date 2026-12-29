@@ -1,7 +1,7 @@
 //! What `guichet start`, `stop` and `list` ask for.
 
 use eyre::{Result, WrapErr, bail};
-use guichet_core::{Claim, Item, Link, Start, StartRequest, Started, StopRequest, Subject};
+use guichet_core::{Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject};
 use guichet_github::GitHub;
 use guichet_store::Store;
 use jiff::Timestamp;
@@ -25,16 +25,15 @@ pub async fn start(
     })
 }
 
-/// End the claim, whoever holds it. Returns that claim.
 pub async fn stop(
     github: &impl GitHub,
     store: &Store,
     request: &StopRequest,
     now: Timestamp,
-) -> Result<Option<Claim>> {
+) -> Result<Stopped> {
     match item(github, store, &link(&request.link)?, now).await? {
-        Some(item) => store.stop(item.id, now).await,
-        None => Ok(None),
+        Some(item) => store.stop(item.id, request.by.as_ref(), now).await,
+        None => Ok(Stopped::Nobody),
     }
 }
 
@@ -59,7 +58,12 @@ async fn item(
 ) -> Result<Option<Item>> {
     let found = subject(github, link).await;
     if let Ok(Some(subject)) = &found {
-        return Ok(Some(store.item(subject, now).await?));
+        let item = store.item(subject, now).await?;
+        let same = subject.number == link.number && subject.repo.eq_ignore_ascii_case(&link.repo);
+        if !same {
+            store.moved(link, item.id, now).await?;
+        }
+        return Ok(Some(item));
     }
     match store.find(link).await? {
         Some(item) => Ok(Some(item)),
@@ -261,8 +265,11 @@ mod tests {
         ready(start(fake, store, &request, Timestamp::UNIX_EPOCH))
     }
 
-    fn end(fake: &Fake, store: &Store, link: &str) -> Result<Option<Claim>> {
-        let request = StopRequest { link: link.into() };
+    fn end(fake: &Fake, store: &Store, link: &str, session: &str) -> Result<Stopped> {
+        let request = StopRequest {
+            link: link.into(),
+            by: Some(by(session)),
+        };
         ready(stop(fake, store, &request, Timestamp::UNIX_EPOCH))
     }
 
@@ -277,8 +284,12 @@ mod tests {
         assert!(matches!(second, Started::Taken { .. }), "{second:?}");
         let unknown = ask(&fake, &store, "example/widget#1", "1").unwrap();
         assert_eq!(unknown, Started::Unknown);
-        assert_eq!(end(&fake, &store, link).unwrap().unwrap().by, by("1"));
-        assert_eq!(end(&fake, &store, link).unwrap(), None);
+        // Even if the second one didn't notice that it doesn't have it.
+        let other = end(&fake, &store, link, "2").unwrap();
+        assert!(matches!(other, Stopped::NotYours { .. }), "{other:?}");
+        let own = end(&fake, &store, link, "1").unwrap();
+        assert!(matches!(own, Stopped::Stopped { .. }), "{own:?}");
+        assert_eq!(end(&fake, &store, link, "1").unwrap(), Stopped::Nobody);
 
         fake.1.borrow_mut().clear();
         assert!(ask(&fake, &store, "example/..#1", "1").is_err());
@@ -297,19 +308,25 @@ mod tests {
             number: 3,
         };
         ready(store.item(&before, Timestamp::UNIX_EPOCH)).unwrap();
+        // It is claimed before it is moved.
+        let down = Fake(
+            vec![("repos/example/old/issues/3", "down")],
+            Default::default(),
+        );
+        let early = ask(&down, &store, "example/old#3", "1").unwrap();
+        assert!(matches!(early, Started::Started { .. }), "{early:?}");
         let moved = (
             "repos/example/old/issues/3",
             "https://api.github.com/repos/example/widget/issues/7",
         );
         let fake = Fake(vec![moved, ISSUE, REPO], Default::default());
         let old = ask(&fake, &store, "example/old#3", "1").unwrap();
-        assert!(matches!(old, Started::Started { .. }), "{old:?}");
+        assert!(matches!(old, Started::AlreadyYours { .. }), "{old:?}");
         let new = ask(&fake, &store, "example/widget#7", "2").unwrap();
         assert!(matches!(new, Started::Taken { .. }), "{new:?}");
-        assert_eq!(
-            end(&fake, &store, "example/old#3").unwrap().unwrap().by,
-            by("1")
-        );
+        let ended = end(&fake, &store, "example/old#3", "1").unwrap();
+        assert!(matches!(ended, Stopped::Stopped { .. }), "{ended:?}");
+        assert_eq!(ready(store.in_progress()).unwrap(), []);
     }
 
     #[test]
@@ -317,7 +334,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let known = Fake(vec![ISSUE, REPO], Default::default());
         ask(&known, &store, "example/widget#7", "1").unwrap();
-        end(&known, &store, "example/widget#7").unwrap().unwrap();
+        end(&known, &store, "example/widget#7", "1").unwrap();
 
         let hidden = Fake(vec![], Default::default());
         let down = Fake(
@@ -330,10 +347,11 @@ mod tests {
         for fake in [&hidden, &down] {
             let start = ask(fake, &store, "example/widget#7", "1").unwrap();
             assert!(matches!(start, Started::Started { .. }), "{start:?}");
-            assert!(end(fake, &store, "example/widget#7").unwrap().is_some());
+            let ended = end(fake, &store, "example/widget#7", "1").unwrap();
+            assert!(matches!(ended, Stopped::Stopped { .. }), "{ended:?}");
         }
         // Down is not the same as unknown.
         assert!(ask(&down, &store, "example/widget#8", "1").is_err());
-        assert!(end(&down, &store, "example/widget#8").is_err());
+        assert!(end(&down, &store, "example/widget#8", "1").is_err());
     }
 }

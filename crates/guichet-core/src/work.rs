@@ -127,6 +127,23 @@ pub struct StartRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StopRequest {
     pub link: String,
+    /// Only a claim of this worker is ended. `None` ends anyone's.
+    pub by: Option<Worker>,
+}
+
+/// What came of ending a claim. Also the Worker's answer to a [`StopRequest`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Stopped {
+    Stopped {
+        claim: Claim,
+    },
+    /// Someone else has it, and keeps it.
+    NotYours {
+        claim: Claim,
+    },
+    /// Nobody was working on it.
+    Nobody,
 }
 
 /// The Worker's answer to a [`StartRequest`].

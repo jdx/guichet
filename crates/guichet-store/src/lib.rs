@@ -249,6 +249,10 @@ impl Store {
                  ON CONFLICT DO NOTHING",
                 now.as_second(),
             ));
+            statements.push(sql!(
+                "DELETE FROM items WHERE thread_id IS NOT NULL AND EXISTS
+                   (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.subject_id IS NOT NULL)"
+            ));
         }
         let results = self.db.batch(&statements).await?;
         match results.get(2) {
@@ -361,6 +365,17 @@ impl Store {
                     fields,
                     GITHUB,
                     now.as_second(),
+                ),
+                // A thread's own item is only for as long as guichet doesn't know what
+                // the thread is about. Nobody can have claimed it, because it has no
+                // link.
+                sql!(
+                    "DELETE FROM items WHERE thread_id IN (SELECT t.id
+                     FROM json_each(?1) e JOIN threads t
+                       ON t.source = ?2 AND t.key = e.value ->> '$.key'
+                     WHERE t.subject_id IS NOT NULL)",
+                    fields,
+                    GITHUB,
                 ),
             ])
             .await?;
@@ -588,7 +603,26 @@ mod tests {
         ready(store.db.batch(&sql)).unwrap();
         assert_eq!(doubted(), (true, 1));
         read();
-        assert_eq!(doubted(), (false, 2));
+        assert_eq!(doubted(), (false, 1));
+    }
+
+    #[test]
+    fn a_thread_that_becomes_clear_gets_the_item_of_its_subject() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let check = ready(store.begin_check(Kind::Quick, now)).unwrap();
+        let unclear = r#"[{"id":"a","updated_at":"2027-01-04T09:00:12Z"}]"#;
+        let clear = r#"[{"id":"a","updated_at":"2027-01-04T09:00:13Z",
+            "repository":{"id":5,"full_name":"example/widget","private":false},
+            "subject":{"type":"Issue","title":"Example",
+              "url":"https://api.github.com/repos/example/widget/issues/7"}}]"#;
+        let link = guichet_core::Link::parse("example/widget#7").unwrap();
+        for (body, found) in [(unclear, false), (clear, true)] {
+            ready(store.save_page(check, body, now)).unwrap();
+            let status = ready(status(&store, now)).unwrap();
+            assert_eq!(status.saved.items, 1);
+            assert_eq!(ready(store.find(&link)).unwrap().is_some(), found);
+        }
     }
 
     #[test]

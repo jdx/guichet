@@ -6,7 +6,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub use work::{
-    Claim, InProgress, Item, Link, Start, StartRequest, Started, StopRequest, Subject, Worker,
+    Claim, InProgress, Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject,
+    Worker,
 };
 
 /// How often the whole list is read.

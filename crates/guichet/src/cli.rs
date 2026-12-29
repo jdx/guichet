@@ -2,7 +2,9 @@ use crate::client::Client;
 use crate::config::Config;
 use crate::session;
 use eyre::{Result, bail};
-use guichet_core::{Claim, Gap, InProgress, Link, StartRequest, Started, Status, StopRequest, ago};
+use guichet_core::{
+    Claim, Gap, InProgress, Link, StartRequest, Started, Status, StopRequest, Stopped, Worker, ago,
+};
 use jiff::Timestamp;
 use std::process::ExitCode;
 
@@ -61,11 +63,19 @@ struct StartWork {
     take: bool,
 }
 
-/// End the claim on an issue, pull request or discussion
+/// End your claim on an issue, pull request or discussion
+///
+/// Exits with 1 if someone else has it.
 #[derive(Debug, usage_rs::Args)]
 struct StopWork {
     /// A link to it, or `owner/repository#7`
     link: String,
+    /// Who is asking. Claude Code and Codex are recognized
+    #[usage(long, value_name = "NAME")]
+    agent: Option<String>,
+    /// End it whoever has it
+    #[usage(long)]
+    force: bool,
 }
 
 /// Print the usage spec of this command
@@ -116,7 +126,7 @@ fn list() -> Result<ExitCode> {
 fn start(args: StartWork) -> Result<ExitCode> {
     let request = StartRequest {
         link: link(args.link)?,
-        by: session::worker(args.agent.as_deref(), |name| std::env::var(name).ok())?,
+        by: worker(args.agent)?,
         take: args.take,
     };
     match client()?.post("start", &request)? {
@@ -139,12 +149,27 @@ fn start(args: StartWork) -> Result<ExitCode> {
 fn stop(args: StopWork) -> Result<ExitCode> {
     let request = StopRequest {
         link: link(args.link)?,
+        by: match args.force {
+            true => None,
+            false => Some(worker(args.agent)?),
+        },
     };
-    match client()?.post::<Option<Claim>>("stop", &request)? {
-        Some(claim) => println!("Stopped: {}", describe(&claim, Timestamp::now())),
-        None => println!("Nobody was working on it."),
+    match client()?.post("stop", &request)? {
+        Stopped::Stopped { claim } => {
+            println!("Stopped: {}", describe(&claim, Timestamp::now()));
+        }
+        Stopped::NotYours { claim } => {
+            println!("It isn't yours: {}", describe(&claim, Timestamp::now()));
+            println!("Use --force only if that work has stopped.");
+            return Ok(ExitCode::FAILURE);
+        }
+        Stopped::Nobody => println!("Nobody was working on it."),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn worker(agent: Option<String>) -> Result<Worker> {
+    session::worker(agent.as_deref(), |name| std::env::var(name).ok())
 }
 
 /// The Worker would refuse it too, but only after a round trip.

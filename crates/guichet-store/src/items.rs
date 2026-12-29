@@ -3,7 +3,7 @@
 use crate::database::sql;
 use crate::{Row, Statement, Store, one, parse};
 use eyre::Result;
-use guichet_core::{Claim, InProgress, Item, Link, Start, Subject, Worker};
+use guichet_core::{Claim, InProgress, Item, Link, Start, Stopped, Subject, Worker};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -152,18 +152,59 @@ impl Store {
         })
     }
 
-    /// End the claim on an item, whoever holds it. Returns that claim.
-    pub async fn stop(&self, item: i64, now: Timestamp) -> Result<Option<Claim>> {
+    /// End `who`'s claim on an item, or anyone's.
+    pub async fn stop(&self, item: i64, who: Option<&Worker>, now: Timestamp) -> Result<Stopped> {
         let results = self
             .db
-            .batch(&[sql!(
-                "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL
-             RETURNING agent, session, started_at",
-                item,
-                now.as_second(),
-            )])
+            .batch(&[
+                sql!(
+                    "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL
+                   AND (?3 IS NULL OR (agent, session) = (?3, ?4))
+                 RETURNING agent, session, started_at",
+                    item,
+                    now.as_second(),
+                    who.map(|w| w.agent.clone()),
+                    who.map(|w| w.session.clone()),
+                ),
+                sql!(
+                    "SELECT agent, session, started_at FROM claims
+                 WHERE item_id = ?1 AND ended_at IS NULL",
+                    item,
+                ),
+            ])
             .await?;
-        results[0].first().map(claim).transpose()
+        Ok(match (results[0].first(), results[1].first()) {
+            (Some(ended), _) => Stopped::Stopped {
+                claim: claim(ended)?,
+            },
+            (None, Some(held)) => Stopped::NotYours {
+                claim: claim(held)?,
+            },
+            (None, None) => Stopped::Nobody,
+        })
+    }
+
+    /// What `old` was about is now `item`. If someone works on it, their claim comes
+    /// along, unless someone already works on it in its new place.
+    pub async fn moved(&self, old: &Link, item: i64, now: Timestamp) -> Result<()> {
+        let Some(old) = self.find(old).await?.filter(|old| old.id != item) else {
+            return Ok(());
+        };
+        let statements = [
+            sql!(
+                "UPDATE claims SET item_id = ?2 WHERE item_id = ?1 AND ended_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id = ?2 AND ended_at IS NULL)",
+                old.id,
+                item,
+            ),
+            sql!(
+                "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL",
+                old.id,
+                now.as_second(),
+            ),
+        ];
+        self.db.batch(&statements).await?;
+        Ok(())
     }
 
     /// Everything that is being worked on, oldest first.
@@ -250,13 +291,51 @@ mod tests {
                 claim: held(&two, 40)
             }]
         );
-        assert_eq!(
-            ready(store.stop(item.id, at(60))).unwrap(),
-            Some(held(&two, 40))
-        );
-        assert_eq!(ready(store.stop(item.id, at(70))).unwrap(), None);
+        let stop = |who, now| ready(store.stop(item.id, who, at(now))).unwrap();
+        let claim = held(&two, 40);
+        assert_eq!(stop(Some(&one), 55), Stopped::NotYours { claim });
+        let claim = held(&two, 40);
+        assert_eq!(stop(Some(&two), 60), Stopped::Stopped { claim });
+        assert_eq!(stop(Some(&two), 70), Stopped::Nobody);
         assert_eq!(ready(store.in_progress()).unwrap(), []);
         assert_eq!(start(&one, false, 80), Start::Started);
+        let claim = held(&one, 80);
+        assert_eq!(stop(None, 90), Stopped::Stopped { claim });
+    }
+
+    #[test]
+    fn a_claim_moves_with_its_issue() {
+        let store = Store::in_memory().unwrap();
+        let (one, two) = (worker("claude", "1"), worker("claude", "2"));
+        let old = Link::parse("example/widget#7").unwrap();
+        let before = ready(store.item(&subject(7), at(0))).unwrap().id;
+        let after = ready(store.item(&subject(9), at(0))).unwrap().id;
+        let start = |item, who, now| ready(store.start(item, who, false, at(now))).unwrap();
+        let held = || {
+            let held = ready(store.in_progress()).unwrap();
+            let held = held.into_iter().map(|p| (p.item.id, p.claim.by.session));
+            held.collect::<Vec<_>>()
+        };
+        start(before, &one, 1);
+        ready(store.moved(&old, after, at(2))).unwrap();
+        assert_eq!(held(), [(after, "1".to_string())]);
+        ready(store.moved(&old, after, at(3))).unwrap();
+        assert_eq!(held(), [(after, "1".to_string())]);
+        // Whoever has it in the new place keeps it.
+        start(before, &two, 4);
+        ready(store.moved(&old, after, at(5))).unwrap();
+        assert_eq!(held(), [(after, "1".to_string())]);
+    }
+
+    #[test]
+    fn a_link_is_found_without_reading_every_subject() {
+        let store = Store::in_memory().unwrap();
+        let plan = ready(store.db.batch(&[sql!(
+            "EXPLAIN QUERY PLAN SELECT id FROM subjects
+             WHERE ref = '7' AND lower(repo) = lower('Example/Widget')"
+        )]));
+        let plan = format!("{:?}", plan.unwrap());
+        assert!(plan.contains("subjects_by_link"), "{plan}");
     }
 
     #[test]
