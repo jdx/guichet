@@ -7,8 +7,8 @@ use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jiff::Timestamp;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -78,6 +78,11 @@ pub async fn report(host: Host) -> Result<String, JsError> {
     run.await.map_err(thrown)
 }
 
+#[derive(Deserialize)]
+struct SavedRequest {
+    after: i64,
+}
+
 /// Answer a request that `worker/src/index.js` let through. `path` is one of its
 /// `API`.
 #[wasm_bindgen]
@@ -87,6 +92,7 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
         match path.as_str() {
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
+            "/saved" => json(&store.saved(request::<SavedRequest>(&body)?.after).await?),
             "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
             "/stop" => json(&work::stop(&host, &store, &request(&body)?, clock()).await?),
             _ => bail!("there is no {path}"),

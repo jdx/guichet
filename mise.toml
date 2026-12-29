@@ -25,7 +25,7 @@ run = "cargo test --workspace"
 
 [tasks.test-worker]
 description = "Test the Worker with a local D1 database and a stand-in for GitHub"
-tools = { node = "24", "github:wasm-bindgen/wasm-bindgen" = "0.2.131", "npm:wrangler" = "4.177.0" }
+tools = { node = "24", python = "3.14", "github:wasm-bindgen/wasm-bindgen" = "0.2.131", "npm:wrangler" = "4.177.0" }
 run = "worker/test.sh"
 
 [tasks.build-worker]

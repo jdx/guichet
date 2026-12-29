@@ -138,7 +138,7 @@ fn start(args: StartWork) -> Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
         Started::Unknown => bail!(
-            "GitHub doesn't show {} to guichet, so it can't be claimed. That is normal in a \
+            "GitHub doesn't show {:?} to guichet, so it can't be claimed. That is normal in a \
              private repository that never sent a notification",
             request.link
         ),
@@ -180,7 +180,7 @@ fn worker(agent: Option<String>) -> Result<Worker> {
 /// The Worker would refuse it too, but only after a round trip.
 fn link(text: String) -> Result<String> {
     if Link::parse(&text).is_none() {
-        bail!("this isn't a link to an issue, pull request or discussion on GitHub: {text}");
+        bail!("this isn't a link to an issue, pull request or discussion on GitHub: {text:?}");
     }
     Ok(text)
 }

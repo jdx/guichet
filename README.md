@@ -102,6 +102,13 @@ me who has it. If the command fails for another reason, say so and go on. Run
 `guichet stop <link>` when the work is finished or given up.
 ```
 
+Codex runs commands in a sandbox without a network, so there `guichet` can't reach
+the Worker. This rule in `~/.codex/rules/guichet.rules` lets it out:
+
+```python
+prefix_rule(pattern = ["guichet", ["start", "stop", "list", "status"]], decision = "allow")
+```
+
 [Work items](docs/design-work-items.md) describes the design.
 
 ## Status page
