@@ -123,11 +123,16 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
     let mut commits = journal::approved(&desk.config.dir)?
         .remove(&(repository.to_string(), number))
         .unwrap_or_default();
-    let checks = desk.github.checks(repository, &pull.head.sha)?;
-    if checks.mark == Some(Conclusion::Success) {
+    // If GitHub doesn't say, it is offered too. Taking back an approval that isn't
+    // there does no harm.
+    let checks = desk.github.checks(repository, &pull.head.sha);
+    if checks.map_or(true, |c| c.mark == Some(Conclusion::Success)) {
         commits.insert(pull.head.sha.clone());
     }
     ensure!(!commits.is_empty(), "it has no approval");
+    // The newest commit first, because it can be merged right now.
+    let mut commits: Vec<_> = commits.into_iter().collect();
+    commits.sort_by_key(|commit| *commit != pull.head.sha);
     let target = |commit| Target {
         repository: repository.to_string(),
         number,

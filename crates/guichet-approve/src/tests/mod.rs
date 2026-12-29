@@ -448,6 +448,47 @@ fn withdraws_several_commits_of_one_pull_request() {
 }
 
 #[test]
+fn withdraws_without_knowing_what_ci_says() {
+    let setup = Setup::new();
+    setup.confirm("approve", &seven());
+    setup.github.push(7, &commit('b'));
+    setup.github.world().broken_checks = true;
+    let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
+    assert!(page.contains("Withdraw 2 approvals"), "{page}");
+    assert!(page.find(&commit('b')) < page.find(&commit('a')), "{page}");
+    assert_eq!(
+        setup.confirm("withdraw", &seven()).json()["outcomes"][0]["done"],
+        true
+    );
+}
+
+#[test]
+fn withdraws_more_than_fit_at_once() {
+    let setup = Setup::new();
+    for n in 0..60 {
+        let commit = format!("{n:040x}");
+        setup.github.push(7, &commit);
+        setup.confirm("approve", &json!([target(7, &commit)]));
+    }
+    let page = || setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
+    let first = page();
+    assert!(first.contains("Withdraw 50 approvals"), "{first}");
+    assert!(first.contains("10 more didn't fit"), "{first}");
+    let targets: Vec<_> = (std::iter::once(59).chain(0..49))
+        .map(|n| target(7, &format!("{n:040x}")))
+        .collect();
+    assert!(
+        targets
+            .iter()
+            .all(|t| first.contains(t["commit"].as_str().unwrap()))
+    );
+    setup.confirm("withdraw", &json!(targets));
+    let second = page();
+    assert!(second.contains("Withdraw 10 approvals"), "{second}");
+    assert!(!second.contains("didn't fit"), "{second}");
+}
+
+#[test]
 fn a_list_of_only_deleted_files_has_to_hold_still() {
     let setup = Setup::new();
     let noticed = || {

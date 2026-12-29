@@ -26,6 +26,8 @@ pub struct World {
     pub tokens: Vec<Value>,
     /// Answer everything with this status.
     pub broken: Option<u16>,
+    /// Don't answer what CI says.
+    pub broken_checks: bool,
     /// Answer only new check runs with this status, after taking them.
     pub broken_marks: Option<u16>,
     /// Give the pull request this commit once its files were read.
@@ -185,6 +187,9 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
         }
         ("GET", ["repos", "example", "widget", "pulls", _, "reviews"]) => json!(world.reviews),
         ("GET", ["repos", "example", "widget", "commits", sha, "check-runs"]) => {
+            if world.broken_checks {
+                return (StatusCode::BAD_GATEWAY, "down").into_response();
+            }
             let runs: Vec<_> = world
                 .check_runs
                 .iter()

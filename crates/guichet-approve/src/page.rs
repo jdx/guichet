@@ -175,10 +175,14 @@ pub fn confirm(found: &[Details], refused: &[(String, String)]) -> Markup {
     )
 }
 
-pub fn withdraw(found: &[Approvals], refused: &[(String, String)]) -> Markup {
+/// `left` is how many approvals didn't fit.
+pub fn withdraw(found: &[Approvals], left: usize, refused: &[(String, String)]) -> Markup {
     let targets: Vec<_> = found.iter().flat_map(|a| &a.targets).collect();
     let content = html! {
-        @for Approvals { pull, targets } in found {
+        @if left > 0 {
+            p.bad { (left) " more didn't fit. Load this page again afterwards to withdraw them too." }
+        }
+        @for Approvals { pull, targets } in found.iter().filter(|a| !a.targets.is_empty()) {
             section.pull {
                 @for (i, target) in targets.iter().enumerate() {
                     @if i == 0 { h2 { (target.repository) " #" (target.number) } }

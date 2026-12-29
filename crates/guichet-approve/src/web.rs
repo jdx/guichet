@@ -179,10 +179,17 @@ async fn confirm(
                 page::confirm(&found, &refused)
             }
             Action::Withdraw => {
-                let found = read(&pulls, &mut refused, |repository, number| {
+                let mut found = read(&pulls, &mut refused, |repository, number| {
                     approvals(&app.desk, repository, number)
                 });
-                page::withdraw(&found, &refused)
+                let mut room = MAX_TARGETS;
+                let mut left = 0;
+                for approvals in &mut found {
+                    left += approvals.targets.len().saturating_sub(room);
+                    approvals.targets.truncate(room);
+                    room -= approvals.targets.len();
+                }
+                page::withdraw(&found, left, &refused)
             }
         }
     });
