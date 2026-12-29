@@ -117,7 +117,7 @@ If GitHub says that merging is blocked, guichet reads the rules of the branch. T
 if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
 adds, and nothing else in them could be the reason. A rule that guichet doesn't know could
 be. The list is for what waits for this approval. The older branch protection settings can't be read, so guichet can't tell there,
-and says so. In someone else's project, nothing is ready, because the user can't merge.
+and says so. Where the user may not push, nothing is ready, because they can't merge.
 
 ### Review bots
 
@@ -154,7 +154,8 @@ under a new heading.
 
 This shares the 30 requests a minute with [who is waiting](#who-is-waiting), which comes
 first, and stops at the same limit. A look takes about seven requests, and three if nothing
-was written since the last one. Every look is repeated: after 5 minutes while something is
+was written since the last one. A list of more than 300 checks or comments counts as
+unreadable, so that one pull request can't use up the budget. Every look is repeated: after 5 minutes while something is
 running, after 10 if it is ready, and after 30 otherwise.
 
 ## Text from strangers
