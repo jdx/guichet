@@ -30,7 +30,7 @@ export default {
     const route = `${request.method} ${pathname}`;
     try {
       if (route === "GET /" && (await isSignedIn(ctx))) {
-        const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours * 60));
+        const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
         return page(row, request.cf?.timezone, env);
       }
       if (API.includes(route) && (await hasToken(request, env))) {

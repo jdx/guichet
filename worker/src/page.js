@@ -62,8 +62,8 @@ export function approvalPage(setting) {
 /** After how many hours a pull request that needs work is stuck, from a setting. */
 export function stuckHours(setting) {
   const hours = Number(setting?.trim() || 4);
-  if (hours >= 0 && hours <= 8760) return { hours };
-  return { hours: 4, problem: "The setting STUCK_HOURS isn't a number of hours, so it is 4." };
+  if (Number.isInteger(hours) && hours >= 0 && hours <= 8760) return { hours };
+  return { hours: 4, problem: "The setting STUCK_HOURS isn't a whole number of hours, so it is 4." };
 }
 
 /** What the independent check found, in a few words. */

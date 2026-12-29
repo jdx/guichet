@@ -108,11 +108,11 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
 }
 
 /// What the status page shows, as JSON. A pull request that needs work is stuck after
-/// so many minutes.
+/// `stuck_hours`.
 #[wasm_bindgen]
-pub async fn report(host: Host, stuck_minutes: u32) -> Result<String, JsError> {
+pub async fn report(host: Host, stuck_hours: u32) -> Result<String, JsError> {
     let run = async {
-        let stuck_after = SignedDuration::from_mins(stuck_minutes.into());
+        let stuck_after = SignedDuration::from_hours(stuck_hours.into());
         json(&store(&host).await?.page(stuck_after, clock()).await?)
     };
     run.await.map_err(thrown)
