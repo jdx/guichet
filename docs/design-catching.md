@@ -43,8 +43,8 @@ only the front of the list.
 Each check may run on another machine, so what one check leaves for the next is a
 row in the database: the `ETag` and thread numbers of each page, the rate limit,
 and whether the last check failed. The row also says that a check is running, for
-at most three minutes, so two never run at once. If it still says so afterwards,
-the check was cut off, which counts as a failure. Without the row, or if it can't
+at most three minutes, so two never run at once. A check gives up before that. If
+the row still says so afterwards, the check was cut off, which counts as a failure. Without the row, or if it can't
 be read, the next check is a full one.
 
 A full read counts only if GitHub's count was the same before and after it, and

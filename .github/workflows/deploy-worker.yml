@@ -36,7 +36,6 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false
-          install: false
       # Other people's code runs during the build, so it doesn't get the token.
       - run: mise run build-worker
       - run: mise run --skip-deps deploy-worker

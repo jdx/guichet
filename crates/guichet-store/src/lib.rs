@@ -175,7 +175,8 @@ impl Store {
 
     /// Record how a check ended. `list` is what a complete full read found, in
     /// GitHub's order. It is saved together with the result: the comparison
-    /// with the list before can't be repeated once that list is replaced.
+    /// with the list before can't be repeated once that list is replaced. The list
+    /// of a newer check stays.
     ///
     /// Returns how many threads in `list` aren't saved. That is always 0, unless
     /// something else changed the database.
@@ -219,7 +220,8 @@ impl Store {
             statements.push(sql!(
                 "INSERT INTO lists (source, check_id, entries) VALUES (?1, ?2, ?3)
                  ON CONFLICT (source)
-                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries",
+                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries
+                 WHERE excluded.check_id >= lists.check_id",
                 GITHUB,
                 check,
                 entries,
@@ -509,6 +511,20 @@ mod tests {
         // The page can tell that the list is newer than the report.
         read();
         assert_eq!(current(), 0);
+    }
+
+    #[test]
+    fn a_late_list_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let begin = || ready(store.begin_check(Kind::Full, now)).unwrap();
+        let (slow, fast) = (begin(), begin());
+        for (check, thread) in [(fast, "new"), (slow, "old")] {
+            let list = [(thread.to_string(), 1)];
+            ready(store.finish_check(check, now, &Outcome::Ok, None, Some(&list))).unwrap();
+        }
+        let rows = ready(store.db.batch(&[sql!("SELECT entries FROM lists")])).unwrap();
+        assert_eq!(rows[0][0]["entries"], r#"[["new",1]]"#);
     }
 
     #[test]

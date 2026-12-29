@@ -19,8 +19,11 @@ const PER_PAGE: usize = 50;
 /// GitHub's list has never been near this long. It stops a loop that wouldn't end.
 const MOST_PAGES: i64 = 1000;
 
-/// A check that takes longer was cut off. A full read takes about half a minute.
-const LONGEST_CHECK: SignedDuration = SignedDuration::from_mins(3);
+/// A check that takes longer gives up. A full read takes about half a minute.
+const LONGEST_CHECK: SignedDuration = SignedDuration::from_secs(150);
+/// One that is still running then was cut off. The difference leaves time to save
+/// how it ended.
+const TURN: SignedDuration = SignedDuration::from_mins(3);
 
 /// What GitHub last said about how fast to go.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -73,6 +76,24 @@ pub(crate) struct Catcher<'a, G> {
     pub memory: Memory,
 }
 
+/// The check that is running.
+#[derive(Clone, Copy)]
+struct Current {
+    id: i64,
+    deadline: Timestamp,
+}
+
+impl Current {
+    /// After a while the next check may start, and this one must not replace what
+    /// it finds.
+    fn is_in_time(self, now: Timestamp) -> Result<()> {
+        if now >= self.deadline {
+            bail!("the check took too long");
+        }
+        Ok(())
+    }
+}
+
 /// What one check did, for the log.
 #[derive(Debug)]
 pub struct Report {
@@ -90,7 +111,8 @@ pub async fn run<G: GitHub>(
     store: &Store,
     clock: impl Fn() -> Timestamp,
 ) -> Result<Option<Report>> {
-    let Some(turn) = store.take_turn(clock(), LONGEST_CHECK).await? else {
+    let started = clock();
+    let Some(turn) = store.take_turn(started, TURN).await? else {
         return Ok(None);
     };
     // Another version of guichet may have written something else.
@@ -102,13 +124,9 @@ pub async fn run<G: GitHub>(
     };
     catcher.memory.failed |= turn.cut_off;
     let report = catcher.check(&clock).await;
-    let now = clock();
     let memory = serde_json::to_string(&catcher.memory)?;
-    let mut pause = catcher.pause(now);
-    if pause <= QUICK_EVERY {
-        pause -= EARLY;
-    }
-    store.end_turn(&turn, &memory, now + pause).await?;
+    let next = catcher.next(started, clock());
+    store.end_turn(&turn, &memory, next).await?;
     Ok(Some(report))
 }
 
@@ -134,20 +152,27 @@ impl<G: GitHub> Catcher<'_, G> {
             }
         };
         let mut list = None;
+        let current = Current {
+            id,
+            deadline: started + LONGEST_CHECK,
+        };
         let result = match kind {
             Kind::Quick => self
-                .quick(id, clock)
+                .quick(current, clock)
                 .await
                 .map(|new| report.new_arrivals = new),
-            Kind::Full => self.full(id, clock).await.map(|(new, totals, entries)| {
-                report.new_arrivals = new;
-                report.totals = Some(totals);
-                if totals.steady && totals.read == totals.counted {
-                    list = Some(entries);
-                } else {
-                    report.outcome = Outcome::Uneven;
-                }
-            }),
+            Kind::Full => self
+                .full(current, clock)
+                .await
+                .map(|(new, totals, entries)| {
+                    report.new_arrivals = new;
+                    report.totals = Some(totals);
+                    if totals.steady && totals.read == totals.counted {
+                        list = Some(entries);
+                    } else {
+                        report.outcome = Outcome::Uneven;
+                    }
+                }),
         };
         if let Err(err) = result {
             report.outcome = Outcome::Failed(format!("{err:#}"));
@@ -196,26 +221,31 @@ impl<G: GitHub> Catcher<'_, G> {
         Kind::Quick
     }
 
-    /// How long to wait before the next check.
-    pub fn pause(&self, now: Timestamp) -> SignedDuration {
-        let secs = |s: i64| SignedDuration::from_secs(s.max(0));
-        let mut wait = QUICK_EVERY.max(secs(self.memory.limits.poll_interval.unwrap_or(0)));
+    /// When the next check is due, after one that ran from `started` to `now`.
+    pub fn next(&self, started: Timestamp, now: Timestamp) -> Timestamp {
+        let mut pause = QUICK_EVERY;
         if self.memory.failures > 0 {
-            let backoff = QUICK_EVERY * (1 << (self.memory.failures - 1).min(4));
-            wait = wait.max(backoff.min(LONGEST_WAIT));
+            pause = (pause * (1 << (self.memory.failures - 1).min(4))).min(LONGEST_WAIT);
         }
-        // What GitHub asks for goes above our own longest wait.
-        wait = wait.max(secs(self.memory.limits.retry_after.unwrap_or(0)));
-        if self.memory.limits.below(20, now) {
-            wait = wait.max(secs(
-                self.memory.limits.reset.unwrap_or(0) - now.as_second() + 1,
-            ));
+        let mut next = started + pause - EARLY;
+        // What GitHub asks for goes above our own pace. It usually asks for a
+        // minute between checks, which is how often Cloudflare starts one.
+        let limits = &self.memory.limits;
+        let every = limits.poll_interval.unwrap_or(0);
+        if every > QUICK_EVERY.as_secs() {
+            next = next.max(now + SignedDuration::from_secs(every));
         }
-        wait
+        if let Some(wait) = limits.retry_after {
+            next = next.max(now + SignedDuration::from_secs(wait.max(0)));
+        }
+        if let Some(reset) = limits.reset.filter(|_| limits.below(20, now)) {
+            next = next.max(now + SignedDuration::from_secs(reset - now.as_second() + 1));
+        }
+        next
     }
 
     /// Read from the front until a page holds nothing new.
-    async fn quick(&mut self, check: i64, clock: &impl Fn() -> Timestamp) -> Result<i64> {
+    async fn quick(&mut self, check: Current, clock: &impl Fn() -> Timestamp) -> Result<i64> {
         let mut new = 0;
         for number in 1..=MOST_PAGES {
             let page = self.page(check, number, clock).await?;
@@ -235,7 +265,7 @@ impl<G: GitHub> Catcher<'_, G> {
     /// match the count afterwards, but the two counts differ.
     async fn full(
         &mut self,
-        check: i64,
+        check: Current,
         clock: &impl Fn() -> Timestamp,
     ) -> Result<(i64, Totals, Vec<Listed>)> {
         let mut new = 0;
@@ -254,6 +284,7 @@ impl<G: GitHub> Catcher<'_, G> {
             }
         }
         let counted = self.count().await?;
+        check.is_in_time(clock())?;
         let keys: BTreeSet<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
         let totals = Totals {
             read: keys.len() as i64,
@@ -266,10 +297,11 @@ impl<G: GitHub> Catcher<'_, G> {
     /// Read one page and save it. An unchanged page comes from the last read.
     async fn page(
         &mut self,
-        check: i64,
+        check: Current,
         number: i64,
         clock: &impl Fn() -> Timestamp,
     ) -> Result<Page> {
+        check.is_in_time(clock())?;
         let known = self.memory.pages.get(&number).cloned();
         let path = format!("notifications?all=true&per_page={PER_PAGE}&page={number}");
         let res = self
@@ -278,7 +310,7 @@ impl<G: GitHub> Catcher<'_, G> {
         match (res.status, known) {
             (304, Some((_, page))) => Ok(page),
             (200, _) => {
-                let page = self.store.save_page(check, &res.body, clock()).await?;
+                let page = self.store.save_page(check.id, &res.body, clock()).await?;
                 self.memory.pages.remove(&number);
                 if let Some(etag) = res.header("etag") {
                     let known = Page {

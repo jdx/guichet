@@ -171,6 +171,7 @@ struct World {
     fake: Rc<Fake>,
     store: Store,
     memory: Memory,
+    started: Timestamp,
 }
 
 impl World {
@@ -183,6 +184,7 @@ impl World {
             fake: Fake::new(threads),
             store,
             memory: Memory::default(),
+            started: Timestamp::UNIX_EPOCH,
         }
     }
 
@@ -197,6 +199,7 @@ impl World {
     }
 
     fn check(&mut self) -> Report {
+        self.started = self.fake.clock();
         let mut catcher = self.catcher();
         let report = ready(catcher.check(&|| self.fake.clock()));
         self.memory = catcher.memory;
@@ -229,8 +232,12 @@ impl World {
         }
     }
 
+    /// Until Cloudflare starts a check that is due.
     fn pause(&self) -> SignedDuration {
-        self.catcher().pause(self.fake.clock())
+        let now = self.fake.clock();
+        let next = self.catcher().next(self.started, now);
+        let secs = next.duration_since(now).as_secs().max(1) as u64;
+        MINUTE * secs.div_ceil(60) as i32
     }
 
     fn status(&self) -> Status {
@@ -382,11 +389,12 @@ fn an_old_time_on_a_recent_entry_covers_no_gap() {
 #[test]
 fn a_slow_read_is_followed_by_a_full_one() {
     let mut w = World::new(200);
-    w.fake.seconds.set(60);
-    assert_eq!(w.check().kind, Kind::Full);
+    w.fake.seconds.set(20);
+    let report = w.check();
+    assert_eq!((report.kind, report.outcome), (Kind::Full, Outcome::Ok));
     w.fake.seconds.set(0);
     // Nobody looked at the front of the list since that read began.
-    assert_eq!(w.check_after(MINUTE).kind, Kind::Full);
+    assert_eq!(w.check_after(MINUTE * 4).kind, Kind::Full);
     let status = w.status();
     assert!(status.gaps.iter().all(|gap| gap.covered) && !status.gaps.is_empty());
     assert!(status.sure, "{:?}", status.doubts);
@@ -449,8 +457,8 @@ fn a_shared_rate_limit_is_left_for_others() {
     left(&w, 100);
     w.fake.notify(1);
     w.check_after(MINUTE);
-    let reset = START + 7200 - w.fake.now.get() + 1;
-    assert_eq!(w.pause().as_secs(), reset);
+    let reset = START + 7200 - w.fake.now.get();
+    assert!((reset + 1..=reset + 60).contains(&w.pause().as_secs()));
 }
 
 #[test]
@@ -608,6 +616,44 @@ fn a_check_waits_as_long_as_github_asks() {
     }
     w.fake.wait(MINUTE);
     assert_eq!(w.tick().unwrap().kind, Kind::Full);
+}
+
+#[test]
+fn a_minute_that_github_asks_for_isnt_shortened() {
+    let w = World::new(5);
+    let refusal = Response::new(429, &[("Retry-After", "60".into())], "{}".into());
+    *w.fake.refuse.borrow_mut() = Some(refusal);
+    w.fake.seconds.set(20);
+    assert!(matches!(w.tick().unwrap().outcome, Outcome::Failed(_)));
+    w.fake.wait(SignedDuration::from_secs(59));
+    assert!(w.tick().is_none());
+    w.fake.wait(SignedDuration::from_secs(1));
+    assert!(w.tick().is_some());
+}
+
+#[test]
+fn a_full_read_doesnt_cost_the_next_minute() {
+    let w = World::new(200);
+    w.fake.seconds.set(5);
+    w.tick().unwrap();
+    let took = w.fake.now.get() - START;
+    assert!((31..60).contains(&took), "{took}");
+    w.fake.wait(SignedDuration::from_secs(59 - took));
+    assert_eq!(w.tick().unwrap().kind, Kind::Quick);
+}
+
+#[test]
+fn a_check_that_takes_too_long_gives_up() {
+    let w = World::new(500);
+    w.fake.seconds.set(30);
+    let report = w.tick().unwrap();
+    assert!(matches!(report.outcome, Outcome::Failed(e) if e.contains("too long")));
+    // It stops in time for the next one.
+    assert!(w.fake.now.get() - START < 180);
+    assert!(w.status().list.is_none());
+    w.fake.seconds.set(0);
+    w.fake.wait(MINUTE);
+    assert_eq!(w.tick().unwrap().outcome, Outcome::Ok);
 }
 
 #[test]
