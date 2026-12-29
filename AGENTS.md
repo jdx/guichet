@@ -12,6 +12,10 @@ how notifications are read or stored, and
 - **Never change anything on GitHub.** `crates/guichet-github` is the only way to
   GitHub. `worker/src/host.js` sends its requests, with the method fixed to `GET`. It
   is also the only code that may use the GitHub token. Never print or store a token.
+- **`crates/guichet-approve` is the one exception.** It is a separate program with its
+  own GitHub App, and marks commits as approved. Nothing else may depend on it. Read
+  [docs/approvals](docs/approvals/README.md) before changing it, and never let it
+  merge, push or approve anything without a passkey.
 - **Never drop anything silently.** Save first, interpret later. Something
   guichet doesn't understand is kept and counted. If it can't be sure that it
   caught everything, `guichet status` has to say so.

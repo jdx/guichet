@@ -104,6 +104,12 @@ me who has it. If the command fails for another reason, say so and go on. Run
 
 [Work items](docs/design-work-items.md) describes the design.
 
+## Approving pull requests
+
+If agents use your GitHub account, GitHub can't tell your approval from theirs.
+`guichet-approve` is a separate program that marks commits as approved once you confirm
+them with a passkey. [How it works and how to set it up](docs/approvals/README.md)
+
 ## Status page
 
 The Worker also shows the status as a page, for whoever signs in. Without a login

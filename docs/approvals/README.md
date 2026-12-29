@@ -1,0 +1,212 @@
+# Approving pull requests
+
+`guichet-approve` is a separate program that marks commits as approved after a
+passkey (Face ID, Touch ID or a security key with a PIN) confirms them. GitHub then
+merges by itself. It is for people whose agents work with the same GitHub account as
+they do: GitHub can't tell the two apart, so the approval has to come from somewhere
+that agents can't reach.
+
+## How it works
+
+1. The page lists the open pull requests of the configured repositories, with CI and
+   reviews.
+2. You select some, and a second page shows what each one is: repository, number,
+   commit, size and files. Changes to workflows, release setup and dependencies are
+   pointed out.
+3. Your passkey confirms that exact list.
+4. The program adds a successful check run called `owner-approval` to each of those
+   commits, as a GitHub App. A rule on the default branch requires that check from
+   that app, and auto-merge does the rest.
+
+It can take an approval back while a pull request is open, with a failed check run.
+It never merges, pushes or changes code, and the app has no permission to.
+
+## What protects an approval
+
+- **The passkey confirms one list.** The challenge is random, works once and for two
+  minutes, and belongs on the server to the exact repositories, numbers and commits.
+  The passkey has to verify you, on this page's address.
+- **An approval belongs to one commit.** Right before marking, the program asks GitHub
+  again. A pull request with a newer commit is refused, and the others go on.
+- **Links are only links.** Other pages may link to `/confirm?pr=LINK&pr=LINK`. All
+  that is taken from there is which pull requests are meant, and only configured
+  repositories count.
+- **Text from others stays text.** Titles, branches and file names are escaped, and
+  invisible characters are spelled out.
+- **Only pull requests into the default branch.** A check run counts for every pull
+  request with the same commit. One into another branch could show a harmless
+  difference there, and its commit could then go into the default branch.
+- **Other sites can't use the page.** It answers only to its own host name, takes
+  changes only from its own origin, and can't be put in a frame.
+- **If anything is unclear, it isn't approved.** That includes GitHub being down, an
+  unexpected answer and a log that can't be written.
+
+### What it can't protect against
+
+- **A browser that an agent controls** can show you something else than what you
+  confirm. Approve on a device where no agent runs, such as your phone.
+- **Whoever can reach the page can look at it,** including titles in private
+  repositories. Limit who can reach it, as described below.
+- **Files are pointed out by their names.** A build script with an ordinary name isn't.
+- **Administrators can change the rule on GitHub.** An agent with a token that may do
+  that doesn't need an approval.
+
+## Setting it up
+
+You need a Mac or a Linux machine that no agent can sign in to, and something that
+serves HTTPS under a fixed name on a private network. These steps use macOS and
+[Tailscale](https://tailscale.com). Sign in as an administrator of the machine.
+
+### 1. An account for the program
+
+It gets an account without a password, so that nothing else can read its key:
+
+```bash
+sudo sysadminctl -addUser _approve -fullName "guichet approvals" -UID 460 -roleAccount
+```
+
+```bash
+sudo install -d -o _approve -m 700 /var/guichet-approve
+```
+
+If the first command says that the UID is taken, use another one from 450 to 499.
+
+### 2. The GitHub App
+
+[Register an app](https://github.com/settings/apps/new) in a browser on this machine:
+
+- **Webhook:** off.
+- **Repository permissions:** Checks: read and write. Commit statuses: read-only. Pull
+  requests: read-only. Nothing else.
+- **Where can this app be installed:** only on this account.
+
+Then generate a private key on the app's page, and install the app on only the
+repositories you want to approve in. Move the key to the program's account and delete
+the download, with the name of your file:
+
+```bash
+sudo install -o _approve -m 600 ~/Downloads/NAME.private-key.pem /var/guichet-approve/app-key.pem && rm ~/Downloads/NAME.private-key.pem
+```
+
+### 3. The configuration
+
+Save this as `config.toml`. `url` is the name of the machine in your tailnet, and
+`app_id` is on the app's page:
+
+```toml
+url = "https://machine.example.ts.net"
+app_id = 123456
+repositories = ["example/widget"]
+# These are the defaults:
+# listen = "127.0.0.1:8765"
+# check_name = "owner-approval"
+```
+
+```bash
+sudo install -o _approve -m 600 config.toml /var/guichet-approve/config.toml
+```
+
+Everything the program needs is in that directory, unless `GUICHET_APPROVE_DIR` names
+another one. Passkeys belong to the host name in `url`. If it changes, they have to be added again.
+
+### 4. The program
+
+Build it from a commit that you have looked at, on a computer you trust. Building runs
+code of its dependencies.
+
+```bash
+cargo build --release --locked -p guichet-approve
+```
+
+Copy `target/release/guichet-approve` and [`launchd.plist`](launchd.plist) to the
+machine, and install both:
+
+```bash
+sudo install -d /usr/local/bin && sudo install -o root -g wheel -m 755 guichet-approve /usr/local/bin/guichet-approve
+```
+
+```bash
+sudo install -o root -g wheel -m 644 launchd.plist /Library/LaunchDaemons/guichet-approve.plist && sudo launchctl bootstrap system /Library/LaunchDaemons/guichet-approve.plist
+```
+
+It writes to `/var/guichet-approve/output.log` if it can't start. To update it, install the new
+program the same way and restart it. Don't automate that: whoever can change this
+program can approve anything.
+
+```bash
+sudo launchctl kickstart -k system/guichet-approve
+```
+
+### 5. HTTPS on the private network
+
+Turn on HTTPS certificates in Tailscale's admin console. The machine's name then
+appears in public certificate logs. Then run:
+
+```bash
+tailscale serve --bg 8765
+```
+
+Never use `tailscale funnel`, which opens it to the internet. The program refuses
+requests that come through it. If another service of the machine already uses port 443,
+add `--https=8443` and put the port in `url` too.
+
+Allow only your own devices to reach this port in Tailscale's access rules, not the
+machines that agents work on.
+
+### 6. Passkeys
+
+A passkey can only be added with a code that this command prints on the machine:
+
+```bash
+sudo -u _approve guichet-approve add-passkey phone
+```
+
+Open the address it shows on the device, and enter the code. `guichet-approve passkeys`
+lists them, and `remove-passkey NAME` removes one, run the same way.
+
+After the first one, let the system enforce that the log is only added to:
+
+```bash
+sudo chflags sappnd /var/guichet-approve/approvals.jsonl
+```
+
+### 7. Check it, then require the approval
+
+```bash
+sudo -u _approve guichet-approve check
+```
+
+This also reports permissions the app has but doesn't need.
+
+Then add a ruleset for the default branch on GitHub that requires a pull request and
+the status check `owner-approval`, with **the app chosen as its source**. Without that,
+anyone who can write to the repository can add a check with the same name. Leave the
+bypass list empty, and turn on auto-merge in the repository's settings.
+
+## Looking back
+
+```bash
+sudo -u _approve guichet-approve log
+```
+
+It shows what was approved or withdrawn, when and with which passkey. `Approving`
+without a result after it means that the program was stopped in between, and
+`Unconfirmed` that GitHub gave no clear answer. Look at the pull request then.
+
+## Decisions
+
+- **The key is a file, not in the Keychain.** The program runs without anyone signed in.
+  An account like that has no unlocked keychain, and the system's keychain would trust
+  the program by its signature, which changes with every build. The file is readable
+  only by the program's account. Turn on FileVault to protect it while the machine is
+  off.
+- **Files, not a database.** There is one server and few entries. Challenges are only in
+  memory, so a restart makes them all invalid.
+- **It has its own access to GitHub.** `guichet-github` can only read, and it stays that
+  way.
+
+## Not there yet
+
+- A merge queue makes commits of its own, which nobody can approve here.
+- It can't approve later commits by itself once they meet some conditions.
+- guichet's own page doesn't link here yet.
