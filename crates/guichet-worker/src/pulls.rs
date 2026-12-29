@@ -7,7 +7,7 @@
 use crate::budget::{Careful, MOST_REQUESTS};
 use crate::look::{People, Post, User, Word, read};
 use crate::work::follow;
-use guichet_core::{Blocker, Facts, Talk};
+use guichet_core::{Blocker, Facts, Size, Talk};
 use guichet_github::GitHub;
 use guichet_store::{DuePull, Found, Store};
 use jdx_err::{Result, WrapErr, bail};
@@ -202,6 +202,14 @@ struct PullRequest {
     mergeable_state: Option<String>,
     head: Head,
     base: Base,
+    #[serde(flatten)]
+    size: Size,
+    labels: Vec<Label>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +227,8 @@ struct Base {
 #[derive(Deserialize)]
 struct Repository {
     id: i64,
+    /// Its name now. guichet may still know it by an older one.
+    full_name: String,
     default_branch: String,
 }
 
@@ -284,19 +294,61 @@ async fn look(
         .unwrap_or(now)
         .min(now);
     let base = pull.base;
+    let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
+    let below = match &onto {
+        Some(branch) => below(github, &base.repo, branch).await?,
+        None => Some(Vec::new()),
+    };
     Ok(Some(Facts {
         repo_id: base.repo.id,
         head_at: before.map_or(pushed, |f| f.head_at.min(pushed)),
         head: pull.head.sha,
         looked_at: now,
         updated_at: pull.updated_at,
-        onto: Some(base.branch).filter(|branch| *branch != base.repo.default_branch),
+        below,
+        size: Some(pull.size),
+        release: pull.labels.iter().any(|label| label.name == "release"),
+        onto,
         finished: checks.finished,
         approved: checks.approved == Some(true),
         reviewers: checks.reviewers,
         checks: blockers,
         talk,
     }))
+}
+
+/// The open pull requests that want to merge this branch of the repository, also drafts and
+/// those of others. `None` if there are more than guichet reads.
+async fn below(github: &impl GitHub, repo: &Repository, branch: &str) -> Result<Option<Vec<u64>>> {
+    #[derive(Deserialize)]
+    struct Lower {
+        number: u64,
+        head: Head,
+    }
+    #[derive(Deserialize)]
+    struct Head {
+        /// `None` if the fork is gone.
+        repo: Option<Repo>,
+    }
+    #[derive(Deserialize)]
+    struct Repo {
+        id: i64,
+    }
+    // With the owner from before a move, GitHub finds nothing, and doesn't say why.
+    let name = &repo.full_name;
+    let (owner, _) = name.split_once('/').unwrap_or_default();
+    let head = escape(branch);
+    let path = format!("repos/{name}/pulls?state=open&head={owner}:{head}&per_page=100");
+    let answer = follow(github, &path, None).await?;
+    let found: Vec<Lower> = read(&answer)?;
+    // Only a list with more than one page has links.
+    if found.len() >= 100 || answer.header("link").is_some() {
+        return Ok(None);
+    }
+    // The owner can have a fork too, with a branch of the same name.
+    let is_here = |lower: &Lower| lower.head.repo.as_ref().is_some_and(|r| r.id == repo.id);
+    let here = found.into_iter().filter(is_here);
+    Ok(Some(here.map(|lower| lower.number).collect()))
 }
 
 /// The user may push to a repository. An organization's members don't always.
@@ -1030,8 +1082,9 @@ mod tests {
     fn pull() -> Value {
         json!({ "state": "open", "draft": false, "updated_at": time(-60),
             "author_association": "OWNER", "mergeable": true,
-            "mergeable_state": "clean", "head": { "sha": "abc" },
-            "base": { "ref": "main", "repo": { "id": 5, "default_branch": "main" } } })
+            "mergeable_state": "clean", "additions": 41, "deletions": 9, "labels": [],
+            "head": { "sha": "abc" },
+            "base": { "ref": "main", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } } })
     }
 
     fn search(list: &[(u64, i64)]) -> Value {
@@ -1041,6 +1094,65 @@ mod tests {
         });
         json!({ "total_count": list.len(), "incomplete_results": false,
             "items": items.collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn it_knows_the_size_what_is_below_and_a_release() {
+        let seen = |change: Value| {
+            let world = World::new();
+            world.change(PULL, change);
+            // It has moved. For the old owner, GitHub finds nothing.
+            let old = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
+            world.answer(old, json!([]));
+            world.answer(
+                "repos/new/widget/pulls?state=open&head=new:a%2Fb&per_page=100",
+                json!([
+                    { "number": 5, "draft": true, "head": { "repo": { "id": 5 } } },
+                    { "number": 6, "head": { "repo": { "id": 5 } } },
+                    // Branches with the same name in a fork, and in one that is gone.
+                    { "number": 7, "head": { "repo": { "id": 8 } } },
+                    { "number": 8, "head": { "repo": null } },
+                ]),
+            );
+            world.run(0).unwrap();
+            let far = Timestamp::from_second(i64::from(u32::MAX)).unwrap();
+            let mut due = ready(world.store.due_pulls(far, 9)).unwrap();
+            due.remove(0).facts
+        };
+        let facts = seen(json!({})).unwrap();
+        let size = facts.size.unwrap();
+        assert_eq!((size.additions, size.deletions), (41, 9));
+        assert_eq!((facts.below, facts.release), (Some(vec![]), false));
+        let release = json!({ "labels": [{ "name": "bug" }, { "name": "release" }] });
+        assert!(seen(release).unwrap().release);
+        let onto = |branch| json!({ "base": { "ref": branch, "repo": { "id": 5, "full_name": "new/widget", "default_branch": "main" } } });
+        let facts = seen(onto("a/b")).unwrap();
+        assert_eq!(
+            (facts.onto.as_deref(), facts.below),
+            (Some("a/b"), Some(vec![5, 6]))
+        );
+    }
+
+    #[test]
+    fn it_isnt_ready_on_top_of_more_than_guichet_reads() {
+        let world = World::new();
+        let onto = json!({ "ref": "a/b", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } });
+        world.change(PULL, json!({ "base": onto }));
+        let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
+        let many = |n: u64| {
+            (100..100 + n)
+                .map(|n| json!({ "number": n, "head": { "repo": null } }))
+                .collect()
+        };
+        world.answer(below, Value::Array(many(100)));
+        world.run(0).unwrap();
+        world.run(5).unwrap();
+        let why = world.now(5).1;
+        assert!(
+            why.contains("doesn't know everything that it is on top of"),
+            "{why}"
+        );
+        assert!(world.pulls(5).ready.is_empty());
     }
 
     #[test]

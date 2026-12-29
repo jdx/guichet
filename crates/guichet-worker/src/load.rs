@@ -119,9 +119,10 @@ impl World {
                 let merge = if repo(number) < 5 { "blocked" } else { "clean" };
                 json!({ "state": "open", "draft": false, "updated_at": at(updated),
                     "author_association": "OWNER", "mergeable": true, "mergeable_state": merge,
+                    "additions": 5, "deletions": 2, "labels": [],
                     "head": { "sha": format!("{number}x{commit}") },
                     "base": { "ref": "main",
-                        "repo": { "id": repo(number) + 1, "default_branch": "main" } } })
+                        "repo": { "id": repo(number) + 1, "full_name": parts[1..3].join("/"), "default_branch": "main" } } })
             }
             ["commits", sha, "check-runs", _] => {
                 let (number, commit) = sha.split_once('x').unwrap();

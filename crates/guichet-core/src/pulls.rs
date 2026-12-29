@@ -120,6 +120,16 @@ pub struct Facts {
     pub updated_at: Timestamp,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
+    /// The open pull requests of that branch, whoever opened them. `None` if there are more
+    /// than guichet reads, or the look was by a version that didn't ask.
+    #[serde(default)]
+    pub below: Option<Vec<u64>>,
+    /// `None` if the look was by a version of guichet that didn't ask.
+    #[serde(default)]
+    pub size: Option<Size>,
+    /// It has the label `release`.
+    #[serde(default)]
+    pub release: bool,
     /// At least one check or review of the newest commit has ended.
     pub finished: bool,
     /// The user has approved the newest commit.
@@ -130,6 +140,13 @@ pub struct Facts {
     /// What checks, reviewers and GitHub say about the newest commit.
     pub checks: Vec<Blocker>,
     pub talk: Talk,
+}
+
+/// How many lines it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 /// What was written there. Reading it takes the most requests, so it is kept for as long
@@ -254,6 +271,9 @@ mod tests {
             looked_at: at(NOW - 60),
             updated_at: at(NOW - 8000),
             onto: None,
+            below: Some(Vec::new()),
+            size: None,
+            release: false,
             finished: true,
             approved: false,
             reviewers: BTreeMap::from([("Reviewer".into(), at(NOW - 8000))]),

@@ -2,11 +2,13 @@
 
 use crate::database::sql;
 use crate::{Store, one, parse};
-use guichet_core::{Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, is_stuck, judge};
+use guichet_core::{
+    Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_stuck, judge,
+};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// A review bot that hasn't been seen in a repository for this long isn't used there
 /// anymore.
@@ -72,6 +74,93 @@ pub struct Pull {
     pub approved: bool,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
+    /// The open pull requests that it is on top of, the nearest first. Its commits contain
+    /// theirs.
+    pub below: Vec<Lower>,
+    pub size: Option<Size>,
+    /// It releases a new version.
+    pub release: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Lower {
+    pub number: u64,
+    pub url: String,
+    pub approved: bool,
+}
+
+/// Which list a pull request belongs to.
+#[derive(PartialEq)]
+enum List {
+    Ready,
+    Stuck,
+    Rest,
+}
+
+/// A pull request, and which others it is on top of, if guichet has asked GitHub.
+struct Placed {
+    list: List,
+    repo: String,
+    number: u64,
+    below: Option<Vec<u64>>,
+    pull: Pull,
+}
+
+/// Say what each pull request is on top of. One that is on top of something that isn't
+/// known to be ready isn't ready either, because approving or merging it takes the other one
+/// along. Drafts and those of others are never in `pulls`.
+fn stack(pulls: &mut [Placed]) {
+    let stacks: Vec<(Vec<Lower>, Option<String>)> = {
+        let known: HashMap<(&str, u64), &Placed> = pulls
+            .iter()
+            .map(|p| ((p.repo.as_str(), p.number), p))
+            .collect();
+        let stack = |upper: &Placed| {
+            let mut below: Vec<Lower> = Vec::new();
+            let mut unready = None;
+            let mut next = VecDeque::from([upper]);
+            while let Some(at) = next.pop_front() {
+                let Some(numbers) = &at.below else {
+                    unready.get_or_insert(
+                        "guichet doesn't know everything that it is on top of".into(),
+                    );
+                    continue;
+                };
+                for number in numbers {
+                    if *number == upper.number || below.iter().any(|l| l.number == *number) {
+                        continue;
+                    }
+                    let lower = known.get(&(at.repo.as_str(), *number));
+                    if lower.is_none_or(|lower| lower.list != List::Ready) {
+                        let why = format!("it is on top of #{number}, which isn't ready");
+                        unready.get_or_insert(why);
+                    }
+                    let item = Item {
+                        id: 0,
+                        repo: at.repo.clone(),
+                        kind: "PullRequest".into(),
+                        number: *number,
+                    };
+                    below.push(Lower {
+                        number: *number,
+                        url: item.url(),
+                        approved: lower.is_some_and(|lower| lower.pull.approved),
+                    });
+                    next.extend(lower);
+                }
+            }
+            (below, unready)
+        };
+        pulls.iter().map(stack).collect()
+    };
+    for (placed, (below, unready)) in pulls.iter_mut().zip(stacks) {
+        placed.pull.below = below;
+        if let Some(why) = unready.filter(|_| placed.list == List::Ready) {
+            placed.list = List::Rest;
+            placed.pull.state = PullState::Settled;
+            placed.pull.why.push(why);
+        }
+    }
 }
 
 /// Facts from another version of guichet may be unreadable. Then it has to look again.
@@ -313,6 +402,7 @@ impl Store {
             partial: search.partial != 0 || !searched.is_some_and(is_recent),
             behind: 0,
         };
+        let mut placed = Vec::new();
         for row in &results[0] {
             let row: PullRow = parse(row)?;
             let facts = facts(row.facts.as_deref());
@@ -332,17 +422,17 @@ impl Store {
             }
             let (state, blockers) = judge(facts.as_ref(), &around, now);
             let list = match state {
-                PullState::Ready => &mut pulls.ready,
-                _ if is_stuck(&blockers, claimed, updated, stuck_after, now) => &mut pulls.stuck,
-                _ => &mut pulls.rest,
+                PullState::Ready => List::Ready,
+                _ if is_stuck(&blockers, claimed, updated, stuck_after, now) => List::Stuck,
+                _ => List::Rest,
             };
             let item = Item {
                 id: 0,
-                repo: row.repo,
+                repo: row.repo.clone(),
                 kind: "PullRequest".into(),
                 number: row.number,
             };
-            list.push(Pull {
+            let pull = Pull {
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
@@ -350,8 +440,27 @@ impl Store {
                 why: blockers.iter().map(Blocker::to_string).collect(),
                 updated,
                 approved: facts.as_ref().is_some_and(|f| f.approved),
-                onto: facts.and_then(|f| f.onto),
+                onto: facts.as_ref().and_then(|f| f.onto.clone()),
+                below: Vec::new(),
+                size: facts.as_ref().and_then(|f| f.size),
+                release: facts.as_ref().is_some_and(|f| f.release),
+            };
+            placed.push(Placed {
+                list,
+                repo: row.repo,
+                number: row.number,
+                // Nothing is below one that goes into the default branch.
+                below: facts.and_then(|f| f.below.or(f.onto.is_none().then(Vec::new))),
+                pull,
             });
+        }
+        stack(&mut placed);
+        for Placed { list, pull, .. } in placed {
+            match list {
+                List::Ready => pulls.ready.push(pull),
+                List::Stuck => pulls.stuck.push(pull),
+                List::Rest => pulls.rest.push(pull),
+            }
         }
         Ok(pulls)
     }
@@ -393,6 +502,9 @@ mod tests {
             looked_at: at(now),
             updated_at: at(updated),
             onto: None,
+            below: Some(Vec::new()),
+            size: None,
+            release: false,
             finished: true,
             approved: false,
             reviewers: BTreeMap::from([("reviewer".into(), at(updated))]),
@@ -455,6 +567,92 @@ mod tests {
         assert_eq!(pulls(4).rest.len(), 2);
         ready(store.stop(item.id, Some(&who), at(NOW))).unwrap();
         assert_eq!(pulls(4).stuck.len(), 1);
+    }
+
+    #[test]
+    fn a_stack_is_only_as_ready_as_what_is_below() {
+        // Each is on top of the one before.
+        let lists = |change: &dyn Fn(&mut Facts, u64)| {
+            let store = Store::in_memory().unwrap();
+            let old = NOW - 9000;
+            search(&store, &[1, 2, 3], old, NOW);
+            for at_pull in due(&store, NOW) {
+                let n = at_pull.number;
+                let mut facts = seen(NOW, old, Vec::new());
+                facts.onto = (n > 1).then(|| "other".into());
+                facts.below = Some((1..n).rev().take(1).collect());
+                facts.approved = n == 1;
+                change(&mut facts, n);
+                ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
+            }
+            ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap()
+        };
+        let below = |pull: &Pull| -> Vec<(u64, bool)> {
+            pull.below.iter().map(|l| (l.number, l.approved)).collect()
+        };
+        let all = lists(&|_, _| {});
+        let stacks: Vec<_> = all.ready.iter().map(below).collect();
+        assert_eq!(
+            stacks,
+            [vec![], vec![(1, true)], vec![(2, false), (1, true)]]
+        );
+        assert_eq!(all.ready[1].below[0].url, all.ready[0].url);
+
+        let some = lists(&|f, n| {
+            if n == 2 {
+                f.checks.push(Blocker::ChecksRunning(1));
+            }
+        });
+        assert_eq!(names(&some.ready), ["example/widget#1"]);
+        assert_eq!(names(&some.rest), ["example/widget#2", "example/widget#3"]);
+        assert_eq!(some.rest[1].why, ["it is on top of #2, which isn't ready"]);
+        assert_eq!(some.rest[1].state, PullState::Settled);
+
+        // A draft, or one of someone else, which guichet doesn't have. Two can also have the
+        // same branch.
+        for below in [vec![9], vec![1, 9], vec![9, 1]] {
+            let draft = lists(&|f, n| {
+                if n == 2 {
+                    f.below = Some(below.clone());
+                }
+            });
+            assert_eq!(names(&draft.ready), ["example/widget#1"]);
+            for pull in &draft.rest {
+                assert_eq!(pull.why, ["it is on top of #9, which isn't ready"]);
+            }
+        }
+
+        // The last look was by a version of guichet that didn't ask.
+        let before = lists(&|f, _| f.below = None);
+        assert_eq!(names(&before.ready), ["example/widget#1"]);
+        assert!(before.rest[0].why[0].contains("doesn't know everything that it is on top of"));
+
+        let circle = lists(&|f, n| f.below = Some(vec![n % 3 + 1]));
+        assert!(circle.ready.iter().all(|pull| pull.below.len() == 2));
+        assert_eq!(circle.ready.len(), 3);
+    }
+
+    #[test]
+    fn the_nearest_below_comes_first() {
+        let store = Store::in_memory().unwrap();
+        let old = NOW - 9000;
+        search(&store, &[1, 2, 3, 4, 5, 6], old, NOW);
+        for at_pull in due(&store, NOW) {
+            let mut facts = seen(NOW, old, Vec::new());
+            // 4 and 5 have the same branch, and each is on top of others.
+            facts.below = Some(match at_pull.number {
+                6 => vec![4, 5],
+                5 => vec![3],
+                4 => vec![1],
+                3 => vec![2],
+                _ => vec![],
+            });
+            ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
+        }
+        let all = ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap();
+        let top = all.ready.iter().find(|p| p.name.ends_with("#6")).unwrap();
+        let below: Vec<_> = top.below.iter().map(|l| l.number).collect();
+        assert_eq!(below, [4, 5, 1, 3, 2]);
     }
 
     #[test]

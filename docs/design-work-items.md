@@ -166,6 +166,13 @@ them, which has to mention the bot or the word "finding". guichet can't tell if 
 answers all of them. It also can't see findings that a bot writes into an ordinary comment
 under a new heading.
 
+### On top of another one
+
+A pull request can go into the branch of another open one. Its commits contain those of the
+other, so whoever approves or merges it takes the other one along. So it isn't ready while
+anything below it isn't. If a pull request doesn't go into the default branch, guichet asks
+GitHub which open ones that branch belongs to. Drafts and those of others are never ready.
+
 ### What it costs
 
 This shares each run with [who is waiting](#who-is-waiting), which comes first but
