@@ -7,10 +7,13 @@ use crate::{journal, parallel};
 use eyre::{Result, ensure};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Loading the page again within this time doesn't ask GitHub again.
 const FRESH: SignedDuration = SignedDuration::from_secs(15);
+/// The list reads the files of this many pull requests of each repository, the
+/// newest ones. The others can be approved on a page of their own.
+const MAX_READ: usize = 30;
 
 /// The open pull requests of every configured repository.
 pub struct Listing {
@@ -29,6 +32,46 @@ pub struct Row {
     pub state: State,
     /// Whether an older commit still has an approval.
     pub approved_before: bool,
+    /// Only read if it waits for an approval.
+    pub files: Files,
+}
+
+impl Row {
+    pub fn approved(&self) -> bool {
+        (self.state.checks.as_ref()).is_ok_and(|c| c.mark == Some(Conclusion::Success))
+    }
+
+    /// Waiting for an approval, and able to get one.
+    pub fn waiting(&self) -> bool {
+        !self.approved() && self.pull.problem().is_none()
+    }
+
+    /// What one tap on the list approves. Only there if the list can show what
+    /// it changes.
+    pub fn target(&self, repository: &str) -> Option<Target> {
+        let known = matches!(&self.files, Files::Read(changes) if changes.complete);
+        (self.waiting() && known).then(|| target(repository, &self.pull))
+    }
+}
+
+pub enum Files {
+    NotRead,
+    Failed(String),
+    Read(Changes),
+}
+
+/// The files that a pull request changes.
+pub struct Changes {
+    /// Those that deserve a closer look are first.
+    pub files: Vec<(ChangedFile, Vec<Risk>)>,
+    /// Whether that is all of them.
+    pub complete: bool,
+}
+
+impl Changes {
+    pub fn risks(&self) -> BTreeSet<Risk> {
+        self.files.iter().flat_map(|(_, r)| r).copied().collect()
+    }
 }
 
 /// CI and reviews. Either can be missing without hiding the other.
@@ -41,36 +84,55 @@ pub struct State {
 pub struct Details {
     pub target: Target,
     pub pull: Pull,
-    pub files: Vec<(ChangedFile, Vec<Risk>)>,
-    pub complete: bool,
+    pub changes: Changes,
     pub state: State,
 }
 
-impl Details {
-    pub fn risks(&self) -> BTreeSet<Risk> {
-        self.files.iter().flat_map(|(_, r)| r).copied().collect()
-    }
+#[derive(Default)]
+pub struct Cache {
+    /// Held while GitHub is asked.
+    reading: Mutex<()>,
+    kept: Mutex<Kept>,
 }
 
 #[derive(Default)]
-pub struct Cache(Mutex<Option<(Timestamp, Arc<Listing>)>>);
+struct Kept {
+    /// How often it was cleared.
+    cleared: u64,
+    listing: Option<(Timestamp, Arc<Listing>)>,
+}
 
 impl Cache {
     /// Only one reader asks GitHub at a time. The others wait for its answer.
     pub fn get(&self, desk: &Desk, now: Timestamp) -> Arc<Listing> {
-        let mut cached = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, listing)) = &*cached
-            && now.duration_since(*at).abs() < FRESH
-        {
-            return listing.clone();
-        }
+        let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        let cleared = {
+            let kept = self.kept();
+            if let Some((at, listing)) = &kept.listing
+                && now.duration_since(*at).abs() < FRESH
+            {
+                return listing.clone();
+            }
+            kept.cleared
+        };
         let listing = Arc::new(list(desk));
-        *cached = Some((now, listing.clone()));
+        let mut kept = self.kept();
+        // Otherwise something was approved meanwhile, and this may not show it.
+        if kept.cleared == cleared {
+            kept.listing = Some((now, listing.clone()));
+        }
         listing
     }
 
+    /// Doesn't wait for a reader, so that the answer to an approval doesn't either.
     pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut kept = self.kept();
+        kept.cleared += 1;
+        kept.listing = None;
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -80,32 +142,54 @@ fn list(desk: &Desk) -> Listing {
         Ok(approved) => (approved, None),
         Err(e) => (Default::default(), Some(format!("{e:#}"))),
     };
-    let repositories = desk
-        .config
-        .repositories
-        .iter()
-        .map(|repository| {
-            let section = desk
-                .github
-                .open_pulls(repository)
-                .map(|(pulls, complete)| Section {
-                    rows: parallel(&pulls, |pull| Row {
-                        approved_before: approved
-                            .get(&(repository.clone(), pull.number))
-                            .is_some_and(|commits| commits.iter().any(|c| *c != pull.head.sha)),
-                        pull: pull.clone(),
-                        state: state(desk, repository, pull),
-                    }),
-                    complete,
-                })
-                .map_err(|e| format!("{e:#}"));
-            (repository.clone(), section)
-        })
-        .collect();
+    let repositories = parallel(&desk.config.repositories, |repository| {
+        let section = desk
+            .github
+            .open_pulls(repository)
+            .map(|(pulls, complete)| {
+                let pulls: Vec<_> = pulls.into_iter().enumerate().collect();
+                let rows = parallel(&pulls, |(i, pull)| {
+                    let commits = approved.get(&(repository.clone(), pull.number));
+                    row(desk, repository, pull, commits, *i < MAX_READ)
+                });
+                Section { rows, complete }
+            })
+            .map_err(|e| format!("{e:#}"));
+        (repository.clone(), section)
+    });
     Listing {
         log_problem,
         repositories,
     }
+}
+
+fn row(
+    desk: &Desk,
+    repository: &str,
+    pull: &Pull,
+    approved: Option<&BTreeSet<String>>,
+    read: bool,
+) -> Row {
+    let mut row = Row {
+        pull: pull.clone(),
+        state: state(desk, repository, pull),
+        approved_before: approved.is_some_and(|c| c.iter().any(|c| *c != pull.head.sha)),
+        files: Files::NotRead,
+    };
+    if read && row.waiting() {
+        row.files = match changes(desk, repository, pull.number) {
+            // CI and the title above belong to the commit in the list.
+            Ok((new, _)) if new.head.sha != pull.head.sha => {
+                Files::Failed("it has a new commit. Load the page again".into())
+            }
+            Ok((new, changes)) => {
+                row.pull = new;
+                Files::Read(changes)
+            }
+            Err(e) => Files::Failed(format!("{e:#}")),
+        };
+    }
+    row
 }
 
 fn state(desk: &Desk, repository: &str, pull: &Pull) -> State {
@@ -154,6 +238,25 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
 
 /// Read one pull request. Its files have to be known, or it can't be approved.
 pub fn details(desk: &Desk, repository: &str, number: u64) -> Result<Details> {
+    let (pull, changes) = changes(desk, repository, number)?;
+    Ok(Details {
+        target: target(repository, &pull),
+        state: state(desk, repository, &pull),
+        pull,
+        changes,
+    })
+}
+
+fn target(repository: &str, pull: &Pull) -> Target {
+    Target {
+        repository: repository.to_string(),
+        number: pull.number,
+        commit: pull.head.sha.clone(),
+    }
+}
+
+/// A pull request as it is now, and what it changes.
+fn changes(desk: &Desk, repository: &str, number: u64) -> Result<(Pull, Changes)> {
     let pull = desk.github.pull(repository, number)?;
     let (files, complete) = desk.github.files(repository, &pull)?;
     let mut files: Vec<_> = files
@@ -167,15 +270,5 @@ pub fn details(desk: &Desk, repository: &str, number: u64) -> Result<Details> {
         })
         .collect();
     files.sort_by_key(|(_, risks)| risks.is_empty());
-    Ok(Details {
-        target: Target {
-            repository: repository.to_string(),
-            number,
-            commit: pull.head.sha.clone(),
-        },
-        state: state(desk, repository, &pull),
-        pull,
-        files,
-        complete,
-    })
+    Ok((pull, Changes { files, complete }))
 }

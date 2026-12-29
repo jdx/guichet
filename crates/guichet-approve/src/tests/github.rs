@@ -11,6 +11,7 @@ use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub const APP: u64 = 4242;
 pub const REPOSITORY: &str = "example/widget";
@@ -42,10 +43,16 @@ pub struct World {
     pub ahead: i64,
     /// Listing files takes ten seconds.
     pub slow_files: bool,
+    /// Don't answer which files there are while this is set.
+    pub hold_files: bool,
+    /// Whether someone asked for them meanwhile.
+    pub holding_files: bool,
     /// Don't say what time it is.
     pub no_date: bool,
     /// Give the pull request this commit once its files were read.
     pub push_after_files: Option<String>,
+    /// Give a pull request this commit once the list was read.
+    pub push_after_list: Option<(u64, String)>,
     /// Someone changed the commit or the base and changed it back, while the
     /// files were read.
     pub change_and_restore: bool,
@@ -135,15 +142,25 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let respond = move || respond(&github, &method, &path, page, &login, body);
+    let newest_first = query.contains("&direction=desc");
+    let respond = move || respond(&github, &method, &path, (page, newest_first), &login, body);
     tokio::task::spawn_blocking(respond).await.unwrap()
+}
+
+/// Wait while `held` says so. Not forever, or a test that fails before it lets go
+/// would never end.
+fn hold(github: &FakeGitHub, mut held: impl FnMut(&mut World) -> bool) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while held(&mut github.world()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn respond(
     github: &FakeGitHub,
     method: &str,
     path: &str,
-    page: usize,
+    (page, newest_first): (usize, bool),
     login: &str,
     body: Value,
 ) -> Response {
@@ -169,13 +186,17 @@ fn respond(
             json!({ "token": format!("token-{kind}"), "expires_at": "2100-01-01T00:00:00Z" })
         }
         ("GET", ["repos", "example", "widget", "pulls"]) => {
-            json!(
-                world
-                    .pulls
-                    .values()
-                    .filter(|p| p["state"] == "open")
-                    .collect::<Vec<_>>()
-            )
+            let mut open: Vec<_> = (world.pulls.values())
+                .filter(|p| p["state"] == "open")
+                .cloned()
+                .collect();
+            if newest_first {
+                open.reverse();
+            }
+            if let Some((number, new)) = world.push_after_list.take() {
+                world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
+            }
+            json!(open)
         }
         ("GET", ["repos", "example", "widget", "pulls", number]) => {
             match world.pulls.get(&number.parse().unwrap()) {
@@ -261,12 +282,16 @@ fn respond(
     };
     drop(world);
     if late {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if parts.last() == Some(&"files") {
+        hold(github, |world| {
+            world.holding_files = true;
+            world.hold_files
+        });
     }
     if marking {
-        while github.world().hold_marks {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        hold(github, |world| world.hold_marks);
         github.world().marking -= 1;
     }
     ([("date", date)], Json(found)).into_response()

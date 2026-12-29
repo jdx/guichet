@@ -8,15 +8,19 @@ that agents can't reach.
 
 ## How it works
 
-1. The page lists the open pull requests of the configured repositories, with CI and
-   reviews.
-2. You select some, and a second page shows what each one is: repository, number,
-   commit, size and files. Changes to workflows, release setup and dependencies are
-   pointed out.
-3. Your passkey confirms that exact list.
-4. The program adds a successful check run called `owner-approval` to each of those
-   commits, as a GitHub App. A rule on the default branch requires that check from
-   that app, and auto-merge does the rest.
+1. The page lists the open pull requests of the configured repositories, with their
+   commit, size, CI and reviews. Changes to workflows, release setup and dependencies
+   are pointed out.
+2. **Approve** asks for your passkey, which confirms exactly the commit shown there.
+3. The program adds a successful check run called `owner-approval` to that commit, as a
+   GitHub App. A rule on the default branch requires that check from that app, and
+   auto-merge does the rest.
+
+To approve several with one passkey prompt, select them. A second page then shows the
+files of each one, with a warning if GitHub doesn't list all of them, and your passkey
+confirms that exact list. A pull request has no button on the list if its files couldn't
+all be read, or if 30 newer ones are open in its repository. The list then links to its
+second page.
 
 It can take an approval back while a pull request is open, with a failed check run. That
 includes approvals of earlier commits, which would count again if the commit came back.

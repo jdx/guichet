@@ -4,13 +4,15 @@ use crate::desk::Target;
 use crate::github::{ChangedFile, Conclusion, Pull};
 use crate::risk::Risk;
 use crate::text::plain;
-use crate::view::{Approvals, Details, Listing, Row, Section, State};
+use crate::view::{Approvals, Changes, Details, Files, Listing, Row, Section, State};
 use maud::{DOCTYPE, Html as Markup, html};
 
 /// Longer titles and names are cut off.
 const MAX: usize = 200;
 /// Paths can be long, and the end of one matters.
 const MAX_PATH: usize = 1000;
+/// Files that the list names for each pull request.
+const MAX_NAMED: usize = 5;
 
 fn layout(title: &str, content: Markup) -> Markup {
     html! {
@@ -42,19 +44,11 @@ fn count(n: u64, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn approved(row: &Row) -> bool {
-    mark(&row.state) == Some(Conclusion::Success)
-}
-
-/// Waiting for an approval, and able to get one.
-fn waiting(row: &Row) -> bool {
-    !approved(row) && row.pull.problem().is_none()
-}
-
 pub fn list(listing: &Listing) -> Markup {
     let sections = || listing.repositories.iter().map(|(_, s)| s.as_ref());
     let none = sections().all(|s| s.is_ok_and(|s| s.rows.is_empty() && s.complete));
-    let any_waiting = sections().flatten().any(|s| s.rows.iter().any(waiting));
+    let rows = || sections().flatten().flat_map(|s| &s.rows);
+    let several = rows().filter(|row| row.waiting()).count() > 1;
     layout(
         "Waiting for approval",
         html! {
@@ -69,21 +63,23 @@ pub fn list(listing: &Listing) -> Markup {
                 @for (repository, section) in &listing.repositories {
                     @match section {
                         Ok(section) if section.rows.is_empty() => {}
-                        Ok(section) => (self::section(repository, section)),
+                        Ok(section) => (self::section(repository, section, several)),
                         Err(e) => {
                             h2 { (repository) }
                             p.bad { "Could not read this repository: " (plain(e, MAX_PATH)) }
                         }
                     }
                 }
-                @if any_waiting { button type="submit" { "Review the selected ones" } }
+                @if several { button type="submit" { "Review the selected ones together" } }
             }
+            @if rows().any(Row::waiting) { (from_others()) }
         },
     )
 }
 
-fn section(repository: &str, section: &Section) -> Markup {
-    let (first, rest): (Vec<_>, Vec<_>) = section.rows.iter().partition(|row| waiting(row));
+/// `several` is whether more than one can be selected.
+fn section(repository: &str, section: &Section, several: bool) -> Markup {
+    let (first, rest): (Vec<_>, Vec<_>) = section.rows.iter().partition(|row| row.waiting());
     html! {
         h2 { (repository) }
         @if !section.complete { p.bad { "There are more open pull requests than this list shows." } }
@@ -91,7 +87,7 @@ fn section(repository: &str, section: &Section) -> Markup {
             @for row in first.into_iter().chain(rest) {
                 @let link = link(repository, row.pull.number);
                 li {
-                    @if approved(row) {
+                    @if row.approved() {
                         span.good { "approved" } " "
                         (withdraw_link(&link))
                     } @else if row.approved_before {
@@ -105,7 +101,7 @@ fn section(repository: &str, section: &Section) -> Markup {
                         p.quiet { "Can't be approved: " (problem) }
                     }
                     label {
-                        @if waiting(row) {
+                        @if several && row.waiting() {
                             input type="checkbox" name="pr" value=(link);
                         }
                         strong { "#" (row.pull.number) } " "
@@ -113,8 +109,55 @@ fn section(repository: &str, section: &Section) -> Markup {
                         bdi { (plain(&row.pull.title, MAX)) }
                     }
                     (facts(&row.pull, &row.state))
+                    @if row.waiting() { (approve_here(repository, row, &link)) }
                 }
             }
+        }
+    }
+}
+
+/// What it changes, and the button that approves it right away.
+fn approve_here(repository: &str, row: &Row, link: &str) -> Markup {
+    let target = row.target(repository);
+    html! {
+        @match &row.files {
+            Files::Read(changes) => {
+                p { (size(&row.pull)) }
+                (incomplete(&row.pull, changes))
+                (risky(changes, MAX_NAMED))
+            }
+            Files::Failed(e) => p.bad { "Its files aren't known: " (plain(e, MAX_PATH)) },
+            Files::NotRead => p.quiet { "Its files weren't read for this list." },
+        }
+        @if let Some(target) = &target { (button("approve", &[target], "Approve")) }
+        p.links {
+            a href=(format!("/confirm?pr={link}")) {
+                @if target.is_some() { "All files" } @else { "Look at it and approve" }
+            }
+            " "
+            a href=(link) target="_blank" rel="noreferrer" { "Open on GitHub" }
+        }
+    }
+}
+
+/// Asks for the passkey and shows what happened below.
+fn button(action: &str, targets: &[&Target], text: &str) -> Markup {
+    // Can't fail: it is only text and numbers.
+    let json = serde_json::to_string(targets).unwrap_or_default();
+    html! {
+        div.act {
+            button type="button" data-action=(action) data-targets=(json) { (text) }
+            p.status role="status" {}
+            ul.outcomes {}
+        }
+    }
+}
+
+fn from_others() -> Markup {
+    html! {
+        p.quiet {
+            "Everything here was read from GitHub. Titles, branches and file names were "
+            "written by whoever opened the pull request."
         }
     }
 }
@@ -167,12 +210,7 @@ pub fn confirm(found: &[Details], refused: &[(String, String)]) -> Markup {
     let targets: Vec<_> = found.iter().map(|d| &d.target).collect();
     let content = html! {
         @for details in found { (self::details(details)) }
-        @if !found.is_empty() {
-            p.quiet {
-                "Everything here was read from GitHub. Titles, branches and file names were "
-                "written by whoever opened the pull request."
-            }
-        }
+        @if !found.is_empty() { (from_others()) }
     };
     let button = format!("Approve {}", count(found.len() as u64, "pull request"));
     confirmation(
@@ -222,12 +260,10 @@ fn confirmation(
     title: &str,
     action: &str,
     targets: &[&Target],
-    button: &str,
+    text: &str,
     content: Markup,
     refused: &[(String, String)],
 ) -> Markup {
-    // Can't fail: it is only text and numbers.
-    let json = serde_json::to_string(targets).unwrap_or_default();
     layout(
         title,
         html! {
@@ -241,20 +277,27 @@ fn confirmation(
                 }
             }
             (content)
-            @if !targets.is_empty() {
-                button #confirm data-action=(action) data-targets=(json) { (button) }
-                p #status role="status" {}
-                ul #outcomes {}
-            }
+            @if !targets.is_empty() { (button(action, targets, text)) }
             p { a href="/" { "Back to the list" } }
         },
     )
 }
 
 fn details(details: &Details) -> Markup {
-    let Details { target, pull, .. } = details;
-    let risks = details.risks();
-    let (risky, other): (Vec<_>, Vec<_>) = (details.files.iter()).partition(|(_, r)| !r.is_empty());
+    let Details {
+        target,
+        pull,
+        changes,
+        state,
+    } = details;
+    let other: Vec<_> = (changes.files.iter())
+        .filter(|(_, risks)| risks.is_empty())
+        .collect();
+    let what = if other.len() < changes.files.len() {
+        "other file"
+    } else {
+        "file"
+    };
     html! {
         section.pull {
             h2 { (target.repository) " #" (target.number) }
@@ -262,34 +305,58 @@ fn details(details: &Details) -> Markup {
             dl {
                 dt { "Commit" } dd { code.commit { (target.commit) } }
                 dt { "Into" } dd { bdi { (plain(&pull.base.branch, MAX)) } }
-                dt { "Size" } dd {
-                    "+" (pull.additions) " −" (pull.deletions) " in " (count(pull.changed_files, "file"))
-                    ", " (count(pull.commits, "commit"))
-                }
+                dt { "Size" } dd { (size(pull)) }
                 dt { "Title" } dd { bdi { (plain(&pull.title, MAX)) } }
                 dt { "Branch" } dd { bdi { (plain(&pull.head.branch, MAX)) } }
             }
-            (facts(pull, &details.state))
-            @if !details.complete {
-                p.bad {
-                    "GitHub says that " (count(pull.changed_files, "file")) " changed, but lists "
-                    (details.files.len()) ". What is missing can be anything, including workflows."
-                }
-            }
-            @if !risks.is_empty() {
-                p.warn {
-                    "Changes "
-                    @for (i, risk) in risks.iter().enumerate() {
-                        @if i > 0 { ", " } strong { (risk.label()) }
-                    }
-                }
-                ul.files { @for (file, risks) in risky { (self::file(file, risks)) } }
-            }
+            (facts(pull, state))
+            (incomplete(pull, changes))
+            (risky(changes, usize::MAX))
             @if !other.is_empty() {
                 details open[other.len() <= 20] {
-                    summary { (count(other.len() as u64, if risks.is_empty() { "file" } else { "other file" })) }
+                    summary { (count(other.len() as u64, what)) }
                     ul.files { @for (file, risks) in other { (self::file(file, risks)) } }
                 }
+            }
+        }
+    }
+}
+
+fn size(pull: &Pull) -> Markup {
+    html! {
+        "+" (pull.additions) " −" (pull.deletions) " in " (count(pull.changed_files, "file"))
+        ", " (count(pull.commits, "commit"))
+    }
+}
+
+fn incomplete(pull: &Pull, changes: &Changes) -> Markup {
+    html! {
+        @if !changes.complete {
+            p.bad {
+                "GitHub says that " (count(pull.changed_files, "file")) " changed, but lists "
+                (changes.files.len()) ". What is missing can be anything, including workflows."
+            }
+        }
+    }
+}
+
+/// The files that deserve a closer look. At most `max` are named.
+fn risky(changes: &Changes, max: usize) -> Markup {
+    let risks = changes.risks();
+    let files: Vec<_> = (changes.files.iter())
+        .filter(|(_, risks)| !risks.is_empty())
+        .collect();
+    html! {
+        @if !risks.is_empty() {
+            p.warn {
+                "Changes "
+                @for (i, risk) in risks.iter().enumerate() {
+                    @if i > 0 { ", " } strong { (risk.label()) }
+                }
+            }
+            ul.files {
+                @for (file, risks) in files.iter().take(max) { (self::file(file, risks)) }
+                @if files.len() > max { li { "and " (files.len() - max) " more like these" } }
             }
         }
     }
@@ -317,8 +384,8 @@ pub fn new_passkey() -> Markup {
             form #add {
                 label { "Code " input #code name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required; }
                 button type="submit" { "Add a passkey" }
+                p.status role="status" {}
             }
-            p #status role="status" {}
         },
     )
 }
