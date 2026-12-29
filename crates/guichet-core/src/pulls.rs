@@ -136,6 +136,8 @@ pub struct Talk {
     pub blockers: Vec<Blocker>,
     /// The review bots that wrote something.
     pub reviewers: Vec<String>,
+    /// How many review threads there are, open or not.
+    pub threads: usize,
 }
 
 /// What is known beyond the last look.
@@ -241,6 +243,7 @@ mod tests {
                 read_at: at(NOW - 60),
                 blockers: Vec::new(),
                 reviewers: Vec::new(),
+                threads: 0,
             },
         }
     }

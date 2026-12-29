@@ -240,14 +240,9 @@ async fn look(
     let ready = blockers.is_empty() && talk.blockers.is_empty();
     let state = pull.mergeable_state.as_deref();
     if ready && state == Some("blocked") {
-        let why = blocked(
-            github,
-            &at.repo,
-            &pull.base.branch,
-            &checks.passed,
-            settings,
-        )
-        .await?;
+        let branch = &pull.base.branch;
+        let threads = talk.threads > 0;
+        let why = blocked(github, &at.repo, branch, &checks.passed, threads, settings).await?;
         blockers.extend(why);
     }
     if ready {
@@ -379,7 +374,12 @@ async fn checks(
         } else if let Some(name) = settings.reviewer(slug) {
             checks.reviewers.push(name.into());
             checks.finished |= conclusion.is_some();
-            checks.blockers.extend(unfinished(name, &run));
+            let unfinished = unfinished(name, &run);
+            // GitHub's rules can require it too.
+            if unfinished.is_none() {
+                checks.passed.push(run.name);
+            }
+            checks.blockers.extend(unfinished);
         } else {
             checks.finished |= conclusion.is_some();
             match conclusion {
@@ -435,12 +435,14 @@ fn unfinished(name: &str, run: &CheckRun) -> Option<Blocker> {
 }
 
 /// GitHub doesn't allow merging, although no check is running or has failed. That is
-/// fine if only the user's approval is missing.
+/// fine if only the user's approval is missing. Any rule that could be another reason
+/// counts as one, because GitHub doesn't say which it is.
 async fn blocked(
     github: &impl GitHub,
     repo: &str,
     branch: &str,
     passed: &[String],
+    has_threads: bool,
     settings: &Settings<'_>,
 ) -> Result<Option<Blocker>> {
     #[derive(Deserialize)]
@@ -454,6 +456,9 @@ async fn blocked(
     #[serde(default)]
     struct Parameters {
         required_status_checks: Vec<Required>,
+        strict_required_status_checks_policy: bool,
+        required_reviewers: Vec<serde::de::IgnoredAny>,
+        required_review_thread_resolution: bool,
         required_approving_review_count: i64,
         require_code_owner_review: bool,
         require_last_push_approval: bool,
@@ -468,22 +473,38 @@ async fn blocked(
     );
     let rules: Vec<Rule> = read(&follow(github, &path, None).await?)?;
     let mut approval = false;
+    let blocked = |why: String| Ok(Some(Blocker::Blocked(why)));
     for Rule { kind, parameters } in rules {
+        match kind.as_str() {
+            // These don't get in the way of merging, or are looked at below.
+            "creation"
+            | "deletion"
+            | "non_fast_forward"
+            | "required_linear_history"
+            | "required_status_checks"
+            | "pull_request" => {}
+            _ => return blocked(format!("GitHub's rule {kind} may not allow merging it")),
+        }
         let rule = parameters.unwrap_or_default();
         for Required { context } in rule.required_status_checks {
             if context == settings.approval_check {
                 approval = true;
             } else if !passed.contains(&context) {
-                let why = format!("the required check {context} hasn't started");
-                return Ok(Some(Blocker::Blocked(why)));
+                return blocked(format!("the required check {context} hasn't passed"));
             }
         }
-        let review = rule.required_approving_review_count > 0
+        if rule.strict_required_status_checks_policy {
+            return blocked("it may have to be updated first".into());
+        }
+        if rule.required_review_thread_resolution && has_threads {
+            return blocked("a review thread may have to be resolved first".into());
+        }
+        if rule.required_approving_review_count > 0
             || rule.require_code_owner_review
-            || rule.require_last_push_approval;
-        if kind == "pull_request" && review {
-            let why = "GitHub may require a review by someone else";
-            return Ok(Some(Blocker::Blocked(why.into())));
+            || rule.require_last_push_approval
+            || !rule.required_reviewers.is_empty()
+        {
+            return blocked("GitHub may require a review by someone else".into());
         }
     }
     let why = "GitHub doesn't allow merging it, and guichet can't see why";
@@ -563,6 +584,7 @@ async fn talk(
         let thread = remark.in_reply_to_id.unwrap_or(remark.id);
         threads.entry(thread).or_default().push(remark);
     }
+    let count = threads.len();
     let mut open = 0;
     for mut thread in threads.into_values() {
         thread.sort_by_key(|remark| remark.id);
@@ -622,6 +644,7 @@ async fn talk(
         read_at: now,
         blockers,
         reviewers,
+        threads: count,
     })
 }
 
@@ -1254,13 +1277,38 @@ mod tests {
         let (state, why) = with(json!([required(&["owner-approval", "final"])]), None);
         assert_eq!(
             (state, &*why),
-            (Settled, "the required check final hasn't started")
+            (Settled, "the required check final hasn't passed")
         );
         let unclear = "GitHub doesn't allow merging it, and guichet can't see why";
         assert_eq!(with(json!([]), None), (Settled, unclear.into()));
         let review = json!({ "type": "pull_request",
             "parameters": { "required_approving_review_count": 1 } });
         assert_eq!(with(json!([rule(), review]), None).0, Settled);
+        // Whatever else could be the reason, known or not.
+        let mut strict = rule();
+        strict["parameters"]["strict_required_status_checks_policy"] = json!(true);
+        assert_eq!(with(json!([strict]), None).0, Settled);
+        for kind in ["required_deployments", "update", "something_new"] {
+            let other = json!({ "type": kind, "parameters": {} });
+            assert_eq!(with(json!([rule(), other]), None).0, Settled, "{kind}");
+        }
+        // A review bot's check can be required too.
+        let bot = required(&["owner-approval", "CodeRabbit"]);
+        assert_eq!(with(json!([bot]), None).0, Ready);
+
+        // An answered thread may still have to be resolved.
+        for (threads, state) in [
+            (json!([]), Ready),
+            (json!([remark(1, None, "me", "")]), Settled),
+        ] {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(THREADS, threads);
+            let resolve = json!({ "type": "pull_request",
+                "parameters": { "required_review_thread_resolution": true } });
+            world.answer(RULES, json!([rule(), resolve]));
+            assert_eq!(world.state().0, state);
+        }
 
         // It is approved, and GitHub will merge it.
         let world = World::new();
