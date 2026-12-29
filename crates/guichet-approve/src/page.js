@@ -135,9 +135,7 @@ function show(action, outcomes, left, leftTitle) {
     ...section(approving ? "Approved" : "Withdrawn", list.done),
     ...section(leftTitle, left.map(([what, why]) => row(what, make("span", "meta", why)))),
   );
-  // The style hides this already, except in older browsers.
-document.querySelector(".reading")?.remove();
-document.title = `${title} · guichet approvals`;
+  document.title = `${title} · guichet approvals`;
   scrollTo(0, 0);
   heading.focus();
 }
@@ -192,6 +190,8 @@ async function addPasskey(code) {
   return name;
 }
 
+// The style hides this already, except in older browsers.
+document.querySelector(".reading")?.remove();
 document.title = `${document.querySelector("main h1").textContent} · guichet approvals`;
 
 for (const box of boxes) {
