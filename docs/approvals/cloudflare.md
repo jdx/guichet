@@ -99,8 +99,7 @@ Worker or its storage. Treat this as an operational log.
 The optional `deploy-approvals` workflow tests and packages changes to the
 approval Worker and its build inputs on pushes to `main`. A fresh runner
 uploads the bundle to the existing `guichet-approve` Worker. It leaves the
-domain, Access setup and secrets in place. Apply any new Durable Object
-migrations manually before enabling the corresponding update.
+domain, Access setup and secrets in place.
 
 1. Finish the manual installation above. Protect `main` with required PRs,
    CI and `owner-approval` from an **independent** passkey app, without
@@ -120,3 +119,9 @@ migrations manually before enabling the corresponding update.
    test PR. If `main` moves during a build, dispatch again on the latest
    commit. To pause automatic updates, remove the variable and cancel any
    outstanding runs. Revoke the token to remove deployment access.
+
+Before merging a change that adds a Durable Object migration, remove
+`DEPLOY_APPROVALS` and cancel outstanding deployment runs. After merging,
+build and deploy the approved `main` revision manually as in step 2 of
+[Install](#install). Verify the migration before setting `DEPLOY_APPROVALS`
+back to `true`.
