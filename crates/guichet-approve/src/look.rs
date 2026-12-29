@@ -320,7 +320,7 @@ pub fn look_at(
         .collect();
     let comments = answer.comments.nodes.into_iter().map(|c| post(c, false));
     let reviews = answer.reviews.nodes.into_iter().map(|r| post(r, true));
-    let for_others = pull.author() != owner
+    let for_others = !pull.author().eq_ignore_ascii_case(owner)
         || pull.fork().is_some()
         || !answer
             .closing_issues_references
@@ -392,7 +392,11 @@ fn read(
         pages += 1;
         let next = page(&cursors)?;
         ensure!(
-            next.head_ref_oid == all.head_ref_oid && next.updated_at == all.updated_at,
+            next.head_ref_oid == all.head_ref_oid
+                && next.updated_at == all.updated_at
+                // They can change in the same second.
+                && next.state == all.state
+                && next.base_ref_name == all.base_ref_name,
             "it changed while it was being read"
         );
         more = cursors.advance(&next);
@@ -568,7 +572,7 @@ fn are_own(issues: &Issues, body: &str, owner: &str) -> bool {
             Some(Issue {
                 url,
                 author: Some(author),
-            }) if author.login == owner => own.push(url.as_str()),
+            }) if author.login.eq_ignore_ascii_case(owner) => own.push(url.as_str()),
             _ => return false,
         }
     }
@@ -632,6 +636,7 @@ mod tests {
             vec![issue(5, Some("owner"))],
             "Fixes https://github.com/Example/widget/issues/5. Also https://github.com/example/widget/issues/new"
         ));
+        assert!(own(vec![issue(5, Some("Owner"))], ""));
         assert!(!own(vec![issue(5, Some("someone"))], ""));
         assert!(!own(vec![issue(5, None)], ""));
         assert!(!own(vec![None], ""));

@@ -866,3 +866,18 @@ fn a_reply_that_does_not_matter_leaves_the_thread_of_the_owner_settled() {
     own.posts.rotate_right(1);
     assert!(!is_settled(&own, &world().1, &rules()));
 }
+
+#[test]
+fn capital_letters_in_a_login_do_not_matter() {
+    let (go, seen) = world();
+    let judge = |owner: &str| {
+        let mut rules = rules();
+        rules.owner = owner.into();
+        judge(&go, &seen, &rules)
+    };
+    assert_eq!(judge("owner"), Verdict::Mark);
+    assert_eq!(judge("Owner"), Verdict::Mark);
+    assert!(matches!(judge("own"), Verdict::Ask(_)));
+    // Not even with the same name.
+    assert!(!rules().is_owner(&bot("owner").unwrap()));
+}
