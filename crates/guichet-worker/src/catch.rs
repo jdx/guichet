@@ -223,11 +223,11 @@ impl<G: GitHub> Catcher<'_, G> {
 
     /// When the next check is due, after one that ran from `started` to `now`.
     pub fn next(&self, started: Timestamp, now: Timestamp) -> Timestamp {
-        let mut pause = QUICK_EVERY;
+        let mut next = started + QUICK_EVERY - EARLY;
         if self.memory.failures > 0 {
-            pause = (pause * (1 << (self.memory.failures - 1).min(4))).min(LONGEST_WAIT);
+            let backoff = QUICK_EVERY * (1 << (self.memory.failures - 1).min(4));
+            next = now + backoff.min(LONGEST_WAIT) - EARLY;
         }
-        let mut next = started + pause - EARLY;
         // What GitHub asks for goes above our own pace. It usually asks for a
         // minute between checks, which is how often Cloudflare starts one.
         let limits = &self.memory.limits;

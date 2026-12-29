@@ -632,6 +632,18 @@ fn a_minute_that_github_asks_for_isnt_shortened() {
 }
 
 #[test]
+fn a_slow_failure_is_followed_by_a_pause() {
+    let w = World::new(5);
+    w.fake.down.set(true);
+    w.fake.seconds.set(100);
+    assert!(matches!(w.tick().unwrap().outcome, Outcome::Failed(_)));
+    w.fake.wait(SignedDuration::from_secs(20));
+    assert!(w.tick().is_none());
+    w.fake.wait(MINUTE);
+    assert!(w.tick().is_some());
+}
+
+#[test]
 fn a_full_read_doesnt_cost_the_next_minute() {
     let w = World::new(200);
     w.fake.seconds.set(5);
