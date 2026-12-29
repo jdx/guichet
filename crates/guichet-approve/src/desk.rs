@@ -172,10 +172,11 @@ impl Desk {
             result.user_verified(),
             "the passkey didn't check who you are. Nothing was changed"
         );
+        // The passkey may be removed while this waits for its turn.
+        let _turn = (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner());
         let passkey = (self.passkeys)
             .used(&result)
             .wrap_err("nothing was changed")?;
-        let _turn = (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner());
         Ok(parallel(&targets, |target| {
             self.settle(action, target, id, &passkey)
         }))

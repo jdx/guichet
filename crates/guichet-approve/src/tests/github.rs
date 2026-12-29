@@ -9,6 +9,7 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const APP: u64 = 4242;
@@ -32,6 +33,13 @@ pub struct World {
     pub broken_marks: Option<u16>,
     /// Take approvals at once, but answer them late.
     pub slow_approvals: bool,
+    /// Take check runs at once, but don't answer them while this is set.
+    pub hold_marks: bool,
+    /// Check runs that are being answered now, and the most there ever were.
+    pub marking: usize,
+    pub most_marking: usize,
+    /// The program's clock. Listing files takes ten seconds on it.
+    pub slow_files: Option<Arc<AtomicI64>>,
     /// Give the pull request this commit once its files were read.
     pub push_after_files: Option<String>,
     /// Someone changed the commit or the base and changed it back, while the
@@ -144,6 +152,7 @@ fn respond(
     if as_app {
         require_app_login(login.trim_start_matches("Bearer "));
     }
+    let mut marking = false;
     let found = match (method, parts.as_slice()) {
         ("GET", ["repos", "example", "widget", "installation"]) => {
             assert!(as_app);
@@ -189,6 +198,9 @@ fn respond(
             if let Some(new) = world.push_after_files.take() {
                 world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
             }
+            if let Some(clock) = &world.slow_files {
+                clock.fetch_add(10, Ordering::SeqCst);
+            }
             if world.change_and_restore {
                 world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
             }
@@ -226,6 +238,9 @@ fn respond(
             if let Some(status) = world.broken_marks {
                 return (StatusCode::from_u16(status).unwrap(), "late").into_response();
             }
+            marking = true;
+            world.marking += 1;
+            world.most_marking = world.most_marking.max(world.marking);
             run
         }
         _ => panic!("the program must not send {method} {path}"),
@@ -237,6 +252,12 @@ fn respond(
     drop(world);
     if late {
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if marking {
+        while github.world().hold_marks {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        github.world().marking -= 1;
     }
     Json(found).into_response()
 }

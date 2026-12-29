@@ -80,6 +80,9 @@ pub struct Pull {
     /// Every push and every change of the base changes it, even one that brings
     /// the old state back.
     updated_at: Timestamp,
+    /// When this was asked for. Without it, nothing counts as settled.
+    #[serde(skip)]
+    asked_at: Timestamp,
     pub user: Option<User>,
     pub head: Side,
     pub base: Side,
@@ -294,8 +297,11 @@ impl GitHub {
     }
 
     pub fn pull(&self, repository: &str, number: u64) -> Result<Pull> {
-        self.read::<Pull>(repository, &format!("/repos/{repository}/pulls/{number}"))?
-            .validate(repository, Some(number))
+        let asked_at = (self.clock)();
+        let pull = self
+            .read::<Pull>(repository, &format!("/repos/{repository}/pulls/{number}"))?
+            .validate(repository, Some(number))?;
+        Ok(Pull { asked_at, ..pull })
     }
 
     /// The files that `pull` changes, and whether that is all of them.
@@ -316,7 +322,10 @@ impl GitHub {
                     .and_then(|url| url.rsplit_once('?'))
                     .is_some_and(|(_, query)| query == commit)
         };
-        let quiet = pull.updated_at + SETTLED < (self.clock)();
+        // GitHub's times have no fractions, so a change in the same second would
+        // look like none. However long the answers took, what counts is the time
+        // before the first one.
+        let quiet = pull.updated_at + SETTLED < pull.asked_at;
         let again = self.pull(repository, pull.number)?;
         ensure!(
             quiet

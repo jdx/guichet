@@ -539,6 +539,10 @@ fn the_list_of_files_only_counts_if_nothing_changed_meanwhile() {
         .github
         .change(7, |pull| pull["updated_at"] = now.clone().into());
     assert!(noticed());
+    // A slow answer doesn't make that any older.
+    setup.github.world().slow_files = Some(setup.ahead.clone());
+    assert!(noticed());
+    assert!(!noticed());
 }
 
 #[test]
@@ -555,6 +559,7 @@ fn confirmations_are_carried_out_one_at_a_time() {
             scope.spawn(move || setup.finish(start, &seven(), credential));
         }
     });
+    assert_eq!(setup.github.world().most_marking, 1);
     let log = journal::read(setup.dir.path()).unwrap();
     let runs: Vec<_> = (log.into_iter())
         .filter_map(|entry| entry.unwrap().check_run)
@@ -610,6 +615,31 @@ fn unknown_and_removed_passkeys_are_refused() {
     let error = setup2.confirm("approve", &seven()).error();
     assert!(error.contains("passkey wasn't accepted"), "{error}");
     assert!(setup.github.marks().is_empty() && setup2.github.marks().is_empty());
+}
+
+#[test]
+fn a_passkey_that_is_removed_while_it_waits_is_refused() {
+    let setup = Setup::new();
+    setup.github.world().hold_marks = true;
+    let started = [(); 2].map(|()| setup.start("approve", &seven()).json());
+    let replies = std::thread::scope(|scope| {
+        let replies = started.each_ref().map(|start| {
+            let credential = setup.passkey.get(&start["options"]);
+            let setup = &setup;
+            scope.spawn(move || setup.finish(start, &seven(), credential))
+        });
+        while setup.github.marks().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Enough for the other one to wait for its turn.
+        std::thread::sleep(Duration::from_millis(50));
+        setup.app.desk.passkeys.remove("phone").unwrap();
+        setup.github.world().hold_marks = false;
+        replies.map(|reply| reply.join().unwrap())
+    });
+    assert_eq!(setup.github.marks().len(), 1);
+    let refused = replies.iter().find(|r| r.status >= 400).unwrap();
+    assert!(refused.error().contains("was removed"), "{}", refused.text);
 }
 
 #[test]

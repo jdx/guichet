@@ -187,8 +187,9 @@ anyone who can write to the repository can add a check with the same name. Leave
 bypass list empty, and allow auto-merge in the repository's settings.
 
 Auto-merge also has to be turned on for each pull request. Let your agents do that when
-they open one, with `gh pr merge --auto --squash LINK`. Otherwise, an approved pull
-request stays open until someone merges it.
+they open one, with `gh pr merge --auto --squash LINK`. If the repository or its rules
+don't allow squash merges, use `--merge` or `--rebase` instead. Without auto-merge, an
+approved pull request stays open until someone merges it.
 
 ## Looking back
 
