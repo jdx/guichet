@@ -442,7 +442,8 @@ fn row(
     let asks = match pending::get(&desk.config.dir, repository, pull.number) {
         Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
             let known = desk.progress.of(&pending);
-            let since = known.looked_at.unwrap_or(pending.go.at);
+            // A restart forgets the looks, and the first one may still be on its way.
+            let since = (known.looked_at).unwrap_or(pending.go.at.max(desk.started));
             let standing = state.standing(approved_before);
             return Row::Going(Box::new(Going {
                 one: Approved {

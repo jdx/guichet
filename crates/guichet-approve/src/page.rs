@@ -111,8 +111,26 @@ fn count(n: usize, what: &str) -> String {
 
 /// Everything that is open.
 pub fn list(listing: &Listing, config: &Config) -> Markup {
+    let (slipped, fine): (Vec<_>, Vec<_>) =
+        (listing.merged.iter()).partition(|one| one.slipped.is_some());
+    // Shown even if GitHub can't be read.
+    let from_log = html! {
+        @if let Some(problem) = &listing.log_problem {
+            div.doubt role="status" {
+                strong { "Some approvals may not be shown" }
+                p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
+            }
+        }
+        @if !slipped.is_empty() {
+            section {
+                h2 { "Look at these again" }
+                p.why { "They were merged with your go-ahead, but something came too late to stop that." }
+                ul { @for one in &slipped { (merged(one)) } }
+            }
+        }
+    };
     if listing.down {
-        return down(&listing.incomplete);
+        return down(&listing.incomplete, from_log);
     }
     let (ready, later): (Vec<_>, Vec<_>) = listing.choices.iter().partition(|c| c.ready);
     let doubts = !listing.incomplete.is_empty() || !listing.refused.is_empty();
@@ -128,8 +146,6 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
             if n == 1 { "waits" } else { "wait" }
         ),
     };
-    let (slipped, fine): (Vec<_>, Vec<_>) =
-        (listing.merged.iter()).partition(|one| one.slipped.is_some());
     let nothing = sure
         && listing.choices.is_empty()
         && listing.approved.is_empty()
@@ -139,19 +155,7 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
     main(
         &title,
         html! {
-            @if let Some(problem) = &listing.log_problem {
-                div.doubt role="status" {
-                    strong { "Some approvals may not be shown" }
-                    p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
-                }
-            }
-            @if !slipped.is_empty() {
-                section {
-                    h2 { "Look at these again" }
-                    p.why { "They were merged with your go-ahead, but something came too late to stop that." }
-                    ul { @for one in &slipped { (merged(one)) } }
-                }
-            }
+            (from_log)
             @if doubts {
                 (doubt("This isn't everything", listing.incomplete.iter().chain(&listing.refused)))
             }
@@ -223,7 +227,7 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
         refused,
     } = asked;
     if choices.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
-        return down(refused);
+        return down(refused, html! {});
     }
     let shown: Vec<_> = choices.iter().collect();
     let title = match (choices.len(), approved.len(), refused.len()) {
@@ -270,7 +274,8 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
     )
 }
 
-fn down(refused: &[Refused]) -> Markup {
+/// `known` is what can be said without GitHub.
+fn down(refused: &[Refused], known: Markup) -> Markup {
     main(
         "GitHub can't be read now",
         html! {
@@ -279,6 +284,7 @@ fn down(refused: &[Refused]) -> Markup {
                 "What you already approved still counts."
             }
             p.buttons { a.button.main href="" { "Try again" } }
+            (known)
             details.fold {
                 summary { "What exactly failed" }
                 ul { @for one in refused { (reason(one)) } }
@@ -783,7 +789,7 @@ fn button(action: &str, targets: &[Target], text: &str) -> Markup {
 pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup {
     let targets: Vec<_> = (found.iter()).flat_map(|a| a.targets.clone()).collect();
     if targets.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
-        return down(refused);
+        return down(refused, html! {});
     }
     let title = match targets.len() {
         0 => "There is nothing to withdraw",

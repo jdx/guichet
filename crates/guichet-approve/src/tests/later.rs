@@ -279,6 +279,12 @@ fn what_slips_through_is_reported() {
     assert_eq!(setup.pending(), None);
     let list = setup.list();
     assert!(list.contains("Look at these again"), "{list}");
+    // The log knows that, whatever GitHub does.
+    setup.github.world().broken = Some(503);
+    let list = setup.list();
+    assert!(list.contains("GitHub can't be read now"), "{list}");
+    assert!(list.contains("Look at these again"), "{list}");
+    assert!(list.contains("someone wrote something"), "{list}");
 }
 
 #[test]
@@ -527,6 +533,17 @@ fn the_page_says_if_nothing_looks() {
     setup.later(SignedDuration::from_mins(11));
     let list = setup.list();
     assert!(list.contains("Nothing has looked at it"), "{list}");
+
+    // A restart gets the same time for its first look.
+    let config = setup.app.desk.config.clone();
+    let desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
+    let stuck = || {
+        let now = (setup.app.clock)();
+        Cache::default().get(&desk, now).going[0].stuck
+    };
+    assert!(!stuck());
+    setup.later(SignedDuration::from_mins(11));
+    assert!(stuck());
 }
 
 #[test]

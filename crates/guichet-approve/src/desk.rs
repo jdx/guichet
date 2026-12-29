@@ -76,6 +76,8 @@ pub struct Desk {
     pub passkeys: Passkeys,
     webauthn: Webauthn,
     pub clock: Clock,
+    /// When the program started.
+    pub started: Timestamp,
     /// What is known about the go-aheads.
     pub progress: Progress,
     /// Between two looks at a pull request that was just marked.
@@ -121,6 +123,7 @@ impl Desk {
             github: GitHub::new(&config, key_pem, clock.clone())?,
             passkeys: Passkeys::new(&config.dir, clock.clone()),
             webauthn,
+            started: clock(),
             clock,
             progress: Progress::default(),
             pace: Duration::from_secs(1),
