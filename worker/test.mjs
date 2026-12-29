@@ -286,7 +286,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     additions: 41,
     deletions: 9,
     labels: [],
-    base: { ref: "main", repo: { id: 7, default_branch: "main" } },
+    base: { ref: "main", repo: { id: 7, full_name: "example/quiet", default_branch: "main" } },
   };
   github.pages["/repos/example/quiet/commits/abc/check-runs"] = {
     total_count: 1,

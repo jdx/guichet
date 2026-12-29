@@ -227,6 +227,8 @@ struct Base {
 #[derive(Deserialize)]
 struct Repository {
     id: i64,
+    /// Its name now. guichet may still know it by an older one.
+    full_name: String,
     default_branch: String,
 }
 
@@ -294,7 +296,7 @@ async fn look(
     let base = pull.base;
     let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
     let below = match &onto {
-        Some(branch) => below(github, &at.repo, base.repo.id, branch).await?,
+        Some(branch) => below(github, &base.repo, branch).await?,
         None => Some(Vec::new()),
     };
     Ok(Some(Facts {
@@ -317,12 +319,7 @@ async fn look(
 
 /// The open pull requests that want to merge this branch of the repository, also drafts and
 /// those of others. `None` if there are more than guichet reads.
-async fn below(
-    github: &impl GitHub,
-    repo: &str,
-    repo_id: i64,
-    branch: &str,
-) -> Result<Option<Vec<u64>>> {
+async fn below(github: &impl GitHub, repo: &Repository, branch: &str) -> Result<Option<Vec<u64>>> {
     #[derive(Deserialize)]
     struct Lower {
         number: u64,
@@ -337,9 +334,11 @@ async fn below(
     struct Repo {
         id: i64,
     }
-    let (owner, _) = repo.split_once('/').unwrap_or_default();
+    // With the owner from before a move, GitHub finds nothing, and doesn't say why.
+    let name = &repo.full_name;
+    let (owner, _) = name.split_once('/').unwrap_or_default();
     let head = escape(branch);
-    let path = format!("repos/{repo}/pulls?state=open&head={owner}:{head}&per_page=100");
+    let path = format!("repos/{name}/pulls?state=open&head={owner}:{head}&per_page=100");
     let answer = follow(github, &path, None).await?;
     let found: Vec<Lower> = read(&answer)?;
     // Only a list with more than one page has links.
@@ -347,7 +346,7 @@ async fn below(
         return Ok(None);
     }
     // The owner can have a fork too, with a branch of the same name.
-    let is_here = |lower: &Lower| lower.head.repo.as_ref().is_some_and(|r| r.id == repo_id);
+    let is_here = |lower: &Lower| lower.head.repo.as_ref().is_some_and(|r| r.id == repo.id);
     let here = found.into_iter().filter(is_here);
     Ok(Some(here.map(|lower| lower.number).collect()))
 }
@@ -1085,7 +1084,7 @@ mod tests {
             "author_association": "OWNER", "mergeable": true,
             "mergeable_state": "clean", "additions": 41, "deletions": 9, "labels": [],
             "head": { "sha": "abc" },
-            "base": { "ref": "main", "repo": { "id": 5, "default_branch": "main" } } })
+            "base": { "ref": "main", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } } })
     }
 
     fn search(list: &[(u64, i64)]) -> Value {
@@ -1102,9 +1101,11 @@ mod tests {
         let seen = |change: Value| {
             let world = World::new();
             world.change(PULL, change);
-            let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
+            // It has moved. For the old owner, GitHub finds nothing.
+            let old = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
+            world.answer(old, json!([]));
             world.answer(
-                below,
+                "repos/new/widget/pulls?state=open&head=new:a%2Fb&per_page=100",
                 json!([
                     { "number": 5, "draft": true, "head": { "repo": { "id": 5 } } },
                     { "number": 6, "head": { "repo": { "id": 5 } } },
@@ -1124,7 +1125,7 @@ mod tests {
         assert_eq!((facts.below, facts.release), (Some(vec![]), false));
         let release = json!({ "labels": [{ "name": "bug" }, { "name": "release" }] });
         assert!(seen(release).unwrap().release);
-        let onto = |branch| json!({ "base": { "ref": branch, "repo": { "id": 5, "default_branch": "main" } } });
+        let onto = |branch| json!({ "base": { "ref": branch, "repo": { "id": 5, "full_name": "new/widget", "default_branch": "main" } } });
         let facts = seen(onto("a/b")).unwrap();
         assert_eq!(
             (facts.onto.as_deref(), facts.below),
@@ -1135,7 +1136,7 @@ mod tests {
     #[test]
     fn it_isnt_ready_on_top_of_more_than_guichet_reads() {
         let world = World::new();
-        let onto = json!({ "ref": "a/b", "repo": { "id": 5, "default_branch": "main" } });
+        let onto = json!({ "ref": "a/b", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } });
         world.change(PULL, json!({ "base": onto }));
         let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
         let many = |n: u64| {
