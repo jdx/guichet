@@ -77,6 +77,18 @@ const DEPENDENCY_FILES: &[&str] = &[
     "setup.py",
 ];
 
+const LOCK_WORDS: &[&str] = &["lock", "lockfile", "pylock"];
+const DATA_FORMATS: &[&str] = &["hcl", "json", "nix", "toml", "txt", "xml", "yaml", "yml"];
+
+/// `cargo.lock` and `pnpm-lock.yaml`, but not `clock.rs` or `lock.rs`. Many tools have
+/// their own name for it, so this doesn't list them.
+fn is_lock_file(name: &str) -> bool {
+    let words: Vec<&str> = name.split(['.', '-', '_']).collect();
+    let last = words.last().copied().unwrap_or_default();
+    words.iter().any(|word| LOCK_WORDS.contains(word))
+        && (LOCK_WORDS.contains(&last) || DATA_FORMATS.contains(&last))
+}
+
 /// Everything that `path` touches. Paths are compared in lower case.
 pub fn risks(path: &str) -> Vec<Risk> {
     let path = path.to_lowercase();
@@ -90,7 +102,7 @@ pub fn risks(path: &str) -> Vec<Risk> {
         risks.push(Risk::Release);
     }
     if DEPENDENCY_FILES.contains(&name)
-        || name.contains("lock")
+        || is_lock_file(name)
         || name.starts_with("cargo.")
         || name.starts_with("requirements")
         || name.contains("gradle")
@@ -126,6 +138,41 @@ mod tests {
             ("mise.toml", vec![Dependencies]),
         ] {
             assert_eq!(risks(path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn knows_lock_files_from_other_names_with_lock() {
+        for path in [
+            "Cargo.lock",
+            "web/yarn.lock",
+            "web/package-lock.json",
+            "web/pnpm-lock.yaml",
+            "web/bun.lockb",
+            "packages.lock.json",
+            "infra/.terraform.lock.hcl",
+            "gradle.lockfile",
+            "pylock.toml",
+            "pylock.dev.toml",
+            "requirements_lock.txt",
+            "mise.lock",
+            "MODULE.bazel.lock",
+            "conda-lock.yml",
+            "lockfile",
+        ] {
+            assert_eq!(risks(path), [Dependencies], "{path}");
+        }
+        for path in [
+            "src/clock.rs",
+            "src/block.rs",
+            "src/blocks/list.json",
+            "src/clock.json",
+            "src/lock.rs",
+            "src/file_lock.rs",
+            "web/unlock-button.tsx",
+            "docs/locking.md",
+        ] {
+            assert_eq!(risks(path), [], "{path}");
         }
     }
 }
