@@ -35,6 +35,8 @@ pub struct World {
     pub broken_checks: bool,
     /// Answer only new check runs with this status, after taking them.
     pub broken_marks: Option<u16>,
+    /// Refuse check runs for this commit.
+    pub refused_mark: Option<String>,
     /// Take approvals at once, but answer them late.
     pub slow_approvals: bool,
     /// Take check runs at once, but don't answer them while this is set.
@@ -305,6 +307,9 @@ fn respond(
         }
         ("POST", ["repos", "example", "widget", "check-runs"]) => {
             assert_eq!(login, "Bearer token-write");
+            if world.refused_mark.as_deref() == body["head_sha"].as_str() {
+                return (StatusCode::UNPROCESSABLE_ENTITY, "no").into_response();
+            }
             let id = 1000 + world.posts.len() as u64;
             let mut run = body.clone();
             run["id"] = id.into();

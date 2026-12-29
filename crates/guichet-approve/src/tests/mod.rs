@@ -1153,6 +1153,14 @@ fn withdrawing_says_what_still_covers_it() {
     assert_eq!(outcome["done"], true, "{answer}");
     let message = outcome["message"].as_str().unwrap();
     assert!(message.contains("Withdraw these too: #8, #9"), "{answer}");
+
+    // One of them can't be taken back.
+    setup.github.world().refused_mark = Some(commit('b'));
+    let answer = setup.confirm("withdraw", &lowest(3)).json();
+    let message = |i: usize| answer["outcomes"][i]["message"].as_str().unwrap();
+    assert!(message(0).ends_with("Withdraw these too: #8"), "{answer}");
+    assert!(message(1).contains("GitHub didn't take it"), "{answer}");
+    assert_eq!(message(2), "Approval withdrawn");
 }
 
 #[test]

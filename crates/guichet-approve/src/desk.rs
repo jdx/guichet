@@ -235,7 +235,14 @@ impl Desk {
                 message: "Not sent to GitHub: its stack changed meanwhile".into(),
             });
         }
-        outcomes.into_iter().flatten().collect()
+        let mut outcomes: Vec<_> = outcomes.into_iter().flatten().collect();
+        if action == Action::Withdraw {
+            // Now the log knows which ones on top were taken back too.
+            for outcome in outcomes.iter_mut().filter(|outcome| outcome.done) {
+                outcome.message += &self.still_covered(&outcome.target);
+            }
+        }
+        outcomes
     }
 
     fn turn(&self) -> MutexGuard<'_, ()> {
@@ -306,9 +313,6 @@ impl Desk {
         } else {
             match (self.github).mark(&target.repository, &target.commit, conclusion, id) {
                 Ok(run) => match log(event, Some(run), None) {
-                    Ok(()) if action == Action::Withdraw => {
-                        (true, format!("{done}{}", self.still_covered(target, all)))
-                    }
                     Ok(()) => (true, done.to_string()),
                     Err(e) => (true, format!("{done}, but the log failed: {e:#}")),
                 },
@@ -408,25 +412,16 @@ impl Desk {
     /// What to say about other approvals that count for the changes of `target` too.
     /// Someone can have given them after the page was made. That is no reason to
     /// refuse, because it is still better to take this one back.
-    fn still_covered(&self, target: &Target, all: &[Target]) -> String {
+    fn still_covered(&self, target: &Target) -> String {
         let above = match journal::on_top(&self.config.dir, &target.repository, target.number) {
             Ok(above) => above,
             Err(e) => return format!(", but approvals on top of it aren't known: {e:#}"),
         };
         let left: Vec<_> = (above.into_iter())
-            .filter(|(number, commits)| {
-                let included = |commit: &String| {
-                    let has = |t: &Target| {
-                        t.repository == target.repository
-                            && t.number == *number
-                            && t.commit == *commit
-                    };
-                    all.iter().any(has)
-                };
+            .filter(|(number, _)| {
                 // Of a closed one, it can't be taken back here.
-                !commits.iter().all(included)
-                    && (self.github.pull(&target.repository, *number))
-                        .map_or(true, |pull| pull.state == "open")
+                (self.github.pull(&target.repository, *number))
+                    .map_or(true, |pull| pull.state == "open")
             })
             .map(|(number, _)| format!("#{number}"))
             .collect();
