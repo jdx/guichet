@@ -455,7 +455,8 @@ fn withdraws_without_knowing_what_ci_says() {
     setup.github.world().broken_checks = true;
     let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
     assert!(page.contains("Withdraw 2 approvals"), "{page}");
-    assert!(page.find(&commit('b')) < page.find(&commit('a')), "{page}");
+    let position = |digit| page.find(&commit(digit)).unwrap();
+    assert!(position('b') < position('a'), "{page}");
     // The list leads there, even if the log doesn't know of any approval.
     std::fs::remove_file(setup.dir.path().join(journal::FILE)).unwrap();
     setup.app.listing.clear();
@@ -495,43 +496,71 @@ fn withdraws_more_than_fit_at_once() {
 }
 
 #[test]
-fn a_list_of_only_deleted_files_has_to_hold_still() {
+fn the_list_of_files_only_counts_if_nothing_changed_meanwhile() {
     let setup = Setup::new();
     let noticed = || {
+        let page = setup.get(CONFIRM_SEVEN).text;
+        let noticed = page.contains("changed while it was being read");
+        assert_eq!(noticed, !page.contains("data-targets"), "{page}");
+        noticed
+    };
+    assert!(!noticed());
+
+    // Another base for a moment. The commit is the same, but against that base,
+    // GitHub's list lacks the workflow.
+    let workflow = json!({ "filename": ".github/workflows/ci.yml", "status": "modified" });
+    let other = json!({ "filename": "src/lib.rs", "status": "modified" });
+    setup.github.world().files = vec![other.clone()];
+    setup.github.world().change_and_restore = true;
+    assert!(noticed());
+    setup.github.world().change_and_restore = false;
+    setup.github.push(7, &commit('a'));
+    setup.github.world().files = vec![other, workflow];
+    assert!(!noticed());
+    assert!(
         setup
             .get(CONFIRM_SEVEN)
             .text
-            .contains("changed while it was being read")
-    };
-    let removed = |n: usize| {
-        let url = format!("https://api.github.com/x?ref={}", commit('f'));
-        json!({ "filename": format!("old/{n}"), "status": "removed", "contents_url": url })
-    };
-    setup.github.world().files = vec![removed(0)];
-    assert!(!noticed());
-    setup.github.world().push_and_restore = true;
-    assert!(noticed());
+            .contains("<strong>workflows</strong>")
+    );
 
-    // A page of a longer list can have only deleted files too.
-    let mut files: Vec<_> = (0..101).map(removed).collect();
-    files[0] = json!({ "filename": "new", "status": "added" });
-    setup.github.push(7, &commit('a'));
-    setup.github.world().files = files.clone();
-    assert!(noticed());
-    files.swap(1, 100);
-    files[100] = json!({ "filename": "newer", "status": "added" });
-    setup.github.push(7, &commit('a'));
-    setup.github.world().files = files;
+    // Another commit for a moment. A deleted file doesn't name the commit.
+    let url = format!("https://api.github.com/x?ref={}", commit('f'));
+    let removed = json!({ "filename": "old", "status": "removed", "contents_url": url });
+    setup.github.world().files = vec![removed];
     assert!(!noticed());
+    setup.github.world().change_and_restore = true;
+    assert!(noticed());
+    setup.github.world().change_and_restore = false;
 
     // GitHub's times have no fractions, so it also must not have changed just now.
-    setup.github.world().push_and_restore = false;
-    setup.github.world().files = vec![removed(0)];
     let now = Timestamp::now().to_string();
     setup
         .github
         .change(7, |pull| pull["updated_at"] = now.clone().into());
     assert!(noticed());
+}
+
+#[test]
+fn confirmations_are_carried_out_one_at_a_time() {
+    let setup = Setup::new();
+    setup.github.world().slow_approvals = true;
+    let started: Vec<_> = (["approve", "withdraw"].iter().cycle().take(8))
+        .map(|action| setup.start(action, &seven()).json())
+        .collect();
+    std::thread::scope(|scope| {
+        for start in &started {
+            let credential = setup.passkey.get(&start["options"]);
+            let setup = &setup;
+            scope.spawn(move || setup.finish(start, &seven(), credential));
+        }
+    });
+    let log = journal::read(setup.dir.path()).unwrap();
+    let runs: Vec<_> = (log.into_iter())
+        .filter_map(|entry| entry.unwrap().check_run)
+        .collect();
+    assert_eq!(runs.len(), 8);
+    assert!(runs.is_sorted(), "{runs:?}");
 }
 
 #[test]
@@ -698,7 +727,8 @@ fn points_out_what_needs_a_closer_look() {
         page.contains("GitHub says that 1 file changed, but lists 3."),
         "{page}"
     );
-    assert!(page.find("Cargo.lock") < page.find("src/lib.rs"), "{page}");
+    let position = |name| page.find(name).expect(name);
+    assert!(position("Cargo.lock") < position("src/lib.rs"), "{page}");
 }
 
 #[test]

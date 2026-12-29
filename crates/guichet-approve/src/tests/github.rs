@@ -30,10 +30,13 @@ pub struct World {
     pub broken_checks: bool,
     /// Answer only new check runs with this status, after taking them.
     pub broken_marks: Option<u16>,
+    /// Take approvals at once, but answer them late.
+    pub slow_approvals: bool,
     /// Give the pull request this commit once its files were read.
     pub push_after_files: Option<String>,
-    /// Someone pushed another commit and brought this one back meanwhile.
-    pub push_and_restore: bool,
+    /// Someone changed the commit or the base and changed it back, while the
+    /// files were read.
+    pub change_and_restore: bool,
 }
 
 #[derive(Clone, Default)]
@@ -120,6 +123,18 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let respond = move || respond(&github, &method, &path, page, &login, body);
+    tokio::task::spawn_blocking(respond).await.unwrap()
+}
+
+fn respond(
+    github: &FakeGitHub,
+    method: &str,
+    path: &str,
+    page: usize,
+    login: &str,
+    body: Value,
+) -> Response {
     let mut world = github.world();
     if let Some(status) = world.broken {
         return (StatusCode::from_u16(status).unwrap(), "down").into_response();
@@ -129,7 +144,7 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
     if as_app {
         require_app_login(login.trim_start_matches("Bearer "));
     }
-    let found = match (method.as_str(), parts.as_slice()) {
+    let found = match (method, parts.as_slice()) {
         ("GET", ["repos", "example", "widget", "installation"]) => {
             assert!(as_app);
             json!({ "id": 7, "permissions": {} })
@@ -174,7 +189,7 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
             if let Some(new) = world.push_after_files.take() {
                 world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
             }
-            if world.push_and_restore {
+            if world.change_and_restore {
                 world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
             }
             json!(
@@ -206,7 +221,7 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
             let mut run = body.clone();
             run["id"] = id.into();
             run["app"] = json!({ "id": APP });
-            world.posts.push((path.clone(), body));
+            world.posts.push((path.to_string(), body));
             world.check_runs.push(run.clone());
             if let Some(status) = world.broken_marks {
                 return (StatusCode::from_u16(status).unwrap(), "late").into_response();
@@ -217,6 +232,11 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
     };
     if method == "GET" && !as_app {
         assert_eq!(login, "Bearer token-read");
+    }
+    let late = world.slow_approvals && method == "POST" && found["conclusion"] == "success";
+    drop(world);
+    if late {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Json(found).into_response()
 }

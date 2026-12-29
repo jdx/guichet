@@ -77,7 +77,8 @@ pub struct Pull {
     #[serde(default)]
     pub draft: bool,
     pub merged_at: Option<Timestamp>,
-    /// Every push changes it, even one that brings an old commit back.
+    /// Every push and every change of the base changes it, even one that brings
+    /// the old state back.
     updated_at: Timestamp,
     pub user: Option<User>,
     pub head: Side,
@@ -299,10 +300,11 @@ impl GitHub {
 
     /// The files that `pull` changes, and whether that is all of them.
     ///
-    /// GitHub lists them for the newest commit, whichever that is by now, so a
-    /// push at the right moment could show the files of another one. Entries name
-    /// their commit, except for deleted files. A page with nothing else only
-    /// counts if the pull request didn't change at all around the time.
+    /// GitHub lists them for the newest commit and the base branch, whichever they
+    /// are by now. So a push or another base at the right moment could show other
+    /// files, and the list only counts if the pull request didn't change at all
+    /// around the time. Most entries name their commit too, which is checked as
+    /// well.
     pub fn files(&self, repository: &str, pull: &Pull) -> Result<(Vec<ChangedFile>, bool)> {
         let path = format!("/repos/{repository}/pulls/{}/files", pull.number);
         let (files, complete) = self.pages::<ChangedFile>(repository, &path)?;
@@ -314,15 +316,13 @@ impl GitHub {
                     .and_then(|url| url.rsplit_once('?'))
                     .is_some_and(|(_, query)| query == commit)
         };
-        // Without a page, there is nothing that names a commit either.
-        let named = !files.is_empty()
-            && (files.chunks(PAGE)).all(|page| page.iter().any(|f| f.status != "removed"));
         let quiet = pull.updated_at + SETTLED < (self.clock)();
         let again = self.pull(repository, pull.number)?;
         ensure!(
-            files.iter().all(same)
+            quiet
+                && again.updated_at == pull.updated_at
                 && again.head.sha == pull.head.sha
-                && (named || (quiet && again.updated_at == pull.updated_at)),
+                && files.iter().all(same),
             "it changed while it was being read. Load the page again in a few seconds"
         );
         let complete = complete && files.len() as u64 == pull.changed_files;

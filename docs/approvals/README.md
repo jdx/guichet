@@ -39,8 +39,10 @@ It never merges, pushes or changes code, and the app has no permission to.
   difference there, and its commit could then go into the default branch.
 - **Other sites can't use the page.** It answers only to its own host name, takes
   changes only from its own origin, and can't be put in a frame.
-- **If anything is unclear, it isn't approved.** That includes GitHub being down, an
-  unexpected answer and a log that can't be written.
+- **If anything is unclear beforehand, nothing is sent.** That includes GitHub being down,
+  an unexpected answer and a log that can't be written. If the answer to the approval
+  itself gets lost, GitHub may have taken it. The page then says that it isn't
+  confirmed, and the approval can be withdrawn.
 
 ### What it can't protect against
 
@@ -182,7 +184,11 @@ This also reports permissions the app has but doesn't need.
 Then add a ruleset for the default branch on GitHub that requires a pull request and
 the status check `owner-approval`, with **the app chosen as its source**. Without that,
 anyone who can write to the repository can add a check with the same name. Leave the
-bypass list empty, and turn on auto-merge in the repository's settings.
+bypass list empty, and allow auto-merge in the repository's settings.
+
+Auto-merge also has to be turned on for each pull request. Let your agents do that when
+they open one, with `gh pr merge --auto --squash LINK`. Otherwise, an approved pull
+request stays open until someone merges it.
 
 ## Looking back
 

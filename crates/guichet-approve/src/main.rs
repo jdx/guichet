@@ -2,7 +2,8 @@
 //!
 //! This program is separate from guichet, and changes to it matter more than
 //! most: whatever it marks, GitHub merges. It can add a check run to a commit
-//! and read pull requests, and nothing else. See `docs/approvals.md`.
+//! and read pull requests, and nothing else. See
+//! `docs/approvals/README.md`.
 
 mod cli;
 mod config;

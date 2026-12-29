@@ -57,6 +57,9 @@ pub struct Desk {
     clock: Clock,
     confirmations: Waiting<Confirmation>,
     registrations: Waiting<Registration>,
+    /// Held while a confirmation is carried out, so that the log has the same
+    /// order as the check runs on GitHub.
+    one_at_a_time: Mutex<()>,
 }
 
 struct Confirmation {
@@ -89,6 +92,7 @@ impl Desk {
             clock,
             confirmations: Waiting::default(),
             registrations: Waiting::default(),
+            one_at_a_time: Mutex::default(),
             config,
         })
     }
@@ -171,6 +175,7 @@ impl Desk {
         let passkey = (self.passkeys)
             .used(&result)
             .wrap_err("nothing was changed")?;
+        let _turn = (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner());
         Ok(parallel(&targets, |target| {
             self.settle(action, target, id, &passkey)
         }))

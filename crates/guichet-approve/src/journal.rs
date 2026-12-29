@@ -103,9 +103,16 @@ pub fn read(dir: &Path) -> Result<Vec<Result<Entry, String>>> {
 ///
 /// An approval stays on its commit when a newer one arrives, and counts again if
 /// the commit comes back.
+///
+/// The entries of one commit are in the order in which GitHub got the marks,
+/// because only one confirmation is carried out at a time.
 pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> {
-    /// Marked, and being marked without a result yet.
-    type State = (bool, bool);
+    #[derive(Default)]
+    struct State {
+        marked: bool,
+        /// Confirmations that started to approve, without a result so far.
+        open: BTreeSet<Option<String>>,
+    }
     let mut commits: BTreeMap<(String, u64, String), State> = BTreeMap::new();
     for entry in read(dir)?.into_iter().flatten() {
         let (Some(repository), Some(number), Some(commit)) =
@@ -114,17 +121,25 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
             continue;
         };
         let state = commits.entry((repository, number, commit)).or_default();
-        *state = match (entry.event, *state) {
-            (Event::Approving, (marked, _)) => (marked, true),
-            (Event::Approved | Event::Unconfirmed, _) => (true, false),
-            (Event::Withdrawn, _) => (false, false),
-            (Event::Refused, (marked, _)) => (marked, false),
-            (_, state) => state,
-        };
+        match entry.event {
+            Event::Approving => {
+                state.open.insert(entry.confirmation);
+            }
+            Event::Approved | Event::Unconfirmed => {
+                state.marked = true;
+                state.open.remove(&entry.confirmation);
+            }
+            // Says nothing about what other confirmations did.
+            Event::Refused => {
+                state.open.remove(&entry.confirmation);
+            }
+            Event::Withdrawn => *state = State::default(),
+            Event::Withdrawing | Event::PasskeyAdded | Event::PasskeyRemoved => {}
+        }
     }
     let mut approved: HashMap<_, BTreeSet<_>> = HashMap::new();
     for ((repository, number, commit), state) in commits {
-        if state != (false, false) {
+        if state.marked || !state.open.is_empty() {
             approved
                 .entry((repository, number))
                 .or_default()
@@ -141,23 +156,34 @@ mod tests {
     #[test]
     fn knows_which_commits_are_approved() {
         use Event::*;
+        // The number says which confirmation an entry belongs to.
         for (events, expected) in [
             (vec![], false),
-            (vec![Approving, Approved], true),
-            (vec![Approving, Refused], false),
-            (vec![Approving, Unconfirmed], true),
+            (vec![(1, Approving), (1, Approved)], true),
+            (vec![(1, Approving), (1, Refused)], false),
+            (vec![(1, Approving), (1, Unconfirmed)], true),
             // The program was stopped before it got an answer.
-            (vec![Approving], true),
-            (vec![Approving, Approved, Withdrawing, Withdrawn], false),
-            (vec![Approving, Approved, Withdrawing], true),
-            (vec![Approving, Approved, Withdrawing, Refused], true),
-            (vec![Approving, Approved, Withdrawing, Unconfirmed], true),
-            (vec![Approving, Approved, Approving, Refused], true),
+            (vec![(1, Approving)], true),
+            (vec![(1, Approving), (2, Withdrawing), (2, Refused)], true),
+            (vec![(1, Approving), (2, Approving), (2, Refused)], true),
+            (
+                vec![(1, Approving), (2, Withdrawing), (2, Withdrawn)],
+                false,
+            ),
+            (vec![(1, Approved), (2, Withdrawing), (2, Withdrawn)], false),
+            (vec![(1, Approved), (2, Withdrawing)], true),
+            (vec![(1, Approved), (2, Withdrawing), (2, Refused)], true),
+            (
+                vec![(1, Approved), (2, Withdrawing), (2, Unconfirmed)],
+                true,
+            ),
+            (vec![(1, Approved), (2, Approving), (2, Refused)], true),
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            for event in &events {
+            for (confirmation, event) in &events {
                 let entry = Entry {
                     commit: Some("abc".into()),
+                    confirmation: Some(confirmation.to_string()),
                     ..entry(*event)
                 };
                 append(tmp.path(), &entry).unwrap();
