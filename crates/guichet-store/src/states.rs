@@ -112,11 +112,13 @@ pub struct WaitingItem {
 /// For so long, something without anything to do stays on the page.
 const UNDO: SignedDuration = SignedDuration::from_mins(10);
 
-/// The subjects of item `?1`: a moved issue has one for each place it has been in.
+/// The subjects of item `?1`: a moved issue has one for each place it has been in. A page
+/// from before guichet knew about the move still has the old item.
 macro_rules! places {
     () => {
-        "(SELECT subject_id FROM items WHERE id = ?1
-          UNION ALL SELECT subject_id FROM items WHERE moved_to = ?1)"
+        "(WITH item (id) AS (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)
+          SELECT subject_id FROM items WHERE id = (SELECT id FROM item)
+          UNION ALL SELECT subject_id FROM items WHERE moved_to = (SELECT id FROM item))"
     };
 }
 
@@ -187,7 +189,9 @@ impl Store {
                 "UPDATE states SET due_at = ?3, notified = 0, etag = ?4, error = NULL, hidden = 0, closed = ?5,
                    answered = ?6, word_by = ?7, word_at = ?8,
                    -- The user may have said that there is nothing to do during the look.
-                   waiting = iif(?8 <= done_until, 0, ?9), open_at = ?10, mine = ?11
+                   waiting = iif(?8 <= done_until, 0, ?9), open_at = ?10, mine = ?11,
+                   -- Closing it can be an answer too. Then there is nothing to bring back.
+                   done_at = iif(?9, done_at, NULL)
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -645,6 +649,96 @@ mod tests {
         // The user has answered in the new place. The old one isn't looked at yet.
         look(2, &answered(60));
         assert!(listed(&store, 101).is_empty());
+    }
+
+    #[test]
+    fn undo_doesnt_bring_back_what_was_closed_since() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
+        ready(store.looked(&due(100), &waits(50), Some(at(200)))).unwrap();
+        let id = ready(store.waiting(at(200))).unwrap().items[0].id;
+        ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
+        // The last word is the same, but closing it has answered that.
+        let closed = Look::Seen(State {
+            word: Some(("someone".into(), at(50))),
+            closed: true,
+            ..State::default()
+        });
+        ready(store.looked(&due(200), &closed, Some(at(900)))).unwrap();
+        assert!(listed(&store, 201).is_empty());
+        ready(store.undo(id, at(201))).unwrap();
+        assert!(listed(&store, 201).is_empty());
+        // It still looks again, and what is written after that counts.
+        ready(store.looked(&due(201), &waits(60), None)).unwrap();
+        assert_eq!(listed(&store, 201)[0].1, false);
+    }
+
+    /// Two places of an issue, and someone waits in both with the same word.
+    fn two_places() -> (Store, i64, i64) {
+        let store = Store::in_memory().unwrap();
+        for number in [1, 2] {
+            notify(&store, number, 100);
+            let due = ready(store.due(at(100), 1)).unwrap().remove(0);
+            ready(store.looked(&due, &waits(50), None)).unwrap();
+        }
+        let items = ready(store.waiting(at(100))).unwrap().items;
+        let id = |name: &str| items.iter().find(|item| item.name == name).unwrap().id;
+        let (old, new) = (id("example/widget#1"), id("example/widget#2"));
+        (store, old, new)
+    }
+
+    fn moves(store: &Store, id: i64) {
+        let link = guichet_core::Link::parse("example/widget#1").unwrap();
+        ready(store.moved(&link, id, at(150))).unwrap();
+    }
+
+    #[test]
+    fn a_page_from_before_the_move_works_too() {
+        let (store, old, new) = two_places();
+        moves(&store, new);
+        ready(store.nothing_to_do(old, at(50), at(200))).unwrap();
+        assert_eq!(listed(&store, 200).len(), 1);
+        assert!(listed(&store, 200)[0].1);
+        assert!(listed(&store, 9000).is_empty());
+        ready(store.undo(old, at(201))).unwrap();
+        assert_eq!(listed(&store, 9000).len(), 1);
+        assert!(!listed(&store, 9000)[0].1);
+    }
+
+    #[test]
+    fn nothing_to_do_lasts_when_the_move_is_found_later() {
+        // Whichever place the user saw.
+        for in_old in [true, false] {
+            let (store, old, new) = two_places();
+            let id = if in_old { old } else { new };
+            ready(store.nothing_to_do(id, at(50), at(120))).unwrap();
+            moves(&store, new);
+            assert_eq!(listed(&store, 150).len(), 1);
+            assert!(listed(&store, 150)[0].1, "{in_old}");
+            assert!(listed(&store, 9000).is_empty());
+            // Another look finds the same word, and later a new one.
+            let look = |second| {
+                notify(&store, 2, 160 + second);
+                let due = ready(store.due(at(9000), 1)).unwrap().remove(0);
+                ready(store.looked(&due, &waits(second), None)).unwrap();
+            };
+            look(50);
+            assert!(listed(&store, 9000).is_empty());
+            ready(store.undo(new, at(300))).unwrap();
+            assert!(!listed(&store, 9000)[0].1);
+            ready(store.nothing_to_do(new, at(50), at(310))).unwrap();
+            look(51);
+            assert!(!listed(&store, 9000)[0].1);
+        }
+        // Something newer in the other place still waits.
+        let (store, old, new) = two_places();
+        notify(&store, 2, 130);
+        let due = ready(store.due(at(130), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &waits(60), None)).unwrap();
+        ready(store.nothing_to_do(old, at(50), at(140))).unwrap();
+        moves(&store, new);
+        assert!(!listed(&store, 9000)[0].1);
     }
 
     #[test]
