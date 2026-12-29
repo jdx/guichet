@@ -84,6 +84,12 @@ out of reach of agents. Use a browser they don't control.
    )
    ```
 
+   If you ran `guichet-approve enroll-worker` on its own, it only verified
+   the passkey locally. Copy the entire JSON line the CLI printed after
+   verification. In the approval Worker’s **Settings → Variables and Secrets**,
+   save that line as a **Secret** named `PASSKEY` and choose **Deploy**.
+   The browser’s **Copy response** value is only for the CLI.
+
    Keep the link private. Its fragment carries the registration options and
    stays out of the Worker request. If your terminal wraps the link or you
    have an older CLI, expand **Already have a link or options?** and paste

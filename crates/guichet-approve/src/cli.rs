@@ -246,8 +246,9 @@ fn enroll_worker(origin: &str) -> Result<()> {
         bail!("supply an HTTPS origin without a path");
     }
     let party = relying_party(&url)?;
+    let account = format!("Guichet Approvals ({})", url.host_str().unwrap_or_default());
     let (options, state) =
-        party.start_passkey_registration(Uuid::new_v4(), "owner", "owner", None)?;
+        party.start_passkey_registration(Uuid::new_v4(), &account, "Guichet Approvals", None)?;
     let start = std::time::Instant::now();
     // Keep registration state in this process. The fragment never goes in
     // the HTTP request to the Worker.
@@ -283,7 +284,16 @@ fn enroll_worker(origin: &str) -> Result<()> {
     let credential = serde_json::from_str(&line)
         .map_err(|_| jdx_err::err!("expected the response from Create passkey. Start again"))?;
     let key = register(&party, &credential, &state)?;
-    println!("{}", serde_json::to_string(&key)?);
+    let credential = serde_json::to_string(&key)?;
+    eprintln!("Passkey verified locally for {origin}.");
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        eprintln!("One step left. This command has not updated Cloudflare.");
+        eprintln!("1. Copy the entire JSON line below, including the outer braces.");
+        eprintln!("2. In Cloudflare, open guichet-approve → Settings → Variables and Secrets.");
+        eprintln!("3. Save it as a Secret named PASSKEY and select Deploy.");
+        eprintln!("Replacing PASSKEY disables the previous passkey for this Worker.\n");
+    }
+    println!("{credential}");
     Ok(())
 }
 
