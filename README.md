@@ -111,6 +111,12 @@ prefix_rule(pattern = ["guichet", ["start", "stop", "list", "status"]], decision
 
 [Work items](docs/design-work-items.md) describes the design.
 
+## Approving pull requests
+
+If agents use your GitHub account, GitHub can't tell your approval from theirs.
+`guichet-approve` is a separate program that marks commits as approved once you confirm
+them with a passkey. [How it works and how to set it up](docs/approvals/README.md)
+
 ## Status page
 
 The Worker also shows the status as a page, with who is waiting for you and what is being

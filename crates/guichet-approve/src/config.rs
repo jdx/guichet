@@ -1,0 +1,211 @@
+//! What the program needs to know, from `config.toml` in its directory.
+
+use crate::files::require_private;
+use eyre::{Result, WrapErr, bail, ensure};
+use serde::Deserialize;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use url::{Host, Url};
+
+/// Not in a home directory, because accounts for services have none on macOS.
+const DIR: &str = "/var/guichet-approve";
+pub const KEY_FILE: &str = "app-key.pem";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The directory that everything below was read from.
+    #[serde(skip)]
+    pub dir: PathBuf,
+    /// The address of the page. Passkeys belong to its host name.
+    pub url: Url,
+    #[serde(default = "default_listen")]
+    pub listen: SocketAddr,
+    pub app_id: u64,
+    /// The only repositories it reads or marks, as `owner/name`.
+    pub repositories: Vec<String>,
+    #[serde(default = "default_check_name")]
+    pub check_name: String,
+    /// Only tests use another one.
+    #[serde(skip, default = "default_api")]
+    pub api: String,
+}
+
+fn default_listen() -> SocketAddr {
+    ([127, 0, 0, 1], 8765).into()
+}
+
+fn default_check_name() -> String {
+    "owner-approval".into()
+}
+
+fn default_api() -> String {
+    "https://api.github.com".into()
+}
+
+impl Config {
+    /// Read it from `$GUICHET_APPROVE_DIR`, or from [`DIR`].
+    pub fn load() -> Result<Self> {
+        let dir = std::env::var_os("GUICHET_APPROVE_DIR").filter(|dir| !dir.is_empty());
+        Self::load_from(Path::new(&dir.unwrap_or(DIR.into())))
+    }
+
+    pub fn load_from(dir: &Path) -> Result<Self> {
+        let path = dir.join("config.toml");
+        let text = std::fs::read_to_string(&path)
+            .wrap_err_with(|| format!("could not read {}", path.display()))?;
+        require_private(dir)?;
+        let mut config: Self =
+            toml::from_str(&text).wrap_err_with(|| format!("{} is not valid", path.display()))?;
+        config.dir = dir.to_path_buf();
+        config
+            .validate()
+            .wrap_err_with(|| format!("{} is not valid", path.display()))?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let Some(Host::Domain(host)) = self.url.host() else {
+            bail!("url needs a host name, because passkeys belong to one");
+        };
+        ensure!(
+            self.url.scheme() == "https" || (self.url.scheme() == "http" && host == "localhost"),
+            "url has to start with https://"
+        );
+        ensure!(
+            self.url.path() == "/"
+                && self.url.query().is_none()
+                && self.url.fragment().is_none()
+                && self.url.username().is_empty()
+                && self.url.password().is_none(),
+            "url can only have a host name and a port"
+        );
+        ensure!(
+            self.listen.ip().is_loopback(),
+            "listen has to be a loopback address. Put something that serves HTTPS in front of it"
+        );
+        ensure!(!self.repositories.is_empty(), "repositories is empty");
+        for repository in &self.repositories {
+            ensure!(
+                is_repository(repository),
+                "{repository:?} isn't a repository like owner/name"
+            );
+        }
+        ensure!(
+            !self.check_name.trim().is_empty(),
+            "check_name can't be empty"
+        );
+        Ok(())
+    }
+
+    /// The origin that browsers send, such as `https://approve.example`.
+    pub fn origin(&self) -> String {
+        self.url.origin().ascii_serialization()
+    }
+
+    /// The name of a repository as it is configured, if it is.
+    pub fn repository(&self, name: &str) -> Option<&str> {
+        self.repositories
+            .iter()
+            .find(|r| r.eq_ignore_ascii_case(name))
+            .map(String::as_str)
+    }
+
+    /// The pull request that a link is about. Links come from outside, so only
+    /// the one spelling that GitHub uses is taken, and only configured
+    /// repositories.
+    pub fn pull(&self, link: &str) -> Option<(String, u64)> {
+        let path = link.strip_prefix("https://github.com/")?;
+        let (repository, number) = path.split_once("/pull/")?;
+        if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some((
+            self.repository(repository)?.to_string(),
+            number.parse().ok()?,
+        ))
+    }
+}
+
+fn is_repository(name: &str) -> bool {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && !part.bytes().all(|b| b == b'.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    name.split_once('/')
+        .is_some_and(|(owner, name)| valid(owner) && valid(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(change: impl Fn(&str) -> String) -> Result<Config> {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), PermissionsExt::from_mode(0o700)).unwrap();
+        let text =
+            "url = 'https://approve.example'\napp_id = 1\nrepositories = ['example/widget']\n";
+        std::fs::write(tmp.path().join("config.toml"), change(text)).unwrap();
+        Config::load_from(tmp.path())
+    }
+
+    #[test]
+    fn has_safe_defaults() {
+        let config = config(str::to_string).unwrap();
+        assert_eq!(config.listen.to_string(), "127.0.0.1:8765");
+        assert_eq!(config.check_name, "owner-approval");
+        assert_eq!(config.api, "https://api.github.com");
+        assert_eq!(config.origin(), "https://approve.example");
+    }
+
+    #[test]
+    fn refuses_unsafe_settings() {
+        for (from, to) in [
+            ("https://approve.example", "http://approve.example"),
+            ("https://approve.example", "https://192.0.2.1"),
+            ("https://approve.example", "https://approve.example/path"),
+            ("app_id = 1", "app_id = 1\nlisten = '0.0.0.0:8765'"),
+            ("app_id = 1", "app_id = 1\napi = 'https://api.example'"),
+            ("app_id = 1", "app_id = 1\ncheck_name = ''"),
+            ("['example/widget']", "[]"),
+            ("example/widget", "example/../widget"),
+            ("example/widget", "example"),
+        ] {
+            assert!(config(|text| text.replace(from, to)).is_err(), "{to}");
+        }
+        assert!(
+            config(|text| text.replace("https://approve.example", "http://localhost:1")).is_ok()
+        );
+    }
+
+    #[test]
+    fn takes_only_plain_links_to_configured_repositories() {
+        let config = config(str::to_string).unwrap();
+        for link in [
+            "https://github.com/example/widget/pull/7",
+            "https://github.com/Example/Widget/pull/7",
+        ] {
+            assert_eq!(config.pull(link), Some(("example/widget".into(), 7)));
+        }
+        for link in [
+            "https://github.com/example/other/pull/7",
+            "https://github.com/example/widget/issues/7",
+            "https://github.com/example/widget/pull/07",
+            "https://github.com/example/widget/pull/",
+            "https://github.com/example/widget/pull/7/files",
+            "https://github.com/example/widget/pull/7?x=1",
+            "https://github.com/example/widget/pull/99999999999999999999",
+            "https://github.com/example/widget/../other/pull/7",
+            "https://github.com.example/example/widget/pull/7",
+            "http://github.com/example/widget/pull/7",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert_eq!(config.pull(link), None, "{link}");
+        }
+    }
+}
