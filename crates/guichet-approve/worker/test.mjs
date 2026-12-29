@@ -204,6 +204,8 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   changed.target.number++;
   assert.equal((await request("/finish", changed)).status, 403);
   const body = await start();
+  // An idle object forgets everything after about ten seconds. The owner may take longer.
+  await delay(15_000);
   const result = await request("/finish", body);
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), { check: 99 });
