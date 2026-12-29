@@ -5,6 +5,7 @@
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Checks and reviews need this long to show up for a new commit.
@@ -121,8 +122,9 @@ pub struct Facts {
     pub finished: bool,
     /// The user has approved the newest commit.
     pub approved: bool,
-    /// The review bots that have a check on the newest commit, finished or not.
-    pub reviewers: Vec<String>,
+    /// The review bots that have a check on the newest commit, finished or not, and when
+    /// it began.
+    pub reviewers: BTreeMap<String, Timestamp>,
     /// What checks, reviewers and GitHub say about the newest commit.
     pub checks: Vec<Blocker>,
     pub talk: Talk,
@@ -134,8 +136,8 @@ pub struct Facts {
 pub struct Talk {
     pub read_at: Timestamp,
     pub blockers: Vec<Blocker>,
-    /// The review bots that wrote something.
-    pub reviewers: Vec<String>,
+    /// The review bots that wrote something, and when they last did.
+    pub reviewers: BTreeMap<String, Timestamp>,
     /// How many review threads there are, open or not.
     pub threads: usize,
 }
@@ -181,10 +183,12 @@ pub fn judge(facts: Option<&Facts>, around: &Around, now: Timestamp) -> (PullSta
         blockers.push(Blocker::Changing);
     }
     blockers.extend(facts.talk.blockers.iter().cloned());
-    let silent = around
-        .reviewers
-        .iter()
-        .filter(|r| !facts.reviewers.contains(r));
+    let silent = around.reviewers.iter().filter(|r| {
+        !facts
+            .reviewers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(r))
+    });
     blockers.extend(silent.cloned().map(Blocker::Silent));
     blockers.extend(facts.checks.iter().cloned());
     let rank = |state| match state {
@@ -237,12 +241,12 @@ mod tests {
             onto: None,
             finished: true,
             approved: false,
-            reviewers: vec!["reviewer".into()],
+            reviewers: BTreeMap::from([("Reviewer".into(), at(NOW - 8000))]),
             checks: Vec::new(),
             talk: Talk {
                 read_at: at(NOW - 60),
                 blockers: Vec::new(),
-                reviewers: Vec::new(),
+                reviewers: BTreeMap::new(),
                 threads: 0,
             },
         }

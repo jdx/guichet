@@ -184,7 +184,12 @@ impl Store {
         facts: &Facts,
         again: Timestamp,
     ) -> Result<()> {
-        let names = facts.reviewers.iter().chain(&facts.talk.reviewers);
+        // Reading an old review again doesn't make it newer.
+        let mut seen: HashMap<&str, i64> = HashMap::new();
+        for (name, at) in facts.reviewers.iter().chain(&facts.talk.reviewers) {
+            let last = seen.entry(name).or_insert(i64::MIN);
+            *last = at.as_second().max(*last);
+        }
         self.db
             .batch(&[
                 sql!(
@@ -201,13 +206,12 @@ impl Store {
                 ),
                 sql!(
                     "INSERT INTO reviewers (repo_id, name, seen_at)
-                     SELECT DISTINCT ?1, e.value, ?3 FROM json_each(?2) e WHERE true
+                     SELECT ?1, e.key, e.value FROM json_each(?2) e WHERE true
                      ON CONFLICT (repo_id, name) DO UPDATE SET seen_at = excluded.seen_at
-                     WHERE seen_at < ?4",
+                     WHERE excluded.seen_at > seen_at + ?3",
                     facts.repo_id,
-                    serde_json::to_string(&names.collect::<Vec<_>>())?,
-                    facts.looked_at.as_second(),
-                    (facts.looked_at - SEEN_AGAIN).as_second(),
+                    serde_json::to_string(&seen)?,
+                    SEEN_AGAIN.as_secs(),
                 ),
             ])
             .await?;
@@ -352,6 +356,7 @@ mod tests {
     use super::*;
     use crate::ready;
     use guichet_core::{Subject, Talk, Worker};
+    use std::collections::BTreeMap;
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(second).unwrap()
@@ -384,12 +389,12 @@ mod tests {
             onto: None,
             finished: true,
             approved: false,
-            reviewers: vec!["reviewer".into()],
+            reviewers: BTreeMap::from([("reviewer".into(), at(updated))]),
             checks,
             talk: Talk {
                 read_at: at(now),
                 blockers: Vec::new(),
-                reviewers: Vec::new(),
+                reviewers: BTreeMap::new(),
                 threads: 0,
             },
         }
@@ -463,6 +468,26 @@ mod tests {
         let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1900))).unwrap();
         assert_eq!(pulls.rest[0].why[0], "it changed after guichet's last look");
         assert_eq!(due(&store, 1720).len(), 1);
+    }
+
+    #[test]
+    fn a_review_bot_is_forgotten_after_its_last_review() {
+        let store = Store::in_memory().unwrap();
+        let day = 86_400;
+        for today in (1..=20).map(|n| n * day) {
+            search(&store, &[1, 2], 0, today);
+            for at_pull in due(&store, today) {
+                let mut facts = seen(today, 0, vec![]);
+                // It reviewed the first one long ago, and never the second one.
+                if at_pull.number == 2 {
+                    facts.reviewers.clear();
+                }
+                ready(store.looked_at_pull(&at_pull, &facts, at(today + 600))).unwrap();
+            }
+            let pulls = ready(store.pulls(SignedDuration::from_hours(999), at(today + 400)));
+            let expected = if today < 14 * day { 1 } else { 2 };
+            assert_eq!(pulls.unwrap().ready.len(), expected, "{today}");
+        }
     }
 
     #[test]

@@ -31,7 +31,10 @@ const OTHERWISE: SignedDuration = SignedDuration::from_mins(30);
 /// changed.
 const TALK_LASTS: SignedDuration = SignedDuration::from_hours(1);
 /// GitHub lists at most 1000 results of a search.
-const MOST_PAGES: i64 = 10;
+const SEARCH_PAGES: i64 = 10;
+/// A longer list of checks or comments isn't read, and counts as unreadable. So one pull
+/// request can't use up what a run may ask for.
+const MOST_PAGES: i64 = 3;
 
 /// What the user can change.
 pub struct Settings<'a> {
@@ -146,7 +149,7 @@ async fn search(github: &Careful<impl GitHub>) -> Result<(Vec<Found>, bool)> {
     let query = format!("is:pr+is:open+draft:false+archived:false+author:{me}");
     let mut found: BTreeMap<(String, u64), Found> = BTreeMap::new();
     let mut partial = false;
-    for page in 1..=MOST_PAGES {
+    for page in 1..=SEARCH_PAGES {
         let path =
             format!("search/issues?q={query}&sort=created&order=asc&per_page=100&page={page}");
         let answer: Page = read(&github.get(&path, None).await?)?;
@@ -164,7 +167,7 @@ async fn search(github: &Careful<impl GitHub>) -> Result<(Vec<Found>, bool)> {
             };
             found.insert((pull.repo.clone(), pull.number), pull);
         }
-        if last || page == MOST_PAGES {
+        if last || page == SEARCH_PAGES {
             partial |= found.len() < answer.total_count;
             break;
         }
@@ -231,12 +234,6 @@ async fn look(
     if let Some(blocker) = obstacle(&pull, checks.approved) {
         blockers.push(blocker);
     }
-    // For someone else's project, GitHub says something like CONTRIBUTOR.
-    let association = &*pull.author_association;
-    if !matches!(association, "OWNER" | "MEMBER" | "COLLABORATOR") {
-        let why = "only the maintainers of the project can merge it";
-        blockers.push(Blocker::Blocked(why.into()));
-    }
     let ready = blockers.is_empty() && talk.blockers.is_empty();
     let state = pull.mergeable_state.as_deref();
     if ready && state == Some("blocked") {
@@ -246,9 +243,17 @@ async fn look(
         blockers.extend(why);
     }
     if ready {
-        // There may be a new commit or comment since the first request.
+        if pull.author_association != "OWNER" && !can_merge(github, &at.repo).await? {
+            let why = "only others can merge it in this project";
+            blockers.push(Blocker::Blocked(why.into()));
+        }
+        // There may be a new commit, comment or conflict since the first request.
         let still: PullRequest = read(&follow(github, &path, None).await?)?;
-        if (&still.head.sha, still.updated_at) != (&pull.head.sha, pull.updated_at) {
+        let facts = |p: &PullRequest| {
+            let merge = (p.mergeable, p.mergeable_state.clone());
+            (p.head.sha.clone(), p.updated_at, merge)
+        };
+        if facts(&still) != facts(&pull) {
             blockers.push(Blocker::Unknown("it changed while guichet looked".into()));
         }
     }
@@ -267,6 +272,21 @@ async fn look(
         checks: blockers,
         talk,
     }))
+}
+
+/// The user may push to a repository. An organization's members don't always.
+async fn can_merge(github: &impl GitHub, repo: &str) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        permissions: Permissions,
+    }
+    #[derive(Default, Deserialize)]
+    struct Permissions {
+        push: bool,
+    }
+    let answer: Answer = read(&follow(github, &format!("repos/{repo}"), None).await?)?;
+    Ok(answer.permissions.push)
 }
 
 /// Why GitHub wouldn't merge it, as far as `mergeable_state` says. What `blocked` means
@@ -294,7 +314,7 @@ struct Checks {
     blockers: Vec<Blocker>,
     finished: bool,
     passed: Vec<String>,
-    reviewers: Vec<String>,
+    reviewers: BTreeMap<String, Timestamp>,
     /// `None` if there is no such check.
     approved: Option<bool>,
 }
@@ -303,6 +323,7 @@ struct Checks {
 struct CheckRun {
     name: String,
     head_sha: String,
+    started_at: Timestamp,
     conclusion: Option<String>,
     app: Option<App>,
     output: Output,
@@ -372,7 +393,11 @@ async fn checks(
         if run.name == settings.approval_check {
             checks.approved = Some(conclusion == Some("success"));
         } else if let Some(name) = settings.reviewer(slug) {
-            checks.reviewers.push(name.into());
+            let began = checks
+                .reviewers
+                .entry(name.into())
+                .or_insert(run.started_at);
+            *began = run.started_at.max(*began);
             checks.finished |= conclusion.is_some();
             let unfinished = unfinished(name, &run);
             // GitHub's rules can require it too.
@@ -545,6 +570,7 @@ struct Remark {
     #[serde(default)]
     in_reply_to_id: Option<i64>,
     user: Option<User>,
+    created_at: Timestamp,
     body: String,
 }
 
@@ -568,13 +594,17 @@ async fn talk(
     let mut texts: Vec<Text> = all(github, &format!("repos/{repo}/pulls/{number}/reviews")).await?;
     texts.extend(all(github, &format!("repos/{repo}/issues/{number}/comments")).await?);
 
-    let mut reviewers: Vec<String> = Vec::new();
-    let authors = remarks.iter().map(|remark| remark.user.as_ref());
-    for user in authors.chain(texts.iter().map(|text| text.post.user.as_ref())) {
-        if let Some(name) = settings.reviewer_account(user)
-            && !reviewers.iter().any(|r| r == name)
-        {
-            reviewers.push(name.into());
+    let mut reviewers: BTreeMap<String, Timestamp> = BTreeMap::new();
+    let remarked = remarks
+        .iter()
+        .map(|r| (r.user.as_ref(), Some(r.created_at)));
+    let written = texts
+        .iter()
+        .map(|t| (t.post.user.as_ref(), t.post.created_at));
+    for (user, at) in remarked.chain(written) {
+        if let (Some(name), Some(at)) = (settings.reviewer_account(user), at) {
+            let last = reviewers.entry(name.into()).or_insert(at);
+            *last = at.max(*last);
         }
     }
 
@@ -683,11 +713,11 @@ fn is_open(thread: &[&Remark], people: &People<'_>) -> bool {
 }
 
 /// The user writes about a review here, and doesn't just give a bot a command.
-fn answers(text: &Text, reviewers: &[String]) -> bool {
+fn answers(text: &Text, reviewers: &BTreeMap<String, Timestamp>) -> bool {
     let body = text.body.as_deref().unwrap_or_default().to_lowercase();
     let about = |name: &str| body.contains(name.trim_end_matches("ai").trim_end_matches("-apps"));
     !body.trim_start().starts_with(['@', '/'])
-        && (body.contains("finding") || reviewers.iter().any(|name| about(name)))
+        && (body.contains("finding") || reviewers.keys().any(|name| about(name)))
 }
 
 /// A review bot wrote findings here that may have no thread. In a review, everything that
@@ -786,7 +816,7 @@ mod tests {
     }
 
     fn run(app: &str, name: &str, conclusion: Option<&str>, title: &str) -> Value {
-        json!({ "name": name, "head_sha": "abc", "conclusion": conclusion, "app": { "slug": app },
+        json!({ "name": name, "head_sha": "abc", "started_at": time(-60), "conclusion": conclusion, "app": { "slug": app },
             "output": { "title": title, "summary": null } })
     }
 
@@ -803,7 +833,8 @@ mod tests {
     }
 
     fn remark(id: i64, thread: Option<i64>, by: &str, body: &str) -> Value {
-        json!({ "id": id, "in_reply_to_id": thread, "user": user(by), "body": body })
+        json!({ "id": id, "in_reply_to_id": thread, "user": user(by),
+            "created_at": time(-70), "body": body })
     }
 
     /// A comment, or a review if it has a state.
@@ -1052,11 +1083,11 @@ mod tests {
         let why: Vec<_> = pulls.rest.iter().map(|p| p.why.join("; ")).collect();
         let silent = |name: &str| format!("{name} hasn't reviewed the newest commit");
         assert_eq!(why, [silent("cursor"), silent("coderabbitai")]);
-        // After two weeks without it, it isn't used there anymore.
+        // After two weeks without a review, a bot isn't used there anymore.
         let later = 60 * 24 * 15;
         world.run(later).unwrap();
         world.run(later + 5).unwrap();
-        assert_eq!(world.now(later + 5), (Settling, silent("cursor")));
+        assert_eq!(world.pulls(later + 5).ready.len(), 2);
     }
 
     #[test]
@@ -1234,11 +1265,15 @@ mod tests {
             assert_eq!(with(Some(true), state).0, Settled, "{state}");
         }
         assert_eq!(with(Some(true), "has_hooks").0, Ready);
-        // The user can't merge it in someone else's project.
-        for (association, state) in [("MEMBER", Ready), ("CONTRIBUTOR", Settled)] {
-            let world = World::new();
-            world.change(PULL, json!({ "author_association": association }));
-            assert_eq!(world.state().0, state, "{association}");
+        // Only the owner is sure to have the permission.
+        for association in ["MEMBER", "COLLABORATOR", "CONTRIBUTOR"] {
+            for (push, state) in [(true, Ready), (false, Settled)] {
+                let world = World::new();
+                world.change(PULL, json!({ "author_association": association }));
+                let repo = json!({ "permissions": { "push": push } });
+                world.answer("repos/example/widget", repo);
+                assert_eq!(world.state().0, state, "{association}");
+            }
         }
         // The rules can't be read, so guichet can't know why it is blocked.
         assert_eq!(with(Some(true), "blocked").0, Working);
@@ -1380,9 +1415,20 @@ mod tests {
             world.run(15).unwrap(),
             ["user", SEARCH, PULL, RUNS, STATUS, PULL]
         );
+        // A very long list isn't read to its end.
+        let many = vec![remark(1, None, "me", ""); 100];
+        for page in 1..=9 {
+            world.answer(
+                &format!("{}{page}", THREADS.trim_end_matches('1')),
+                json!(many),
+            );
+        }
+        world.change(PULL, json!({ "updated_at": time(20) }));
+        assert!(world.run(25).is_err());
+        assert_eq!(world.requests.borrow().len(), 8);
         // Most of the limit is for others.
         world.left.set(1600);
-        assert_eq!(world.run(30).unwrap(), ["user", SEARCH]);
+        assert_eq!(world.run(60).unwrap(), ["user", SEARCH]);
     }
 
     #[test]
