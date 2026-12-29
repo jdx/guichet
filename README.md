@@ -119,8 +119,8 @@ them with a passkey. [How it works and how to set it up](docs/approvals/README.m
 
 ## Status page
 
-The Worker also shows the status as a page, with who is waiting for you and what is being
-worked on, for whoever signs in. Without a login in front of it, the page stays closed:
+The Worker also shows the status as a page, for whoever signs in: who is waiting for you,
+which of your pull requests are ready to merge or stuck, and what is being worked on. Without a login in front of it, the page stays closed:
 
 1. Give the Worker a domain of yours, under **Settings** > **Domains & Routes** in
    the Cloudflare dashboard.
@@ -141,13 +141,15 @@ mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put MACHINES --name guich
 
 It isn't a secret, but a deploy keeps secrets and removes other settings.
 
-guichet also sees [how far along your pull requests are](docs/design-work-items.md#the-users-pull-requests).
-Two more settings are for that, and are set the same way:
+A pull request of yours is ready if [nothing that guichet can see is left to do](docs/design-work-items.md#the-users-pull-requests).
+It doesn't merge anything, and can't see private repositories. More settings are for that,
+and are set the same way:
 
 | Setting | What it is | Without it |
 | --- | --- | --- |
 | `REVIEWERS` | The review bots: the names of their GitHub Apps, with commas | `coderabbitai, cursor, greptile-apps` |
 | `APPROVAL_CHECK` | The check that says that you have approved a commit | `owner-approval` |
+| `STUCK_HOURS` | After how many hours without a change one that needs work is stuck | `4` |
 
 If you [approve pull requests with a passkey](docs/approvals/README.md), the page can link
 to where you do that. Set `APPROVALS` the same way, to the address of that page and the

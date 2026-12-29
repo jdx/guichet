@@ -290,8 +290,9 @@ impl Store {
     }
 
     /// What the status page shows: the last report, what changed since, what waits for
-    /// the user, and what is being worked on.
-    pub async fn page(&self, now: Timestamp) -> Result<Row> {
+    /// the user, how far along their pull requests are, and what is being worked on.
+    /// `stuck_after` is for [`Store::pulls`].
+    pub async fn page(&self, stuck_after: SignedDuration, now: Timestamp) -> Result<Row> {
         let mut results = self
             .db
             .batch(&[sql!(
@@ -312,6 +313,8 @@ impl Store {
         row.insert("work".into(), work.collect());
         let waiting = serde_json::to_value(self.waiting(now).await?)?;
         row.insert("waiting".into(), waiting);
+        let pulls = serde_json::to_value(self.pulls(stuck_after, now).await?)?;
+        row.insert("pulls".into(), pulls);
         Ok(row)
     }
 
@@ -660,7 +663,10 @@ mod tests {
         assert_eq!(rows[0].len(), 1);
         assert_eq!(rows[0][0]["kind"], "full");
         assert_eq!(rows[0][0]["started_at"], 1);
-        assert!(ready(store.page(Timestamp::UNIX_EPOCH)).unwrap()["report"].is_null());
+        assert!(
+            ready(store.page(SignedDuration::ZERO, Timestamp::UNIX_EPOCH)).unwrap()["report"]
+                .is_null()
+        );
         let sql = sql!("SELECT subject_id, thread_id, created_at FROM items ORDER BY id");
         assert_eq!(
             json!(ready(store.db.batch(&[sql])).unwrap()[0]),
@@ -856,7 +862,10 @@ mod tests {
             ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
             check
         };
-        let current = || ready(store.page(Timestamp::UNIX_EPOCH)).unwrap()["current"].clone();
+        let current = || {
+            ready(store.page(SignedDuration::ZERO, Timestamp::UNIX_EPOCH)).unwrap()["current"]
+                .clone()
+        };
         let (first, second) = (read(), read());
         ready(store.save_report(first, now)).unwrap();
         assert!(current().is_null());

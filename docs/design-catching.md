@@ -217,7 +217,8 @@ successful check or full read is too old, or if the report isn't from the latest
 full read. What the independent check found is part of the report, so it can take
 until the next full read to show.
 
-Who is waiting and what is being worked on is read each time. This is the only place
+Who is waiting, how far along pull requests are and what is being worked on is read each
+time. This is the only place
 that shows titles.
 
 ### Deploying
