@@ -69,8 +69,11 @@ out of reach of agents. Use a browser they don't control.
 4. Check that a signed-out browser cannot view the page. Sign in on your device
    and open `https://approve.example.org/enroll`. Run the following command,
    substituting your origin. Open the private link it prints on your device,
-   choose **Create passkey**, then **Copy response**. Paste into the waiting
-   terminal and press Enter within two minutes. The command below saves the
+   choose **Create passkey**, then **Copy response**. Follow the terminal
+   prompt within two minutes. On a Mac, copy the response on the same
+   computer and press Enter without pasting. The CLI reads the clipboard
+   once to avoid the terminal’s line length limit. For a paste prompt,
+   paste the response and press Enter. The command below saves the
    verified credential as the Worker’s `PASSKEY` secret.
 
    ```sh
