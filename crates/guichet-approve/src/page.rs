@@ -213,7 +213,7 @@ fn doubt<'a>(title: &str, refused: impl Iterator<Item = &'a Refused>) -> Markup 
         div.doubt role="status" {
             strong { (title) }
             @for one in refused {
-                p data-left=(plain(&one.what, MAX)) {
+                p data-left=(plain(&one.what, MAX)) data-why="It couldn't be included" {
                     (what(one)) ": " (plain(&one.reason, MAX_PATH)) ". " (standing(one))
                 }
             }
@@ -251,7 +251,7 @@ fn fold(title: &str, why: &str, refused: &[Refused], alone: bool) -> Markup {
             p.why { (why) }
             ul {
                 @for one in refused {
-                    li.result {
+                    li.result data-left=[alone.then_some(&one.what)] data-why=[alone.then_some("This page didn't read it")] {
                         span.what { (what(one)) }
                         @if !alone { span.meta { (plain(&one.reason, MAX_PATH)) } }
                         @if one.standing.is_some() { span.careful { (standing(one)) } }
@@ -346,6 +346,7 @@ fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
     } = details;
     let link = link(&target.repository, target.number);
     let id = id(target);
+    let fixed = matches!(pick, Pick::No);
     let risks = changes.risks();
     let careful = changes.files.iter().filter(|(_, r)| !r.is_empty()).count();
     // The files that deserve a closer look are first.
@@ -366,7 +367,8 @@ fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
         span.path { (folders(changes)) }
     };
     html! {
-        li.pull.pick[matches!(pick, Pick::Yes { .. })] {
+        // The page names what wasn't included afterwards. Boxes say that themselves.
+        li.pull.pick[!fixed] data-left=[fixed.then(|| name(target))] data-why=[fixed.then_some("It isn't ready")] {
             @if let Pick::Yes { ticked } = pick {
                 input type="checkbox" id=(id) autocomplete="off" checked[ticked]
                     data-target=(json(target))
@@ -622,7 +624,10 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup
                     @else { "They can't merge after that until you approve them again." }
                 }
                 @if left > 0 {
-                    p.bad { (left) " more didn't fit. Load this page again afterwards to withdraw them too." }
+                    p.bad data-more {
+                        (left) " more didn't fit. After these, "
+                        a href="" { "load this page again" } " to withdraw them too."
+                    }
                 }
                 section {
                     h2 { "Approvals" }

@@ -1,4 +1,4 @@
-import { Refused, bar, chosen, confirm, follow, result } from "./choice.js";
+import { Refused, bar, chosen, confirm, follow, leftOut, result } from "./choice.js";
 
 function toBytes(text) {
   const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
@@ -95,7 +95,7 @@ function row(name, ...lines) {
 }
 
 /** Replace the page with what happened, what didn't, and what was left out. */
-function show(action, outcomes, left, leftTitle) {
+function show(action, outcomes, left) {
   const { title, done, unclear, failed } = result(action, outcomes);
   const approving = action === "approve";
   const again = (outcome, text) => {
@@ -104,21 +104,23 @@ function show(action, outcomes, left, leftTitle) {
     link.href = `/confirm?${approving ? "" : "action=withdraw&"}pr=${pull}`;
     return make("span", "", link);
   };
-  const name = (o) => `${o.repository} #${o.number}`;
+  // One pull request can have several approvals to take back.
+  const outcomeRow = (o, ...lines) =>
+    row(
+      `${o.repository} #${o.number}`,
+      make("span", "meta", `commit ${o.commit.slice(0, 10)}`),
+      ...lines,
+    );
   const plain = approving ? "Approved" : "Approval withdrawn";
   const list = {
     done: done.map((o) =>
-      row(
-        name(o),
-        make("span", "meta", `commit ${o.commit.slice(0, 10)}`),
-        ...(o.message === plain ? [] : [make("span", "careful", o.message)]),
-      ),
+      outcomeRow(o, ...(o.message === plain ? [] : [make("span", "careful", o.message)])),
     ),
     unclear: unclear.map((o) =>
-      row(name(o), make("span", "careful", o.message), again(o, "Check again")),
+      outcomeRow(o, make("span", "careful", o.message), again(o, "Check again")),
     ),
     failed: failed.map((o) =>
-      row(name(o), make("span", "bad", o.message), again(o, "Look at it again")),
+      outcomeRow(o, make("span", "bad", o.message), again(o, "Look at it again")),
     ),
   };
   const next = approving
@@ -129,11 +131,14 @@ function show(action, outcomes, left, leftTitle) {
   document.querySelector("main").replaceChildren(
     heading,
     ...(done.length ? [make("p", "", next)] : []),
+    ...document.querySelectorAll("[data-more]"),
     document.getElementById("after").content.cloneNode(true),
     ...section(approving ? "Not approved" : "Not withdrawn", list.failed),
     ...section("Not known", list.unclear),
     ...section(approving ? "Approved" : "Withdrawn", list.done),
-    ...section(leftTitle, left.map(([what, why]) => row(what, make("span", "meta", why)))),
+    ...left.flatMap(([title, rows]) =>
+      section(title, rows.map(([what, why]) => row(what, make("span", "meta", why)))),
+    ),
   );
   document.title = `${title} · guichet approvals`;
   scrollTo(0, 0);
@@ -145,19 +150,16 @@ async function run(button) {
   const { action } = button.dataset;
   const own = button.dataset.targets;
   const targets = own ? JSON.parse(own) : chosen(boxes);
-  const sent = new Set(targets.map((t) => `${t.repository}#${t.number}`));
-  const left = boxes.filter((box) => !sent.has(box.id)).map(({ dataset: { name, risks } }) => {
-    const ordinary = own ? "It still waits for your approval" : "You didn't tick it";
-    return [name, risks ? `Changes ${risks}` : ordinary];
-  });
-  for (const one of document.querySelectorAll("[data-left]")) {
-    left.push([one.dataset.left, "It couldn't be included"]);
-  }
+  const others = [...document.querySelectorAll("[data-left]")].map((one) => [
+    one.dataset.left,
+    one.dataset.why,
+  ]);
+  const left = leftOut(boxes, others, targets, Boolean(own));
   freeze(true);
   say("Waiting for your passkey…");
   try {
     const outcomes = await confirm(action, targets, send, askForPasskey);
-    show(action, outcomes, left, own ? "Not included" : "You left out");
+    show(action, outcomes, left);
   } catch (error) {
     freeze(false);
     count();
