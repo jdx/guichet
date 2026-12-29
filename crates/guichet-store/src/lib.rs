@@ -2,6 +2,7 @@
 
 mod database;
 mod items;
+mod states;
 mod status;
 mod turn;
 
@@ -18,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
 pub use database::{Memory, ready};
+pub use states::{Due, Look, State, Waiting, WaitingItem};
 pub use status::status;
 pub use turn::Turn;
 
@@ -29,12 +31,13 @@ const GITHUB: &str = "github";
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
     include_str!("items.sql"),
     include_str!("comparison.sql"),
+    include_str!("states.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -274,9 +277,9 @@ impl Store {
         }
     }
 
-    /// What the status page shows: the last report, what changed since, and what is
-    /// being worked on.
-    pub async fn page(&self) -> Result<Row> {
+    /// What the status page shows: the last report, what changed since, what waits for
+    /// the user, and what is being worked on.
+    pub async fn page(&self, now: Timestamp) -> Result<Row> {
         let mut results = self
             .db
             .batch(&[sql!(
@@ -295,6 +298,8 @@ impl Store {
             json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since })
         });
         row.insert("work".into(), work.collect());
+        let waiting = serde_json::to_value(self.waiting(now).await?)?;
+        row.insert("waiting".into(), waiting);
         Ok(row)
     }
 
@@ -442,6 +447,18 @@ impl Store {
                      WHERE t.subject_id IS NOT NULL)",
                     fields,
                     GITHUB,
+                ),
+                // Something happened there, so look at it.
+                sql!(
+                    "INSERT INTO states (subject_id, due_at)
+                     SELECT DISTINCT s.id, ?2
+                     FROM arrivals a JOIN threads t ON t.source = a.source AND t.key = a.thread_key
+                       JOIN subjects s ON s.id = t.subject_id
+                     WHERE a.check_id = ?1 AND a.saved_at = ?2
+                       AND s.type IN ('Issue', 'PullRequest', 'Discussion')
+                     ON CONFLICT (subject_id) DO UPDATE SET due_at = excluded.due_at",
+                    check,
+                    now.as_second(),
                 ),
             ])
             .await?;
@@ -627,7 +644,7 @@ mod tests {
         assert_eq!(rows[0].len(), 1);
         assert_eq!(rows[0][0]["kind"], "full");
         assert_eq!(rows[0][0]["started_at"], 1);
-        assert!(ready(store.page()).unwrap()["report"].is_null());
+        assert!(ready(store.page(Timestamp::UNIX_EPOCH)).unwrap()["report"].is_null());
         let sql = sql!("SELECT subject_id, thread_id, created_at FROM items ORDER BY id");
         assert_eq!(
             json!(ready(store.db.batch(&[sql])).unwrap()[0]),
@@ -821,7 +838,7 @@ mod tests {
             ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
             check
         };
-        let current = || ready(store.page()).unwrap()["current"].clone();
+        let current = || ready(store.page(Timestamp::UNIX_EPOCH)).unwrap()["current"].clone();
         let (first, second) = (read(), read());
         ready(store.save_report(first, now)).unwrap();
         assert!(current().is_null());

@@ -2,6 +2,7 @@
 //! and lends it the database and the way to GitHub.
 
 pub mod catch;
+pub mod look;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 pub mod work;

@@ -83,6 +83,16 @@ export function render(row, now, timeZone, nonce) {
     const who = `${escape(by.agent)}, started ${ago(Date.parse(since) / 1000, now)}`;
     return `<li>${link}<br>${who}${by.session && `<br><small>${escape(by.session)}</small>`}</li>`;
   });
+  const { items: waiting = [], behind = 0, unknown = 0 } = row.waiting ?? {};
+  const waits = waiting.map(({ name, url, title, by, since, closed, answered }) => {
+    const state = closed ? "it was closed" : answered ? "answered before" : "never answered";
+    const link = `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
+    const when = ago(Date.parse(since) / 1000, now);
+    return `<li>${link}<br><small>${escape(name)} · ${escape(by)} wrote ${when} · ${state}</small></li>`;
+  });
+  const holes = [];
+  if (behind) holes.push(`guichet still has to look at ${count(behind, "item")}.`);
+  if (unknown) holes.push(`It can't see the state of ${count(unknown, "item")} on GitHub.`);
   const items = (list) => `<ul>${list.map((text) => `<li>${escape(text)}</li>`).join("")}</ul>`;
   return `<!doctype html>
 <html lang="en">
@@ -112,6 +122,9 @@ export function render(row, now, timeZone, nonce) {
 ${why.length ? items(why) : ""}
 ${row.error ? `<p>The latest check failed: ${escape(row.error)}</p>` : ""}
 ${overdue ? `<p>The independent check is overdue. It last ran ${ago(compared, now)}.</p>` : ""}
+<h2>Waiting for you${waits.length ? ` (${waits.length})` : ""}</h2>
+${holes.length ? `<p>This list may be incomplete. ${holes.join(" ")}</p>` : ""}
+${waits.length ? `<ul class="work">${waits.join("")}</ul>` : "<p>Nobody.</p>"}
 <h2>In progress</h2>
 ${work.length ? `<ul class="work">${work.join("")}</ul>` : "<p>Nobody has claimed anything.</p>"}
 <h2>Details</h2>
@@ -131,7 +144,11 @@ function ago(then, now) {
         : secs < 86400
           ? [Math.floor(secs / 3600), "hour"]
           : [Math.floor(secs / 86400), "day"];
-  return `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  return `${count(n, unit)} ago`;
+}
+
+function count(n, unit) {
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
 function escape(text) {

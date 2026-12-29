@@ -2,7 +2,7 @@
 
 use eyre::{Result, WrapErr, bail};
 use guichet_core::{Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject};
-use guichet_github::GitHub;
+use guichet_github::{GitHub, Response};
 use guichet_store::Store;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -116,9 +116,13 @@ async fn subject(github: &impl GitHub, link: &Link) -> Result<Option<Subject>> {
     Ok(None)
 }
 
-/// `None` if it doesn't exist, or doesn't anymore.
-async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Option<T>> {
-    let mut res = github.get(path, None).await?;
+/// Read `path`, or where GitHub says that it is now.
+pub(crate) async fn follow(
+    github: &impl GitHub,
+    path: &str,
+    etag: Option<&str>,
+) -> Result<Response> {
+    let mut res = github.get(path, etag).await?;
     // GitHub redirects from the old name of a repository, and from where an issue
     // was before it was moved.
     for _ in 0..3 {
@@ -130,8 +134,14 @@ async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Op
             bail!("GitHub redirected to somewhere else");
         };
         let path = path.to_string();
-        res = github.get(&path, None).await?;
+        res = github.get(&path, etag).await?;
     }
+    Ok(res)
+}
+
+/// `None` if it doesn't exist, or doesn't anymore.
+async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Option<T>> {
+    let res = follow(github, path, None).await?;
     match res.status {
         200 => serde_json::from_str(&res.body)
             .map(Some)
@@ -145,7 +155,6 @@ async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Op
 mod tests {
     use super::*;
     use guichet_core::Worker;
-    use guichet_github::Response;
     use guichet_store::ready;
     use std::cell::RefCell;
 

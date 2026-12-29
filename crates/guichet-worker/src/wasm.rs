@@ -1,7 +1,7 @@
 //! The border to JavaScript. Everything crosses it as JSON.
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
-use crate::{catch, work};
+use crate::{catch, look, work};
 use eyre::{Result, WrapErr, bail, eyre};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
@@ -63,18 +63,34 @@ fn thrown(err: eyre::Report) -> JsError {
     JsError::new(&format!("{err:#}"))
 }
 
-/// Run the check that is due. Returns whether nothing went wrong.
+/// Run the check that is due, and then look at what the notifications are about.
+/// Returns whether nothing went wrong.
 #[wasm_bindgen]
-pub async fn check(host: Host) -> Result<bool, JsError> {
-    let run = async { catch::run(host.clone(), &store(&host).await?, clock).await };
-    let report = run.await.map_err(thrown)?;
-    Ok(report.is_none_or(|r| !matches!(r.outcome, Outcome::Failed(_)) && r.warning.is_none()))
+pub async fn check(host: Host, machines: String) -> Result<bool, JsError> {
+    let run = async {
+        let store = store(&host).await?;
+        // Another check is running, or GitHub asked for a pause.
+        let Some(report) = catch::run(host.clone(), &store, clock).await? else {
+            return Ok(true);
+        };
+        // Catching comes first, so whatever goes wrong in here can't get in its way.
+        if matches!(report.outcome, Outcome::Failed(_)) {
+            return Ok(false);
+        }
+        look::run(&host, &store, &machines, clock).await?;
+        Ok(report.warning.is_none())
+    };
+    run.await.map_err(thrown)
 }
 
 /// What the status page shows, as JSON.
 #[wasm_bindgen]
 pub async fn report(host: Host) -> Result<String, JsError> {
-    let run = async { Ok(serde_json::to_string(&store(&host).await?.page().await?)?) };
+    let run = async {
+        Ok(serde_json::to_string(
+            &store(&host).await?.page(clock()).await?,
+        )?)
+    };
     run.await.map_err(thrown)
 }
 
