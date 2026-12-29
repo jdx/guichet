@@ -135,10 +135,11 @@ fn slow(
     reading: &str,
     main: impl FnOnce(&App) -> Markup + Send + 'static,
 ) -> Response {
-    let (before, after) = page::around(reading, app.desk.config.guichet.as_ref());
+    let (before, after) = page::around(reading, &app.desk.config.site());
     let rest = async move {
         // It is too late for another status.
-        let main = blocking(app, main).await.unwrap_or_else(|_| page::failed());
+        let site = app.desk.config.site();
+        let main = (blocking(app, main).await).unwrap_or_else(|_| page::failed(&site));
         main.into_string() + &after
     };
     let parts = stream::once(async { before })
@@ -159,10 +160,10 @@ async fn home(State(app): Shared) -> Response {
 async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, StatusCode> {
     let wanted = Wanted::from_query(&query.unwrap_or_default()).ok_or(StatusCode::BAD_REQUEST)?;
     if wanted.links.len() > MAX_TARGETS {
-        return Ok(Html(page::too_many()).into_response());
+        return Ok(Html(page::too_many(&app.desk.config.site())).into_response());
     }
     if wanted.links.is_empty() {
-        return Ok(Html(page::nothing(app.desk.config.guichet.as_ref())).into_response());
+        return Ok(Html(page::nothing(&app.desk.config.site())).into_response());
     }
     let reading = wanted.reading();
     Ok(slow(app, &reading, move |app| {
@@ -170,7 +171,7 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
         let (pulls, refused) = wanted.pulls(&config.repositories);
         if wanted.withdraw {
             let found = withdrawable(&app.desk, &pulls, refused);
-            page::withdraw(&found.approvals, found.left, &found.refused)
+            page::withdraw(&found.approvals, found.left, &found.refused, &config.site())
         } else {
             let single = wanted.links.len() == 1;
             page::confirm(&asked(&app.desk, &pulls, refused), single, &config.site())
@@ -178,8 +179,8 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
     }))
 }
 
-async fn new_passkey() -> Html<String> {
-    Html(page::new_passkey())
+async fn new_passkey(State(app): Shared) -> Html<String> {
+    Html(page::new_passkey(&app.desk.config.site()))
 }
 
 type Answer = Result<Json<Value>, (StatusCode, Json<Value>)>;

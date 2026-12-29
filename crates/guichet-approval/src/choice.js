@@ -38,9 +38,12 @@ export class Refused extends Error {}
  *
  * `send` posts to the program and throws `Refused` if it said no. `ask` asks for the
  * passkey. `agree` shows what a go-ahead excuses first, and throws if that isn't wanted.
+ * `page` names what the program remembers of this page. Such a program also remembers the
+ * result, in case the connection breaks.
  */
-export async function confirm(action, targets, send, ask, agree) {
-  const { id, options, covers = [] } = await send("/api/confirm/start", { action, targets });
+export async function confirm(action, targets, send, ask, agree, page, pause = seconds) {
+  const what = page ? { action, targets, page } : { action, targets };
+  const { id, options, covers = [] } = await send("/api/confirm/start", what);
   if (covers.length) await agree(covers);
   const credential = await ask(options);
   try {
@@ -49,10 +52,29 @@ export async function confirm(action, targets, send, ask, agree) {
     throw new Error("the answer isn't complete");
   } catch (error) {
     if (error instanceof Refused) throw error;
+    const outcomes = page && (await kept(id, send, pause));
+    if (outcomes?.length === targets.length) return outcomes;
     // The program may have carried it out before the answer got lost.
     const message = `The program gave no clear answer: ${error.message}`;
     return targets.map((target) => ({ ...target, done: false, unclear: true, message }));
   }
+}
+
+const seconds = (n) => new Promise((resolve) => setTimeout(resolve, n * 1000));
+
+/** Ask for the result of a confirmation whose answer got lost, for about two minutes. */
+async function kept(id, send, pause) {
+  for (let i = 0; i < 40; i++) {
+    await pause(3);
+    try {
+      const { outcomes } = await send("/api/confirm/result", { id });
+      if (outcomes) return outcomes;
+    } catch (error) {
+      // Without a connection, it is worth another try.
+      if (error instanceof Refused) return null;
+    }
+  }
+  return null;
 }
 
 /**

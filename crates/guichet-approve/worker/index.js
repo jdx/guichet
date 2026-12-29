@@ -1,6 +1,6 @@
 import wasm from "./build/guichet_approval_bg.wasm";
-import { Challenge, initSync } from "./build/guichet_approval.js";
-import { pull, mark } from "./github.js";
+import { Challenge, Program, asset, initSync } from "./build/guichet_approval.js";
+import { GitHub } from "./github.js";
 import { page, script, style } from "./page.js";
 
 initSync({ module: wasm });
@@ -12,6 +12,21 @@ const headers = {
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
 };
+const reply = (body, type) => new Response(body, { headers: { ...headers, "content-type": type } });
+const html = (body) => reply(body, "text/html;charset=utf-8");
+const actions = ["/api/confirm/start", "/api/confirm/finish", "/api/confirm/result"];
+/** How long a page can be confirmed, and a result be asked for. */
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Something that the page can show. Nothing was changed. */
+class Refused extends Error {}
+
+/** Something may have been changed. */
+class Unclear extends Error {}
+
+function asked(condition, message) {
+  if (!condition) throw new Refused(message);
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -20,28 +35,38 @@ export default {
       const identity = await ctx.access?.getIdentity();
       if (!env.OWNER || identity?.email !== env.OWNER || url.origin !== env.ORIGIN ||
           (url.protocol !== "https:" && url.hostname !== "localhost")) return denied();
+      if (!env.INTERNAL_KEY || env.INTERNAL_KEY.length < 32) return denied();
+      const site = request.headers.get("sec-fetch-site");
+      const send = async (path, body) => {
+        const answer = env.DESK.getByName("owner").fetch("https://desk" + path, {
+          method: "POST", headers: { authorization: env.INTERNAL_KEY }, body,
+        });
+        // A phone that loses its connection doesn't stop it.
+        ctx.waitUntil(answer.catch(() => {}));
+        return await answer;
+      };
       if (request.method === "GET") {
-        if (url.pathname === "/page.css") {
-          return new Response(style, { headers: { ...headers, "content-type": "text/css" } });
-        }
-        if (url.pathname === "/page.js") {
-          return new Response(script, { headers: { ...headers, "content-type": "text/javascript" } });
-        }
-        if (["/", "/confirm", "/enroll"].includes(url.pathname)) {
-          return new Response(page, { headers: { ...headers, "content-type": "text/html;charset=utf-8" } });
-        }
+        // Other sites may link here, but not load anything from here.
+        if (site && !["same-origin", "none"].includes(site) &&
+            request.headers.get("sec-fetch-dest") !== "document") return denied();
+        if (url.pathname === "/confirm") return await send("/confirm", url.search.slice(1));
+        if (url.pathname === "/enroll.css") return reply(style, "text/css");
+        if (url.pathname === "/enroll.js") return reply(script, "text/javascript");
+        if (["/", "/enroll"].includes(url.pathname)) return html(page);
+        const text = asset(url.pathname);
+        if (text) return reply(text, url.pathname.endsWith(".css") ? "text/css" : "text/javascript");
       }
-      if (request.method !== "POST" || !["/start", "/finish"].includes(url.pathname) ||
-          request.headers.get("origin") !== env.ORIGIN ||
-          request.headers.get("sec-fetch-site") !== "same-origin" ||
-          request.headers.get("content-type") !== "application/json" ||
-          !env.INTERNAL_KEY || env.INTERNAL_KEY.length < 32) return denied();
+      if (request.method !== "POST" || !actions.includes(url.pathname) ||
+          request.headers.get("origin") !== env.ORIGIN || site !== "same-origin" ||
+          request.headers.get("content-type") !== "application/json") return denied();
       const text = await request.text();
       if (text.length > 65536) return denied();
-      const desk = env.DESK.getByName("owner");
-      return await desk.fetch("https://desk" + url.pathname, {
-        method: "POST", headers: { authorization: env.INTERNAL_KEY }, body: text,
-      });
+      try {
+        return await send(url.pathname, text);
+      } catch {
+        // The object may have been cut off in the middle, so this can't be a refusal.
+        return Response.json({ error: "the program was cut off" }, { status: 502, headers });
+      }
     } catch {
       return denied();
     }
@@ -55,8 +80,160 @@ export class ApprovalDesk {
     this.ctx = ctx;
     this.env = env;
     this.sql = ctx.storage.sql;
+    // The last confirmation that was carried out. Only one is at a time, so that the log
+    // has the same order as the check runs on GitHub.
+    this.turn = Promise.resolve();
+    this.running = new Set();
     this.sql.exec("CREATE TABLE IF NOT EXISTS counters (credential TEXT PRIMARY KEY, value INTEGER)");
+    // From before several could be approved at once. Nothing is added to it anymore.
     this.sql.exec("CREATE TABLE IF NOT EXISTS journal (id TEXT, at INTEGER, target TEXT, result TEXT)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS log (number INTEGER PRIMARY KEY AUTOINCREMENT, entry TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS pages (id TEXT PRIMARY KEY, at INTEGER NOT NULL, page TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, at INTEGER NOT NULL, outcomes TEXT)");
+  }
+
+  /** The rules, which are in Rust. What they need from here is below. */
+  program() {
+    if (!this.rules) {
+      const { env } = this;
+      const { cred_id } = JSON.parse(env.PASSKEY).cred;
+      if (typeof cred_id !== "string") throw new Error();
+      this.credential = cred_id;
+      const github = new GitHub(env);
+      this.rules = new Program({
+        read: (repository, path) => github.read(repository, path),
+        mark: (repository, body) => github.mark(repository, body),
+        log: (entry) => this.log(entry),
+        entries: () => this.entries(),
+      }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, cred_id);
+    }
+    return this.rules;
+  }
+
+  async log(entry) {
+    this.sql.exec("INSERT INTO log (entry) VALUES (?)", entry);
+    await this.ctx.storage.sync();
+  }
+
+  entries() {
+    const earlier = this.sql.exec("SELECT * FROM journal ORDER BY rowid").toArray();
+    return [
+      ...earlier.map(({ id, at, target, result }) => {
+        const { repository, number, commit } = JSON.parse(target);
+        const event = { sending: "approving", unconfirmed: "unconfirmed" }[result] ?? "approved";
+        return JSON.stringify({
+          at: new Date(at).toISOString(), event, passkey: "passkey", passkey_id: "",
+          confirmation: id, repository, number, commit,
+        });
+      }),
+      ...this.sql.exec("SELECT entry FROM log ORDER BY number").toArray().map(({ entry }) => entry),
+    ];
+  }
+
+  /** Delete the state of the open confirmation, and return it. */
+  take() {
+    const { pending } = this;
+    clearTimeout(pending?.timer);
+    this.pending = null;
+    return pending;
+  }
+
+  /** The beginning is sent at once and says what is being read. */
+  confirm(query) {
+    const program = this.program();
+    const begun = program.begin(query);
+    if (!begun) return new Response("This link isn't understood", { status: 400, headers });
+    const { whole, before, after } = JSON.parse(begun);
+    if (whole) return html(whole);
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const text = new TextEncoder();
+    const write = async () => {
+      await writer.write(text.encode(before));
+      let main;
+      try {
+        const id = crypto.randomUUID();
+        const { content, remember } = JSON.parse(await program.content(query, id));
+        this.sql.exec("DELETE FROM pages WHERE at < ?", Date.now() - DAY);
+        this.sql.exec("INSERT INTO pages VALUES (?, ?, ?)", id, Date.now(), remember);
+        main = content;
+      } catch {
+        // It is too late for another status.
+        main = program.failed();
+      }
+      await writer.write(text.encode(main + after));
+      await writer.close();
+    };
+    // Nobody may be there to read it anymore.
+    this.ctx.waitUntil(write().catch(() => {}));
+    return html(readable);
+  }
+
+  start({ action, targets, page }) {
+    const program = this.program();
+    asked(typeof page === "string", "this page is too old. Load it again");
+    const [found] = this.sql.exec("SELECT page FROM pages WHERE id = ? AND at >= ?", page, Date.now() - DAY);
+    asked(found, "this page is too old. Load it again");
+    const checked = program.check(String(action), JSON.stringify(targets), found.page);
+    const challenge = new Challenge(this.env.ORIGIN, this.env.PASSKEY);
+    const lifetime = challenge.lifetime() * 1000;
+    const id = crypto.randomUUID();
+    this.take()?.challenge.free();
+    // Without the timer, the object could be evicted while the owner looks at the page.
+    const timer = setTimeout(() => this.take()?.challenge.free(), lifetime);
+    this.pending = { id, targets: checked, page: found.page, challenge, timer, expires: Date.now() + lifetime };
+    return { id, options: JSON.parse(challenge.options()) };
+  }
+
+  async finish({ id, targets, credential }) {
+    const over = "this confirmation is over. Load the page again";
+    // Sent again after it was accepted. That is no refusal, whatever became of it.
+    const [earlier] = this.sql.exec("SELECT outcomes FROM results WHERE id = ?", String(id));
+    if (earlier?.outcomes) return { outcomes: JSON.parse(earlier.outcomes) };
+    if (earlier) throw new Unclear("this was already confirmed, and the result isn't known");
+    asked(this.pending && id === this.pending.id, over);
+    // Consume before verification or any await. Eviction also cancels it.
+    const { targets: started, page, challenge, expires } = this.take();
+    const plain = (list) => JSON.stringify(list.map((t) => [t.repository, t.number, t.commit]));
+    if (Date.now() >= expires || !Array.isArray(targets) || plain(targets) !== plain(JSON.parse(started))) {
+      challenge.free();
+      throw new Refused(over);
+    }
+    const counter = challenge.finish(JSON.stringify(credential));
+    const program = this.program();
+    // Synced passkeys may always return zero. Once a hardware key reports a
+    // counter, require it to advance even after the object restarts.
+    const [last] = this.sql.exec("SELECT value FROM counters WHERE credential = ?", this.credential);
+    asked(!last || counter > last.value, "the passkey's counter didn't advance. Nothing was changed");
+    if (counter) this.sql.exec("INSERT OR REPLACE INTO counters VALUES (?, ?)", this.credential, counter);
+    this.sql.exec("DELETE FROM results WHERE at < ?", Date.now() - DAY);
+    this.sql.exec("INSERT INTO results VALUES (?, ?, NULL)", id, Date.now());
+    this.running.add(id);
+    const work = this.turn.then(async () => {
+      try {
+        const outcomes = await program.carry_out(started, page, id);
+        this.sql.exec("UPDATE results SET outcomes = ? WHERE id = ?", outcomes, id);
+        return { outcomes: JSON.parse(outcomes) };
+      } finally {
+        this.running.delete(id);
+      }
+    });
+    this.turn = work.catch(() => {});
+    this.ctx.waitUntil(this.turn);
+    try {
+      return await work;
+    } catch {
+      // Some of it may have been done, so this can't be a refusal.
+      throw new Unclear("the program failed. Look at the pull requests on GitHub");
+    }
+  }
+
+  /** For a page whose connection broke. */
+  result({ id }) {
+    const [found] = this.sql.exec("SELECT outcomes FROM results WHERE id = ?", String(id));
+    // Without a result, it was cut off.
+    asked(found && (found.outcomes || this.running.has(id)), "the result isn't known");
+    return { outcomes: JSON.parse(found.outcomes) };
   }
 
   async fetch(request) {
@@ -66,51 +243,20 @@ export class ApprovalDesk {
         !crypto.subtle.timingSafeEqual(new TextEncoder().encode(key), new TextEncoder().encode(env.INTERNAL_KEY))) {
       return denied();
     }
+    const path = new URL(request.url).pathname;
     try {
-      const body = await request.json();
-      const path = new URL(request.url).pathname;
-      if (path === "/start") {
-        const target = await pull(env, body.pr);
-        const challenge = new Challenge(env.ORIGIN, env.PASSKEY);
-        const id = crypto.randomUUID();
-        this.pending?.challenge.free();
-        this.pending = { id, target, challenge, expires: Date.now() + challenge.lifetime() * 1000 };
-        return Response.json({ id, target, options: JSON.parse(challenge.options()) }, { headers });
+      const text = await request.text();
+      if (path === "/confirm") return this.confirm(text);
+      const body = JSON.parse(text);
+      switch (path) {
+        case "/api/confirm/start": return Response.json(this.start(body), { headers });
+        case "/api/confirm/result": return Response.json(this.result(body), { headers });
+        case "/api/confirm/finish": return Response.json(await this.finish(body), { headers });
+        default: return denied();
       }
-      if (path !== "/finish" || !this.pending || body.id !== this.pending.id) return denied();
-      // Consume before verification or any await. Eviction also cancels it.
-      const { id, target, challenge, expires } = this.pending;
-      this.pending = null;
-      if (Date.now() >= expires || JSON.stringify(body.target) !== JSON.stringify(target)) {
-        challenge.free();
-        return denied();
-      }
-      const counter = challenge.finish(JSON.stringify(body.credential));
-      // Synced passkeys may always return zero. Once a hardware key reports a
-      // counter, require it to advance even after the object restarts.
-      const credential = JSON.parse(env.PASSKEY).cred.cred_id;
-      if (typeof credential !== "string") return denied();
-      const [last] = this.sql.exec("SELECT value FROM counters WHERE credential = ?", credential);
-      if (last && counter <= last.value) return denied();
-      if (counter) this.sql.exec("INSERT OR REPLACE INTO counters VALUES (?, ?)", credential, counter);
-      const link = "https://github.com/" + target.repository + "/pull/" + target.number;
-      const current = await pull(env, link);
-      if (Date.now() >= expires || JSON.stringify(current) !== JSON.stringify(target)) return denied();
-      const log = async (result) => {
-        this.sql.exec("INSERT INTO journal VALUES (?, ?, ?, ?)", id, Date.now(), JSON.stringify(target), result);
-        await this.ctx.storage.sync();
-      };
-      await log("sending");
-      try {
-        const check = await mark(env, target, id);
-        await log("confirmed " + check);
-        return Response.json({ check }, { headers });
-      } catch {
-        await log("unconfirmed");
-        return new Response("Check the pull request on GitHub", { status: 502 });
-      }
-    } catch {
-      return denied();
+    } catch (error) {
+      const status = error instanceof Unclear ? 500 : 422;
+      return Response.json({ error: error?.message || "the program failed" }, { status, headers });
     }
   }
 }

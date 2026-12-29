@@ -1,10 +1,11 @@
+// The first page and enrollment. The confirmation is in `crates/guichet-approval`.
 // Keep browser code independent of helpers injected into the Worker bundle.
 export { default as script } from "./browser.js" with { type: "text" };
 export { default as style } from "./page.css" with { type: "text" };
 
 export const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Guichet approvals</title><link rel="stylesheet" href="/page.css"><script src="/page.js" defer></script></head>
+<title>Guichet approvals</title><link rel="stylesheet" href="/enroll.css"><script src="/enroll.js" defer></script></head>
 <body>
 <header><a href="/">Guichet approvals</a><a href="/enroll">Enroll device</a></header>
 <main>
@@ -46,9 +47,4 @@ export const page = `<!doctype html>
     </li>
   </ol>
 </section>
-<article hidden>
-  <h2><a id="pr"></a></h2>
-  <p>Check the <a id="diff">exact changes</a> on GitHub before approving.</p>
-  <p>Commit <code id="commit"></code></p><button class="primary" id="approve">Approve this commit with a passkey</button>
-</article>
 <p role="status"></p></main></body></html>`;

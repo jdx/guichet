@@ -1,0 +1,88 @@
+// GitHub for the test: a stack of three (#1 to #3) and others by themselves. The test
+// changes `hub` between showing and approving.
+const sha = (letter) => letter.repeat(40);
+const repo = (id = 9) => ({ id, full_name: "example/widget", default_branch: "main" });
+
+function pull(number, head, ref, base, stacked) {
+  return {
+    number, title: "Change part " + number, state: "open", merged_at: null, draft: false,
+    updated_at: "2026-01-02T03:04:05Z", user: { login: "someone" }, commits: 1,
+    additions: 1, deletions: 0, changed_files: 1,
+    head: { ref: "part-" + number, sha: sha(head), repo: repo() },
+    base: { ref, sha: sha(base), repo: repo() },
+    stack: stacked ? { number: 5, position: number, base: { ref: "main" } } : null,
+  };
+}
+
+export function fresh() {
+  return {
+    pulls: {
+      1: pull(1, "a", "main", "0", true), 2: pull(2, "b", "part-1", "a", true),
+      3: pull(3, "c", "part-2", "b", true),
+      7: pull(7, "d", "main", "0"), 8: pull(8, "e", "main", "0"),
+      9: pull(9, "7", "main", "0"),
+    },
+    stack: [1, 2, 3],
+    files: {},
+    marks: [],
+    // By commit: "refuse", "lose" or "hold".
+    broken: {},
+    // Whether nothing can be read.
+    down: false,
+    // Whether the app may read commit statuses.
+    statuses: false,
+    asked: [],
+  };
+}
+
+export function answer(hub, url, { method, body, headers, signal, redirect }) {
+  if (!(signal instanceof AbortSignal) || redirect !== "manual") throw Error("not a careful request");
+  const { pathname } = new URL(url);
+  const date = { headers: { date: "Fri, 02 Jan 2026 04:00:00 GMT" } };
+  if (pathname.endsWith("/installation")) return Response.json({ id: 10, permissions: {
+    checks: "write", pull_requests: "read", ...(hub.statuses && { statuses: "read" }),
+  } });
+  if (pathname.endsWith("/access_tokens")) {
+    const { repository_ids, permissions } = JSON.parse(body);
+    if (String(repository_ids) !== "9") throw Error("not for this repository only");
+    return Response.json({ token: JSON.stringify(permissions) });
+  }
+  const token = JSON.parse(headers.Authorization.slice("Bearer ".length));
+  const path = pathname.replace("/repos/example/widget/", "").split("/");
+  if (method === "POST") {
+    if (path[0] !== "check-runs" || JSON.stringify(token) !== '{"checks":"write"}') throw Error("not allowed");
+    const check = JSON.parse(body);
+    const broken = hub.broken[check.head_sha[0]];
+    if (broken === "refuse") return Response.json({ message: "No commit found" }, { status: 422 });
+    hub.marks.push([check.head_sha[0], check.conclusion]);
+    if (broken === "lose") throw Error("the connection broke");
+    const done = Response.json({ ...check, id: 90 + hub.marks.length, app: { id: 8 } });
+    return broken === "hold" ? new Promise((resolve) => setTimeout(resolve, 3000, done)) : done;
+  }
+  if (Object.values(token).includes("write")) throw Error("a read with a token that can write");
+  if (hub.down) throw Error("down");
+  const [kind, name, part] = path;
+  if (kind === "stacks") {
+    return Response.json({ pull_requests: hub.stack.map((number) => ({ number, state: hub.pulls[number].state })) });
+  }
+  if (kind === "commits") {
+    if (part === "status" && token.statuses) return Response.json({ state: "success", total_count: 1 });
+    if (part === "status") return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    const last = hub.marks.findLast(([commit]) => sha(commit) === name);
+    const ci = { id: 80, name: "test", head_sha: name, conclusion: "success", app: { id: 1 } };
+    const runs = [ci, ...(last ? [{ id: 90, name: "owner-approval", head_sha: name, conclusion: last[1], app: { id: 8 } }] : [])];
+    return Response.json({ total_count: runs.length, check_runs: runs });
+  }
+  const one = hub.pulls[name];
+  if (!one) return Response.json({ message: "Not Found" }, { status: 404 });
+  switch (part) {
+    case undefined: return Response.json(one, date);
+    case "commits": return Response.json([{ sha: one.head.sha, parents: [{ sha: one.base.sha }] }]);
+    case "reviews": return Response.json([]);
+    case "files": return Response.json([{
+      filename: hub.files[name] ?? "src/part.rs", status: "modified", additions: 1, deletions: 0, sha: sha("f"),
+      contents_url: "https://api.github.com/x?ref=" + one.head.sha,
+    }]);
+  }
+  throw Error("unknown request");
+}

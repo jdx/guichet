@@ -241,6 +241,9 @@ pub struct Checks {
     pub passed: usize,
     pub running: usize,
     pub failed: Vec<String>,
+    /// Why the results of services that report without check runs aren't known. The app
+    /// needs another permission for those.
+    pub unread: Option<String>,
     /// The latest check run of this app, if there is one.
     pub mark: Option<Conclusion>,
 }
@@ -519,7 +522,7 @@ impl<H: Host> Api<'_, H> {
             total_count: usize,
         }
         let path = format!("/repos/{repository}/commits/{commit}/status");
-        let statuses: Combined = self.read(repository, &path).await?;
+        let statuses = self.read::<Combined>(repository, &path).await;
 
         let (check_name, app_id) = self.0.own_check();
         let mut checks = Checks::default();
@@ -542,11 +545,15 @@ impl<H: Host> Api<'_, H> {
                 Some(_) => checks.failed.push(run.name),
             }
         }
-        match (statuses.total_count, statuses.state.as_str()) {
-            (0, _) => {}
-            (n, "success") => checks.passed += n,
-            (n, "pending") => checks.running += n,
-            _ => checks.failed.push("commit statuses".into()),
+        match statuses {
+            // The mark is a check run, so it is known all the same.
+            Err(e) => checks.unread = Some(format!("{e:#}")),
+            Ok(statuses) => match (statuses.total_count, statuses.state.as_str()) {
+                (0, _) => {}
+                (n, "success") => checks.passed += n,
+                (n, "pending") => checks.running += n,
+                _ => checks.failed.push("commit statuses".into()),
+            },
         }
         Ok(checks)
     }

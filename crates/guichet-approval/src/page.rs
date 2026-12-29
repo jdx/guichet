@@ -19,6 +19,10 @@ pub const STYLE: &str = include_str!("page.css");
 
 /// What the pages say about the program itself.
 pub struct Site {
+    /// Who can reach it, for the top of every page.
+    pub reach: &'static str,
+    /// What its first page is, for a link to that.
+    pub first: &'static str,
     /// The address of guichet's own page, to go back to. It is only a link.
     pub guichet: Option<Url>,
     /// The repositories that it is for.
@@ -39,17 +43,17 @@ const HERE: &str = "THE-CONTENT-GOES-HERE";
 /// What comes before and after the content of a page. The first part can be sent
 /// before the content is known, and `reading` says what it waits for. The style
 /// hides that once there is more, and the script adds the heading to the title.
-pub fn around(reading: &str, guichet: Option<&Url>) -> (String, String) {
-    shell("guichet approvals", Some(reading), guichet)
+pub fn around(reading: &str, site: &Site) -> (String, String) {
+    shell("guichet approvals", Some(reading), site)
 }
 
 /// A whole page that doesn't have to wait for anything.
-fn whole(title: &str, content: Markup) -> String {
-    let (before, after) = shell(&format!("{title} · guichet approvals"), None, None);
+fn whole(title: &str, content: Markup, site: &Site) -> String {
+    let (before, after) = shell(&format!("{title} · guichet approvals"), None, site);
     before + &main(title, content).into_string() + &after
 }
 
-fn shell(title: &str, reading: Option<&str>, guichet: Option<&Url>) -> (String, String) {
+fn shell(title: &str, reading: Option<&str>, site: &Site) -> (String, String) {
     let whole = html! {
         (DOCTYPE)
         html lang="en" {
@@ -64,7 +68,7 @@ fn shell(title: &str, reading: Option<&str>, guichet: Option<&Url>) -> (String, 
                 div.wrap {
                     header.top {
                         strong { a href="/" { "guichet approvals" } }
-                        span { "On your private network" }
+                        span { (site.reach) }
                     }
                     @if let Some(reading) = reading {
                         div.reading role="status" {
@@ -75,7 +79,7 @@ fn shell(title: &str, reading: Option<&str>, guichet: Option<&Url>) -> (String, 
                     (HERE)
                 }
                 // What comes after the result of an approval.
-                template #after { (back(guichet)) }
+                template #after { (back(site)) }
             }
         }
     }
@@ -84,30 +88,36 @@ fn shell(title: &str, reading: Option<&str>, guichet: Option<&Url>) -> (String, 
     (before.into(), after.into())
 }
 
+/// Names a page whose content the program remembers. The script sends it back with what
+/// was chosen there.
+pub fn remembered(id: &str) -> Markup {
+    html! { span hidden data-page=(id) {} }
+}
+
 /// The content of a page.
 fn main(title: &str, content: Markup) -> Markup {
     html! { main { h1 tabindex="-1" { (title) } (content) } }
 }
 
-pub fn failed() -> Markup {
+pub fn failed(site: &Site) -> Markup {
     let text = "Nothing was approved or changed by that.";
-    main("This page failed", html! { p { (text) } (back(None)) })
+    main("This page failed", html! { p { (text) } (back(site)) })
 }
 
-pub fn too_many() -> String {
+pub fn too_many(site: &Site) -> String {
     let text = format!("At most {MAX_TARGETS} pull requests fit in one confirmation.");
-    whole("Too many", html! { p { (text) } (back(None)) })
+    whole("Too many", html! { p { (text) } (back(site)) }, site)
 }
 
-pub fn nothing(guichet: Option<&Url>) -> String {
-    whole("Nothing is selected", back(guichet))
+pub fn nothing(site: &Site) -> String {
+    whole("Nothing is selected", back(site), site)
 }
 
-fn back(guichet: Option<&Url>) -> Markup {
+fn back(site: &Site) -> Markup {
     html! {
         p.buttons {
-            @if let Some(guichet) = guichet { a.button.main href=(guichet) { "Back to guichet" } }
-            a.button href="/" { "Back to the list" }
+            @if let Some(guichet) = &site.guichet { a.button.main href=(guichet) { "Back to guichet" } }
+            a.button href="/" { (site.first) }
         }
     }
 }
@@ -266,7 +276,7 @@ pub fn confirm(asked: &Asked, single: bool, site: &Site) -> Markup {
             }
             (summary(&shown))
             @if choices.is_empty() {
-                (back(site.guichet.as_ref()))
+                (back(site))
             } @else if single {
                 section {
                     ul { @for choice in choices { (entry(choice, Pick::No, false, true)) } }
@@ -376,6 +386,12 @@ fn summary(choices: &[&Choice]) -> Markup {
     let ci = match n {
         1 => "CI has passed".to_string(),
         n if n == passed => format!("CI has passed on all {n}"),
+        n if states().any(|s| s.checks.as_ref().map_or(true, |c| c.unread.is_some())) => {
+            format!(
+                "CI isn't known to have passed on {} of these {n}",
+                n - passed
+            )
+        }
         n => format!("CI hasn't passed on {} of these {n}", n - passed),
     };
     html! {
@@ -394,7 +410,8 @@ fn summary(choices: &[&Choice]) -> Markup {
 }
 
 fn passed(state: &State) -> bool {
-    (state.checks.as_ref()).is_ok_and(|c| c.passed > 0 && c.failed.is_empty() && c.running == 0)
+    (state.checks.as_ref())
+        .is_ok_and(|c| c.passed > 0 && c.failed.is_empty() && c.running == 0 && c.unread.is_none())
 }
 
 /// What deserves a closer look is apart and not ticked. `alone` is whether each
@@ -706,8 +723,11 @@ fn facts(pull: &Pull, state: &State) -> Markup {
                     p.bad { "CI failed: " bdi { (plain(&c.failed.join(", "), MAX)) } }
                 } @else if c.running > 0 {
                     p.careful { "CI is still running, " (c.running) " left" }
-                } @else if c.passed == 0 {
+                } @else if c.passed == 0 && c.unread.is_none() {
                     p.careful { "CI has no results" }
+                }
+                @if let Some(why) = &c.unread {
+                    p.careful { "This page can't tell whether CI has passed, because commit statuses can't be read: " (plain(why, MAX)) }
                 }
                 @if c.mark == Some(Conclusion::Failure) { p.careful { "Its approval was withdrawn" } }
             }
@@ -798,7 +818,7 @@ fn button(action: &str, targets: &[Target], text: &str) -> Markup {
 }
 
 /// `left` is how many approvals didn't fit.
-pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup {
+pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused], site: &Site) -> Markup {
     let targets: Vec<_> = (found.iter()).flat_map(|a| a.targets.clone()).collect();
     if targets.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
         return down(refused, html! {});
@@ -813,7 +833,7 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup
         html! {
             @if !refused.is_empty() { (doubt("Not everything is included", refused.iter())) }
             @if targets.is_empty() {
-                (back(None))
+                (back(site))
             } @else {
                 p.under {
                     @if targets.len() == 1 { "It can't merge after that until you approve it again." }
@@ -854,7 +874,7 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup
     )
 }
 
-pub fn new_passkey() -> String {
+pub fn new_passkey(site: &Site) -> String {
     whole(
         "Add a passkey",
         html! {
@@ -871,6 +891,7 @@ pub fn new_passkey() -> String {
                 }
             }
         },
+        site,
     )
 }
 

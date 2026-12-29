@@ -198,3 +198,32 @@ test("a go-ahead isn't called an approval", () => {
   assert.equal(result("when-done", [failed]).title, "No go-ahead was given");
   assert.equal(result("approve", [failed]).title, "Approved nothing");
 });
+
+test("a result whose answer got lost is asked for again", async () => {
+  const targets = [target(1)];
+  const outcomes = [{ ...target(1), done: true, unclear: false, message: "Approved" }];
+  const run = async (answers, page) => {
+    const sent = [];
+    const send = async (path, body) => {
+      sent.push([path, body]);
+      if (path.endsWith("/start")) return { id: "one", options: {} };
+      if (path.endsWith("/finish")) throw new Error("the connection broke");
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    const found = await confirm("approve", targets, send, async () => "", null, page, () => {});
+    return { found, sent };
+  };
+  const { found, sent } = await run([new Error("still broken"), { outcomes: null }, { outcomes }], "a page");
+  assert.deepEqual(found, outcomes);
+  assert.equal(sent[0][1].page, "a page");
+  assert.deepEqual(sent.at(-1), ["/api/confirm/result", { id: "one" }]);
+  // It isn't known, or the answer is about something else.
+  for (const answer of [new Refused("it isn't known"), { outcomes: [] }]) {
+    assert.equal((await run([answer], "a page")).found[0].unclear, true);
+  }
+  // Without a remembered page, nothing is asked.
+  const plain = await run([]);
+  assert.equal(plain.sent.length, 2);
+});

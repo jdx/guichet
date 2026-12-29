@@ -1,9 +1,12 @@
 # Self-hosting approvals on Cloudflare
 
 This optional Worker serves one owner with one passkey and their own GitHub
-App. It handles one unstacked PR at a time into the default branch. For a
-list, multiple keys, stacks, batch approval or withdrawal, use the
-[standalone server](README.md). The two share the Rust passkey verifier.
+App. One confirmation approves up to 50 PRs, also whole stacks, or withdraws
+their approvals. For a list of everything open, several passkeys or "merge it
+when it's done", use the [standalone server](README.md). The two share their
+rules and the page where you confirm. Large confirmations need the Workers Paid
+plan. On the Free plan, only a few PRs fit, because the Worker can send
+[50 requests](https://developers.cloudflare.com/workers/platform/limits/#subrequests) at a time to GitHub.
 Neither the notification Worker nor a central Guichet service needs your key.
 
 ## Before you install
@@ -25,9 +28,12 @@ out of reach of agents. Use a browser they don't control.
 
 ## Install
 
-1. Register a private GitHub App with **Checks** read and write and **Pull
-   requests** read only, webhooks disabled. Install it only on the repositories
-   you want to approve. Generate a private key. Keep it outside this checkout.
+1. Register a private GitHub App with **Checks** read and write, **Pull
+   requests** read only and **Commit statuses** read only, webhooks disabled.
+   Some CI services report as commit statuses. Without that permission, the
+   page can't tell whether CI has passed, and says so. Install the app only on
+   the repositories you want to approve. Generate a private key. Keep it
+   outside this checkout.
 2. Review the source and build on the trusted computer. Use the repository's
    mise tools and Wrangler. From the repository root run
 
@@ -51,6 +57,9 @@ out of reach of agents. Use a browser they don't control.
    | OWNER | Your Access email address |
    | APP_ID | Numeric GitHub App ID |
    | REPOSITORIES | JSON such as `{"example/widget":12345}` using the ID from `gh api repos/example/widget --jq .id` |
+
+   If you use guichet's own page, also set `GUICHET` to its address, such as
+   `https://guichet.example.org`. The approval page then has a link back to it.
 
    Generate a fresh internal key and convert the GitHub App key to base64
    PKCS#8 DER. Use Bash or Zsh for these examples.
@@ -98,19 +107,43 @@ out of reach of agents. Use a browser they don't control.
 
    The CLI verifies the response locally. Only the operator can replace the
    trusted public credential. To revoke it, delete the PASSKEY secret. To
-   replace it, enroll again. Each new deployment cancels pending confirmations.
+   replace it, enroll again. A change
+   can take up to [five minutes](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/)
+   to reach an object that is running, and until then the old passkey may still
+   work. If a device was stolen, also end its Access session right away.
 5. Try an ordinary PR in a test repository. Paste its GitHub URL into the
-   approval page, inspect the exact changes on GitHub and confirm. Check the
-   commit and the app that wrote the check before requiring `owner-approval`
-   from that specific app in the default branch ruleset. You may also link
-   to this origin from Guichet's [status page](../page.md#link-to-approvals), with
+   approval page, look at what it shows and confirm. Check the commit and the
+   app that wrote the check before requiring `owner-approval` from that
+   specific app in the default branch ruleset. You may also link to this
+   origin from Guichet's [status page](../page.md#link-to-approvals), with
    the word `single` in the setting.
 
-Only one challenge is live. Reloading a review, opening another review or
-eviction of the object invalidates it. If the response is lost, check GitHub
-before trying again. The Durable Object journal records the target and intent
-before sending the check, then the outcome. An administrator can change the
-Worker or its storage. Treat this as an operational log.
+## Approve and withdraw
+
+A link to `/confirm` names the PRs, each as `pr=` with its GitHub URL. With
+`action=withdraw`, it is about taking approvals back. The Worker takes only the
+names from a link and reads everything else from GitHub: the files, CI, reviews
+and what is below in a stack.
+
+- PRs that change files such as workflows aren't ticked, so that you look at
+  them first.
+- A PR in a stack needs those below it, in the same confirmation or approved
+  before. The lowest one can be approved by itself. If a PR isn't up to date
+  with the one below, rebase the stack first.
+- The passkey confirms exactly what the page showed. The Worker looks at each
+  PR again right before it marks it. If there is a new commit, another base or
+  another order in the stack, that one isn't approved, and the page says why.
+- If only some of it works, the page says which. If GitHub's answer got lost,
+  it says that it isn't known. Check that PR on GitHub.
+
+Only one confirmation is open at a time. It ends after two minutes, or when you
+start another one. A page can be confirmed for a day after you load it. Once the
+passkey is accepted, the Worker finishes even if your device loses its
+connection, and the page asks for the result when it is back.
+
+The Durable Object's log has the intent before each check is sent, then the
+outcome. An administrator can change the Worker or its storage. Treat this as
+an operational log.
 
 ## Automatic updates
 
