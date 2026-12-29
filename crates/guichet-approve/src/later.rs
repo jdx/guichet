@@ -24,6 +24,7 @@ const EVERY: Duration = Duration::from_secs(60);
 /// How long GitHub gets to merge after a mark, and how often the program looks then.
 const TO_MERGE: SignedDuration = SignedDuration::from_mins(1);
 const LOOKS: usize = 60;
+const TOO_LATE: &str = "it was merged while the mark was taken back";
 /// How often it tries to take a mark back before it goes on with the others.
 const TRIES: usize = 5;
 
@@ -359,23 +360,21 @@ impl Desk {
     /// Look until GitHub has merged it, or take the mark back.
     fn watch(&self, pending: &Pending, rules: &Rules, mut before: Look) -> Result<()> {
         let until = (self.clock)() + TO_MERGE;
-        let mut reasons = Vec::new();
         for _ in 0..LOOKS {
             std::thread::sleep(self.pace);
             match self.after(pending, rules, &mut before) {
                 Ok(After::Merged(pull)) => return self.merged(pending, *pull),
                 Ok(After::TakeBack(reasons)) => return self.take_back(pending, reasons),
-                Ok(After::Fine) => {
-                    reasons = vec!["GitHub didn't merge it within a minute".into()];
-                }
-                // That could be because something is new. It is known by the next look.
-                Err(_) => reasons.clear(),
+                // What can't be read now may be readable in a second.
+                Ok(After::Fine) | Err(_) => {}
             }
             if (self.clock)() >= until {
                 break;
             }
         }
-        self.take_back(pending, reasons)
+        // Asked in any case, or it would be marked again and again.
+        let reason = "GitHub didn't merge it within a minute";
+        self.take_back(pending, vec![reason.into()])
     }
 
     fn after(&self, pending: &Pending, rules: &Rules, before: &mut Look) -> Result<After> {
@@ -385,6 +384,10 @@ impl Desk {
         });
         if !same {
             return Ok(After::TakeBack(Vec::new()));
+        }
+        let (_, reasons) = self.standing(pending)?;
+        if !reasons.is_empty() {
+            return Ok(After::TakeBack(reasons));
         }
         let pull = self.github.pull(&pending.repository, pending.number)?;
         if pull.merged_at.is_some() {
@@ -418,7 +421,7 @@ impl Desk {
             if attempt > 0 {
                 std::thread::sleep(self.pace);
             }
-            let turn = self.turn();
+            let _turn = self.turn();
             let saved = pending::get(&self.config.dir, repository, number)?;
             let Some(commit) = saved
                 .filter(|now| now.confirmation == pending.confirmation)
@@ -431,21 +434,22 @@ impl Desk {
                 (self.github).mark(repository, &commit, Conclusion::Failure, Why::GoAhead, id);
             match result {
                 Ok(run) => {
-                    self.change(pending, |now| now.marked = None)?;
+                    self.change(pending, |now| now.taken_back = true)?;
                     self.log(pending, Event::Withdrawn, &commit, Some(run), None)?;
-                    drop(turn);
-                    // GitHub may have been faster.
-                    let pull = self.github.pull(repository, number);
-                    return match pull {
-                        Ok(pull) if pull.merged_at.is_some() => {
-                            let _turn = self.turn();
-                            let slipped = "it was merged while the mark was taken back";
-                            self.change(pending, |now| now.over = true)?;
-                            let detail = Some(slipped.into());
-                            self.log(pending, Event::Merged, &commit, None, detail)
-                        }
-                        _ => Ok(()),
-                    };
+                    // GitHub may have been faster. If that isn't known, the next round
+                    // looks again, because the mark is only forgotten below.
+                    let pull = self.github.pull(repository, number)?;
+                    let merged = pull.merged_at.is_some();
+                    if merged {
+                        let detail = Some(TOO_LATE.into());
+                        self.log(pending, Event::Merged, &commit, None, detail)?;
+                    }
+                    self.change(pending, |now| {
+                        now.marked = None;
+                        now.taken_back = false;
+                        now.over |= merged;
+                    })?;
+                    return Ok(());
                 }
                 Err(MarkError::Refused(e) | MarkError::Unconfirmed(e)) => problem = Some(e),
             }
@@ -459,12 +463,15 @@ impl Desk {
     /// GitHub merged it. Tell the owner if anything came right before that.
     fn merged(&self, pending: &Pending, pull: Pull) -> Result<()> {
         let commit = pull.head.sha.clone();
-        let slipped = match self.slipped(pending, pull) {
+        let mut slipped = match self.slipped(pending, pull) {
             Ok(slipped) => slipped,
             // It isn't tried again, because GitHub has merged it. Not knowing counts as
             // something to look at.
             Err(e) => vec![format!("the last look at it didn't work: {e:#}")],
         };
+        if pending.taken_back {
+            slipped.insert(0, TOO_LATE.into());
+        }
         let _turn = self.turn();
         self.log(
             pending,

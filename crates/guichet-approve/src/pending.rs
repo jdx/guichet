@@ -29,6 +29,9 @@ pub struct Pending {
     /// merge it soon, the mark has to be taken back.
     #[serde(default)]
     pub marked: Option<String>,
+    /// GitHub took the mark back, but it isn't known whether it had merged before that.
+    #[serde(default)]
+    pub taken_back: bool,
     /// It was withdrawn or replaced, and only the mark is left to take back.
     #[serde(default)]
     pub over: bool,

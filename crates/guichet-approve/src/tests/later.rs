@@ -400,11 +400,8 @@ fn it_looks_again_right_before_the_mark() {
     assert_eq!(setup.pending(), None);
 }
 
-#[test]
-fn a_withdrawal_after_the_mark_takes_it_back() {
-    let setup = setup();
-    setup.pass();
-    // GitHub has the mark, but doesn't answer before the go-ahead is over.
+/// Look, and do something when GitHub has a mark but hasn't answered yet.
+fn during_mark(setup: &Setup, change: impl FnOnce()) {
     setup.github.world().hold_marks = true;
     setup.later(SignedDuration::from_mins(3));
     std::thread::scope(|scope| {
@@ -414,13 +411,22 @@ fn a_withdrawal_after_the_mark_takes_it_back() {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(1));
         }
+        change();
+        assert!(setup.github.world().hold_marks, "it took too long");
+        setup.github.world().hold_marks = false;
+        looking.join().unwrap();
+    });
+}
+
+#[test]
+fn a_withdrawal_after_the_mark_takes_it_back() {
+    let setup = setup();
+    setup.pass();
+    during_mark(&setup, || {
         let mut pending = setup.pending().unwrap();
         assert_eq!(pending.marked, Some(commit('a')));
         pending.over = true;
         pending::save(setup.dir.path(), &pending).unwrap();
-        assert!(setup.github.world().hold_marks, "it took too long");
-        setup.github.world().hold_marks = false;
-        looking.join().unwrap();
     });
     assert_eq!(setup.conclusions(), ["success", "failure"]);
     assert_eq!(setup.pending(), None);
@@ -521,4 +527,86 @@ fn the_page_says_if_nothing_looks() {
     setup.later(SignedDuration::from_mins(11));
     let list = setup.list();
     assert!(list.contains("Nothing has looked at it"), "{list}");
+}
+
+#[test]
+fn whatever_needs_the_owner_takes_the_mark_back() {
+    for (why, stop) in stops() {
+        let setup = setup();
+        setup.pass();
+        during_mark(&setup, || stop(&setup));
+        assert_eq!(setup.conclusions(), ["success", "failure"], "{why}");
+        // Only a new commit has to be looked at first.
+        let new = setup.github.world().pulls[&7]["head"]["sha"] == commit('b');
+        assert!(new || setup.asks(why), "{why}: {:?}", setup.pending());
+        setup.round();
+        assert!(setup.asks(why), "{why}: {:?}", setup.pending());
+        assert_eq!(setup.github.marks().len(), 2, "{why}");
+    }
+}
+
+#[test]
+fn github_going_away_after_the_mark_asks() {
+    let setup = setup();
+    setup.pass();
+    during_mark(&setup, || setup.github.world().broken = Some(503));
+    assert!(setup.asks("didn't merge it within a minute"));
+    assert_eq!(setup.pending().unwrap().marked, Some(commit('a')));
+    // It is taken back when GitHub is there again, and never marked again.
+    setup.github.world().broken = None;
+    setup.round();
+    setup.round();
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+}
+
+#[test]
+fn a_merge_that_was_faster_is_reported_later() {
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    // The mark is taken back, but then GitHub doesn't say whether it had merged.
+    during_mark(&setup, || setup.github.world().broken = Some(503));
+    assert_eq!(setup.conclusions(), ["failure"]);
+    assert_eq!(setup.pending().unwrap().marked, Some(commit('a')));
+    setup.github.world().broken = None;
+    setup.github.change(7, |pull| {
+        pull["state"] = "closed".into();
+        pull["merged_at"] = "2026-12-01T00:00:00Z".into();
+    });
+    setup.round();
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    assert!(
+        entry
+            .detail
+            .unwrap()
+            .contains("while the mark was taken back")
+    );
+    assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn an_unclear_approval_ends_the_go_ahead() {
+    let setup = setup();
+    setup.github.world().broken_marks = Some(502);
+    let done = setup.confirm("approve", &seven()).json();
+    assert_eq!(done["outcomes"][0]["unclear"], true, "{done}");
+    assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn a_new_go_ahead_does_not_replace_one_that_cannot_be_read() {
+    let setup = setup();
+    let start = setup.start("when-done", &seven()).json();
+    let dir = setup.dir.path().join("when-done");
+    let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+    std::fs::write(file.path(), "{").unwrap();
+    let credential = setup.passkey.get(&start["options"]);
+    let done = setup.finish(&start, &seven(), credential).json();
+    let outcome = &done["outcomes"][0];
+    assert_eq!(outcome["done"], false);
+    let message = outcome["message"].to_string();
+    assert!(message.contains("Withdraw it to be sure"), "{message}");
+    assert_eq!(std::fs::read(file.path()).unwrap(), b"{");
 }

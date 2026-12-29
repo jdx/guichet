@@ -270,6 +270,7 @@ impl Desk {
             confirmation: id.to_string(),
             asks: Vec::new(),
             marked: None,
+            taken_back: false,
             over: false,
         };
         let entry = Entry {
@@ -288,8 +289,8 @@ impl Desk {
         let mut keep = || {
             let _lock = files::lock(&self.config.dir)?;
             // An earlier one can still have a mark to take back.
-            let earlier = pending::get(&self.config.dir, &target.repository, target.number);
-            pending.marked = earlier.ok().flatten().and_then(|earlier| earlier.marked);
+            let earlier = pending::get(&self.config.dir, &target.repository, target.number)?;
+            pending.marked = earlier.and_then(|earlier| earlier.marked);
             // Without the log, it doesn't count.
             journal::append(&self.config.dir, &entry)?;
             pending::save(&self.config.dir, &pending)
@@ -488,8 +489,8 @@ impl Desk {
         if ended && !done {
             message += ". Its go-ahead is over all the same";
         }
-        if done && action == Action::Approve {
-            // The approval takes its place.
+        if (done || unclear) && action == Action::Approve {
+            // The approval takes its place. If it may be there, nothing else may take it back.
             if let Err(e) = self.drop_go_ahead(target, Some(&target.commit)) {
                 message += &format!(", but its go-ahead couldn't be ended: {e:#}");
             }
