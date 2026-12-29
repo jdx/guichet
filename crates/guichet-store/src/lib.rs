@@ -321,18 +321,22 @@ impl Store {
         }
         let results = self.db.batch(&[
             sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
+            // The + makes SQLite use the index on check_id, and not read them all.
             sql!(
-                "SELECT DISTINCT thread_key FROM arrivals WHERE source = ?1
-                   AND check_id > (SELECT check_id FROM lists WHERE source = ?1)",
+                "SELECT DISTINCT a.thread_key FROM lists l JOIN checks c ON c.id = l.check_id
+                 JOIN arrivals a ON +a.source = l.source AND a.check_id > l.check_id - ?2
+                   AND (a.check_id > l.check_id OR (a.check_id < l.check_id AND a.saved_at >= c.started_at))
+                 WHERE l.source = ?1",
                 GITHUB,
+                OVERLAPPING,
             ),
         ])?;
         let before: Vec<Listed> = match results[0].first() {
             Some(row) => serde_json::from_str(&parse::<Before>(row)?.entries)?,
             None => Vec::new(),
         };
-        // Only quick checks read the list since then, and they read the front. So
-        // threads that they found new or changed were ahead of the end.
+        // What was saved since that list was read, also by a check that began before
+        // it. New and changed threads are at the front, so they were ahead of the end.
         let moved: Vec<Moved> = results[1].iter().map(parse).collect::<Result<_>>()?;
         let moved: HashSet<&str> = moved.iter().map(|m| m.thread_key.as_str()).collect();
 
@@ -358,6 +362,9 @@ impl Store {
         })
     }
 }
+
+/// Checks can overlap, but not with one that began this many checks earlier.
+const OVERLAPPING: i64 = 100;
 
 /// How a list differs from the one before.
 struct Change {
@@ -478,6 +485,43 @@ mod tests {
         let rows = store.db.batch(&[sql]).unwrap();
         assert_eq!(rows[0][0]["entries"], r#"[["new",1]]"#);
         assert_eq!(rows[0][0]["check_id"], fast);
+    }
+
+    #[test]
+    fn what_a_late_check_saved_can_be_removed_too() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let begin = |second| store.begin_check(Kind::Full, at(second)).unwrap();
+        let save = |check, id: &str, second| {
+            let body = format!(r#"[{{"id":"{id}","updated_at":"2027-01-04T09:00:12Z"}}]"#);
+            store.save_page(check, &body, at(second)).unwrap().entries
+        };
+        let finish = |check, list: &[Listed], second| {
+            let totals = Totals {
+                counted: list.len() as i64,
+                read: list.len() as i64,
+                steady: true,
+            };
+            store
+                .finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(list))
+                .unwrap()
+        };
+        let (slow, fast) = (begin(0), begin(10));
+        let list = save(fast, "a", 12);
+        finish(fast, &list, 15);
+        let late = save(slow, "b", 20);
+        finish(slow, &late, 25);
+        // It isn't in the list yet, which isn't the same as gone.
+        assert_eq!(status(&store, at(30)).unwrap().saved.unlisted, 0);
+
+        let next = begin(60);
+        finish(next, &list, 65);
+        let rows = store
+            .db
+            .batch(&[sql!("SELECT id, removed FROM checks ORDER BY id")])
+            .unwrap();
+        assert_eq!(rows[0][2]["removed"], 1);
+        assert_eq!(status(&store, at(70)).unwrap().saved.unlisted, 1);
     }
 
     #[test]

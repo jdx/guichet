@@ -54,9 +54,11 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                (SELECT count(*) FROM subjects) AS subjects,
                (SELECT count(*) FROM threads WHERE subject_id IS NULL) AS unrecognized,
                (SELECT count(*) FROM threads t JOIN lists l ON l.source = t.source
+                JOIN checks c ON c.id = l.check_id
                 WHERE t.key NOT IN (SELECT e.value ->> 0 FROM lists, json_each(entries) e)
                   AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.source = t.source
-                    AND a.thread_key = t.key AND a.check_id > l.check_id)) AS unlisted"
+                    AND a.thread_key = t.key AND a.check_id <> l.check_id
+                    AND (a.check_id > l.check_id OR a.saved_at >= c.started_at))) AS unlisted"
         ),
         sql!(
             "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
