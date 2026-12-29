@@ -313,10 +313,36 @@ fn obstacle(pull: &PullRequest, approved: Option<bool>) -> Option<Blocker> {
 struct Checks {
     blockers: Vec<Blocker>,
     finished: bool,
-    passed: Vec<String>,
+    passed: Vec<Passed>,
     reviewers: BTreeMap<String, Timestamp>,
     /// `None` if there is no such check.
     approved: Option<bool>,
+}
+
+/// A check that passed, and the app that it is from. GitHub doesn't say the app of a commit
+/// status.
+struct Passed {
+    name: String,
+    app: Option<i64>,
+}
+
+/// A check that has to pass before merging.
+#[derive(Deserialize)]
+struct Required {
+    context: String,
+    /// Only a check from this app counts.
+    #[serde(alias = "app_id")]
+    integration_id: Option<i64>,
+}
+
+impl Required {
+    fn is_met(&self, passed: &[Passed]) -> bool {
+        // -1 is any app too.
+        let app = self.integration_id.filter(|id| *id >= 0);
+        passed
+            .iter()
+            .any(|p| p.name == self.context && (app.is_none() || p.app == app))
+    }
 }
 
 #[derive(Deserialize)]
@@ -332,6 +358,7 @@ struct CheckRun {
 
 #[derive(Deserialize)]
 struct App {
+    id: i64,
     slug: String,
 }
 
@@ -391,6 +418,7 @@ async fn checks(
         }
         let conclusion = run.conclusion.as_deref();
         let slug = run.app.as_ref().map_or("", |app| &app.slug);
+        let app = run.app.as_ref().map(|app| app.id);
         if run.name == settings.approval_check {
             checks.approved = Some(conclusion == Some("success"));
         } else if let Some(name) = settings.reviewer(slug) {
@@ -402,14 +430,22 @@ async fn checks(
             let unfinished = unfinished(name, &run);
             // GitHub's rules can require it too.
             if unfinished.is_none() {
-                checks.passed.push(run.name);
+                checks.passed.push(Passed {
+                    name: run.name,
+                    app,
+                });
             }
             checks.blockers.extend(unfinished);
         } else {
             checks.finished |= conclusion.is_some();
             match conclusion {
                 None => running += 1,
-                Some("success" | "neutral" | "skipped") => checks.passed.push(run.name),
+                Some("success" | "neutral" | "skipped") => {
+                    checks.passed.push(Passed {
+                        name: run.name,
+                        app,
+                    });
+                }
                 Some(_) => failed.push(run.name),
             }
         }
@@ -418,7 +454,10 @@ async fn checks(
         checks.finished |= state != "pending";
         match state.as_str() {
             "pending" => running += 1,
-            "success" => checks.passed.push(context),
+            "success" => checks.passed.push(Passed {
+                name: context,
+                app: None,
+            }),
             _ => failed.push(context),
         }
     }
@@ -466,7 +505,7 @@ async fn blocked(
     github: &impl GitHub,
     repo: &str,
     branch: &str,
-    passed: &[String],
+    passed: &[Passed],
     has_threads: bool,
     settings: &Settings<'_>,
 ) -> Result<Option<Blocker>> {
@@ -488,17 +527,16 @@ async fn blocked(
         require_code_owner_review: bool,
         require_last_push_approval: bool,
     }
-    #[derive(Deserialize)]
-    struct Required {
-        context: String,
-    }
-    let path = format!(
-        "repos/{repo}/rules/branches/{}?per_page=100",
-        escape(branch)
-    );
-    let rules: Vec<Rule> = read(&follow(github, &path, None).await?)?;
-    let mut approval = false;
     let blocked = |why: String| Ok(Some(Blocker::Blocked(why)));
+    let hasnt_passed = |name: &str| blocked(format!("the required check {name} hasn't passed"));
+    let branch = escape(branch);
+    let path = format!("repos/{repo}/rules/branches/{branch}?per_page=100");
+    let answer = follow(github, &path, None).await?;
+    let rules: Vec<Rule> = read(&answer)?;
+    if rules.len() >= 100 || answer.last_page().is_some() {
+        return blocked("it has more rules than guichet reads".into());
+    }
+    let mut approval = false;
     for Rule { kind, parameters } in rules {
         match kind.as_str() {
             // These don't get in the way of merging, or are looked at below.
@@ -511,11 +549,11 @@ async fn blocked(
             _ => return blocked(format!("GitHub's rule {kind} may not allow merging it")),
         }
         let rule = parameters.unwrap_or_default();
-        for Required { context } in rule.required_status_checks {
-            if context == settings.approval_check {
+        for check in rule.required_status_checks {
+            if check.context == settings.approval_check {
                 approval = true;
-            } else if !passed.contains(&context) {
-                return blocked(format!("the required check {context} hasn't passed"));
+            } else if !check.is_met(passed) {
+                return hasnt_passed(&check.context);
             }
         }
         if rule.strict_required_status_checks_policy {
@@ -532,8 +570,32 @@ async fn blocked(
             return blocked("GitHub may require a review by someone else".into());
         }
     }
-    let why = "GitHub doesn't allow merging it, and guichet can't see why";
-    Ok((!approval).then(|| Blocker::Blocked(why.into())))
+    if !approval {
+        return blocked("GitHub doesn't allow merging it, and guichet can't see why".into());
+    }
+
+    // The older branch protection isn't in the rules. Without an administrator's token,
+    // GitHub only shows which checks it requires.
+    #[derive(Deserialize)]
+    struct Branch {
+        protection: Protection,
+    }
+    #[derive(Deserialize)]
+    struct Protection {
+        required_status_checks: Classic,
+    }
+    #[derive(Deserialize)]
+    struct Classic {
+        checks: Vec<Required>,
+    }
+    let path = format!("repos/{repo}/branches/{branch}");
+    let answer: Branch = read(&follow(github, &path, None).await?)?;
+    for check in answer.protection.required_status_checks.checks {
+        if check.context != settings.approval_check && !check.is_met(passed) {
+            return hasnt_passed(&check.context);
+        }
+    }
+    Ok(None)
 }
 
 /// A branch's name as a part of a path.
@@ -715,7 +777,10 @@ fn is_open(thread: &[&Remark], people: &People<'_>) -> bool {
 /// The user writes about a review here, and doesn't just give a bot a command.
 fn answers(text: &Text, reviewers: &BTreeMap<String, Timestamp>) -> bool {
     let body = text.body.as_deref().unwrap_or_default().to_lowercase();
-    let about = |name: &str| body.contains(name.trim_end_matches("ai").trim_end_matches("-apps"));
+    let about = |name: &str| {
+        let name = name.to_lowercase();
+        body.contains(name.trim_end_matches("ai").trim_end_matches("-apps"))
+    };
     !body.trim_start().starts_with(['@', '/'])
         && (body.contains("finding") || reviewers.keys().any(|name| about(name)))
 }
@@ -768,6 +833,7 @@ mod tests {
     const REVIEWS: &str = "repos/example/widget/pulls/7/reviews?per_page=100&page=1";
     const COMMENTS: &str = "repos/example/widget/issues/7/comments?per_page=100&page=1";
     const RULES: &str = "repos/example/widget/rules/branches/main?per_page=100";
+    const BRANCH: &str = "repos/example/widget/branches/main";
     const SEARCH: &str = "search/issues?q=is:pr+is:open+draft:false+archived:false+author:me&sort=created&order=asc&per_page=100&page=1";
     const START: i64 = 1_800_000_000;
 
@@ -816,8 +882,12 @@ mod tests {
     }
 
     fn run(app: &str, name: &str, conclusion: Option<&str>, title: &str) -> Value {
-        json!({ "name": name, "head_sha": "abc", "started_at": time(-60), "conclusion": conclusion, "app": { "slug": app },
+        json!({ "name": name, "head_sha": "abc", "started_at": time(-60), "conclusion": conclusion, "app": { "id": app.len(), "slug": app },
             "output": { "title": title, "summary": null } })
+    }
+
+    fn classic(checks: Value) -> Value {
+        json!({ "protection": { "required_status_checks": { "checks": checks } } })
     }
 
     fn test_run(conclusion: Option<&str>) -> Value {
@@ -867,6 +937,7 @@ mod tests {
             ];
             world.answer(RUNS, runs(&checks));
             world.answer(STATUS, json!({ "total_count": 0, "statuses": [] }));
+            world.answer(BRANCH, classic(json!([])));
             for path in [THREADS, REVIEWS, COMMENTS] {
                 world.answer(path, json!([]));
             }
@@ -1289,6 +1360,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_name_is_found_in_any_case() {
+        let text = |body: &str| -> Text {
+            serde_json::from_value(json!({ "user": user("me"), "created_at": time(0),
+                "body": body }))
+            .unwrap()
+        };
+        let reviewers = BTreeMap::from([("CodeRabbitAI".into(), time(0))]);
+        assert!(answers(&text("On CodeRabbit's review: fixed."), &reviewers));
+        assert!(!answers(&text("Thanks!"), &reviewers));
+    }
+
+    #[test]
     fn waiting_for_the_users_approval_doesnt_matter() {
         let with = |rules: Value, approval: Option<Value>| {
             let world = World::new();
@@ -1339,6 +1422,33 @@ mod tests {
         // A review bot's check can be required too.
         let bot = required(&["owner-approval", "CodeRabbit"]);
         assert_eq!(with(json!([bot]), None).0, Ready);
+
+        // The check has to be from the right app.
+        let from = |app: i64| {
+            json!({ "type": "required_status_checks", "parameters": { "required_status_checks":
+                [{ "context": "owner-approval" }, { "context": "test", "integration_id": app }] } })
+        };
+        let github_actions = "github-actions".len() as i64;
+        assert_eq!(with(json!([from(github_actions)]), None).0, Ready);
+        assert_eq!(with(json!([from(1)]), None).0, Settled);
+        // There may be more rules on another page.
+        let many = vec![json!({ "type": "deletion" }); 99];
+        let many = |more: &[Value]| json!([&many[..], more].concat());
+        assert_eq!(with(many(&[rule()]), None).0, Settled);
+
+        // The older branch protection requires checks too.
+        for (checks, state) in [
+            (json!([{ "context": "test", "app_id": null }]), Ready),
+            (json!([{ "context": "test", "app_id": -1 }]), Ready),
+            (json!([{ "context": "test", "app_id": 1 }]), Settled),
+            (json!([{ "context": "final", "app_id": null }]), Settled),
+        ] {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(RULES, json!([rule()]));
+            world.answer(BRANCH, classic(checks));
+            assert_eq!(world.state().0, state);
+        }
 
         // An answered thread may still have to be resolved.
         for (threads, state) in [
