@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ORIGIN: &str = "https://approve.example";
 const HOST: &str = "approve.example";
@@ -539,10 +539,16 @@ fn the_list_of_files_only_counts_if_nothing_changed_meanwhile() {
         .github
         .change(7, |pull| pull["updated_at"] = now.clone().into());
     assert!(noticed());
-    // A slow answer doesn't make that any older.
-    setup.github.world().slow_files = Some(setup.ahead.clone());
+    // The program's own clock doesn't matter, and a slow answer doesn't make the
+    // change any older.
+    setup.ahead.store(60, Ordering::SeqCst);
     assert!(noticed());
+    setup.github.world().slow_files = true;
+    assert!(noticed());
+    // Ten seconds have passed for GitHub now.
     assert!(!noticed());
+    setup.github.world().no_date = true;
+    assert!(noticed());
 }
 
 #[test]
@@ -628,11 +634,12 @@ fn a_passkey_that_is_removed_while_it_waits_is_refused() {
             let setup = &setup;
             scope.spawn(move || setup.finish(start, &seven(), credential))
         });
-        while setup.github.marks().is_empty() {
+        // One is held by GitHub, and the other one waits for its turn.
+        let asked = || setup.app.desk.asked_for_turn.load(Ordering::SeqCst);
+        let limit = Instant::now() + Duration::from_secs(10);
+        while (setup.github.marks().is_empty() || asked() < 2) && Instant::now() < limit {
             std::thread::sleep(Duration::from_millis(1));
         }
-        // Enough for the other one to wait for its turn.
-        std::thread::sleep(Duration::from_millis(50));
         setup.app.desk.passkeys.remove("phone").unwrap();
         setup.github.world().hold_marks = false;
         replies.map(|reply| reply.join().unwrap())

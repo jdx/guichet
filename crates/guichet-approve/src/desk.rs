@@ -15,7 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use webauthn_rs::prelude::*;
 
 const CHALLENGE_TIME: SignedDuration = SignedDuration::from_mins(2);
@@ -60,6 +60,9 @@ pub struct Desk {
     /// Held while a confirmation is carried out, so that the log has the same
     /// order as the check runs on GitHub.
     one_at_a_time: Mutex<()>,
+    /// Confirmations that asked for their turn so far.
+    #[cfg(test)]
+    pub asked_for_turn: std::sync::atomic::AtomicUsize,
 }
 
 struct Confirmation {
@@ -93,6 +96,8 @@ impl Desk {
             confirmations: Waiting::default(),
             registrations: Waiting::default(),
             one_at_a_time: Mutex::default(),
+            #[cfg(test)]
+            asked_for_turn: Default::default(),
             config,
         })
     }
@@ -173,13 +178,19 @@ impl Desk {
             "the passkey didn't check who you are. Nothing was changed"
         );
         // The passkey may be removed while this waits for its turn.
-        let _turn = (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner());
+        let _turn = self.turn();
         let passkey = (self.passkeys)
             .used(&result)
             .wrap_err("nothing was changed")?;
         Ok(parallel(&targets, |target| {
             self.settle(action, target, id, &passkey)
         }))
+    }
+
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        #[cfg(test)]
+        (self.asked_for_turn).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner())
     }
 
     /// Mark one commit after its confirmation. It never fails as a whole, so

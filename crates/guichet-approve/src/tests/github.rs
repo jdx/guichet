@@ -6,10 +6,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use jiff::{SignedDuration, Timestamp};
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const APP: u64 = 4242;
@@ -38,8 +38,12 @@ pub struct World {
     /// Check runs that are being answered now, and the most there ever were.
     pub marking: usize,
     pub most_marking: usize,
-    /// The program's clock. Listing files takes ten seconds on it.
-    pub slow_files: Option<Arc<AtomicI64>>,
+    /// Seconds that GitHub's clock is ahead.
+    pub ahead: i64,
+    /// Listing files takes ten seconds.
+    pub slow_files: bool,
+    /// Don't say what time it is.
+    pub no_date: bool,
     /// Give the pull request this commit once its files were read.
     pub push_after_files: Option<String>,
     /// Someone changed the commit or the base and changed it back, while the
@@ -198,8 +202,8 @@ fn respond(
             if let Some(new) = world.push_after_files.take() {
                 world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
             }
-            if let Some(clock) = &world.slow_files {
-                clock.fetch_add(10, Ordering::SeqCst);
+            if world.slow_files {
+                world.ahead += 10;
             }
             if world.change_and_restore {
                 world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
@@ -249,6 +253,12 @@ fn respond(
         assert_eq!(login, "Bearer token-read");
     }
     let late = world.slow_approvals && method == "POST" && found["conclusion"] == "success";
+    let date = if world.no_date {
+        "unknown".to_string()
+    } else {
+        let now = Timestamp::now() + SignedDuration::from_secs(world.ahead);
+        now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    };
     drop(world);
     if late {
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -259,5 +269,5 @@ fn respond(
         }
         github.world().marking -= 1;
     }
-    Json(found).into_response()
+    ([("date", date)], Json(found)).into_response()
 }

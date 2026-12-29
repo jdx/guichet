@@ -9,6 +9,7 @@ use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
+use jiff::fmt::rfc2822::DateTimeParser;
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
@@ -80,9 +81,10 @@ pub struct Pull {
     /// Every push and every change of the base changes it, even one that brings
     /// the old state back.
     updated_at: Timestamp,
-    /// When this was asked for. Without it, nothing counts as settled.
+    /// When GitHub answered, by its own clock. Without it, nothing counts as
+    /// settled.
     #[serde(skip)]
-    asked_at: Timestamp,
+    answered_at: Option<Timestamp>,
     pub user: Option<User>,
     pub head: Side,
     pub base: Side,
@@ -233,6 +235,8 @@ pub struct Installation {
 
 struct Answer {
     status: u16,
+    /// The time on GitHub's clock.
+    date: Option<Timestamp>,
     body: Vec<u8>,
 }
 
@@ -297,11 +301,12 @@ impl GitHub {
     }
 
     pub fn pull(&self, repository: &str, number: u64) -> Result<Pull> {
-        let asked_at = (self.clock)();
-        let pull = self
-            .read::<Pull>(repository, &format!("/repos/{repository}/pulls/{number}"))?
-            .validate(repository, Some(number))?;
-        Ok(Pull { asked_at, ..pull })
+        let token = self.read_token(repository)?;
+        let path = format!("/repos/{repository}/pulls/{number}");
+        let answer = self.send("GET", &path, &token, None)?;
+        let mut pull = answer.parse::<Pull>()?.validate(repository, Some(number))?;
+        pull.answered_at = answer.date;
+        Ok(pull)
     }
 
     /// The files that `pull` changes, and whether that is all of them.
@@ -323,14 +328,15 @@ impl GitHub {
                     .is_some_and(|(_, query)| query == commit)
         };
         // GitHub's times have no fractions, so a change in the same second would
-        // look like none. However long the answers took, what counts is the time
-        // before the first one.
-        let quiet = pull.updated_at + SETTLED < pull.asked_at;
+        // look like none. The files were asked for after `answered_at`, so a change
+        // around then has a later time. Both times are from GitHub's clock.
+        let quiet = (pull.answered_at).is_some_and(|at| pull.updated_at + SETTLED < at);
         let again = self.pull(repository, pull.number)?;
         ensure!(
             quiet
                 && again.updated_at == pull.updated_at
                 && again.head.sha == pull.head.sha
+                && again.base.branch == pull.base.branch
                 && files.iter().all(same),
             "it changed while it was being read. Load the page again in a few seconds"
         );
@@ -601,8 +607,11 @@ impl GitHub {
             .limit(64 << 20)
             .read_to_vec()
             .wrap_err("GitHub's answer broke off")?;
+        let date = (answer.headers().get("date"))
+            .and_then(|date| DateTimeParser::new().parse_timestamp(date.as_bytes()).ok());
         Ok(Answer {
             status: answer.status().as_u16(),
+            date,
             body,
         })
     }
