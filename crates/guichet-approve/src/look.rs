@@ -258,7 +258,7 @@ pub fn look(
             let changes: Vec<_> = files.into_iter().map(Change::from).collect();
             // A later version of it would look the same.
             if changes.iter().any(|change| change.blob.is_empty()) {
-                unread.push("what is in a file".into());
+                unread.push(CONTENT.into());
             }
             changes
         }
@@ -333,11 +333,13 @@ pub fn look(
 }
 
 const FILES: &str = "the list of files";
+const CONTENT: &str = "what is in a file";
 
 impl Look {
     /// Whether its list of files can be used again.
     fn read_files(&self) -> bool {
-        self.seen.into_default && !self.seen.unread.iter().any(|what| what == FILES)
+        self.seen.into_default
+            && !(self.seen.unread.iter()).any(|what| [FILES, CONTENT].contains(&&**what))
     }
 }
 

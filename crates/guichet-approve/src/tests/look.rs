@@ -391,6 +391,9 @@ fn a_file_without_an_id_is_not_compared() {
     let setup = setup();
     let module = json!({ "filename": "vendor/lib", "status": "modified", "sha": null });
     setup.github.world().files_of.insert(7, vec![module]);
-    let seen = setup.look(None, Timestamp::now()).unwrap().seen;
-    assert_eq!(seen.unread, ["what is in a file"]);
+    let first = setup.look(None, Timestamp::now()).unwrap();
+    assert_eq!(first.seen.unread, ["what is in a file"]);
+    // The next look doesn't forget that.
+    let again = setup.look(Some(&first), Timestamp::now()).unwrap();
+    assert_eq!(again.seen.unread, ["what is in a file"]);
 }
