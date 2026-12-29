@@ -21,7 +21,11 @@ run = "cargo build"
 
 [tasks.test]
 description = "Run the tests"
-run = "cargo test --workspace"
+tools = { node = "24" }
+run = [
+  "node --test crates/guichet-approve/src/tests/choice.test.mjs",
+  "cargo test --workspace",
+]
 
 [tasks.test-worker]
 description = "Test the Worker with a local D1 database and a stand-in for GitHub"

@@ -5,7 +5,7 @@
 //! needs a passkey.
 
 use crate::desk::{Action, Desk, MAX_TARGETS, Target};
-use crate::view::{Cache, Details, approvals, details};
+use crate::view::{Cache, Refused, approvals, asked, read};
 use crate::{Clock, journal, page};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
@@ -22,6 +22,7 @@ use std::sync::Arc;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 const SCRIPT: &str = include_str!("page.js");
+const CHOICE: &str = include_str!("choice.js");
 const STYLE: &str = include_str!("page.css");
 
 /// Nothing from elsewhere is loaded, and nobody can put the page in a frame.
@@ -42,6 +43,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/confirm", get(confirm))
         .route("/passkeys/new", get(new_passkey))
         .route("/page.js", get(|| asset("text/javascript", SCRIPT)))
+        .route("/choice.js", get(|| asset("text/javascript", CHOICE)))
         .route("/page.css", get(|| asset("text/css", STYLE)))
         .route("/api/confirm/start", post(confirm_start))
         .route("/api/confirm/finish", post(confirm_finish))
@@ -128,7 +130,8 @@ async fn blocking<R: Send + 'static>(
 
 async fn home(State(app): Shared) -> Result<Html<String>, StatusCode> {
     let page = blocking(app, |app| {
-        page::list(&app.listing.get(&app.desk, (app.clock)()))
+        let listing = app.listing.get(&app.desk, (app.clock)());
+        page::list(&listing, &app.desk.config.repositories)
     });
     Ok(html(page.await?))
 }
@@ -155,78 +158,51 @@ async fn confirm(
     }
     let page = blocking(app, move |app| {
         let config = &app.desk.config;
+        let single = links.len() == 1;
         let mut pulls: Vec<_> = Vec::new();
         let mut refused = Vec::new();
         for link in links {
             match config.pull(&link) {
                 Some(pull) if pulls.contains(&pull) => {}
                 Some(pull) => pulls.push(pull),
-                None => refused.push((
-                    link,
-                    "This isn't a pull request in a configured repository".to_string(),
-                )),
+                None => refused.push(Refused {
+                    what: link,
+                    reason: "This isn't a pull request in a configured repository".into(),
+                    ..Default::default()
+                }),
             }
         }
         match action {
-            Action::Approve => {
-                let ask = |repository: &str, number| {
-                    let details = details(&app.desk, repository, number)?;
-                    match details.pull.problem() {
-                        Some(problem) => Err(jdx_err::err!(problem)),
-                        None => Ok(details),
-                    }
-                };
-                let mut found = read(&pulls, &mut refused, ask);
-                // An approval covers what is below too, so that is shown as well.
-                let mut more = Vec::new();
-                for upper in &found {
-                    for lower in &upper.below {
-                        let pull = (upper.target.repository.clone(), lower.number);
-                        if !pulls.contains(&pull) && !more.contains(&pull) {
-                            more.push(pull);
-                        }
-                    }
-                }
-                let (approved, more): (Vec<_>, Vec<_>) = read(&more, &mut refused, ask)
-                    .into_iter()
-                    .partition(|d| d.state.approved());
-                found.extend(more);
-                let found = without_gaps(found, &approved, &mut refused);
-                if found.len() > MAX_TARGETS {
-                    let text = format!(
-                        "At most {MAX_TARGETS} pull requests fit in one confirmation, and with \
-                         those below, these are {}.",
-                        found.len()
-                    );
-                    return page::message("Too many", &text);
-                }
-                page::confirm(&lowest_first(found), &refused)
-            }
+            Action::Approve => page::confirm(&asked(&app.desk, &pulls, refused), single),
             Action::Withdraw => {
                 // Approvals of what was on top cover these changes too. Others of the
                 // same pull requests don't.
-                let mut above: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+                let mut above: BTreeMap<_, (BTreeSet<_>, Vec<_>)> = BTreeMap::new();
                 for (repository, number) in &pulls {
                     match journal::on_top(&config.dir, repository, *number) {
                         Ok(found) => {
                             for (upper, commits) in found {
                                 let pull = (repository.clone(), upper);
                                 if !pulls.contains(&pull) {
-                                    above.entry(pull).or_default().extend(commits);
+                                    let (all, on) = above.entry(pull).or_default();
+                                    all.extend(commits);
+                                    on.push(*number);
                                 }
                             }
                         }
-                        Err(e) => refused.push((
-                            format!("What is on top of {repository}#{number}"),
-                            format!("{e:#}"),
-                        )),
+                        Err(e) => refused.push(Refused {
+                            what: format!("What is on top of {repository} #{number}"),
+                            reason: format!("{e:#}"),
+                            ..Default::default()
+                        }),
                     }
                 }
                 pulls.extend(above.keys().cloned());
                 let mut found = read(&pulls, &mut refused, |repository, number| {
                     let mut approvals = approvals(&app.desk, repository, number)?;
-                    if let Some(commits) = above.get(&(repository.to_string(), number)) {
+                    if let Some((commits, on)) = above.get(&(repository.to_string(), number)) {
                         (approvals.targets).retain(|target| commits.contains(&target.commit));
+                        approvals.on = on.clone();
                     }
                     Ok(approvals)
                 });
@@ -237,74 +213,11 @@ async fn confirm(
                     approvals.targets.truncate(room);
                     room -= approvals.targets.len();
                 }
-                page::withdraw(&found, left, !above.is_empty(), &refused)
+                page::withdraw(&found, left, &refused)
             }
         }
     });
     Ok(html(page.await?))
-}
-
-/// Leave out what is on top of something that isn't in `found` or `approved`.
-fn without_gaps(
-    found: Vec<Details>,
-    approved: &[Details],
-    refused: &mut Vec<(String, String)>,
-) -> Vec<Details> {
-    let known: Vec<_> = (found.iter().chain(approved))
-        .map(|d| d.target.clone())
-        .collect();
-    let missing = |upper: &Details| {
-        (upper.below.iter())
-            .map(|lower| Target::of(&upper.target.repository, lower))
-            .find(|lower| !known.contains(lower))
-    };
-    let mut complete = Vec::new();
-    for upper in found {
-        match missing(&upper) {
-            None => complete.push(upper),
-            Some(lower) => refused.push((
-                format!("{}#{}", upper.target.repository, upper.target.number),
-                format!("it is on top of #{}, which can't be included", lower.number),
-            )),
-        }
-    }
-    complete
-}
-
-/// Put each one after those that it is on top of. Otherwise, the order stays.
-fn lowest_first(mut rest: Vec<Details>) -> Vec<Details> {
-    let mut sorted = Vec::new();
-    while !rest.is_empty() {
-        let is_below = |lower: &Details, upper: &Details| {
-            lower.target.repository == upper.target.repository
-                && (upper.below.iter()).any(|p| p.number == lower.target.number)
-        };
-        // Some may have changed in between, so that each seems to be on top.
-        let next = (rest.iter())
-            .position(|upper| !rest.iter().any(|lower| is_below(lower, upper)))
-            .unwrap_or(0);
-        sorted.push(rest.remove(next));
-    }
-    sorted
-}
-
-/// Read each pull request, and note why the others can't be included.
-fn read<T: Send>(
-    pulls: &[(String, u64)],
-    refused: &mut Vec<(String, String)>,
-    f: impl Fn(&str, u64) -> jdx_err::Result<T> + Sync,
-) -> Vec<T> {
-    let results = crate::parallel(pulls, |(repository, number)| {
-        f(repository, *number).map_err(|e| (format!("{repository}#{number}"), format!("{e:#}")))
-    });
-    let mut found = Vec::new();
-    for result in results {
-        match result {
-            Ok(one) => found.push(one),
-            Err(reason) => refused.push(reason),
-        }
-    }
-    found
 }
 
 async fn new_passkey() -> Html<String> {

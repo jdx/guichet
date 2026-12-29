@@ -20,6 +20,8 @@ pub const REPOSITORY: &str = "example/widget";
 pub struct World {
     pub pulls: BTreeMap<u64, Value>,
     pub files: Vec<Value>,
+    /// The files of these pull requests, instead of `files`.
+    pub files_of: BTreeMap<u64, Vec<Value>>,
     pub check_runs: Vec<Value>,
     /// What the newest commit of each pull request was made on top of, if that
     /// isn't what it goes into.
@@ -104,6 +106,13 @@ impl FakeGitHub {
             "commits": 1,
         });
         self.world().pulls.insert(number, pull);
+    }
+
+    /// Say which files a pull request changes.
+    pub fn files(&self, number: u64, names: &[&str]) {
+        let file = |name: &&str| json!({ "filename": name, "status": "modified", "additions": 2, "deletions": 1 });
+        (self.world().files_of).insert(number, names.iter().map(file).collect());
+        self.change(number, |pull| pull["changed_files"] = names.len().into());
     }
 
     /// Put pull requests on top of each other, the lowest one first.
@@ -262,7 +271,8 @@ fn respond(
                 return (StatusCode::BAD_GATEWAY, "down").into_response();
             }
             let sha = world.pulls[&number]["head"]["sha"].clone();
-            let mut files = world.files.clone();
+            let own = world.files_of.get(&number);
+            let mut files = own.unwrap_or(&world.files).clone();
             if files.is_empty() {
                 files.push(json!({ "filename": "src/lib.rs", "status": "modified" }));
             }

@@ -8,19 +8,31 @@ that agents can't reach.
 
 ## How it works
 
-1. The page lists the open pull requests of the configured repositories, with their
-   commit, size, CI and reviews. Changes to workflows, release setup and dependencies
-   are pointed out.
-2. **Approve** asks for your passkey, which confirms exactly the commit shown there.
-3. The program adds a successful check run called `owner-approval` to that commit, as a
+1. The page lists the open pull requests of the configured repositories, with the
+   folders they change, their size and commit, and what CI and reviews have against them.
+   What changes workflows, release setup or dependencies is apart and not ticked.
+   Everything else is.
+2. **Approve** asks for your passkey, which confirms exactly the commits that are ticked.
+   The button says how many that are.
+3. The program adds a successful check run called `owner-approval` to those commits, as a
    GitHub App. A rule on the default branch requires that check from that app, and
    auto-merge does the rest.
 
-To approve several with one passkey prompt, select them. A second page then shows the
-files of each one, with a warning if GitHub doesn't list all of them, and your passkey
-confirms that exact list. A pull request has no button on the list if its files couldn't
-all be read, or if 30 newer ones are open in its repository. The list then links to its
-second page.
+**Approve just this one** approves a single pull request without changing what is ticked.
+Afterwards the page says what was approved, what wasn't and why, where GitHub gave no
+clear answer, and what you left out.
+
+Some can't be ticked, or are behind a line:
+
+- What can't be read completely can't be approved, and a yellow box says why. GitHub
+  lists at most 3000 files of a pull request, so a larger one has to be split.
+- Those with failed or running CI, and drafts, are behind a line. They can already be
+  approved one by one.
+- The page reads the files of the 30 newest pull requests of each repository. Older ones
+  have a link to a page of their own.
+
+Other pages can link to `/confirm?pr=LINK&pr=LINK`, which shows only those pull requests
+and what they are on top of. If a link asks for exactly one, there is nothing to tick.
 
 It can take an approval back while a pull request is open, with a failed check run. That
 includes approvals of earlier commits, which would count again if the commit came back,
@@ -30,8 +42,9 @@ It never merges, pushes or changes code, and the app has no permission to.
 ### Stacks
 
 [Stacked pull requests](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs)
-are listed together, the lowest one first. The button of each one approves it together
-with everything below that isn't approved yet, with one passkey prompt.
+go together, because a commit contains everything it was made on top of. Ticking one ticks
+everything below that isn't approved yet, and unticking one unticks what is on top. If
+one of them changes files that need a closer look, those on top aren't ticked either.
 
 GitHub doesn't have auto-merge for stacks yet, so someone has to merge an approved one.
 Let the agent that made it do that, with the number of the highest approved pull
@@ -54,10 +67,11 @@ it. `gh stack link NUMBER NUMBER`, the lowest one first, turns them into one.
   The passkey has to verify you, on this page's address.
 - **An approval belongs to one commit.** Right before marking, the program asks GitHub
   again. A pull request with a newer commit is refused, and the others go on.
-- **Links are only links.** Other pages may link to `/confirm?pr=LINK&pr=LINK`. All
-  that is taken from there is which pull requests are meant, and only configured
-  repositories count. [guichet's status page](../../README.md#status-page) can link here
-  this way.
+- **Links are only links.** All that is taken from a link to `/confirm` is which pull
+  requests are meant, and only configured repositories count. Whoever makes the link can
+  leave something out, but can't tick anything that needs a closer look, unless it is
+  the only one asked for. Then the page shows all of its files.
+  [guichet's status page](../../README.md#status-page) can link here this way.
 - **Text from others stays text.** Titles, branches and file names are escaped, and
   invisible characters are spelled out.
 - **Only pull requests into the default branch.** A check run counts for every pull
