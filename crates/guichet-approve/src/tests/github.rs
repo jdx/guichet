@@ -186,11 +186,14 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
     tokio::task::spawn_blocking(respond).await.unwrap()
 }
 
-/// Wait while `held` says so. Not forever, or a test that fails before it lets go
-/// would never end.
-fn hold(github: &FakeGitHub, mut held: impl FnMut(&mut World) -> bool) {
+/// Wait while `held` is set. Not forever, or a test that fails before it lets go would
+/// never end. Then it is cleared, so that a test can tell.
+fn hold(github: &FakeGitHub, held: fn(&mut World) -> &mut bool) {
     let until = Instant::now() + Duration::from_secs(15);
-    while held(&mut github.world()) && Instant::now() < until {
+    while *held(&mut github.world()) {
+        if Instant::now() >= until {
+            *held(&mut github.world()) = false;
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -358,11 +361,11 @@ fn respond(
     if parts.last() == Some(&"files") {
         hold(github, |world| {
             world.holding_files = true;
-            world.hold_files
+            &mut world.hold_files
         });
     }
     if marking {
-        hold(github, |world| world.hold_marks);
+        hold(github, |world| &mut world.hold_marks);
         github.world().marking -= 1;
     }
     ([("date", date)], Json(found)).into_response()

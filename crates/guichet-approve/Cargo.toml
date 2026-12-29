@@ -15,6 +15,7 @@ axum = { version = "0.8", default-features = false, features = [
   "tokio",
 ] }
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false }
 jdx-err = { workspace = true, features = ["cli"] }
 jiff.workspace = true
 maud = "0.28"

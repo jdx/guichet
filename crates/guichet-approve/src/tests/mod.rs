@@ -96,6 +96,7 @@ impl Setup {
             app_id: APP,
             repositories: vec![REPOSITORY.into()],
             check_name: "owner-approval".into(),
+            guichet: Some("https://guichet.example/".parse().unwrap()),
             api: serve(github.router()),
         };
         let ahead = Arc::new(AtomicI64::new(0));
@@ -966,6 +967,66 @@ fn the_list_reads_the_files_of_the_newest_ones_only() {
     assert!(page.contains(&format!("href=\"{own}\"")), "{page}");
     let both = json!([target(7, &"a".repeat(40)), target(135, &commit(135))]);
     assert_eq!(offered(&setup.get(own).text), [both]);
+}
+
+#[test]
+fn says_at_once_what_it_reads() {
+    use std::io::Read;
+    let setup = Setup::new();
+    for (path, reading) in [
+        ("/", "Reading the open pull requests from GitHub"),
+        (CONFIRM_SEVEN, "Reading this pull request from GitHub"),
+    ] {
+        setup.github.world().hold_files = true;
+        let request = ureq::http::Request::get(format!("{}{path}", setup.base));
+        let request = request.header("host", HOST).body(()).unwrap();
+        let mut reply = setup.agent.run(request).unwrap().into_body().into_reader();
+        // It can arrive in pieces.
+        let mut start = Vec::new();
+        let mut piece = [0; 4096];
+        let start = loop {
+            let n = reply.read(&mut piece).unwrap_or(0);
+            start.extend_from_slice(&piece[..n]);
+            let text = String::from_utf8_lossy(&start).into_owned();
+            if n == 0 || text.contains(reading) || text.contains("<main>") {
+                break text;
+            }
+        };
+        // Before anything can panic, because the server waits for it.
+        let held = std::mem::take(&mut setup.github.world().hold_files);
+        assert!(held && start.contains(reading), "{start}");
+        assert!(!start.contains("<main>"), "{start}");
+        let mut rest = String::new();
+        reply.read_to_string(&mut rest).unwrap();
+        assert!(rest.contains("<main>") && rest.ends_with("</html>"));
+        assert_eq!(offered(&rest), [seven()], "{rest}");
+    }
+}
+
+#[test]
+fn reads_nothing_without_a_link() {
+    let setup = Setup::new();
+    for path in ["/confirm", "/confirm?pr=", "/confirm?pr=&action=withdraw"] {
+        let page = setup.get(path).text;
+        assert!(
+            page.contains("<h1 tabindex=\"-1\">Nothing is selected</h1>"),
+            "{page}"
+        );
+        assert!(page.contains("Back to guichet"), "{page}");
+        assert!(!page.contains("Reading"), "{page}");
+    }
+    // Something that isn't a link is still named.
+    let page = setup.get("/confirm?pr=&pr=nothing").text;
+    assert!(page.contains("Nothing can be approved here"), "{page}");
+}
+
+#[test]
+fn leads_back_to_guichet_only_if_it_knows_where_that_is() {
+    let setup = Setup::new();
+    let button = r#"href="https://guichet.example/">Back to guichet<"#;
+    assert!(setup.get(CONFIRM_SEVEN).text.contains(button));
+    let (_, after) = crate::page::around("nothing", None);
+    assert!(after.contains("Back to the list") && !after.contains("guichet.example"));
 }
 
 #[test]

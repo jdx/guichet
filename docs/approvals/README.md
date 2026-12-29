@@ -152,6 +152,8 @@ Save this as `config.toml`. `url` is the name of the machine in your tailnet, an
 url = "https://machine.example.ts.net"
 app_id = 123456
 repositories = ["example/widget"]
+# Optional: guichet's own page. After an approval, a button leads back there.
+# guichet = "https://guichet.example.workers.dev"
 # These are the defaults:
 # listen = "127.0.0.1:8765"
 # check_name = "owner-approval"

@@ -1,5 +1,6 @@
 //! The pages. `maud` escapes everything that is put into them.
 
+use crate::config::Config;
 use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
 use crate::risk::Risk;
@@ -7,6 +8,7 @@ use crate::text::plain;
 use crate::view::{Approvals, Approved, Asked, Changes, Choice, Details, Listing, Refused, State};
 use maud::{DOCTYPE, Html as Markup, html};
 use std::collections::BTreeSet;
+use url::Url;
 
 /// Longer titles and names are cut off.
 const MAX: usize = 200;
@@ -16,14 +18,30 @@ const MAX_PATH: usize = 1000;
 /// anything.
 const MAX_NAMED: usize = 10;
 
-fn layout(title: &str, content: Markup) -> Markup {
-    html! {
+/// Where the content of a page goes.
+const HERE: &str = "THE-CONTENT-GOES-HERE";
+
+/// What comes before and after the content of a page. The first part can be sent
+/// before the content is known, and `reading` says what it waits for. The style
+/// hides that once there is more, and the script adds the heading to the title.
+pub fn around(reading: &str, guichet: Option<&Url>) -> (String, String) {
+    shell("guichet approvals", Some(reading), guichet)
+}
+
+/// A whole page that doesn't have to wait for anything.
+fn whole(title: &str, content: Markup) -> String {
+    let (before, after) = shell(&format!("{title} · guichet approvals"), None, None);
+    before + &main(title, content).into_string() + &after
+}
+
+fn shell(title: &str, reading: Option<&str>, guichet: Option<&Url>) -> (String, String) {
+    let whole = html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " · guichet approvals" }
+                title { (title) }
                 link rel="stylesheet" href="/page.css";
                 script src="/page.js" type="module" {}
             }
@@ -33,19 +51,50 @@ fn layout(title: &str, content: Markup) -> Markup {
                         strong { a href="/" { "guichet approvals" } }
                         span { "On your private network" }
                     }
-                    main { h1 tabindex="-1" { (title) } (content) }
+                    @if let Some(reading) = reading {
+                        div.reading role="status" {
+                            h1 { "Reading " (reading) " from GitHub…" }
+                            p { "This page only trusts what it reads itself, so it takes a few seconds." }
+                        }
+                    }
+                    (HERE)
                 }
+                // What comes after the result of an approval.
+                template #after { (back(guichet)) }
             }
         }
     }
+    .into_string();
+    let (before, after) = whole.split_once(HERE).unwrap_or((&whole, ""));
+    (before.into(), after.into())
 }
 
-pub fn message(title: &str, text: &str) -> Markup {
-    layout(title, html! { p { (text) } (back()) })
+/// The content of a page.
+fn main(title: &str, content: Markup) -> Markup {
+    html! { main { h1 tabindex="-1" { (title) } (content) } }
 }
 
-fn back() -> Markup {
-    html! { p.buttons { a.button href="/" { "Back to the list" } } }
+pub fn failed() -> Markup {
+    let text = "Nothing was approved or changed by that.";
+    main("This page failed", html! { p { (text) } (back(None)) })
+}
+
+pub fn too_many() -> String {
+    let text = format!("At most {MAX_TARGETS} pull requests fit in one confirmation.");
+    whole("Too many", html! { p { (text) } (back(None)) })
+}
+
+pub fn nothing(guichet: Option<&Url>) -> String {
+    whole("Nothing is selected", back(guichet))
+}
+
+fn back(guichet: Option<&Url>) -> Markup {
+    html! {
+        p.buttons {
+            @if let Some(guichet) = guichet { a.button.main href=(guichet) { "Back to guichet" } }
+            a.button href="/" { "Back to the list" }
+        }
+    }
 }
 
 fn try_again() -> Markup {
@@ -58,7 +107,7 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// Everything that is open.
-pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
+pub fn list(listing: &Listing, config: &Config) -> Markup {
     if listing.down {
         return down(&listing.incomplete);
     }
@@ -80,7 +129,7 @@ pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
         && listing.choices.is_empty()
         && listing.approved.is_empty()
         && listing.elsewhere.is_empty();
-    layout(
+    main(
         &title,
         html! {
             @if let Some(problem) = &listing.log_problem {
@@ -94,6 +143,9 @@ pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
             }
             @if nothing {
                 p { "No pull request is open in the repositories that this page is for." }
+                @if let Some(guichet) = &config.guichet {
+                    p.buttons { a.button href=(guichet) { "Back to guichet" } }
+                }
             }
             (summary(&ready))
             (sections(&ready, true))
@@ -128,7 +180,7 @@ pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
             }
             details.fold {
                 summary { "Which repositories" }
-                ul { @for repository in repositories { li.result { (repository) } } }
+                ul { @for repository in &config.repositories { li.result { (repository) } } }
             }
             @if !listing.choices.is_empty() { (dock(ticked(&ready))) }
         },
@@ -137,7 +189,7 @@ pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
 
 /// Only what was asked for, and what that is on top of. `single` is whether that
 /// was exactly one, so that there is nothing to choose.
-pub fn confirm(asked: &Asked, single: bool) -> Markup {
+pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
     let Asked {
         choices,
         approved,
@@ -148,7 +200,6 @@ pub fn confirm(asked: &Asked, single: bool) -> Markup {
     }
     let shown: Vec<_> = choices.iter().collect();
     let title = match (choices.len(), approved.len(), refused.len()) {
-        (0, 0, 0) => "Nothing is selected",
         (0, _, 0) => "Already approved",
         (0, ..) => "Nothing can be approved here",
         (1, ..) => "Approve this pull request?",
@@ -160,7 +211,7 @@ pub fn confirm(asked: &Asked, single: bool) -> Markup {
         (n, _) => format!("{n} of these {total} {}n't included", are(n)),
     };
     let targets: Vec<_> = choices.iter().map(|c| c.details.target.clone()).collect();
-    layout(
+    main(
         title,
         html! {
             @if !refused.is_empty() { (doubt(&left, refused.iter())) }
@@ -172,7 +223,7 @@ pub fn confirm(asked: &Asked, single: bool) -> Markup {
             }
             (summary(&shown))
             @if choices.is_empty() {
-                (back())
+                (back(config.guichet.as_ref()))
             } @else if single {
                 section {
                     ul { @for choice in choices { (entry(choice, Pick::No, false, true)) } }
@@ -188,7 +239,7 @@ pub fn confirm(asked: &Asked, single: bool) -> Markup {
 }
 
 fn down(refused: &[Refused]) -> Markup {
-    layout(
+    main(
         "GitHub can't be read now",
         html! {
             p {
@@ -578,8 +629,6 @@ fn from_others() -> Markup {
 fn dock(button: Markup) -> Markup {
     html! {
         div.dock { span #said.meta role="status" {} (button) }
-        // What comes after the result.
-        template #after { (back()) }
     }
 }
 
@@ -612,12 +661,12 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup
         1 => "Withdraw this approval?",
         _ => "Withdraw these approvals?",
     };
-    layout(
+    main(
         title,
         html! {
             @if !refused.is_empty() { (doubt("Not everything is included", refused.iter())) }
             @if targets.is_empty() {
-                (back())
+                (back(None))
             } @else {
                 p.under {
                     @if targets.len() == 1 { "It can't merge after that until you approve it again." }
@@ -658,8 +707,8 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup
     )
 }
 
-pub fn new_passkey() -> Markup {
-    layout(
+pub fn new_passkey() -> String {
+    whole(
         "Add a passkey",
         html! {
             p {

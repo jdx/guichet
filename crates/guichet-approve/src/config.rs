@@ -26,6 +26,8 @@ pub struct Config {
     pub repositories: Vec<String>,
     #[serde(default = "default_check_name")]
     pub check_name: String,
+    /// The address of guichet's own page, to go back to. It is only a link.
+    pub guichet: Option<Url>,
     /// Only tests use another one.
     #[serde(skip, default = "default_api")]
     pub api: String,
@@ -79,6 +81,12 @@ impl Config {
                 && self.url.username().is_empty()
                 && self.url.password().is_none(),
             "url can only have a host name and a port"
+        );
+        ensure!(
+            self.guichet
+                .as_ref()
+                .is_none_or(|url| url.scheme() == "https"),
+            "guichet has to start with https://"
         );
         ensure!(
             self.listen.ip().is_loopback(),
@@ -158,6 +166,7 @@ mod tests {
         let config = config(str::to_string).unwrap();
         assert_eq!(config.listen.to_string(), "127.0.0.1:8765");
         assert_eq!(config.check_name, "owner-approval");
+        assert_eq!(config.guichet, None);
         assert_eq!(config.api, "https://api.github.com");
         assert_eq!(config.origin(), "https://approve.example");
     }
@@ -171,6 +180,11 @@ mod tests {
             ("app_id = 1", "app_id = 1\nlisten = '0.0.0.0:8765'"),
             ("app_id = 1", "app_id = 1\napi = 'https://api.example'"),
             ("app_id = 1", "app_id = 1\ncheck_name = ''"),
+            (
+                "app_id = 1",
+                "app_id = 1\nguichet = 'http://guichet.example'",
+            ),
+            ("app_id = 1", "app_id = 1\nguichet = 'javascript:alert(1)'"),
             ("['example/widget']", "[]"),
             ("example/widget", "example/../widget"),
             ("example/widget", "example"),
