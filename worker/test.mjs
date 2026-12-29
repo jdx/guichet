@@ -305,6 +305,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     facts = json_set(facts, '$.head_at', '${change}', '$.updated_at', '${change}')`);
   assert.equal(await check(), 200);
   assert.match(await (await fetch(`${signedIn}/`)).text(), /Ready to merge \(1\)[^]*quiet\/pull\/9">Quiet/);
+  // The status has no pull requests at all today. This is for when it gets some.
   const agents = await (await fetch(`${url}/status`, { headers: { authorization } })).text();
   assert.ok(!agents.includes("Quiet"), "agents don't get titles");
 
