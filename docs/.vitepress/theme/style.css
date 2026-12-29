@@ -1,0 +1,278 @@
+/* The look that all pages of guichet and entrepot share: one blue for what can
+   be tapped, yellow for doubt, red for what is broken, and nothing else. */
+:root {
+  --page: light-dark(#f7f9fa, #121518);
+  --raised: light-dark(#ffffff, #1a1e22);
+  --ink: light-dark(#182026, #e4e9ec);
+  --soft: light-dark(#56636d, #9ba8b1);
+  --line: light-dark(#d6dde2, #2d343a);
+  --act: light-dark(#0b57a4, #8fc1f5);
+  --act-ink: light-dark(#ffffff, #0d1b29);
+  --doubt: light-dark(#7a4b00, #f0c168);
+  --doubt-bg: light-dark(#fff3d6, #30260f);
+  --bad: light-dark(#ae2121, #ff9389);
+}
+
+/* `.dark` is there because VitePress sets some of these again for it. */
+:root,
+.dark {
+  --vp-font-family-base: system-ui, sans-serif;
+  --vp-font-family-mono: ui-monospace, monospace;
+
+  --vp-c-bg: var(--page);
+  --vp-c-bg-alt: var(--page);
+  --vp-c-bg-elv: var(--raised);
+  --vp-c-bg-soft: var(--raised);
+  --vp-c-text-1: var(--ink);
+  --vp-c-text-2: var(--soft);
+  --vp-c-text-3: var(--soft);
+  --vp-c-border: var(--line);
+  --vp-c-divider: var(--line);
+  --vp-c-gutter: var(--line);
+
+  --vp-c-brand-1: var(--act);
+  --vp-c-brand-2: var(--act);
+  --vp-c-brand-3: var(--act);
+  --vp-c-brand-soft: color-mix(in srgb, var(--act) 14%, transparent);
+  --vp-c-warning-1: var(--doubt);
+  --vp-c-warning-2: var(--doubt);
+  --vp-c-warning-3: var(--doubt);
+  --vp-c-warning-soft: var(--doubt-bg);
+  --vp-c-danger-1: var(--bad);
+  --vp-c-danger-2: var(--bad);
+  --vp-c-danger-3: var(--bad);
+
+  --vp-code-color: var(--ink);
+  --vp-code-bg: transparent;
+  --vp-code-block-color: var(--ink);
+  --vp-code-block-bg: var(--raised);
+
+  --vp-button-brand-text: var(--act-ink);
+  --vp-button-brand-hover-text: var(--act-ink);
+  --vp-button-brand-active-text: var(--act-ink);
+  --vp-button-alt-bg: var(--raised);
+  --vp-button-alt-border: var(--line);
+  --vp-button-alt-hover-bg: var(--raised);
+  --vp-button-alt-hover-border: var(--act);
+  --vp-button-alt-active-bg: var(--raised);
+  --vp-button-alt-active-border: var(--act);
+
+  --vp-home-hero-image-background-image: none;
+}
+
+:focus-visible {
+  outline: 3px solid var(--act);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* The double class wins over VitePress's own. */
+.VPButton.VPButton.medium {
+  border-radius: 6px;
+  padding: 0 1rem;
+  font-size: 1rem;
+  line-height: calc(2.75rem - 2px);
+}
+
+/* Text */
+.vp-doc div[class*="language-"],
+.example {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* On the phone, VitePress stretches these to the edges. */
+.vp-doc div[class*="language-"] {
+  margin-inline: 0;
+}
+
+/* Keep something like `--agent NAME` on one line if it fits. */
+.vp-doc :is(p, li, td) > code {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.vp-doc :not(pre) > code {
+  padding: 0;
+}
+
+.vp-doc h2 {
+  margin-top: 2.5rem;
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* VitePress hides the footer next to a sidebar. */
+.VPFooter.VPFooter.has-sidebar {
+  display: block;
+}
+
+.notice {
+  margin-bottom: 2rem;
+  border-radius: 8px;
+  padding: 0.7rem 1rem;
+  background: var(--doubt-bg);
+  color: var(--doubt);
+}
+
+/* The home page */
+.VPHero .notice {
+  max-width: 576px;
+  margin: 1.2rem 0 0;
+}
+
+.VPHero .notice strong {
+  display: block;
+  font-size: 1.15rem;
+}
+
+.example {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  background: var(--raised);
+  font: 0.875rem/1.6 var(--vp-font-family-mono);
+  text-align: left;
+}
+
+.VPHero.VPHero.has-image .container {
+  gap: 2.5rem 4rem;
+  text-align: left;
+}
+
+.VPHero.VPHero.has-image :is(.text, .tagline) {
+  margin: 0;
+  text-wrap: balance;
+}
+
+.VPHero.VPHero .tagline {
+  max-width: 576px;
+  color: var(--ink);
+  font-size: 1.15rem;
+  font-weight: 400;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.VPHero.VPHero.has-image .actions {
+  justify-content: flex-start;
+}
+
+/* The place for a picture holds an example, which is as wide as it needs to be. */
+.VPHero .image {
+  order: 2;
+  margin: 0;
+  min-width: 0;
+}
+
+.VPHero .image-container {
+  width: auto;
+  height: auto;
+  transform: none;
+}
+
+.VPFeatures .items {
+  margin: 0;
+  border-top: 2px solid var(--ink);
+}
+
+.VPFeatures .item {
+  padding: 0;
+}
+
+.VPFeatures .VPFeature {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+
+.VPFeature .box {
+  padding: 1rem 0;
+}
+
+.VPFeature .details {
+  padding-top: 0.1rem;
+  color: var(--ink);
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.VPFeature code {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.9em;
+}
+
+@media (min-width: 768px) {
+  .VPFeatures .items {
+    flex-wrap: nowrap;
+    gap: 2.5rem;
+  }
+
+  .VPFeatures .VPFeature {
+    border: 0;
+  }
+}
+
+@media (min-width: 960px) {
+  .VPFooter.has-sidebar {
+    margin-left: var(--vp-sidebar-width);
+  }
+
+  .VPHero.has-image .container {
+    align-items: center;
+  }
+
+  .VPHero.has-image .main {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  .VPHero .image {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .VPHero .image-container {
+    display: block;
+  }
+
+  .VPHero .text {
+    font-size: 2.7rem;
+    line-height: 1.15;
+  }
+}
+
+@media (min-width: 1440px) {
+  .VPFooter.has-sidebar {
+    margin-left: calc((100vw - var(--vp-layout-max-width)) / 2 + var(--vp-sidebar-width));
+  }
+}
+
+/* A page that doesn't exist */
+.missing {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 6rem;
+}
+
+.missing h1 {
+  margin-bottom: 1rem;
+  font-size: 2rem;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.missing .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1.5rem;
+}
+
+.search-code {
+  display: block;
+  margin-top: 0.5rem;
+  color: var(--act);
+  text-decoration: underline;
+}

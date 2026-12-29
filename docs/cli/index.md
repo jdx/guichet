@@ -11,8 +11,8 @@
 
 ## Subcommands
 
-- [`guichet list`](/docs/cli/list.md)
-- [`guichet start [--agent <NAME>] [--take] <LINK>`](/docs/cli/start.md)
-- [`guichet status [--json]`](/docs/cli/status.md)
-- [`guichet stop [--agent <NAME>] [--force] <LINK>`](/docs/cli/stop.md)
-- [`guichet completion [--install] [--force] <SHELL>`](/docs/cli/completion.md)
+- [`guichet list`](./list.md)
+- [`guichet start [--agent <NAME>] [--take] <LINK>`](./start.md)
+- [`guichet status [--json]`](./status.md)
+- [`guichet stop [--agent <NAME>] [--force] <LINK>`](./stop.md)
+- [`guichet completion [--install] [--force] <SHELL>`](./completion.md)

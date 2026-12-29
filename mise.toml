@@ -53,12 +53,34 @@ depends = ["build"]
 run = [
   "target/debug/guichet usage > guichet.usage.kdl",
   "rm -rf docs/cli && mkdir -p docs/cli",
-  "usage generate markdown -mf guichet.usage.kdl --out-dir docs/cli --url-prefix /docs/cli",
+  "usage generate markdown -mf guichet.usage.kdl --out-dir docs/cli --url-prefix .",
 ]
+
+[tasks.install-docs]
+description = "Install what the documentation site needs"
+dir = "docs"
+tools = { aube = "2.14.0", node = "24" }
+run = "aube install --frozen-lockfile"
+
+[tasks.docs]
+description = "Show the documentation site and update it while you write"
+depends = ["install-docs"]
+dir = "docs"
+tools = { aube = "2.14.0", node = "24" }
+run = "aube exec vitepress dev"
+
+[tasks.build-docs]
+description = "Build the documentation site and look for broken links"
+depends = ["install-docs"]
+# It replaces docs/cli.
+wait_for = ["render"]
+dir = "docs"
+tools = { aube = "2.14.0", node = "24" }
+run = ["aube exec vitepress build", "node .vitepress/check-links.js"]
 
 [tasks.ci]
 description = "Run everything CI runs"
-depends = ["lint", "test", "test-worker", "test-approvals", "render"]
+depends = ["lint", "test", "test-worker", "test-approvals", "render", "build-docs"]
 
 [tasks.build-approvals]
 description = "Build the optional self-hosted approval Worker"

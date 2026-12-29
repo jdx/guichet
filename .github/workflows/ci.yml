@@ -93,9 +93,23 @@ jobs:
       - run: mise run test-worker
       - run: mise run test-approvals
 
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+      - run: mise run build-docs
+
   final:
     if: ${{ always() && !cancelled() }}
-    needs: [lint, test, test-worker]
+    needs: [lint, test, test-worker, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -105,6 +119,7 @@ jobs:
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
           TEST_WORKER: ${{ needs.test-worker.result }}
+          DOCS: ${{ needs.docs.result }}
         run: |
-          echo "lint=$LINT test=$TEST test-worker=$TEST_WORKER"
-          [[ "$LINT" == success && "$TEST" == success && "$TEST_WORKER" == success ]]
+          echo "lint=$LINT test=$TEST test-worker=$TEST_WORKER docs=$DOCS"
+          [[ "$LINT" == success && "$TEST" == success && "$TEST_WORKER" == success && "$DOCS" == success ]]

@@ -35,11 +35,15 @@ mise run test         # tests
 mise run test-worker  # the Worker with a local D1
 mise run lint-fix     # format and lint
 mise run render       # regenerate guichet.usage.kdl and docs/cli
+mise run build-docs   # build the site and look for broken links
 mise run ci           # everything CI checks
 ```
 
 `guichet.usage.kdl` and `docs/cli` are generated from `crates/guichet/src/cli.rs`. Don't edit
 them.
+
+`docs` is published as [guichet.jdx.dev](https://guichet.jdx.dev). Its pages describe only
+what works today. A new page also needs a place in `docs/.vitepress/config.js`.
 
 ## Commits and pull requests
 
