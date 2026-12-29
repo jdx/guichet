@@ -1,5 +1,6 @@
 // Run the real native enrollment, WASM verifier and SQLite Durable Object.
 // Only the GitHub HTTP boundary is replaced. No live bindings or credentials.
+import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
@@ -58,7 +59,7 @@ async function enroll() {
 test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 60000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["index.js", "page.js", "github.js", "build"]) {
+  for (const file of ["index.js", "page.js", "browser.js", "github.js", "build"]) {
     cpSync(join(import.meta.dirname, file), join(dir, file), { recursive: true });
   }
   const config = JSON.parse(readFileSync(join(import.meta.dirname, "wrangler.jsonc")));
@@ -123,6 +124,21 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   }
   t.after(() => { if (!t.passed) console.log(log.slice(-1800)); });
   assert.equal((await request("/")).status, 200);
+  // Run the actual bundled response without any Worker globals.
+  const script = await (await request("/page.js")).text();
+  for (const pathname of ["/", "/enroll"]) {
+    const form = { hidden: true };
+    const section = { hidden: true };
+    const create = {};
+    const elements = { form, section, "#create": create };
+    await runInNewContext(script, {
+      document: { querySelector: selector => elements[selector] },
+      location: new URL(pathname, origin), URL,
+    });
+    assert.equal(form.hidden, pathname !== "/");
+    assert.equal(section.hidden, pathname !== "/enroll");
+    if (pathname === "/enroll") assert.equal(typeof create.onclick, "function");
+  }
   assert.equal((await request("/unsigned")).status, 403);
   assert.equal((await request("/direct")).status, 403);
   assert.equal((await request("/start", { pr }, "https://other.example")).status, 403);
