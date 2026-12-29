@@ -177,7 +177,7 @@ impl Store {
     }
 
     /// Save what a look found, and when to look again. That is soon if something has
-    /// changed meanwhile.
+    /// changed meanwhile. This does nothing if another look was faster.
     pub async fn looked_at_pull(
         &self,
         at: &DuePull,
@@ -189,8 +189,8 @@ impl Store {
             .batch(&[
                 sql!(
                     "UPDATE pulls SET facts = ?3, error = NULL, updated_at = max(updated_at, ?4),
-                       due_at = iif(due_at <> ?5, due_at, iif(updated_at > ?4, min(?6, ?7), ?6))
-                     WHERE repo = ?1 AND number = ?2",
+                       due_at = iif(updated_at > ?4, min(?6, ?7), ?6)
+                     WHERE repo = ?1 AND number = ?2 AND due_at = ?5",
                     at.repo,
                     at.number as i64,
                     serde_json::to_string(facts)?,
@@ -218,11 +218,13 @@ impl Store {
     pub async fn pull_failed(&self, at: &DuePull, error: &str, again: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE pulls SET error = ?3, due_at = ?4 WHERE repo = ?1 AND number = ?2",
+                "UPDATE pulls SET error = ?3, due_at = ?4
+                 WHERE repo = ?1 AND number = ?2 AND due_at = ?5",
                 at.repo,
                 at.number as i64,
                 error,
                 again.as_second(),
+                at.due_at,
             )])
             .await?;
         Ok(())
@@ -232,9 +234,10 @@ impl Store {
     pub async fn forget_pull(&self, at: &DuePull) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "DELETE FROM pulls WHERE repo = ?1 AND number = ?2",
+                "DELETE FROM pulls WHERE repo = ?1 AND number = ?2 AND due_at = ?3",
                 at.repo,
                 at.number as i64,
+                at.due_at,
             )])
             .await?;
         Ok(())
@@ -387,6 +390,7 @@ mod tests {
                 read_at: at(now),
                 blockers: Vec::new(),
                 reviewers: Vec::new(),
+                threads: 0,
             },
         }
     }
@@ -459,6 +463,20 @@ mod tests {
         let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1900))).unwrap();
         assert_eq!(pulls.rest[0].why[0], "it changed after guichet's last look");
         assert_eq!(due(&store, 1720).len(), 1);
+    }
+
+    #[test]
+    fn a_slow_look_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], 100, 1000);
+        let slow = due(&store, 1000).remove(0);
+        ready(store.pull_failed(&slow, "GitHub answered 500", at(3000))).unwrap();
+        ready(store.looked_at_pull(&slow, &seen(1000, 100, vec![]), at(5000))).unwrap();
+        ready(store.forget_pull(&slow)).unwrap();
+        let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1000))).unwrap();
+        assert!(pulls.ready.is_empty());
+        assert!(pulls.rest[0].why[0].contains("GitHub answered 500"));
+        assert_eq!(due(&store, 3000).len(), 1);
     }
 
     #[test]

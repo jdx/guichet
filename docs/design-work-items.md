@@ -113,8 +113,8 @@ requires it or not. Without any, a pull request can't be ready.
 
 If GitHub says that merging is blocked, guichet reads the rules of the branch. That is fine
 if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
-adds, and everything else that they require is there. The list is for what waits for this
-approval. The older branch protection settings can't be read, so guichet can't tell there,
+adds, and nothing else in them could be the reason. A rule that guichet doesn't know could
+be. The list is for what waits for this approval. The older branch protection settings can't be read, so guichet can't tell there,
 and says so. In someone else's project, nothing is ready, because the user can't merge.
 
 ### Review bots
