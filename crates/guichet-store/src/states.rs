@@ -220,7 +220,9 @@ impl Store {
         self.db
             .batch(&[sql!(
                 "UPDATE states SET waiting = 1, done_until = NULL, done_at = NULL, etag = NULL,
-                   due_at = min(coalesce(due_at, ?2), ?2)
+                   -- Always a new time, so that a look that is under way, which has seen it
+                   -- as done, isn't saved.
+                   due_at = iif(due_at <= ?2, due_at - 1, ?2)
                  WHERE done_at IS NOT NULL AND EXISTS (SELECT 1 FROM items i
                    WHERE i.subject_id = states.subject_id AND coalesce(i.moved_to, i.id) = ?1)",
                 item,
@@ -265,7 +267,7 @@ impl Store {
                      -- One index for each half. With OR, D1 would read every item.
                      FROM (SELECT subject_id FROM states INDEXED BY states_waiting WHERE waiting
                            UNION SELECT subject_id FROM states INDEXED BY states_done
-                             WHERE done_at > ?1 AND word_at <= done_until) listed
+                             WHERE done_at > ?1 AND word_at <= done_until AND NOT hidden) listed
                        CROSS JOIN states st ON st.subject_id = listed.subject_id
                        JOIN subjects s ON s.id = st.subject_id
                        JOIN items i ON i.subject_id = s.id
@@ -497,6 +499,34 @@ mod tests {
         let due = ready(store.due(at(300), 1)).unwrap().remove(0);
         assert_eq!(due.etag, None);
         assert!(due.waits(&seen));
+    }
+
+    #[test]
+    fn undo_during_a_look_leads_to_another_one() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
+        ready(store.looked(&due(100), &waits(50), Some(at(700)))).unwrap();
+        let id = ready(store.waiting(at(700))).unwrap().items[0].id;
+        ready(store.nothing_to_do(id, at(50), at(690))).unwrap();
+        // This one doesn't want to look again, because there is nothing to do.
+        let slow = due(700);
+        ready(store.undo(id, at(701))).unwrap();
+        ready(store.looked(&slow, &Look::Unchanged, None)).unwrap();
+        assert_eq!(listed(&store, 701)[0].1, false);
+        assert_eq!(due(701).etag, None);
+    }
+
+    #[test]
+    fn what_github_hides_after_nothing_to_do_is_gone() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
+        ready(store.looked(&due(100), &waits(50), Some(at(200)))).unwrap();
+        let id = ready(store.waiting(at(200))).unwrap().items[0].id;
+        ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
+        ready(store.looked(&due(200), &Look::Hidden, None)).unwrap();
+        assert!(listed(&store, 201).is_empty());
     }
 
     #[test]
