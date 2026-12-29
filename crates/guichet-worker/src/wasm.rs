@@ -118,6 +118,36 @@ pub async fn report(host: Host, stuck_hours: u32) -> Result<String, JsError> {
     run.await.map_err(thrown)
 }
 
+/// What the user tapped on the page.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+enum Tap {
+    /// `until` is the time of the last word that the page showed, in seconds.
+    NothingToDo {
+        item: i64,
+        until: i64,
+    },
+    Undo {
+        item: i64,
+    },
+}
+
+/// Do what the user tapped on the page. This only changes guichet's own database.
+#[wasm_bindgen]
+pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
+    let run = async {
+        let store = store(&host).await?;
+        match request(&tap)? {
+            Tap::NothingToDo { item, until } => {
+                let until = Timestamp::from_second(until)?;
+                store.nothing_to_do(item, until, clock()).await
+            }
+            Tap::Undo { item } => store.undo(item, clock()).await,
+        }
+    };
+    run.await.map_err(thrown)
+}
+
 #[derive(Deserialize)]
 struct SavedRequest {
     after: i64,

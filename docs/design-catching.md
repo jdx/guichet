@@ -212,7 +212,9 @@ it can change is who works on what, and the result of the independent check.
 
 The Worker shows the page only if Cloudflare Access passes it a signed-in person.
 Its `workers.dev` address has no login in front, so the page is closed there, and
-signing in doesn't open the database.
+signing in doesn't open the database. All that the page can change is what is on
+[the list of who is waiting](design-work-items.md#who-is-waiting). The Worker takes that
+only from the page itself and not from a form on another site.
 
 Whether guichet can be sure is worked out in one place, in `guichet-store`.
 guichet saves the result after every complete full read, and the page shows it. A

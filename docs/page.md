@@ -26,6 +26,9 @@ login in front of that one.
 Someone is waiting if they had the last word in an issue, pull request or discussion,
 and no agent has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
 
+Some last words need no answer. **Nothing to do** takes them off the list until someone
+writes again. You can undo it for 10 minutes. It changes nothing on GitHub.
+
 GitHub Apps don't count. If a machine uses an ordinary account, tell the Worker its name.
 Several names are separated by commas:
 

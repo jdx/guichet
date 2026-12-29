@@ -75,6 +75,8 @@ test("the page shows who is waiting, and what it doesn't know", () => {
   const html = (waiting) => render(row({ waiting }), NOW, undefined, "n");
   assert.match(html({ items: [], behind: 0, unknown: 0 }), /Waiting for you<\/h2>\s*<p>Nobody/);
   const item = {
+    id: 3,
+    done: false,
     name: "example/widget#7",
     url: "https://github.com/example/widget/issues/7",
     title: "<b>Help</b>",
@@ -90,6 +92,12 @@ test("the page shows who is waiting, and what it doesn't know", () => {
   assert.match(page, /#7 · someone wrote 2 hours ago · never answered/);
   assert.match(page, /· answered before/);
   assert.match(html({ items: [{ ...item, answered: null }] }), /wrote 2 hours ago<\/small>/);
+  const fields = `<input type="hidden" name="item" value="3"><input type="hidden" name="until" value="${NOW - 7200}">`;
+  assert.ok(page.includes(`action="/nothing-to-do">${fields}<button>Nothing to do<`));
+  const done = html({ items: [item, { ...item, done: true }] });
+  assert.match(done, /Waiting for you \(1\)/);
+  assert.match(done, /Taken off the list: &#60;b&#62;Help/);
+  assert.ok(done.includes(`action="/undo">${fields}<button>Undo<`));
   assert.match(page, /issues\/7">example\/widget#7<.*· it was closed/);
   assert.match(page, /may be incomplete. guichet still has to look at 1 item\. .* 2 items on GitHub/);
 });
@@ -316,6 +324,34 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const agents = await (await fetch(`${url}/status`, { headers: { authorization } })).text();
   assert.ok(!agents.includes("Quiet"), "agents don't get titles");
 
+  // Nothing to do there, until someone writes again.
+  const tap = async (path, fields, headers = { origin: signedIn }) => {
+    const body = new URLSearchParams(fields);
+    const answer = await fetch(signedIn + path, { method: "POST", body, headers, redirect: "manual" });
+    return [answer.status, answer.headers.get("location")];
+  };
+  const page = async () => (await fetch(`${signedIn}/`)).text();
+  const [, id, until] = /name="item" value="(\d+)"><input type="hidden" name="until" value="(\d+)"/.exec(html);
+  const fields = { item: id, until };
+  const elsewhere = [{}, { origin: "null" }, { origin: "https://example.com" }, { origin: signedIn, "sec-fetch-site": "cross-site" }];
+  for (const headers of elsewhere) assert.equal((await tap("/nothing-to-do", fields, headers))[0], 403);
+  for (const wrong of [{}, { item: id }, { item: "x", until }, { item: "1.5", until }]) {
+    assert.equal((await tap("/nothing-to-do", wrong))[0], 400);
+  }
+  assert.match(await page(), /Waiting for you \(1\)/);
+  github.requests = [];
+  assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
+  assert.match(await page(), /Waiting for you<\/h2>[^]*Taken off the list: Example 80/);
+  assert.deepEqual(await tap("/undo", { item: id }), [303, "/"]);
+  assert.match(await page(), /Waiting for you \(1\)/);
+  assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
+  assert.deepEqual(github.requests, [], "GitHub never hears about it");
+  const comments = github.pages["/repos/example/widget/issues/80/comments"];
+  comments.push({ user: { login: "someone", type: "User" }, created_at: "2026-01-03T00:00:00Z" });
+  github.notify(80);
+  assert.equal(await check(), 200);
+  assert.match(await page(), /Waiting for you \(1\)/);
+
   // It isn't time yet.
   github.requests = [];
   await fetch(`${url}/__scheduled`);
@@ -513,7 +549,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/start", "/stop"]) {
+      for (const path of ["/saved", "/compared", "/start", "/stop", ...(base === url ? ["/nothing-to-do", "/undo"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }
