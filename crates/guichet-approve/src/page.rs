@@ -23,16 +23,25 @@ const HERE: &str = "THE-CONTENT-GOES-HERE";
 
 /// What comes before and after the content of a page. The first part can be sent
 /// before the content is known, and `reading` says what it waits for. The style
-/// hides that once there is more.
-pub fn around(reading: Option<&str>, guichet: Option<&Url>) -> (String, String) {
+/// hides that once there is more, and the script adds the heading to the title.
+pub fn around(reading: &str, guichet: Option<&Url>) -> (String, String) {
+    shell("guichet approvals", Some(reading), guichet)
+}
+
+/// A whole page that doesn't have to wait for anything.
+fn whole(title: &str, content: Markup) -> String {
+    let (before, after) = shell(&format!("{title} · guichet approvals"), None, None);
+    before + &main(title, content).into_string() + &after
+}
+
+fn shell(title: &str, reading: Option<&str>, guichet: Option<&Url>) -> (String, String) {
     let whole = html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                // The script adds the heading.
-                title { "guichet approvals" }
+                title { (title) }
                 link rel="stylesheet" href="/page.css";
                 script src="/page.js" type="module" {}
             }
@@ -65,8 +74,14 @@ fn main(title: &str, content: Markup) -> Markup {
     html! { main { h1 tabindex="-1" { (title) } (content) } }
 }
 
-pub fn message(title: &str, text: &str) -> Markup {
-    main(title, html! { p { (text) } (back(None)) })
+pub fn failed() -> Markup {
+    let text = "Nothing was approved or changed by that.";
+    main("This page failed", html! { p { (text) } (back(None)) })
+}
+
+pub fn too_many() -> String {
+    let text = format!("At most {MAX_TARGETS} pull requests fit in one confirmation.");
+    whole("Too many", html! { p { (text) } (back(None)) })
 }
 
 fn back(guichet: Option<&Url>) -> Markup {
@@ -684,8 +699,8 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup
     )
 }
 
-pub fn new_passkey() -> Markup {
-    main(
+pub fn new_passkey() -> String {
+    whole(
         "Add a passkey",
         html! {
             p {

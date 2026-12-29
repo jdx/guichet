@@ -138,15 +138,10 @@ fn slow(
     reading: &str,
     main: impl FnOnce(&App) -> Markup + Send + 'static,
 ) -> Response {
-    let (before, after) = page::around(Some(reading), app.desk.config.guichet.as_ref());
+    let (before, after) = page::around(reading, app.desk.config.guichet.as_ref());
     let rest = async move {
         // It is too late for another status.
-        let main = blocking(app, main).await.unwrap_or_else(|_| {
-            page::message(
-                "This page failed",
-                "Nothing was approved or changed by that.",
-            )
-        });
+        let main = blocking(app, main).await.unwrap_or_else(|_| page::failed());
         main.into_string() + &after
     };
     let parts = stream::once(async { before })
@@ -177,8 +172,7 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
         }
     }
     if links.len() > MAX_TARGETS {
-        let text = format!("At most {MAX_TARGETS} pull requests fit in one confirmation.");
-        return Ok(html(page::message("Too many", &text)).into_response());
+        return Ok(Html(page::too_many()).into_response());
     }
     let reading = match links.len() {
         1 => "this pull request".to_string(),
@@ -248,12 +242,7 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
 }
 
 async fn new_passkey() -> Html<String> {
-    html(page::new_passkey())
-}
-
-fn html(main: Markup) -> Html<String> {
-    let (before, after) = page::around(None, None);
-    Html(before + &main.into_string() + &after)
+    Html(page::new_passkey())
 }
 
 type Answer = Result<Json<Value>, (StatusCode, Json<Value>)>;

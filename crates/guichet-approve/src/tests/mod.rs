@@ -949,9 +949,17 @@ fn says_at_once_what_it_reads() {
         let request = ureq::http::Request::get(format!("{}{path}", setup.base));
         let request = request.header("host", HOST).body(()).unwrap();
         let mut reply = setup.agent.run(request).unwrap().into_body().into_reader();
-        let mut start = [0; 4096];
-        let n = reply.read(&mut start).unwrap();
-        let start = String::from_utf8_lossy(&start[..n]).into_owned();
+        // It can arrive in pieces.
+        let mut start = Vec::new();
+        let mut piece = [0; 4096];
+        let start = loop {
+            let n = reply.read(&mut piece).unwrap_or(0);
+            start.extend_from_slice(&piece[..n]);
+            let text = String::from_utf8_lossy(&start).into_owned();
+            if n == 0 || text.contains(reading) || text.contains("<main>") {
+                break text;
+            }
+        };
         // Before anything can panic, because the server waits for it.
         let held = std::mem::take(&mut setup.github.world().hold_files);
         assert!(held && start.contains(reading), "{start}");
@@ -968,7 +976,7 @@ fn leads_back_to_guichet_only_if_it_knows_where_that_is() {
     let setup = Setup::new();
     let button = r#"href="https://guichet.example/">Back to guichet<"#;
     assert!(setup.get(CONFIRM_SEVEN).text.contains(button));
-    let (_, after) = crate::page::around(None, None);
+    let (_, after) = crate::page::around("nothing", None);
     assert!(after.contains("Back to the list") && !after.contains("guichet.example"));
 }
 

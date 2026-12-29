@@ -135,7 +135,9 @@ function show(action, outcomes, left, leftTitle) {
     ...section(approving ? "Approved" : "Withdrawn", list.done),
     ...section(leftTitle, left.map(([what, why]) => row(what, make("span", "meta", why)))),
   );
-  document.title = `${title} · guichet approvals`;
+  // The style hides this already, except in older browsers.
+document.querySelector(".reading")?.remove();
+document.title = `${title} · guichet approvals`;
   scrollTo(0, 0);
   heading.focus();
 }
