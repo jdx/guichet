@@ -113,7 +113,7 @@ fn world() -> (GoAhead, Seen) {
             change("src/other.rs", "@@ -9 +9 @@\n-a\n+b"),
             change("Cargo.toml", "@@ -5 +5 @@\n-a\n+b"),
         ],
-        posts: BTreeSet::from(["issuecomment-1".into()]),
+        posts: BTreeSet::from([post(1, person("someone"), -10, "Nice!").key()]),
         resolved: BTreeSet::new(),
         for_others: false,
     };
@@ -379,8 +379,8 @@ fn a_later_change_needs_the_word_of_an_agent() {
     );
     waits("no agent has said", |_, s| s.posts[1].review = true);
     // From before the go-ahead.
-    waits("no agent has said", |go, _| {
-        go.posts.insert("issuecomment-90".into());
+    waits("no agent has said", |go, s| {
+        go.posts.insert(s.posts[1].key());
     });
     asks("someone wrote", |_, s| {
         s.posts[1].author = person("someone")
@@ -551,7 +551,7 @@ fn findings_without_a_thread_count() {
     });
     // The owner saw them.
     let known = after(|go, s| {
-        go.posts.insert(found("").key());
+        go.posts.insert(found(&outside).key());
         s.posts.push(found(&outside));
     });
     assert_eq!(known, Verdict::Mark);
@@ -733,4 +733,59 @@ fn an_edit_counts_as_the_last_word() {
         let answer = format!("Fixed: {link}");
         seen.posts.push(post(9, person("owner"), 5, &answer));
     });
+}
+
+#[test]
+fn a_second_edit_in_the_same_second_is_new() {
+    asks("someone wrote something", |_, seen| {
+        seen.posts[0].body = "Not so nice.".into();
+    });
+    let mut edited = post(1, person("someone"), -10, "One.");
+    edited.edited_at = Some(at(-5));
+    let known = edited.key();
+    edited.body = "Two.".into();
+    assert_ne!(edited.key(), known);
+}
+
+#[test]
+fn a_bot_can_change_its_mind() {
+    let settled = |thread: &Thread| is_settled(thread, &world().1, &rules());
+    let mut agreed = thread(bot("coderabbitai"), OLD, "Not changing this.");
+    agreed.posts[0].body += "<review_comment_withdrawn>";
+    assert!(settled(&agreed));
+    let mut again = agreed.posts[0].clone();
+    again.anchor = "discussion_r3".into();
+    again.body = "This is still broken.".into();
+    // Later, or nobody knows.
+    for minute in [14, 16] {
+        again.at = at(minute);
+        let mut thread = agreed.clone();
+        thread.posts.push(again.clone());
+        assert!(!settled(&thread), "{minute}");
+    }
+}
+
+#[test]
+fn a_finding_in_the_newest_commit_is_not_fixed_yet() {
+    let settled = |thread: &Thread| is_settled(thread, &world().1, &rules());
+    let mut fixed = thread(bot("cursor"), OLD, "Fixed.");
+    assert!(settled(&fixed));
+    let mut second = fixed.posts[0].clone();
+    second.commit = Some(NEW.into());
+    fixed.posts.insert(1, second);
+    assert!(!settled(&fixed));
+}
+
+#[test]
+fn a_required_check_can_be_from_a_review_bot() {
+    let judge = |conclusion: &str| {
+        let (go, mut seen) = world();
+        seen.checks[3].conclusion = Some(conclusion.into());
+        seen.checks[3].summary = "Bugbot Review: found nothing".into();
+        let mut rules = rules();
+        rules.ci.push("cursor:Cursor Bugbot".into());
+        judge(&go, &seen, &rules)
+    };
+    assert_eq!(judge("success"), Verdict::Mark);
+    assert!(matches!(judge("neutral"), Verdict::Wait(_)));
 }

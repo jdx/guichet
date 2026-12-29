@@ -8,6 +8,7 @@
 use crate::risk::risks;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// Nothing may have changed for this long. GitHub and the bots need some time to show
@@ -88,11 +89,14 @@ pub struct Post {
 }
 
 impl Post {
-    /// Another one after an edit, because that can say something new.
+    /// Another one after an edit, because that can say something new. The time alone isn't
+    /// enough, because there can be two edits in the same second.
     pub fn key(&self) -> String {
+        let digest = Sha256::digest(self.body.as_bytes());
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         match self.edited_at {
-            Some(at) => format!("{}@{at}", self.anchor),
-            None => self.anchor.clone(),
+            Some(at) => format!("{}@{at}#{digest}", self.anchor),
+            None => format!("{}#{digest}", self.anchor),
         }
     }
 
@@ -525,10 +529,11 @@ fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
     if !first.by_bot(&rules.reviewers) {
         return false;
     }
-    // CodeRabbit writes these into its own comments.
-    let agreed = (thread.posts.iter()).any(|post| {
-        post.author.as_ref() == Some(author)
-            && !post.edited_by_other
+    let by_author = || (thread.posts.iter()).filter(|post| post.author.as_ref() == Some(author));
+    // CodeRabbit writes these into its own comments. What it said last counts, because it
+    // can change its mind.
+    let agreed = newest(by_author()).iter().all(|post| {
+        !post.edited_by_other
             && ["<review_comment_addressed>", "<review_comment_withdrawn>"]
                 .iter()
                 .any(|mark| post.body.contains(mark))
@@ -537,11 +542,13 @@ fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
     // An edit can say something new, so the last word isn't always the last comment.
     let answered = (newest(thread.posts.iter()).iter())
         .all(|last| last.author.as_ref().is_some_and(is_owner) && says_fixed(&last.body));
+    // The answer can't be about something that the bot found in the newest commit.
     let fixed = answered
-        && first
-            .commit
-            .as_ref()
-            .is_some_and(|commit| *commit != seen.commit);
+        && by_author().all(|post| {
+            post.commit
+                .as_ref()
+                .is_some_and(|commit| *commit != seen.commit)
+        });
     agreed || fixed
 }
 
@@ -584,7 +591,10 @@ fn checks(seen: &Seen, rules: &Rules, wait: &mut Vec<String>, late: &mut Vec<Str
             late.push(format!("{name} hasn't finished its review"));
         }
     }
-    let others = || (seen.checks.iter()).filter(|c| !rules.reviewers.contains(&app(c)));
+    // One that is required has to pass, also if it is from a review bot.
+    let required = |c: &Check| rules.ci.contains(&format!("{}:{}", app(c), c.name));
+    let others =
+        || (seen.checks.iter()).filter(|c| !rules.reviewers.contains(&app(c)) || required(c));
     for wanted in &rules.ci {
         if !others().any(|c| c.app.is_some() && format!("{}:{}", app(c), c.name) == *wanted) {
             wait.push(format!("the check {wanted} hasn't begun"));
