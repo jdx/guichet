@@ -1,0 +1,48 @@
+---
+description: The page that shows who is waiting for you and what is being worked on, and how to open it only for yourself.
+---
+
+# The page
+
+The Worker shows a page with who is waiting for you, what is being worked on and whether
+[anything can be missing](status.md), for whoever signs in.
+
+## Open it for yourself
+
+Without a login in front of it, the page stays closed:
+
+1. Give the Worker a domain of yours, under **Settings** > **Domains & Routes** in
+   the Cloudflare dashboard.
+2. Protect that domain with a self-hosted application in
+   [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/),
+   and allow only yourself.
+
+The `guichet` command keeps using the `workers.dev` address and its token. Don't put the
+login in front of that one.
+
+## Who is waiting
+
+Someone is waiting if they had the last word in an issue, pull request or discussion,
+and no agent has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
+
+GitHub Apps don't count. If a machine uses an ordinary account, tell the Worker its name.
+Several names are separated by commas:
+
+```bash
+mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put MACHINES --name guichet
+```
+
+It isn't a secret, but a deploy keeps secrets and removes other settings.
+
+## Link to approvals
+
+If you [approve pull requests with a passkey](approvals/README.md), the page can link
+to where you do that. Set `APPROVALS` the same way, to the address of that page and the
+repositories it is for:
+
+```text
+https://machine.example.ts.net example/widget example/gadget
+```
+
+The page then links to the list of pull requests to approve, and from each pull request
+it shows in these repositories to its approval. guichet itself can't approve anything.
