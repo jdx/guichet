@@ -46,6 +46,9 @@ pub struct Entry {
     pub number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The pull requests that this one is on top of. Its commit contains theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_run: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +152,29 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
     Ok(approved)
 }
 
+/// The commits that were approved while they were on top of `number`, by pull
+/// request, and still have an approval. It counts for the changes of `number` too.
+pub fn on_top(
+    dir: &Path,
+    repository: &str,
+    number: u64,
+) -> Result<BTreeMap<u64, BTreeSet<String>>> {
+    let approved = approved(dir)?;
+    let mut found: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for entry in read(dir)?.into_iter().flatten() {
+        let (Some(upper), Some(commit)) = (entry.number, entry.commit) else {
+            continue;
+        };
+        if entry.repository.as_deref() == Some(repository)
+            && entry.on.contains(&number)
+            && (approved.get(&(repository.to_string(), upper))).is_some_and(|c| c.contains(&commit))
+        {
+            found.entry(upper).or_default().insert(commit);
+        }
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +230,7 @@ mod tests {
             repository: Some("example/widget".into()),
             number: Some(7),
             commit: None,
+            on: Vec::new(),
             check_run: None,
             detail: None,
         }

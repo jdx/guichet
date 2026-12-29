@@ -79,7 +79,14 @@ pub fn list(listing: &Listing) -> Markup {
 
 /// `several` is whether more than one can be selected.
 fn section(repository: &str, section: &Section, several: bool) -> Markup {
-    let (first, rest): (Vec<_>, Vec<_>) = section.rows.iter().partition(|row| row.waiting());
+    // A stack stays together, even if some of it is approved.
+    let stack = |row: &Row| row.pull.stack.as_ref().map(|s| s.number);
+    let waiting: Vec<_> = (section.rows.iter())
+        .filter(|row| row.waiting())
+        .filter_map(stack)
+        .collect();
+    let (first, rest): (Vec<_>, Vec<_>) = (section.rows.iter())
+        .partition(|row| row.waiting() || stack(row).is_some_and(|s| waiting.contains(&s)));
     html! {
         h2 { (repository) }
         @if !section.complete { p.bad { "There are more open pull requests than this list shows." } }
@@ -109,30 +116,43 @@ fn section(repository: &str, section: &Section, several: bool) -> Markup {
                         bdi { (plain(&row.pull.title, MAX)) }
                     }
                     (facts(&row.pull, &row.state))
-                    @if row.waiting() { (approve_here(repository, row, &link)) }
+                    @if row.waiting() { (approve_here(row, &link)) }
                 }
             }
         }
     }
 }
 
-/// What it changes, and the button that approves it right away.
-fn approve_here(repository: &str, row: &Row, link: &str) -> Markup {
-    let target = row.target(repository);
+/// What it changes, and the button that approves it right away, together with
+/// what is below.
+fn approve_here(row: &Row, link: &str) -> Markup {
+    let offered = !row.offer.is_empty();
+    let text = match row.offer.as_slice() {
+        [several @ .., last] if !several.is_empty() => {
+            let several: Vec<_> = several.iter().map(|t| format!("#{}", t.number)).collect();
+            format!(
+                "Approve {} and #{} together",
+                several.join(", "),
+                last.number
+            )
+        }
+        _ => "Approve".into(),
+    };
     html! {
         @match &row.files {
             Files::Read(changes) => {
                 p { (size(&row.pull)) }
+                (on_top(&row.below))
                 (incomplete(&row.pull, changes))
                 (risky(changes, MAX_NAMED))
             }
             Files::Failed(e) => p.bad { "Its files aren't known: " (plain(e, MAX_PATH)) },
             Files::NotRead => p.quiet { "Its files weren't read for this list." },
         }
-        @if let Some(target) = &target { (button("approve", &[target], "Approve")) }
+        @if offered { (button("approve", &row.offer, &text)) }
         p.links {
             a href=(format!("/confirm?pr={link}")) {
-                @if target.is_some() { "All files" } @else { "Look at it and approve" }
+                @if offered { "All files" } @else { "Look at it and approve" }
             }
             " "
             a href=(link) target="_blank" rel="noreferrer" { "Open on GitHub" }
@@ -141,7 +161,7 @@ fn approve_here(repository: &str, row: &Row, link: &str) -> Markup {
 }
 
 /// Asks for the passkey and shows what happened below.
-fn button(action: &str, targets: &[&Target], text: &str) -> Markup {
+fn button(action: &str, targets: &[Target], text: &str) -> Markup {
     // Can't fail: it is only text and numbers.
     let json = serde_json::to_string(targets).unwrap_or_default();
     html! {
@@ -207,7 +227,7 @@ fn facts(pull: &Pull, state: &State) -> Markup {
 }
 
 pub fn confirm(found: &[Details], refused: &[(String, String)]) -> Markup {
-    let targets: Vec<_> = found.iter().map(|d| &d.target).collect();
+    let targets: Vec<_> = found.iter().map(|d| d.target.clone()).collect();
     let content = html! {
         @for details in found { (self::details(details)) }
         @if !found.is_empty() { (from_others()) }
@@ -223,12 +243,24 @@ pub fn confirm(found: &[Details], refused: &[(String, String)]) -> Markup {
     )
 }
 
-/// `left` is how many approvals didn't fit.
-pub fn withdraw(found: &[Approvals], left: usize, refused: &[(String, String)]) -> Markup {
-    let targets: Vec<_> = found.iter().flat_map(|a| &a.targets).collect();
+/// `left` is how many approvals didn't fit, and `above` whether there are some
+/// that nobody asked for, because they are on top of the others.
+pub fn withdraw(
+    found: &[Approvals],
+    left: usize,
+    above: bool,
+    refused: &[(String, String)],
+) -> Markup {
+    let targets: Vec<_> = (found.iter()).flat_map(|a| a.targets.clone()).collect();
     let content = html! {
         @if left > 0 {
             p.bad { (left) " more didn't fit. Load this page again afterwards to withdraw them too." }
+        }
+        @if above {
+            p {
+                "Approvals of pull requests on top are included, because they cover the "
+                "changes below them too."
+            }
         }
         @for Approvals { pull, targets } in found.iter().filter(|a| !a.targets.is_empty()) {
             section.pull {
@@ -259,7 +291,7 @@ pub fn withdraw(found: &[Approvals], left: usize, refused: &[(String, String)]) 
 fn confirmation(
     title: &str,
     action: &str,
-    targets: &[&Target],
+    targets: &[Target],
     text: &str,
     content: Markup,
     refused: &[(String, String)],
@@ -287,6 +319,7 @@ fn details(details: &Details) -> Markup {
     let Details {
         target,
         pull,
+        below,
         changes,
         state,
     } = details;
@@ -310,6 +343,7 @@ fn details(details: &Details) -> Markup {
                 dt { "Branch" } dd { bdi { (plain(&pull.head.branch, MAX)) } }
             }
             (facts(pull, state))
+            (on_top(below))
             (incomplete(pull, changes))
             (risky(changes, usize::MAX))
             @if !other.is_empty() {
@@ -326,6 +360,14 @@ fn size(pull: &Pull) -> Markup {
     html! {
         "+" (pull.additions) " −" (pull.deletions) " in " (count(pull.changed_files, "file"))
         ", " (count(pull.commits, "commit"))
+    }
+}
+
+/// The size and the files are without what is below.
+fn on_top(below: &[Pull]) -> Markup {
+    let numbers: Vec<_> = below.iter().map(|p| format!("#{}", p.number)).collect();
+    html! {
+        @if !below.is_empty() { p { "On top of " (numbers.join(", ")) "." } }
     }
 }
 

@@ -30,6 +30,9 @@ const MAX_PAGES: usize = 30;
 /// can't be told from it.
 const SETTLED: SignedDuration = SignedDuration::from_secs(5);
 
+/// Open pull requests that one can be on top of. Each is read from GitHub.
+const MAX_BELOW: usize = 10;
+
 /// What the app may be allowed to do. More is reported as a problem.
 pub const PERMISSIONS: &[(&str, &str)] = &[
     ("checks", "write"),
@@ -88,6 +91,7 @@ pub struct Pull {
     pub user: Option<User>,
     pub head: Side,
     pub base: Side,
+    pub stack: Option<Stack>,
     #[serde(default)]
     auto_merge: Option<Value>,
     // Only when it is read by itself, not in a list.
@@ -113,6 +117,21 @@ pub struct Side {
     pub sha: String,
     /// Missing when a fork was deleted.
     pub repo: Option<Repository>,
+}
+
+/// Pull requests on top of each other, which GitHub merges together.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Stack {
+    pub number: u64,
+    /// Counted from the lowest one.
+    pub position: u64,
+    base: Base,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Base {
+    #[serde(rename = "ref")]
+    branch: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -142,19 +161,28 @@ impl Pull {
         }
     }
 
+    /// Whether it goes into the branch of another pull request, and with that one
+    /// into the default branch.
+    fn on_top(&self) -> bool {
+        let default = self.base.repo.as_ref().map(|r| r.default_branch.as_str());
+        let stack = self.stack.as_ref().map(|s| s.base.branch.as_str());
+        default.is_some() && default != Some(&self.base.branch) && default == stack
+    }
+
     /// Why it can't be marked, whatever its commit is.
     ///
     /// A check run belongs to a commit and counts for every pull request with
     /// that commit. One into another branch could look harmless there, and the
-    /// same commit could then go into the default branch.
+    /// same commit could then go into the default branch. In a stack, that is
+    /// what [`GitHub::below`] is for.
     pub fn problem(&self) -> Option<String> {
         let default = self.base.repo.as_ref().map(|r| r.default_branch.as_str());
         if self.merged_at.is_some() {
             Some("it is already merged".into())
         } else if self.state != "open" {
             Some("it is closed".into())
-        } else if default != Some(&self.base.branch) {
-            Some("it doesn't go into the default branch".into())
+        } else if default != Some(&self.base.branch) && !self.on_top() {
+            Some("it doesn't go into the default branch, and isn't in a stack that does".into())
         } else {
             None
         }
@@ -309,14 +337,129 @@ impl GitHub {
         Ok(pull)
     }
 
+    /// The open pull requests that `pull` is on top of, the lowest one first.
+    ///
+    /// The commit of `pull` contains theirs too. So an approval of it is also one
+    /// of everything below, and that has to be exactly what they show. It is an
+    /// error if anything about that isn't certain.
+    pub fn below(&self, repository: &str, pull: &Pull) -> Result<Vec<Pull>> {
+        #[derive(Deserialize)]
+        struct Entry {
+            number: u64,
+            state: String,
+        }
+        #[derive(Deserialize)]
+        struct Entries {
+            pull_requests: Vec<Entry>,
+        }
+        let Some(stack) = pull.stack.as_ref().filter(|_| pull.on_top()) else {
+            return Ok(Vec::new());
+        };
+        let path = format!("/repos/{repository}/stacks/{}", stack.number);
+        let entries = self.read::<Entries>(repository, &path)?.pull_requests;
+        let numbers: Vec<_> = (entries.iter())
+            .take_while(|entry| entry.number != pull.number)
+            .filter(|entry| entry.state == "open")
+            .map(|entry| entry.number)
+            .collect();
+        ensure!(
+            numbers.len() <= MAX_BELOW,
+            "it is on top of {} pull requests, and at most {MAX_BELOW} can be read",
+            numbers.len()
+        );
+        let below = (numbers.iter())
+            .map(|number| self.pull(repository, *number))
+            .collect::<Result<Vec<_>>>()?;
+        let changed = "its stack changed while it was being read. Load the page again";
+        ensure!(below.first().is_some_and(|p| !p.on_top()), changed);
+        for lower in &below {
+            if let Some(problem) = lower.problem() {
+                bail!("it is on top of #{}, but {problem}", lower.number);
+            }
+        }
+        for (lower, upper) in below.iter().zip(below.iter().skip(1).chain([pull])) {
+            ensure!(
+                lower.fork().is_none() && upper.base.branch == lower.head.branch,
+                changed
+            );
+            // GitHub compares it with `base.sha`, which can be older than what is in
+            // the branch by now. What only that one has would be shown nowhere.
+            ensure!(
+                upper.base.sha == lower.head.sha
+                    && self.contains(repository, upper, &lower.head.sha)?,
+                "#{} isn't up to date with #{}. Rebase the stack first",
+                upper.number,
+                lower.number
+            );
+        }
+        Ok(below)
+    }
+
+    /// Whether the commit of `pull` was made on top of `commit`.
+    fn contains(&self, repository: &str, pull: &Pull, commit: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Id {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+            parents: Vec<Id>,
+        }
+        let path = format!("/repos/{repository}/pulls/{}/commits", pull.number);
+        let (commits, _) = self.pages::<Commit>(repository, &path)?;
+        let listed = commits.len() as u64;
+        let mut parents: HashMap<_, _> = (commits.into_iter())
+            .map(|commit| (commit.sha, commit.parents))
+            .collect();
+        // From the commit itself, because the list can be about a newer one.
+        let mut next = vec![pull.head.sha.clone()];
+        while let Some(sha) = next.pop() {
+            if sha == commit {
+                return Ok(true);
+            }
+            next.extend((parents.remove(&sha).into_iter().flatten()).map(|id| id.sha));
+        }
+        // GitHub lists at most 250. A rebase wouldn't help then.
+        ensure!(
+            listed >= pull.commits,
+            "GitHub lists only {listed} of the {} commits of #{}, so what it is on top of isn't \
+             certain",
+            pull.commits,
+            pull.number
+        );
+        Ok(false)
+    }
+
+    /// Whether nobody changed `pull` since shortly before it was read.
+    fn unchanged(&self, repository: &str, pull: &Pull) -> Result<bool> {
+        // GitHub's times have no fractions, so a change in the same second would
+        // look like none. Whatever this is about was asked for after `answered_at`,
+        // so a change around then has a later time. Both times are from GitHub's
+        // clock.
+        let quiet = (pull.answered_at).is_some_and(|at| pull.updated_at + SETTLED < at);
+        let again = self.pull(repository, pull.number)?;
+        Ok(quiet
+            && again.updated_at == pull.updated_at
+            && again.head.sha == pull.head.sha
+            && again.base.branch == pull.base.branch
+            && again.base.sha == pull.base.sha)
+    }
+
     /// The files that `pull` changes, and whether that is all of them.
     ///
     /// GitHub lists them for the newest commit and the base branch, whichever they
     /// are by now. So a push or another base at the right moment could show other
     /// files, and the list only counts if the pull request didn't change at all
     /// around the time. Most entries name their commit too, which is checked as
-    /// well.
-    pub fn files(&self, repository: &str, pull: &Pull) -> Result<(Vec<ChangedFile>, bool)> {
+    /// well. A push to the branch below doesn't change it, so the last one in
+    /// `below` has to stay the same too.
+    pub fn files(
+        &self,
+        repository: &str,
+        pull: &Pull,
+        below: &[Pull],
+    ) -> Result<(Vec<ChangedFile>, bool)> {
         let path = format!("/repos/{repository}/pulls/{}/files", pull.number);
         let (files, complete) = self.pages::<ChangedFile>(repository, &path)?;
         let commit = format!("ref={}", pull.head.sha);
@@ -327,17 +470,12 @@ impl GitHub {
                     .and_then(|url| url.rsplit_once('?'))
                     .is_some_and(|(_, query)| query == commit)
         };
-        // GitHub's times have no fractions, so a change in the same second would
-        // look like none. The files were asked for after `answered_at`, so a change
-        // around then has a later time. Both times are from GitHub's clock.
-        let quiet = (pull.answered_at).is_some_and(|at| pull.updated_at + SETTLED < at);
-        let again = self.pull(repository, pull.number)?;
+        let mut unchanged = files.iter().all(same);
+        for pull in below.last().into_iter().chain([pull]) {
+            unchanged = unchanged && self.unchanged(repository, pull)?;
+        }
         ensure!(
-            quiet
-                && again.updated_at == pull.updated_at
-                && again.head.sha == pull.head.sha
-                && again.base.branch == pull.base.branch
-                && files.iter().all(same),
+            unchanged,
             "it changed while it was being read. Load the page again in a few seconds"
         );
         let complete = complete && files.len() as u64 == pull.changed_files;

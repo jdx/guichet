@@ -4,10 +4,9 @@
 //! Nobody logs in: whoever can reach the page can look at it. Every change
 //! needs a passkey.
 
-use crate::Clock;
 use crate::desk::{Action, Desk, MAX_TARGETS, Target};
-use crate::page;
-use crate::view::{Cache, approvals, details};
+use crate::view::{Cache, Details, approvals, details};
+use crate::{Clock, journal, page};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -18,6 +17,7 @@ use axum::{Json, Router};
 use maud::Html as Markup;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
@@ -169,18 +169,66 @@ async fn confirm(
         }
         match action {
             Action::Approve => {
-                let found = read(&pulls, &mut refused, |repository, number| {
+                let ask = |repository: &str, number| {
                     let details = details(&app.desk, repository, number)?;
                     match details.pull.problem() {
                         Some(problem) => Err(eyre::eyre!(problem)),
                         None => Ok(details),
                     }
-                });
-                page::confirm(&found, &refused)
+                };
+                let mut found = read(&pulls, &mut refused, ask);
+                // An approval covers what is below too, so that is shown as well.
+                let mut more = Vec::new();
+                for upper in &found {
+                    for lower in &upper.below {
+                        let pull = (upper.target.repository.clone(), lower.number);
+                        if !pulls.contains(&pull) && !more.contains(&pull) {
+                            more.push(pull);
+                        }
+                    }
+                }
+                let (approved, more): (Vec<_>, Vec<_>) = read(&more, &mut refused, ask)
+                    .into_iter()
+                    .partition(|d| d.state.approved());
+                found.extend(more);
+                let found = without_gaps(found, &approved, &mut refused);
+                if found.len() > MAX_TARGETS {
+                    let text = format!(
+                        "At most {MAX_TARGETS} pull requests fit in one confirmation, and with \
+                         those below, these are {}.",
+                        found.len()
+                    );
+                    return page::message("Too many", &text);
+                }
+                page::confirm(&lowest_first(found), &refused)
             }
             Action::Withdraw => {
+                // Approvals of what was on top cover these changes too. Others of the
+                // same pull requests don't.
+                let mut above: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+                for (repository, number) in &pulls {
+                    match journal::on_top(&config.dir, repository, *number) {
+                        Ok(found) => {
+                            for (upper, commits) in found {
+                                let pull = (repository.clone(), upper);
+                                if !pulls.contains(&pull) {
+                                    above.entry(pull).or_default().extend(commits);
+                                }
+                            }
+                        }
+                        Err(e) => refused.push((
+                            format!("What is on top of {repository}#{number}"),
+                            format!("{e:#}"),
+                        )),
+                    }
+                }
+                pulls.extend(above.keys().cloned());
                 let mut found = read(&pulls, &mut refused, |repository, number| {
-                    approvals(&app.desk, repository, number)
+                    let mut approvals = approvals(&app.desk, repository, number)?;
+                    if let Some(commits) = above.get(&(repository.to_string(), number)) {
+                        (approvals.targets).retain(|target| commits.contains(&target.commit));
+                    }
+                    Ok(approvals)
                 });
                 let mut room = MAX_TARGETS;
                 let mut left = 0;
@@ -189,11 +237,55 @@ async fn confirm(
                     approvals.targets.truncate(room);
                     room -= approvals.targets.len();
                 }
-                page::withdraw(&found, left, &refused)
+                page::withdraw(&found, left, !above.is_empty(), &refused)
             }
         }
     });
     Ok(html(page.await?))
+}
+
+/// Leave out what is on top of something that isn't in `found` or `approved`.
+fn without_gaps(
+    found: Vec<Details>,
+    approved: &[Details],
+    refused: &mut Vec<(String, String)>,
+) -> Vec<Details> {
+    let known: Vec<_> = (found.iter().chain(approved))
+        .map(|d| d.target.clone())
+        .collect();
+    let missing = |upper: &Details| {
+        (upper.below.iter())
+            .map(|lower| Target::of(&upper.target.repository, lower))
+            .find(|lower| !known.contains(lower))
+    };
+    let mut complete = Vec::new();
+    for upper in found {
+        match missing(&upper) {
+            None => complete.push(upper),
+            Some(lower) => refused.push((
+                format!("{}#{}", upper.target.repository, upper.target.number),
+                format!("it is on top of #{}, which can't be included", lower.number),
+            )),
+        }
+    }
+    complete
+}
+
+/// Put each one after those that it is on top of. Otherwise, the order stays.
+fn lowest_first(mut rest: Vec<Details>) -> Vec<Details> {
+    let mut sorted = Vec::new();
+    while !rest.is_empty() {
+        let is_below = |lower: &Details, upper: &Details| {
+            lower.target.repository == upper.target.repository
+                && (upper.below.iter()).any(|p| p.number == lower.target.number)
+        };
+        // Some may have changed in between, so that each seems to be on top.
+        let next = (rest.iter())
+            .position(|upper| !rest.iter().any(|lower| is_below(lower, upper)))
+            .unwrap_or(0);
+        sorted.push(rest.remove(next));
+    }
+    sorted
 }
 
 /// Read each pull request, and note why the others can't be included.

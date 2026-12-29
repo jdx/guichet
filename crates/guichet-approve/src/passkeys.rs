@@ -177,6 +177,7 @@ impl Passkeys {
             repository: None,
             number: None,
             commit: None,
+            on: Vec::new(),
             check_run: None,
             detail: None,
         };

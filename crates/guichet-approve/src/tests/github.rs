@@ -21,6 +21,9 @@ pub struct World {
     pub pulls: BTreeMap<u64, Value>,
     pub files: Vec<Value>,
     pub check_runs: Vec<Value>,
+    /// What the newest commit of each pull request was made on top of, if that
+    /// isn't what it goes into.
+    pub parents: BTreeMap<u64, String>,
     pub reviews: Vec<Value>,
     /// Everything that was sent with `POST`, except for tokens.
     pub posts: Vec<(String, Value)>,
@@ -32,6 +35,8 @@ pub struct World {
     pub broken_checks: bool,
     /// Answer only new check runs with this status, after taking them.
     pub broken_marks: Option<u16>,
+    /// Refuse check runs for this commit.
+    pub refused_mark: Option<String>,
     /// Take approvals at once, but answer them late.
     pub slow_approvals: bool,
     /// Take check runs at once, but don't answer them while this is set.
@@ -41,6 +46,8 @@ pub struct World {
     pub most_marking: usize,
     /// Seconds that GitHub's clock is ahead.
     pub ahead: i64,
+    /// Don't answer which files this one changes.
+    pub broken_files: Option<u64>,
     /// Listing files takes ten seconds.
     pub slow_files: bool,
     /// Don't answer which files there are while this is set.
@@ -53,9 +60,9 @@ pub struct World {
     pub push_after_files: Option<String>,
     /// Give a pull request this commit once the list was read.
     pub push_after_list: Option<(u64, String)>,
-    /// Someone changed the commit or the base and changed it back, while the
-    /// files were read.
-    pub change_and_restore: bool,
+    /// Someone changed the commit or the base of this one and changed it back,
+    /// while files were read.
+    pub change_and_restore: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -97,6 +104,27 @@ impl FakeGitHub {
             "commits": 1,
         });
         self.world().pulls.insert(number, pull);
+    }
+
+    /// Put pull requests on top of each other, the lowest one first.
+    pub fn stack(&self, numbers: &[u64]) {
+        for (i, number) in numbers.iter().enumerate() {
+            let below = i
+                .checked_sub(1)
+                .map(|i| self.world().pulls[&numbers[i]].clone());
+            self.change(*number, |pull| {
+                pull["stack"] = json!({
+                    "number": numbers[0] + 1000,
+                    "position": i + 1,
+                    "size": numbers.len(),
+                    "base": { "ref": "main", "sha": "f".repeat(40) },
+                });
+                if let Some(below) = &below {
+                    pull["base"]["ref"] = below["head"]["ref"].clone();
+                    pull["base"]["sha"] = below["head"]["sha"].clone();
+                }
+            });
+        }
     }
 
     pub fn change(&self, number: u64, change: impl Fn(&mut Value)) {
@@ -207,8 +235,32 @@ fn respond(
                 }
             }
         }
+        ("GET", ["repos", "example", "widget", "stacks", number]) => {
+            let mut pulls: Vec<_> = (world.pulls.values())
+                .filter(|p| p["stack"]["number"].as_u64() == number.parse().ok())
+                .collect();
+            pulls.sort_by_key(|p| p["stack"]["position"].as_u64());
+            json!({ "pull_requests": pulls })
+        }
+        ("GET", ["repos", "example", "widget", "pulls", number, "commits"]) => {
+            let number = number.parse().unwrap();
+            let pull = &world.pulls[&number];
+            let parent = match world.parents.get(&number) {
+                Some(parent) => json!(parent),
+                None => pull["base"]["sha"].clone(),
+            };
+            // Two commits, so that the lower one isn't in the first entry's parents.
+            let middle = format!("{number:040}");
+            json!([
+                { "sha": middle, "parents": [{ "sha": parent }] },
+                { "sha": pull["head"]["sha"], "parents": [{ "sha": middle }] },
+            ])
+        }
         ("GET", ["repos", "example", "widget", "pulls", number, "files"]) => {
             let number = number.parse().unwrap();
+            if world.broken_files == Some(number) {
+                return (StatusCode::BAD_GATEWAY, "down").into_response();
+            }
             let sha = world.pulls[&number]["head"]["sha"].clone();
             let mut files = world.files.clone();
             if files.is_empty() {
@@ -226,8 +278,9 @@ fn respond(
             if world.slow_files {
                 world.ahead += 10;
             }
-            if world.change_and_restore {
-                world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
+            if let Some(changed) = world.change_and_restore {
+                world.pulls.get_mut(&changed).unwrap()["updated_at"] =
+                    "2026-01-01T00:00:01Z".into();
             }
             json!(
                 files
@@ -254,6 +307,9 @@ fn respond(
         }
         ("POST", ["repos", "example", "widget", "check-runs"]) => {
             assert_eq!(login, "Bearer token-write");
+            if world.refused_mark.as_deref() == body["head_sha"].as_str() {
+                return (StatusCode::UNPROCESSABLE_ENTITY, "no").into_response();
+            }
             let id = 1000 + world.posts.len() as u64;
             let mut run = body.clone();
             run["id"] = id.into();
