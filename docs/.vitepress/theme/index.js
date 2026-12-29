@@ -20,7 +20,7 @@ export default {
           "home-hero-info-after": notice,
           "doc-before": notice,
           "home-hero-image": example && (() => h("pre", { class: "example", tabindex: 0 }, example)),
-          "not-found": () => h(NotFound),
+          "not-found": () => h(NotFound, null, notice),
           "layout-bottom": () => h(SearchCode),
         });
       };

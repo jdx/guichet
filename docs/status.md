@@ -4,7 +4,8 @@ description: What guichet status prints, and how guichet tells whether it can ha
 
 # Is anything missing?
 
-`guichet status` shows the totals, and whether guichet can be sure that it has everything:
+`guichet status` shows the totals, and whether guichet knows of anything that it could have
+missed:
 
 ```text
 GitHub lists    214 threads (3 minutes ago)
@@ -32,13 +33,12 @@ Sure: yes
 | Not listed | Saved threads that have left GitHub's list. They stay saved |
 | Gaps | Times longer than five minutes without a successful check |
 
-[The page](page.md) shows the same without a command.
+[The page](page.md) shows this without a command, except for the number of work items.
 
 ## When it isn't sure
 
-If the Worker was stopped, GitHub or the database was down or something else
-could have made it miss a notification, `guichet status` says `Sure: NO` with the reasons,
-and exits with 1.
+If guichet knows of a reason why it could have missed something, `guichet status` says
+`Sure: NO` with the reason, and exits with 1. These are the most common ones:
 
 - **The last check or complete read is too old.** This goes away by itself once the Worker
   reads the list again. If a check failed, the error is shown.
@@ -47,8 +47,15 @@ and exits with 1.
 - **Threads left the list around a gap.** Others may have left with them before guichet
   saw them. That stays too.
 
-[How it can tell](design-catching.md#how-completeness-is-proved) describes the design and
-[what it can't see](design-catching.md#what-it-cant-see).
+## What `Sure: yes` can't promise
+
+A thread that arrives and is marked done between two checks can be gone without a trace, and
+guichet still says `Sure: yes`. Checks are usually about a minute apart. In a gap that time
+is longer, and `guichet status` says next to the gap that such a thread may not show.
+
+[What it can't see](design-catching.md#what-it-cant-see) has the other limits, and
+[How completeness is proved](design-catching.md#how-completeness-is-proved) describes the
+design.
 
 ## For scripts
 

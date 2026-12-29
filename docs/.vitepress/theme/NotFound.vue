@@ -6,6 +6,7 @@ const search = () => document.querySelector("#local-search button").click();
 
 <template>
   <main class="missing">
+    <slot />
     <h1>This page doesn't exist</h1>
     <p>It may have moved. Search for it, or start from the beginning.</p>
     <p class="actions">

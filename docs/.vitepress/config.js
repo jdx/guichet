@@ -48,7 +48,7 @@ export default defineConfig({
   },
 
   themeConfig: {
-    // Shown on the home page and above every other page.
+    // Shown on every page.
     notice: {
       title: "This is a personal project. It isn't meant for others to use yet.",
       text: "Nothing is released, and anything may change or break without notice.",
