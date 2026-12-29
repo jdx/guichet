@@ -73,6 +73,7 @@ database, including notifications from private repositories. See
 | `arrivals` | Each distinct state of a thread that was seen, with GitHub's JSON unchanged |
 | `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
+| `items`, `claims` | Each piece of work, and who works on it. See [Work items](design-work-items.md) |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
 | `reports` | The status after the last complete full read, for the status page |
 | `lists` | The last complete full read: every thread it found, in GitHub's order |
@@ -182,8 +183,8 @@ deployed to the Worker can use it.
 
 ## Access to the database
 
-The database is bound to the Worker, and nothing else needs a way in. `guichet
-status` asks the Worker for the status.
+The database is bound to the Worker, and nothing else needs a way in. The
+`guichet` command asks the Worker, which has one address for each command.
 
 - The token for that is made on the computer that uses it. The Worker only gets
   its SHA-256, so nothing that can be read in Cloudflare opens it.

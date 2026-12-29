@@ -2,7 +2,8 @@
 
 guichet collects work from any source, sorts it and shows only what needs its
 user. Read [docs/design-catching.md](docs/design-catching.md) before changing
-how notifications are read or stored.
+how notifications are read or stored, and
+[docs/design-work-items.md](docs/design-work-items.md) before changing work items.
 
 ## Rules
 

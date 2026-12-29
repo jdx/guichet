@@ -4,6 +4,7 @@
 pub mod catch;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+pub mod work;
 
 #[cfg(test)]
 mod tests;

@@ -1,12 +1,13 @@
 //! The border to JavaScript. Everything crosses it as JSON.
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
-use crate::catch;
+use crate::{catch, work};
 use eyre::{Result, WrapErr, bail, eyre};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jiff::Timestamp;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
 
@@ -77,13 +78,27 @@ pub async fn report(host: Host) -> Result<String, JsError> {
     run.await.map_err(thrown)
 }
 
-/// The status as JSON.
-#[wasm_bindgen(js_name = status)]
-pub async fn status_json(host: Host) -> Result<String, JsError> {
+/// Answer a request that `worker/src/index.js` let through. `path` is one of its
+/// `API`.
+#[wasm_bindgen]
+pub async fn api(host: Host, path: String, body: String) -> Result<String, JsError> {
     let run = async {
-        Ok(serde_json::to_string(
-            &status(&store(&host).await?, clock()).await?,
-        )?)
+        let store = store(&host).await?;
+        match path.as_str() {
+            "/status" => json(&status(&store, clock()).await?),
+            "/list" => json(&store.in_progress().await?),
+            "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
+            "/stop" => json(&work::stop(&store, &request(&body)?, clock()).await?),
+            _ => bail!("there is no {path}"),
+        }
     };
     run.await.map_err(thrown)
+}
+
+fn json(answer: &impl Serialize) -> Result<String> {
+    Ok(serde_json::to_string(answer)?)
+}
+
+fn request<T: DeserializeOwned>(body: &str) -> Result<T> {
+    serde_json::from_str(body).wrap_err("the request is unreadable")
 }

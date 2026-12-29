@@ -3,9 +3,9 @@
 guichet collects work from any source, sorts it and shows only what needs you.
 The name is French for a service counter, and sounds like "ghee-SHAY".
 
-**This is an early experiment.** Only the first part exists: it saves every
-GitHub notification you get and shows whether any can be missing. There are no
-releases yet.
+**This is an early experiment.** So far it saves every GitHub notification you
+get, shows whether any can be missing, and keeps track of what is being worked
+on. There are no releases yet.
 
 ## Catching notifications
 
@@ -62,6 +62,7 @@ Missing         0
 Since 2027-01-04T09:00:12Z
   Arrivals      361
   Threads       230
+  Work items    219
   Unrecognized  2
   Not listed    16 (done, unsubscribed, deleted or too old)
   Gaps          0
@@ -72,6 +73,33 @@ Sure: yes
 If the Worker was stopped, GitHub or the database was down or something else
 could have made it miss a notification, it says so and exits with 1. [How it can tell](docs/design-catching.md)
 describes the design and its limits.
+
+## Working on something
+
+Claim an issue, pull request or discussion before working on it, so that two
+agents don't do the same work:
+
+```bash
+guichet start https://github.com/example/widget/issues/7
+guichet list    # what is being worked on, and by whom
+guichet stop https://github.com/example/widget/issues/7
+```
+
+`guichet start` exits with 1 if someone else has it. It recognizes sessions of
+Claude Code and Codex by themselves. Anyone else uses `--agent NAME`. None of this
+changes anything on GitHub.
+
+To make agents do it when you paste a link, add this to their instructions, such as
+`AGENTS.md`:
+
+```markdown
+When you are asked to work on a GitHub issue, pull request or discussion, run
+`guichet start <link>` first. If it says that the item is taken, stop and tell
+me who has it. If the command fails for another reason, say so and go on. Run
+`guichet stop <link>` when the work is finished or given up.
+```
+
+[Work items](docs/design-work-items.md) describes the design.
 
 ## Status page
 

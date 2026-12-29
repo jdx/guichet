@@ -1,7 +1,13 @@
 //! Types shared by the guichet crates.
 
+mod work;
+
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+
+pub use work::{
+    Claim, InProgress, Item, Link, Start, StartRequest, Started, StopRequest, Subject, Worker,
+};
 
 /// How often the whole list is read.
 pub const FULL_EVERY: SignedDuration = SignedDuration::from_mins(15);
@@ -80,6 +86,7 @@ pub struct Saved {
     pub unrecognized: i64,
     /// Threads GitHub no longer lists.
     pub unlisted: i64,
+    pub items: i64,
 }
 
 /// A time without a successful check.

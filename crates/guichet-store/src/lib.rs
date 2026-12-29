@@ -1,6 +1,7 @@
 //! The permanent record: what arrived, and when guichet looked.
 
 mod database;
+mod items;
 mod status;
 mod turn;
 
@@ -24,10 +25,11 @@ const GITHUB: &str = "github";
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
+    include_str!("items.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -236,6 +238,16 @@ impl Store {
                    WHERE a.source = l.source AND a.thread_key = e.value ->> 0)",
                 GITHUB,
             ));
+            // While a new version is deployed, one from before there were work items
+            // can still save a thread.
+            statements.push(sql!(
+                "INSERT INTO items (subject_id, thread_id, created_at)
+                 SELECT DISTINCT subject_id, iif(subject_id IS NULL, id, NULL), ?1 FROM threads t
+                 WHERE NOT EXISTS (SELECT 1 FROM items WHERE subject_id = t.subject_id)
+                   AND NOT EXISTS (SELECT 1 FROM items WHERE thread_id = t.id)
+                 ON CONFLICT DO NOTHING",
+                now.as_second(),
+            ));
         }
         let results = self.db.batch(&statements).await?;
         match results.get(2) {
@@ -335,6 +347,19 @@ impl Store {
                     GITHUB,
                     now.as_second(),
                     check,
+                ),
+                // Nothing is saved without a work item. Threads about the same thing
+                // share one.
+                sql!(
+                    "INSERT INTO items (subject_id, thread_id, created_at)
+                     SELECT DISTINCT t.subject_id, iif(t.subject_id IS NULL, t.id, NULL), ?3
+                     FROM json_each(?1) e JOIN threads t
+                       ON t.source = ?2 AND t.key = e.value ->> '$.key'
+                     WHERE true
+                     ON CONFLICT DO NOTHING",
+                    fields,
+                    GITHUB,
+                    now.as_second(),
                 ),
             ])
             .await?;
@@ -501,6 +526,14 @@ mod tests {
         statements.push(sql!(
             "INSERT INTO checks (kind, started_at) VALUES ('full', 1)"
         ));
+        statements.push(sql!(
+            "INSERT INTO subjects VALUES (1, 5, 'example/widget', 0, 'Issue', '7')"
+        ));
+        // Two threads about the same issue, and one that guichet doesn't know.
+        statements.push(sql!(
+            "INSERT INTO threads (source, key, subject_id, first_saved_at)
+             VALUES ('github', 'a', 1, 20), ('github', 'b', 1, 10), ('github', 'c', NULL, 30)"
+        ));
         ready(db.batch(&statements)).unwrap();
         let store = ready(Store::open(Box::new(db))).unwrap();
         let rows = ready(
@@ -513,6 +546,37 @@ mod tests {
         assert_eq!(rows[0][0]["kind"], "full");
         assert_eq!(rows[0][0]["started_at"], 1);
         assert!(ready(store.page()).unwrap()["report"].is_null());
+        let sql = sql!("SELECT subject_id, thread_id, created_at FROM items ORDER BY id");
+        assert_eq!(
+            json!(ready(store.db.batch(&[sql])).unwrap()[0]),
+            json!([
+                {"subject_id": 1, "thread_id": null, "created_at": 10},
+                {"subject_id": null, "thread_id": 3, "created_at": 30},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_thread_without_an_item_is_a_doubt_until_the_next_full_read() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let sql =
+            sql!("INSERT INTO threads (source, key, first_saved_at) VALUES ('github', 'a', 1)");
+        ready(store.db.batch(&[sql])).unwrap();
+        let doubted = || {
+            let status = ready(status(&store, now)).unwrap();
+            let doubt = "1 saved threads have no work item.".to_string();
+            (status.doubts.contains(&doubt), status.saved.items)
+        };
+        assert_eq!(doubted(), (true, 0));
+        let check = ready(store.begin_check(Kind::Full, now)).unwrap();
+        let totals = Totals {
+            counted: 0,
+            read: 0,
+            steady: true,
+        };
+        ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
+        assert_eq!(doubted(), (false, 1));
     }
 
     #[test]

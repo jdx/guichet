@@ -1,0 +1,57 @@
+# Work items
+
+guichet's unit is a piece of work, not a notification. A work item says what the
+work is about and who is doing it.
+
+## Every notification belongs to an item
+
+| What was saved | Its item |
+| --- | --- |
+| A thread about an issue, pull request, discussion, release or commit | The item of that subject. All its threads share it |
+| A thread that guichet doesn't recognize | An item of its own |
+
+An item is created in the same transaction that saves the notification, so there
+is no moment in which one exists without the other. An older version of the Worker
+can still save a thread without one while a new version is deployed, so each full
+read adds what is missing. `guichet status` isn't sure while there is any.
+
+`guichet start` creates an item too, when it gets a link that never sent a
+notification.
+
+## Claims
+
+A claim says that an agent works on an item. It has a start and, once the work
+stops, an end, so the history stays.
+
+- **An item has at most one open claim.** An index in the database enforces it, so
+  two agents that start at the same moment can't both get it.
+- **A claim belongs to a session,** not to a kind of agent. Two Claude Code sessions
+  are two workers. If guichet can't tell the session, it warns even if the name is
+  the same.
+- **A claim doesn't expire.** guichet can't see whether a session still runs. It shows
+  how old the claim is, and `--take` hands the item over.
+
+## Links
+
+Issues, pull requests and discussions share their numbers within a repository. So
+`example/widget#7` is enough, and a link of the wrong kind still finds the item.
+
+guichet looks in its own database first. It asks GitHub only about what it has
+never seen, and then uses the address GitHub answers with, because the
+repository may have been renamed or the issue moved. A repository that was
+renamed after its last notification is found that way as well.
+
+The Worker asks, with the token it reads notifications with. That token can't read
+private repositories. So what is private can only be claimed once a notification
+about it has arrived.
+
+## Text from strangers
+
+Titles are written by anyone, and could be written to mislead an agent. The commands
+that agents run print only the repository, number and link, never a title.
+
+## Not there yet
+
+- An item is about one subject. An issue and the pull request that fixes it
+  have an item each.
+- Items have no state besides being worked on or not. A closed issue still has one.
