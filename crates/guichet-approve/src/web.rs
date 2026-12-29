@@ -7,6 +7,7 @@
 use crate::desk::{Action, Desk, MAX_TARGETS, Target};
 use crate::view::{Cache, Refused, approvals, asked, read};
 use crate::{Clock, journal, page};
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -14,10 +15,12 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream::{self, StreamExt};
 use maud::Html as Markup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::sync::Arc;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
@@ -128,20 +131,41 @@ async fn blocking<R: Send + 'static>(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-async fn home(State(app): Shared) -> Result<Html<String>, StatusCode> {
-    let page = blocking(app, |app| {
+/// A page that has to ask GitHub first. Its beginning is sent at once and says what
+/// is being read.
+fn slow(
+    app: Arc<App>,
+    reading: &str,
+    main: impl FnOnce(&App) -> Markup + Send + 'static,
+) -> Response {
+    let (before, after) = page::around(Some(reading), app.desk.config.guichet.as_ref());
+    let rest = async move {
+        // It is too late for another status.
+        let main = blocking(app, main).await.unwrap_or_else(|_| {
+            page::message(
+                "This page failed",
+                "Nothing was approved or changed by that.",
+            )
+        });
+        main.into_string() + &after
+    };
+    let parts = stream::once(async { before })
+        .chain(stream::once(rest))
+        .map(Ok::<_, Infallible>);
+    let kind = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
+    (kind, Body::from_stream(parts)).into_response()
+}
+
+async fn home(State(app): Shared) -> Response {
+    slow(app, "the open pull requests", |app| {
         let listing = app.listing.get(&app.desk, (app.clock)());
-        page::list(&listing, &app.desk.config.repositories)
-    });
-    Ok(html(page.await?))
+        page::list(&listing, &app.desk.config)
+    })
 }
 
 /// Takes `pr`, a link that can be there many times, and `action`. Other pages
 /// can link here. Only the links are taken from them.
-async fn confirm(
-    State(app): Shared,
-    RawQuery(query): RawQuery,
-) -> Result<Html<String>, StatusCode> {
+async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, StatusCode> {
     let mut action = Action::Approve;
     let mut links: Vec<String> = Vec::new();
     for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
@@ -154,9 +178,13 @@ async fn confirm(
     }
     if links.len() > MAX_TARGETS {
         let text = format!("At most {MAX_TARGETS} pull requests fit in one confirmation.");
-        return Ok(html(page::message("Too many", &text)));
+        return Ok(html(page::message("Too many", &text)).into_response());
     }
-    let page = blocking(app, move |app| {
+    let reading = match links.len() {
+        1 => "this pull request".to_string(),
+        n => format!("{n} pull requests"),
+    };
+    Ok(slow(app, &reading, move |app| {
         let config = &app.desk.config;
         let single = links.len() == 1;
         let mut pulls: Vec<_> = Vec::new();
@@ -173,7 +201,7 @@ async fn confirm(
             }
         }
         match action {
-            Action::Approve => page::confirm(&asked(&app.desk, &pulls, refused), single),
+            Action::Approve => page::confirm(&asked(&app.desk, &pulls, refused), single, config),
             Action::Withdraw => {
                 // Approvals of what was on top cover these changes too. Others of the
                 // same pull requests don't.
@@ -216,16 +244,16 @@ async fn confirm(
                 page::withdraw(&found, left, &refused)
             }
         }
-    });
-    Ok(html(page.await?))
+    }))
 }
 
 async fn new_passkey() -> Html<String> {
     html(page::new_passkey())
 }
 
-fn html(markup: Markup) -> Html<String> {
-    Html(markup.into_string())
+fn html(main: Markup) -> Html<String> {
+    let (before, after) = page::around(None, None);
+    Html(before + &main.into_string() + &after)
 }
 
 type Answer = Result<Json<Value>, (StatusCode, Json<Value>)>;

@@ -96,6 +96,7 @@ impl Setup {
             app_id: APP,
             repositories: vec![REPOSITORY.into()],
             check_name: "owner-approval".into(),
+            guichet: Some("https://guichet.example/".parse().unwrap()),
             api: serve(github.router()),
         };
         let ahead = Arc::new(AtomicI64::new(0));
@@ -934,6 +935,41 @@ fn the_list_reads_the_files_of_the_newest_ones_only() {
     assert!(page.contains(&format!("href=\"{own}\"")), "{page}");
     let both = json!([target(7, &"a".repeat(40)), target(135, &commit(135))]);
     assert_eq!(offered(&setup.get(own).text), [both]);
+}
+
+#[test]
+fn says_at_once_what_it_reads() {
+    use std::io::Read;
+    let setup = Setup::new();
+    for (path, reading) in [
+        ("/", "Reading the open pull requests from GitHub"),
+        (CONFIRM_SEVEN, "Reading this pull request from GitHub"),
+    ] {
+        setup.github.world().hold_files = true;
+        let request = ureq::http::Request::get(format!("{}{path}", setup.base));
+        let request = request.header("host", HOST).body(()).unwrap();
+        let mut reply = setup.agent.run(request).unwrap().into_body().into_reader();
+        let mut start = [0; 4096];
+        let n = reply.read(&mut start).unwrap();
+        let start = String::from_utf8_lossy(&start[..n]).into_owned();
+        // Before anything can panic, because the server waits for it.
+        let held = std::mem::take(&mut setup.github.world().hold_files);
+        assert!(held && start.contains(reading), "{start}");
+        assert!(!start.contains("<main>"), "{start}");
+        let mut rest = String::new();
+        reply.read_to_string(&mut rest).unwrap();
+        assert!(rest.contains("<main>") && rest.ends_with("</html>"));
+        assert_eq!(offered(&rest), [seven()], "{rest}");
+    }
+}
+
+#[test]
+fn leads_back_to_guichet_only_if_it_knows_where_that_is() {
+    let setup = Setup::new();
+    let button = r#"href="https://guichet.example/">Back to guichet<"#;
+    assert!(setup.get(CONFIRM_SEVEN).text.contains(button));
+    let (_, after) = crate::page::around(None, None);
+    assert!(after.contains("Back to the list") && !after.contains("guichet.example"));
 }
 
 #[test]

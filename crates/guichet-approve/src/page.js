@@ -190,6 +190,8 @@ async function addPasskey(code) {
   return name;
 }
 
+document.title = `${document.querySelector("main h1").textContent} · guichet approvals`;
+
 for (const box of boxes) {
   box.addEventListener("change", () => {
     follow(boxes, box);
