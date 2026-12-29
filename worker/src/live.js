@@ -79,7 +79,8 @@ function inPlace(change) {
   // At the top, the headline and the doubts are what they look at.
   const seen = scrollY > 0 ? places() : [];
   change();
-  const kept = seen.find(({ element }) => element.isConnected);
+  // What is gone or hidden now has no height.
+  const kept = seen.find(({ element }) => element.getBoundingClientRect().height > 0);
   if (kept) scrollBy({ top: kept.element.getBoundingClientRect().top - kept.top, behavior: "instant" });
 }
 

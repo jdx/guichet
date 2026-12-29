@@ -254,6 +254,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.querySelector("#w1 button").textContent`), "Nothing to do");
   });
 
+  test("nothing jumps when the page recovers", async (t) => {
+    const world = await visit(t, many(20), { height: 115 });
+    const { run, until } = world.tab;
+    const hidden = `document.getElementById("old").hidden`;
+    world.down = true;
+    await until(`!${hidden}`);
+    // Only the end of the banner is on the screen, above the headline.
+    await run(`scrollTo(0, document.getElementById("old").getBoundingClientRect().bottom + scrollY - 10)`);
+    const before = await run(top("headline"));
+    world.down = false;
+    await until(hidden);
+    assert.ok(Math.abs((await run(top("headline"))) - before) < 1.5, "the headline stays in its place");
+  });
+
   test("the page after an error becomes the lists", async (t) => {
     const world = await visit(t, many(2));
     world.down = true;
