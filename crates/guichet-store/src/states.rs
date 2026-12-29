@@ -112,6 +112,14 @@ pub struct WaitingItem {
 /// For so long, something without anything to do stays on the page.
 const UNDO: SignedDuration = SignedDuration::from_mins(10);
 
+/// The subjects of item `?1`: a moved issue has one for each place it has been in.
+macro_rules! places {
+    () => {
+        "(SELECT subject_id FROM items WHERE id = ?1
+          UNION ALL SELECT subject_id FROM items WHERE moved_to = ?1)"
+    };
+}
+
 /// GitHub is asked once a minute, so an item can be due for that long.
 const BEHIND: SignedDuration = SignedDuration::from_mins(3);
 
@@ -203,9 +211,16 @@ impl Store {
     pub async fn nothing_to_do(&self, item: i64, until: Timestamp, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE states SET waiting = 0, done_until = ?2, done_at = ?3
-                 WHERE waiting AND word_at <= ?2 AND EXISTS (SELECT 1 FROM items i
-                   WHERE i.subject_id = states.subject_id AND coalesce(i.moved_to, i.id) = ?1)",
+                // Also where guichet hasn't looked yet. It would find the same word there.
+                concat!(
+                    "UPDATE states SET waiting = iif(word_at <= ?2, 0, waiting), done_until = ?2, done_at = ?3
+                     WHERE subject_id IN ",
+                    places!(),
+                    " AND EXISTS (SELECT 1 FROM states w
+                       WHERE w.waiting AND w.word_at <= ?2 AND w.subject_id IN ",
+                    places!(),
+                    ")"
+                ),
                 item,
                 until.as_second(),
                 now.as_second(),
@@ -219,12 +234,17 @@ impl Store {
     pub async fn undo(&self, item: i64, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE states SET waiting = 1, done_until = NULL, done_at = NULL, etag = NULL,
-                   -- Always a new time, so that a look that is under way, which has seen it
-                   -- as done, isn't saved.
-                   due_at = iif(due_at <= ?2, due_at - 1, ?2)
-                 WHERE done_at IS NOT NULL AND EXISTS (SELECT 1 FROM items i
-                   WHERE i.subject_id = states.subject_id AND coalesce(i.moved_to, i.id) = ?1)",
+                concat!(
+                    "UPDATE states SET
+                       -- The last word can be gone since, or the whole item.
+                       waiting = iif(word_at <= done_until AND NOT hidden, 1, waiting),
+                       done_until = NULL, done_at = NULL, etag = NULL,
+                       -- Always a new time, so that a look that is under way, which has seen
+                       -- it as done, isn't saved.
+                       due_at = iif(due_at <= ?2, due_at - 1, ?2)
+                     WHERE done_at IS NOT NULL AND subject_id IN ",
+                    places!()
+                ),
                 item,
                 now.as_second(),
             )])
@@ -271,8 +291,9 @@ impl Store {
                        CROSS JOIN states st ON st.subject_id = listed.subject_id
                        JOIN subjects s ON s.id = st.subject_id
                        JOIN items i ON i.subject_id = s.id
-                     WHERE NOT EXISTS (SELECT 1 FROM claims c
-                         WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL)
+                     -- What is done stays for Undo, also if someone starts to work on it.
+                     WHERE (NOT st.waiting OR NOT EXISTS (SELECT 1 FROM claims c
+                         WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL))
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
@@ -527,6 +548,85 @@ mod tests {
         ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
         ready(store.looked(&due(200), &Look::Hidden, None)).unwrap();
         assert!(listed(&store, 201).is_empty());
+    }
+
+    #[test]
+    fn undo_doesnt_bring_back_a_word_that_is_gone() {
+        for gone in [Look::Seen(State::default()), Look::Hidden] {
+            let store = Store::in_memory().unwrap();
+            notify(&store, 1, 100);
+            let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
+            ready(store.looked(&due(100), &waits(50), Some(at(200)))).unwrap();
+            let id = ready(store.waiting(at(200))).unwrap().items[0].id;
+            ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
+            ready(store.looked(&due(200), &gone, None)).unwrap();
+            ready(store.undo(id, at(201))).unwrap();
+            assert!(listed(&store, 201).is_empty(), "{gone:?}");
+            assert_eq!(due(201).number, 1);
+        }
+    }
+
+    #[test]
+    fn undo_is_there_while_someone_works_on_it() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = ready(store.due(at(100), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &waits(50), None)).unwrap();
+        let id = ready(store.waiting(at(100))).unwrap().items[0].id;
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        ready(store.nothing_to_do(id, at(50), at(100))).unwrap();
+        ready(store.start(id, &who, false, at(101))).unwrap();
+        let widget = |done| vec![("example/widget#1".to_string(), done)];
+        assert_eq!(listed(&store, 102), widget(true));
+        ready(store.undo(id, at(102))).unwrap();
+        assert!(listed(&store, 102).is_empty());
+        ready(store.stop(id, Some(&who), at(103))).unwrap();
+        assert_eq!(listed(&store, 103), widget(false));
+    }
+
+    #[test]
+    fn nothing_to_do_counts_in_a_place_that_wasnt_looked_at() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        notify(&store, 2, 100);
+        let due = |number| {
+            let due = ready(store.due(at(100), 9)).unwrap();
+            due.into_iter().find(|d| d.number == number).unwrap()
+        };
+        ready(store.looked(&due(2), &waits(50), None)).unwrap();
+        let link = |text| guichet_core::Link::parse(text).unwrap();
+        let id = ready(store.waiting(at(100))).unwrap().items[0].id;
+        ready(store.moved(&link("example/widget#1"), id, at(100))).unwrap();
+
+        ready(store.nothing_to_do(id, at(50), at(100))).unwrap();
+        // GitHub leads from the old place to the new one, so this finds the same word.
+        let old = due(1);
+        assert!(!old.waits(&waits(50)));
+        ready(store.looked(&old, &waits(50), None)).unwrap();
+        assert!(listed(&store, 9000).is_empty());
+        // Undo counts in both places too.
+        ready(store.undo(id, at(200))).unwrap();
+        let both = ready(store.due(at(200), 9)).unwrap();
+        assert!(both.len() == 2 && both.iter().all(|d| d.waits(&waits(50))));
+    }
+
+    #[test]
+    fn a_tap_doesnt_read_every_item() {
+        let store = Store::in_memory().unwrap();
+        let plan = ready(store.db.batch(&[sql!(
+            concat!(
+                "EXPLAIN QUERY PLAN SELECT * FROM states WHERE subject_id IN ",
+                places!()
+            ),
+            1
+        )]))
+        .unwrap();
+        let plan = format!("{plan:?}");
+        assert!(plan.contains("items_by_new_place"), "{plan}");
+        assert!(!plan.contains("SCAN"), "{plan}");
     }
 
     #[test]

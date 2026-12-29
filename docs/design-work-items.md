@@ -70,8 +70,9 @@ the user. No AI is involved:
 - **A claim takes it off the list,** until the claim ends.
 - **"Nothing to do" takes it off the list,** until someone writes again. The button on the
   page is for a last word that needs no answer, such as "thanks". It covers only what the
-  page showed: if someone has written since, it does nothing. The user can take it back
-  for 10 minutes. This only changes guichet's own database.
+  page showed: if someone has written since, the item stays, or is back as soon as guichet
+  has seen that on GitHub. The page offers Undo for 10 minutes. This only changes guichet's
+  own database.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some
