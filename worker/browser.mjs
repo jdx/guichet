@@ -54,6 +54,8 @@ export async function open(program) {
       const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
       const tell = (method, params = {}) => send(method, params, sessionId);
       await tell("Page.enable");
+      // Only one tab of a window is visible, and a hidden page doesn't update itself.
+      await tell("Emulation.setFocusEmulationEnabled", { enabled: true });
       await tell("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
       await tell("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }] });
       if (script) await tell("Page.addScriptToEvaluateOnNewDocument", { source: script });
