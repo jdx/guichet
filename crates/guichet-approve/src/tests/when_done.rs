@@ -266,3 +266,21 @@ fn a_late_passkey_does_not_undo_a_later_decision() {
         assert_eq!(before.is_some(), second == "when-done");
     }
 }
+
+#[test]
+fn it_can_be_withdrawn_without_the_log() {
+    let setup = setup();
+    setup.confirm("when-done", &seven());
+    let log = setup.dir.path().join(journal::FILE);
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
+    assert_eq!(offered(&page), [seven()]);
+    let done = setup.confirm("withdraw", &seven()).json();
+    let message = done["outcomes"][0]["message"].to_string();
+    assert!(
+        message.contains("go-ahead is over all the same"),
+        "{message}"
+    );
+    assert_eq!(setup.pending(), None);
+}

@@ -553,17 +553,21 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
         pull.state == "open" && pull.merged_at.is_none(),
         "it is already merged or closed"
     );
-    let mut commits = journal::approved(&desk.config.dir)?
-        .remove(&(repository.to_string(), number))
-        .unwrap_or_default();
+    // Withdrawing ends its go-ahead too. If that can't be read, it may have one.
+    let going = !matches!(pending::get(&desk.config.dir, repository, number), Ok(None));
+    let mut commits = match journal::approved(&desk.config.dir) {
+        Ok(mut all) => (all.remove(&(repository.to_string(), number))).unwrap_or_default(),
+        // Ending the go-ahead doesn't need the log.
+        Err(_) if going => BTreeSet::new(),
+        Err(e) => return Err(e),
+    };
+    if going {
+        commits.insert(pull.head.sha.clone());
+    }
     // If GitHub doesn't say, it is offered too. Taking back an approval that isn't
     // there does no harm.
     let checks = desk.github.checks(repository, &pull.head.sha);
     if checks.map_or(true, |c| c.mark == Some(Conclusion::Success)) {
-        commits.insert(pull.head.sha.clone());
-    }
-    // Withdrawing ends its go-ahead too. If that can't be read, it may have one.
-    if !matches!(pending::get(&desk.config.dir, repository, number), Ok(None)) {
         commits.insert(pull.head.sha.clone());
     }
     ensure!(!commits.is_empty(), "it has no approval");
