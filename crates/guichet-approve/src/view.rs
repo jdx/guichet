@@ -2,12 +2,14 @@
 
 use crate::desk::{Desk, Target};
 use crate::github::{ChangedFile, Checks, Conclusion, Pull, Reviews, UNAVAILABLE};
+use crate::journal::{self, Event};
+use crate::parallel;
 use crate::pending::{self, Pending};
-use crate::{journal, parallel};
 use guichet_approval::risk::{Risk, risks};
 use jdx_err::{Report, Result, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Loading the page again within this time doesn't ask GitHub again.
@@ -28,7 +30,9 @@ pub struct Listing {
     pub choices: Vec<Choice>,
     pub approved: Vec<Approved>,
     /// Those that merge when they are done.
-    pub going: Vec<Approved>,
+    pub going: Vec<Going>,
+    /// Those that were merged this way lately, the newest one first.
+    pub merged: Vec<Merged>,
     /// What can't be shown completely, and so can't be approved.
     pub refused: Vec<Refused>,
     /// Those whose files weren't read, because many newer ones are open, and what is
@@ -84,6 +88,60 @@ impl Choice {
     }
 }
 
+/// A pull request with a go-ahead that still counts.
+pub struct Going {
+    pub one: Approved,
+    /// The commit that the go-ahead was given for.
+    pub since: String,
+    /// What it still waits for.
+    pub waits: Vec<String>,
+    /// Whether nobody has looked at it for a while.
+    pub stuck: bool,
+}
+
+/// A pull request that GitHub merged because of a go-ahead.
+pub struct Merged {
+    pub target: Target,
+    pub at: Timestamp,
+    /// The commit that the go-ahead was given for.
+    pub since: Option<String>,
+    /// What came too late to stop it.
+    pub slipped: Option<String>,
+}
+
+/// What was merged in the last week. The log knows that.
+fn merged(dir: &Path, now: Timestamp) -> Result<Vec<Merged>> {
+    let mut given = HashMap::new();
+    let mut found = Vec::new();
+    for entry in journal::read(dir)?.into_iter().flatten() {
+        let (Some(repository), Some(number), Some(commit)) =
+            (entry.repository, entry.number, entry.commit)
+        else {
+            continue;
+        };
+        match entry.event {
+            Event::GoAhead => {
+                given.insert(entry.confirmation, commit);
+            }
+            Event::Merged if now.duration_since(entry.at) < SignedDuration::from_hours(7 * 24) => {
+                found.push(Merged {
+                    target: Target {
+                        repository,
+                        number,
+                        commit,
+                    },
+                    at: entry.at,
+                    since: given.get(&entry.confirmation).cloned(),
+                    slipped: entry.detail,
+                });
+            }
+            _ => {}
+        }
+    }
+    found.reverse();
+    Ok(found)
+}
+
 /// An approved pull request that isn't merged yet.
 pub struct Approved {
     pub target: Target,
@@ -129,7 +187,9 @@ fn choices(found: Vec<Details>, approved: &[Target]) -> (Vec<Choice>, Vec<Refuse
     let known: Vec<_> = (found.iter())
         .map(|d| {
             let careful = !d.changes.risks().is_empty() || d.asks.is_some();
-            (d.target.clone(), careful, d.state.ready() && !d.pull.draft)
+            // What needs the owner isn't put behind a line.
+            let ready = d.asks.is_some() || (d.state.ready() && !d.pull.draft);
+            (d.target.clone(), careful, ready)
         })
         .collect();
     let mut choices = Vec::new();
@@ -274,7 +334,7 @@ impl Cache {
 enum Row {
     Open(Box<Details>),
     Approved(Box<Approved>),
-    Going(Box<Approved>),
+    Going(Box<Going>),
     Refused(Refused),
     Unread(Refused),
     Elsewhere(Refused),
@@ -297,6 +357,8 @@ fn list(desk: &Desk) -> Listing {
     });
     let mut listing = Listing {
         log_problem,
+        // If the log can't be read, that is said already.
+        merged: merged(&desk.config.dir, (desk.clock)()).unwrap_or_default(),
         down: repositories.iter().all(Result::is_err),
         ..Default::default()
     };
@@ -376,14 +438,21 @@ fn row(
         }));
     }
     let asks = match pending::get(&desk.config.dir, repository, pull.number) {
-        Ok(Some(pending)) if pending.asks.is_empty() => {
-            return Row::Going(Box::new(Approved {
-                target: Target::of(repository, pull),
-                pull: pull.clone(),
-                state,
+        Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
+            let known = desk.progress.of(&pending);
+            let since = known.looked_at.unwrap_or(pending.go.at);
+            return Row::Going(Box::new(Going {
+                one: Approved {
+                    target: Target::of(repository, pull),
+                    pull: pull.clone(),
+                    state,
+                },
+                since: pending.go.commit,
+                waits: known.waits,
+                stuck: (desk.clock)().duration_since(since) > SignedDuration::from_mins(10),
             }));
         }
-        Ok(asks) => asks,
+        Ok(asks) => asks.filter(|pending| !pending.over),
         Err(e) => {
             let mut refused = refused(e);
             // Withdrawing removes it.
@@ -480,7 +549,7 @@ fn look(desk: &Desk, repository: &str, number: u64) -> Result<Result<Details, Ta
         target,
         can_wait: can_wait(desk, repository, &pull),
         asks: pending::get(&desk.config.dir, repository, number)?
-            .filter(|pending| !pending.asks.is_empty()),
+            .filter(|pending| !pending.asks.is_empty() && !pending.over),
         pull,
         below,
         changes,

@@ -5,7 +5,7 @@ use super::*;
 use crate::pending::{self, Pending};
 use std::os::unix::fs::PermissionsExt;
 
-fn setup() -> Setup {
+pub fn setup() -> Setup {
     let settings = "
         owner = 'octo-agent'
         [repositories.'example/widget']
@@ -16,11 +16,11 @@ fn setup() -> Setup {
 }
 
 impl Setup {
-    fn pending(&self) -> Option<Pending> {
+    pub fn pending(&self) -> Option<Pending> {
         pending::get(self.dir.path(), REPOSITORY, 7).unwrap()
     }
 
-    fn list(&self) -> String {
+    pub fn list(&self) -> String {
         self.app.listing.clear();
         self.get("/").text
     }

@@ -1,0 +1,524 @@
+//! "Merge it when it's done": looks at every go-ahead again and again, and marks a commit
+//! once nothing is left to wait for.
+//!
+//! The mark comes at the last moment, because GitHub merges within seconds. Until then,
+//! nothing has to be taken back if something new comes up. After it, the program keeps
+//! looking until GitHub has merged, and takes the mark back if anything is new.
+
+use crate::desk::Desk;
+use crate::github::{Conclusion, MarkError, Pull, Why};
+use crate::journal::{self, Entry, Event};
+use crate::look::{Look, look, look_at};
+use crate::pending::{self, Pending};
+use crate::{files, text::plain};
+use guichet_approval::done::{Rules, Verdict, judge};
+use jdx_err::{Result, ensure};
+use jiff::{SignedDuration, Timestamp};
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Between two looks at everything.
+const EVERY: Duration = Duration::from_secs(60);
+/// How long GitHub gets to merge after a mark, and how often the program looks then.
+const TO_MERGE: SignedDuration = SignedDuration::from_mins(1);
+const LOOKS: usize = 60;
+/// How often it tries to take a mark back before it goes on with the others.
+const TRIES: usize = 5;
+
+/// What is known about each go-ahead. Only in memory: a restart looks again.
+#[derive(Default)]
+pub struct Progress(Mutex<HashMap<(String, u64), Known>>);
+
+#[derive(Clone, Default)]
+pub struct Known {
+    confirmation: String,
+    look: Option<Look>,
+    pub waits: Vec<String>,
+    /// When the last look worked.
+    pub looked_at: Option<Timestamp>,
+    failing_since: Option<Timestamp>,
+}
+
+impl Progress {
+    /// What is known about exactly this go-ahead.
+    pub fn of(&self, pending: &Pending) -> Known {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (all.get(&key(pending)))
+            .filter(|known| known.confirmation == pending.confirmation)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn change(&self, pending: &Pending, change: impl FnOnce(&mut Known)) {
+        let mut known = Known {
+            confirmation: pending.confirmation.clone(),
+            ..self.of(pending)
+        };
+        change(&mut known);
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(key(pending), known);
+    }
+}
+
+fn key(pending: &Pending) -> (String, u64) {
+    (pending.repository.clone(), pending.number)
+}
+
+/// What became of a mark.
+enum After {
+    Merged(Box<Pull>),
+    /// Nothing is new.
+    Fine,
+    /// It has to go. If there are reasons, the owner has to look.
+    TakeBack(Vec<String>),
+}
+
+impl Desk {
+    /// Never ends. `done` runs after each round.
+    pub fn keep_looking(&self, done: impl Fn()) -> ! {
+        loop {
+            self.round();
+            done();
+            std::thread::sleep(EVERY);
+        }
+    }
+
+    /// Look at every go-ahead once. A problem with one doesn't stop the others.
+    pub fn round(&self) {
+        let all = match pending::all(&self.config.dir) {
+            Ok(all) => all,
+            Err(e) => return eprintln!("Go-aheads can't be read: {e:#}"),
+        };
+        for pending in all {
+            let pending = match pending {
+                Ok(pending) => pending,
+                Err(e) => {
+                    eprintln!("A go-ahead can't be read: {e:#}");
+                    continue;
+                }
+            };
+            let result = catch_unwind(AssertUnwindSafe(|| self.attend(&pending)));
+            let problem = match result {
+                Ok(Ok(())) => continue,
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "the program failed".into(),
+            };
+            let (repository, number) = (&pending.repository, pending.number);
+            eprintln!("{repository}#{number}: {}", plain(&problem, 1000));
+            if let Err(e) = self.failed(&pending, problem) {
+                eprintln!("{repository}#{number}: {e:#}");
+            }
+        }
+    }
+
+    fn attend(&self, pending: &Pending) -> Result<()> {
+        if pending.marked.is_some() {
+            // The program was stopped before it knew what became of the mark, or it
+            // couldn't take it back.
+            let pull = self.github.pull(&pending.repository, pending.number);
+            return match pull {
+                Ok(pull) if pull.merged_at.is_some() => self.merged(pending, pull),
+                _ => self.take_back(pending, Vec::new()),
+            };
+        }
+        if !pending.asks.is_empty() {
+            return Ok(());
+        }
+        let (rules, reasons) = self.standing(pending)?;
+        let Some(rules) = rules.filter(|_| reasons.is_empty()) else {
+            return self.ask(pending, reasons);
+        };
+        let pull = self.github.pull(&pending.repository, pending.number)?;
+        if pull.merged_at.is_some() {
+            return self.end(pending, "it was merged without it");
+        }
+        if pull.state != "open" {
+            return self.end(pending, "it was closed");
+        }
+        let known = self.progress.of(pending);
+        let look = self.look_again(pending, pull, &rules, known.look.as_ref())?;
+        match judge(&pending.go, &look.seen, &rules) {
+            Verdict::Ask(reasons) => self.ask(pending, reasons),
+            Verdict::Wait(waits) => {
+                self.saw(pending, look, waits);
+                Ok(())
+            }
+            Verdict::Mark => {
+                self.saw(pending, look.clone(), Vec::new());
+                if self.mark(pending, &rules, &look)? {
+                    self.watch(pending, &rules, look)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The rules, and why the go-ahead doesn't count anymore, whatever GitHub says.
+    fn standing(&self, pending: &Pending) -> Result<(Option<Rules>, Vec<String>)> {
+        let rules = self.config.rules(&pending.repository);
+        let mut reasons = Vec::new();
+        match &rules {
+            None => reasons.push("\"merge when it's done\" was turned off for it".into()),
+            Some(rules) if (self.clock)() >= pending.go.at + rules.lasts => {
+                reasons.push("the go-ahead has expired".into());
+            }
+            Some(_) => {}
+        }
+        let passkeys = self.passkeys.load()?.passkeys;
+        if !passkeys
+            .iter()
+            .any(|named| named.id() == pending.passkey_id)
+        {
+            reasons.push("the passkey that it was given with was removed".into());
+        }
+        Ok((rules, reasons))
+    }
+
+    fn look_again(
+        &self,
+        pending: &Pending,
+        pull: Pull,
+        rules: &Rules,
+        before: Option<&Look>,
+    ) -> Result<Look> {
+        let now = (self.clock)();
+        look_at(
+            &self.github,
+            &pending.repository,
+            pull,
+            &rules.owner,
+            before,
+            now,
+        )
+    }
+
+    fn saw(&self, pending: &Pending, look: Look, waits: Vec<String>) {
+        self.progress.change(pending, |known| {
+            known.looked_at = Some(look.seen.now);
+            known.look = Some(look);
+            known.waits = waits;
+            known.failing_since = None;
+        });
+    }
+
+    /// It couldn't be looked at. The owner is asked if that goes on.
+    fn failed(&self, pending: &Pending, problem: String) -> Result<()> {
+        let now = (self.clock)();
+        let mut since = now;
+        self.progress.change(pending, |known| {
+            since = *known.failing_since.get_or_insert(now);
+            known.waits = vec![format!("it couldn't be looked at: {problem}")];
+        });
+        let patience = (self.config.rules(&pending.repository)).map(|rules| rules.patience);
+        if patience.is_some_and(|patience| now >= since + patience) {
+            self.ask(
+                pending,
+                vec![format!("it couldn't be looked at for too long: {problem}")],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Change what is saved, if it is still the same go-ahead. The caller has the turn.
+    fn change(&self, pending: &Pending, change: impl FnOnce(&mut Pending)) -> Result<bool> {
+        let dir = &self.config.dir;
+        let _lock = files::lock(dir)?;
+        let now = pending::get(dir, &pending.repository, pending.number)?;
+        let Some(mut now) = now.filter(|now| now.confirmation == pending.confirmation) else {
+            return Ok(false);
+        };
+        change(&mut now);
+        if now.over && now.marked.is_none() {
+            pending::remove(dir, &now.repository, now.number)?;
+        } else {
+            pending::save(dir, &now)?;
+        }
+        Ok(true)
+    }
+
+    fn log(
+        &self,
+        pending: &Pending,
+        event: Event,
+        commit: &str,
+        run: Option<u64>,
+        detail: Option<String>,
+    ) -> Result<()> {
+        let entry = Entry {
+            at: (self.clock)(),
+            event,
+            passkey: pending.passkey.clone(),
+            passkey_id: pending.passkey_id.clone(),
+            confirmation: Some(pending.confirmation.clone()),
+            repository: Some(pending.repository.clone()),
+            number: Some(pending.number),
+            commit: Some(commit.to_string()),
+            on: Vec::new(),
+            check_run: run,
+            detail,
+        };
+        let _lock = files::lock(&self.config.dir)?;
+        journal::append(&self.config.dir, &entry)
+    }
+
+    /// The go-ahead is over, also if the reasons go away again.
+    fn ask(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
+        let _turn = self.turn();
+        let detail = reasons.join(", ");
+        let mut new = false;
+        self.change(pending, |now| {
+            if now.asks.is_empty() {
+                now.asks = reasons;
+                new = true;
+            }
+        })?;
+        if new {
+            self.log(
+                pending,
+                Event::Asked,
+                &pending.go.commit,
+                None,
+                Some(detail),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Nothing is left to do for it.
+    fn end(&self, pending: &Pending, why: &str) -> Result<()> {
+        let _turn = self.turn();
+        if self.change(pending, |now| now.over = true)? {
+            self.log(
+                pending,
+                Event::Ended,
+                &pending.go.commit,
+                None,
+                Some(why.into()),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Look once more and mark the commit. Returns whether there may be a mark now.
+    ///
+    /// It has the turn all the time, so nobody can withdraw the go-ahead in between.
+    fn mark(&self, pending: &Pending, rules: &Rules, before: &Look) -> Result<bool> {
+        let _turn = self.turn();
+        let saved = pending::get(&self.config.dir, &pending.repository, pending.number)?;
+        let (_, reasons) = self.standing(pending)?;
+        if saved.as_ref() != Some(pending) || !reasons.is_empty() {
+            return Ok(false);
+        }
+        let now = (self.clock)();
+        let (repository, number) = (&pending.repository, pending.number);
+        let last = look(
+            &self.github,
+            repository,
+            number,
+            &rules.owner,
+            Some(before),
+            now,
+        )?;
+        // The next round says why.
+        if judge(&pending.go, &last.seen, rules) != Verdict::Mark {
+            return Ok(false);
+        }
+        let commit = &last.seen.commit;
+        // Saved first, so that no mark is ever forgotten.
+        let saved = self.change(pending, |now| now.marked = Some(commit.clone()))?;
+        ensure!(saved, "the go-ahead is gone");
+        let unmark = || self.change(pending, |now| now.marked = None);
+        if let Err(e) = self.log(pending, Event::Approving, commit, None, None) {
+            unmark()?;
+            return Err(e);
+        }
+        let id = &pending.confirmation;
+        let marked = (self.github).mark(repository, commit, Conclusion::Success, Why::GoAhead, id);
+        let logged = match marked {
+            Ok(run) => self.log(pending, Event::Approved, commit, Some(run), None),
+            Err(MarkError::Refused(e)) => {
+                let detail = Some(format!("{e:#}"));
+                self.log(pending, Event::Refused, commit, None, detail)?;
+                unmark()?;
+                return Err(e);
+            }
+            Err(MarkError::Unconfirmed(e)) => {
+                let detail = Some(format!("{e:#}"));
+                self.log(pending, Event::Unconfirmed, commit, None, detail)
+            }
+        };
+        // It may be there, so it has to be watched in any case.
+        if let Err(e) = logged {
+            eprintln!("{repository}#{number}: {e:#}");
+        }
+        Ok(true)
+    }
+
+    /// Look until GitHub has merged it, or take the mark back.
+    fn watch(&self, pending: &Pending, rules: &Rules, mut before: Look) -> Result<()> {
+        let until = (self.clock)() + TO_MERGE;
+        let mut reasons = Vec::new();
+        for _ in 0..LOOKS {
+            std::thread::sleep(self.pace);
+            match self.after(pending, rules, &mut before) {
+                Ok(After::Merged(pull)) => return self.merged(pending, *pull),
+                Ok(After::TakeBack(reasons)) => return self.take_back(pending, reasons),
+                Ok(After::Fine) => {
+                    reasons = vec!["GitHub didn't merge it within a minute".into()];
+                }
+                // That could be because something is new. It is known by the next look.
+                Err(_) => reasons.clear(),
+            }
+            if (self.clock)() >= until {
+                break;
+            }
+        }
+        self.take_back(pending, reasons)
+    }
+
+    fn after(&self, pending: &Pending, rules: &Rules, before: &mut Look) -> Result<After> {
+        let saved = pending::get(&self.config.dir, &pending.repository, pending.number)?;
+        let same = saved.is_some_and(|now| {
+            now.confirmation == pending.confirmation && !now.over && now.asks.is_empty()
+        });
+        if !same {
+            return Ok(After::TakeBack(Vec::new()));
+        }
+        let pull = self.github.pull(&pending.repository, pending.number)?;
+        if pull.merged_at.is_some() {
+            return Ok(After::Merged(Box::new(pull)));
+        }
+        if pull.state != "open" || pull.head.sha != before.seen.commit {
+            return Ok(After::TakeBack(Vec::new()));
+        }
+        let mut look = self.look_again(pending, pull, rules, Some(before))?;
+        // GitHub works that out again whenever the base moves, and doesn't merge what has
+        // a conflict.
+        look.seen.mergeable.get_or_insert(true);
+        let after = match judge(&pending.go, &look.seen, rules) {
+            Verdict::Mark => After::Fine,
+            Verdict::Wait(_) => After::TakeBack(Vec::new()),
+            Verdict::Ask(reasons) => After::TakeBack(reasons),
+        };
+        *before = look;
+        Ok(after)
+    }
+
+    /// Take the mark back. If that doesn't work, the next round tries again.
+    fn take_back(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
+        // First of all, so that it is never marked again.
+        if !reasons.is_empty() {
+            self.ask(pending, reasons)?;
+        }
+        let (repository, number) = (&pending.repository, pending.number);
+        let mut problem = None;
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                std::thread::sleep(self.pace);
+            }
+            let turn = self.turn();
+            let saved = pending::get(&self.config.dir, repository, number)?;
+            let Some(commit) = saved
+                .filter(|now| now.confirmation == pending.confirmation)
+                .and_then(|now| now.marked)
+            else {
+                return Ok(());
+            };
+            let id = &pending.confirmation;
+            let result =
+                (self.github).mark(repository, &commit, Conclusion::Failure, Why::GoAhead, id);
+            match result {
+                Ok(run) => {
+                    self.change(pending, |now| now.marked = None)?;
+                    self.log(pending, Event::Withdrawn, &commit, Some(run), None)?;
+                    drop(turn);
+                    // GitHub may have been faster.
+                    let pull = self.github.pull(repository, number);
+                    return match pull {
+                        Ok(pull) if pull.merged_at.is_some() => {
+                            let _turn = self.turn();
+                            let slipped = "it was merged while the mark was taken back";
+                            self.change(pending, |now| now.over = true)?;
+                            let detail = Some(slipped.into());
+                            self.log(pending, Event::Merged, &commit, None, detail)
+                        }
+                        _ => Ok(()),
+                    };
+                }
+                Err(MarkError::Refused(e) | MarkError::Unconfirmed(e)) => problem = Some(e),
+            }
+        }
+        match problem {
+            Some(e) => Err(e.wrap_err("its mark couldn't be taken back yet")),
+            None => Ok(()),
+        }
+    }
+
+    /// GitHub merged it. Tell the owner if anything came right before that.
+    fn merged(&self, pending: &Pending, pull: Pull) -> Result<()> {
+        let commit = pull.head.sha.clone();
+        let slipped = match self.slipped(pending, pull) {
+            Ok(slipped) => slipped,
+            // It isn't tried again, because GitHub has merged it. Not knowing counts as
+            // something to look at.
+            Err(e) => vec![format!("the last look at it didn't work: {e:#}")],
+        };
+        let _turn = self.turn();
+        self.log(
+            pending,
+            Event::Merged,
+            &commit,
+            None,
+            (!slipped.is_empty()).then(|| slipped.join(", ")),
+        )?;
+        self.change(pending, |now| {
+            now.marked = None;
+            now.over = true;
+        })?;
+        Ok(())
+    }
+
+    fn slipped(&self, pending: &Pending, pull: Pull) -> Result<Vec<String>> {
+        let mut slipped = Vec::new();
+        if pending.marked.as_ref().is_some_and(|c| *c != pull.head.sha) {
+            slipped.push("it was merged with another commit than the marked one".into());
+        }
+        let Some(rules) = self.config.rules(&pending.repository) else {
+            return Ok(slipped);
+        };
+        let merged_at = pull.merged_at;
+        let mut look = None;
+        let mut problem = None;
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                std::thread::sleep(self.pace);
+            }
+            let before = self.progress.of(pending).look;
+            match self.look_again(pending, pull.clone(), &rules, before.as_ref()) {
+                Ok(found) => {
+                    look = Some(found);
+                    break;
+                }
+                Err(e) => problem = Some(e),
+            }
+        }
+        let Some(Look { mut seen, .. }) = look else {
+            return Err(problem.expect("it was tried"));
+        };
+        // Whatever comes after the merge can't have stopped it.
+        let before_merge = |at: Timestamp| merged_at.is_none_or(|merged| at <= merged);
+        seen.posts.retain(|post| before_merge(post.written()));
+        for thread in &mut seen.threads {
+            thread.posts.retain(|post| before_merge(post.written()));
+        }
+        seen.threads.retain(|thread| !thread.posts.is_empty());
+        // Only what is new matters now, and not how long it took.
+        seen.now = pending.go.at;
+        if let Verdict::Ask(reasons) = judge(&pending.go, &seen, &rules) {
+            slipped.extend(reasons);
+        }
+        Ok(slipped)
+    }
+}

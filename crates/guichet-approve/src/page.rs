@@ -5,7 +5,9 @@ use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
 use crate::pending::Pending;
 use crate::text::plain;
-use crate::view::{Approvals, Approved, Asked, Changes, Choice, Details, Listing, Refused, State};
+use crate::view::{
+    Approvals, Approved, Asked, Changes, Choice, Details, Going, Listing, Merged, Refused, State,
+};
 use guichet_approval::risk::Risk;
 use maud::{DOCTYPE, Html as Markup, html};
 use std::collections::BTreeSet;
@@ -126,10 +128,13 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
             if n == 1 { "waits" } else { "wait" }
         ),
     };
+    let (slipped, fine): (Vec<_>, Vec<_>) =
+        (listing.merged.iter()).partition(|one| one.slipped.is_some());
     let nothing = sure
         && listing.choices.is_empty()
         && listing.approved.is_empty()
         && listing.going.is_empty()
+        && listing.merged.is_empty()
         && listing.elsewhere.is_empty();
     main(
         &title,
@@ -138,6 +143,13 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
                 div.doubt role="status" {
                     strong { "Some approvals may not be shown" }
                     p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
+                }
+            }
+            @if !slipped.is_empty() {
+                section {
+                    h2 { "Look at these again" }
+                    p.why { "They were merged with your go-ahead, but something came too late to stop that." }
+                    ul { @for one in &slipped { (merged(one)) } }
                 }
             }
             @if doubts {
@@ -161,7 +173,13 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
                 section {
                     h2 { "Merge when they're done" }
                     p.why { "You gave your go-ahead. If something needs you, they come back up." }
-                    ul { @for one in &listing.going { (approved(one)) } }
+                    ul { @for one in &listing.going { (going(one)) } }
+                }
+            }
+            @if !fine.is_empty() {
+                details.fold {
+                    summary { (fine.len()) " merged when done, in the last week" }
+                    ul { @for one in &fine { (merged(one)) } }
                 }
             }
             @if !later.is_empty() {
@@ -516,6 +534,77 @@ fn more(details: &Details) -> Markup {
     }
 }
 
+/// One that has a go-ahead, and what it waits for.
+fn going(one: &Going) -> Markup {
+    let Going {
+        one: Approved {
+            target,
+            pull,
+            state,
+        },
+        since,
+        waits,
+        stuck,
+    } = one;
+    let link = link(&target.repository, target.number);
+    html! {
+        li.pull {
+            div {
+                span.what { (name(target)) } " "
+                span.meta { "commit " (short(&target.commit)) }
+                p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                @if *stuck {
+                    p.bad { "Nothing has looked at it for more than 10 minutes, so it can't merge now" }
+                }
+                @if !waits.is_empty() {
+                    p.meta { "Waits for: " bdi { (plain(&waits.join(", "), MAX_PATH)) } }
+                }
+                (facts(pull, state))
+                div.links {
+                    a href=(format!("/confirm?pr={link}")) { "Approve it right away" }
+                    (withdraw_link(&link))
+                    (changes_on_github(&link))
+                    (since_then(target, since))
+                }
+            }
+        }
+    }
+}
+
+/// One that was merged because of a go-ahead.
+fn merged(one: &Merged) -> Markup {
+    let Merged {
+        target,
+        at,
+        since,
+        slipped,
+    } = one;
+    html! {
+        li.pull {
+            div {
+                span.what { (name(target)) } " "
+                span.meta { "commit " (short(&target.commit)) ", " (at.strftime("%Y-%m-%d %H:%M UTC")) }
+                @if let Some(slipped) = slipped { p.careful { (plain(slipped, MAX_PATH)) } }
+                div.links {
+                    (changes_on_github(&link(&target.repository, target.number)))
+                    @if let Some(since) = since { (since_then(target, since)) }
+                }
+            }
+        }
+    }
+}
+
+/// A link to the changes after the go-ahead, if there are any.
+fn since_then(target: &Target, since: &str) -> Markup {
+    let commit = &target.commit;
+    html! {
+        @if since != commit {
+            a href=(format!("https://github.com/{}/compare/{since}..{commit}", target.repository))
+                target="_blank" rel="noreferrer" { "What changed since" }
+        }
+    }
+}
+
 fn approved(one: &Approved) -> Markup {
     let Approved {
         target,
@@ -670,16 +759,11 @@ fn when_done(targets: &[Target], class: &str) -> Markup {
 
 /// Why an earlier go-ahead is over.
 fn needs_you(pending: &Pending, target: &Target) -> Markup {
-    let (old, new) = (&pending.go.commit, &target.commit);
     html! {
         p.careful {
             strong { "Your go-ahead doesn't cover it anymore: " }
             bdi { (plain(&pending.asks.join(", "), MAX_PATH)) }
-            @if old != new {
-                ". "
-                a href=(format!("https://github.com/{}/compare/{old}..{new}", target.repository))
-                    target="_blank" rel="noreferrer" { "What changed since" }
-            }
+            ". " (since_then(target, &pending.go.commit))
         }
     }
 }

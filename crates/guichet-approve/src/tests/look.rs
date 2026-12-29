@@ -69,7 +69,7 @@ impl Setup {
         )
     }
 
-    fn talk(&self, name: &'static str, value: Value) {
+    pub fn talk(&self, name: &'static str, value: Value) {
         self.github.world().talk.insert(name, value);
     }
 

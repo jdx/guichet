@@ -72,6 +72,15 @@ pub enum Conclusion {
     Failure,
 }
 
+/// What a check run is because of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The owner confirmed this commit.
+    Passkey,
+    /// The owner said "merge it when it's done" earlier.
+    GoAhead,
+}
+
 /// Why a check run may not be there.
 #[derive(Debug)]
 pub enum MarkError {
@@ -679,15 +688,26 @@ impl GitHub {
         repository: &str,
         commit: &str,
         conclusion: Conclusion,
+        why: Why,
         confirmation: &str,
     ) -> Result<u64, MarkError> {
-        let (result, title, summary) = match conclusion {
-            Conclusion::Success => (
+        let (result, title, summary) = match (conclusion, why) {
+            (Conclusion::Success, Why::GoAhead) => (
+                "success",
+                "Approved",
+                "The owner said \"merge it when it's done\" with a passkey, and everything is done.",
+            ),
+            (Conclusion::Failure, Why::GoAhead) => (
+                "failure",
+                "Not approved anymore",
+                "Something came up before it was merged, or the owner withdrew the approval.",
+            ),
+            (Conclusion::Success, Why::Passkey) => (
                 "success",
                 "Approved",
                 "The owner confirmed exactly this commit with a passkey. A new commit needs a new approval.",
             ),
-            Conclusion::Failure => (
+            (Conclusion::Failure, Why::Passkey) => (
                 "failure",
                 "Approval withdrawn",
                 "The owner took back the approval of this commit.",

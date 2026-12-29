@@ -2,6 +2,7 @@
 //! in software. Whatever goes wrong, no commit may be marked.
 
 mod github;
+mod later;
 mod look;
 mod passkey;
 mod when_done;
@@ -117,8 +118,10 @@ impl Setup {
                 Timestamp::now() + jiff::SignedDuration::from_secs(ahead.load(Ordering::SeqCst))
             })
         };
+        let mut desk = Desk::new(config, &test_key(), clock.clone()).unwrap();
+        desk.pace = Duration::from_millis(1);
         let app = Arc::new(App {
-            desk: Desk::new(config, &test_key(), clock.clone()).unwrap(),
+            desk,
             clock,
             listing: Cache::default(),
         });

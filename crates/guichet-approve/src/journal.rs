@@ -28,6 +28,12 @@ pub enum Event {
     Unconfirmed,
     /// The owner said "merge it when it's done". That marks nothing by itself.
     GoAhead,
+    /// A go-ahead doesn't cover the pull request anymore. The detail says why.
+    Asked,
+    /// A go-ahead is over, because the pull request was closed or merged without it.
+    Ended,
+    /// GitHub merged it because of a go-ahead. The detail is what came too late to stop it.
+    Merged,
     PasskeyAdded,
     PasskeyRemoved,
 }
@@ -145,7 +151,8 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
                 state.open.remove(&entry.confirmation);
             }
             Event::Withdrawn => *state = State::default(),
-            Event::GoAhead | Event::PasskeyAdded | Event::PasskeyRemoved => {}
+            Event::GoAhead | Event::Asked | Event::Ended | Event::Merged => {}
+            Event::PasskeyAdded | Event::PasskeyRemoved => {}
         }
     }
     let mut approved: HashMap<_, BTreeSet<_>> = HashMap::new();

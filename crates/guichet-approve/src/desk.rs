@@ -4,8 +4,9 @@
 //! two minutes, and only as long as the program runs.
 
 use crate::config::Config;
-use crate::github::{Conclusion, GitHub, MarkError, Pull, is_commit};
+use crate::github::{Conclusion, GitHub, MarkError, Pull, Why, is_commit};
 use crate::journal::{self, Entry, Event};
+use crate::later::Progress;
 use crate::look::look;
 use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::pending::{self, Pending};
@@ -20,6 +21,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 const CHALLENGE_TIME: SignedDuration = SignedDuration::from_secs(CHALLENGE_SECONDS as i64);
 /// Pull requests in one confirmation.
@@ -73,7 +75,11 @@ pub struct Desk {
     pub github: GitHub,
     pub passkeys: Passkeys,
     webauthn: Webauthn,
-    clock: Clock,
+    pub clock: Clock,
+    /// What is known about the go-aheads.
+    pub progress: Progress,
+    /// Between two looks at a pull request that was just marked.
+    pub pace: Duration,
     confirmations: Waiting<Confirmation>,
     registrations: Waiting<Registration>,
     /// Held while a confirmation is carried out, so that the log has the same
@@ -116,6 +122,8 @@ impl Desk {
             passkeys: Passkeys::new(&config.dir, clock.clone()),
             webauthn,
             clock,
+            progress: Progress::default(),
+            pace: Duration::from_secs(1),
             confirmations: Waiting::default(),
             registrations: Waiting::default(),
             one_at_a_time: Mutex::default(),
@@ -253,7 +261,7 @@ impl Desk {
 
     /// Remember a go-ahead. This marks nothing on GitHub.
     fn keep(&self, target: &Target, go: GoAhead, id: &str, by: &Named) -> Outcome {
-        let pending = Pending {
+        let mut pending = Pending {
             repository: target.repository.clone(),
             number: target.number,
             go,
@@ -261,6 +269,8 @@ impl Desk {
             passkey_id: by.id(),
             confirmation: id.to_string(),
             asks: Vec::new(),
+            marked: None,
+            over: false,
         };
         let entry = Entry {
             at: (self.clock)(),
@@ -275,8 +285,11 @@ impl Desk {
             check_run: None,
             detail: None,
         };
-        let keep = || {
+        let mut keep = || {
             let _lock = files::lock(&self.config.dir)?;
+            // An earlier one can still have a mark to take back.
+            let earlier = pending::get(&self.config.dir, &target.repository, target.number);
+            pending.marked = earlier.ok().flatten().and_then(|earlier| earlier.marked);
             // Without the log, it doesn't count.
             journal::append(&self.config.dir, &entry)?;
             pending::save(&self.config.dir, &pending)
@@ -301,10 +314,20 @@ impl Desk {
         }
     }
 
-    /// End the go-ahead of a pull request, if it has one.
-    fn drop_go_ahead(&self, target: &Target) -> Result<()> {
-        let _lock = files::lock(&self.config.dir)?;
-        pending::remove(&self.config.dir, &target.repository, target.number)
+    /// End the go-ahead of a pull request, if it has one. A mark that it left is taken
+    /// back by the next look, unless it is on the commit in `keeps`.
+    fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>) -> Result<()> {
+        let dir = &self.config.dir;
+        let _lock = files::lock(dir)?;
+        // One that can't be read can't be carried out either.
+        let pending = pending::get(dir, &target.repository, target.number);
+        match pending.ok().flatten() {
+            Some(mut pending) if pending.marked.as_deref().is_some_and(|c| Some(c) != keeps) => {
+                pending.over = true;
+                pending::save(dir, &pending)
+            }
+            _ => pending::remove(dir, &target.repository, target.number),
+        }
     }
 
     /// Mark everything in one confirmation. Something that is on top of another one
@@ -357,7 +380,7 @@ impl Desk {
         outcomes
     }
 
-    fn turn(&self) -> MutexGuard<'_, ()> {
+    pub fn turn(&self) -> MutexGuard<'_, ()> {
         #[cfg(test)]
         (self.asked_for_turn).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner())
@@ -383,7 +406,7 @@ impl Desk {
         let mut ended = false;
         let valid = match action {
             Action::Approve => self.can_approve(target, all, settled)?,
-            Action::Withdraw => match self.drop_go_ahead(target) {
+            Action::Withdraw => match self.drop_go_ahead(target, None) {
                 // Whether GitHub can be asked doesn't matter for that.
                 Ok(()) => {
                     ended = !matches!(saved, Ok(None));
@@ -435,7 +458,13 @@ impl Desk {
         } else if let Err(reason) = &valid {
             refused(format!("Not sent to GitHub: {reason}"))
         } else {
-            match (self.github).mark(&target.repository, &target.commit, conclusion, id) {
+            match (self.github).mark(
+                &target.repository,
+                &target.commit,
+                conclusion,
+                Why::Passkey,
+                id,
+            ) {
                 Ok(run) => match log(event, Some(run), None) {
                     Ok(()) => (true, done.to_string()),
                     Err(e) => (true, format!("{done}, but the log failed: {e:#}")),
@@ -461,7 +490,7 @@ impl Desk {
         }
         if done && action == Action::Approve {
             // The approval takes its place.
-            if let Err(e) = self.drop_go_ahead(target) {
+            if let Err(e) = self.drop_go_ahead(target, Some(&target.commit)) {
                 message += &format!(", but its go-ahead couldn't be ended: {e:#}");
             }
         }

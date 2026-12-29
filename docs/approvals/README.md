@@ -251,11 +251,6 @@ Without this, every new commit needs a new approval. This part is off until you 
 on for a repository. You then give your go-ahead once, with the passkey, before the
 reviews and fixes are finished.
 
-::: warning Not finished
-The program can take a go-ahead and show what it waits for. It doesn't mark anything
-because of one yet, so you still have to approve the pull request.
-:::
-
 The rule on the default branch has to require that conversations are resolved. The app
 also needs the permission **Issues: read-only**, to see whether a pull request is for
 someone else's issue. After you add it, GitHub asks you to accept it for the installation.
@@ -287,6 +282,55 @@ reviewers = ["coderabbitai", "cursor"]
 would need you afterwards, such as a comment that is already there, the page lists it
 first, because your go-ahead covers it. A go-ahead is only about what was there when you
 pressed the button. **Withdraw** ends it, and so does an approval.
+
+### What happens then
+
+The program looks at the pull request about once a minute. As soon as nothing is left to
+wait for, it looks once more, adds the check run, and GitHub merges within seconds. So
+nothing has to be taken back if something comes up earlier.
+
+It waits for CI, for the review bots, for open review threads and for findings without a
+thread. It also waits for auto-merge, and until nothing has changed for two minutes.
+
+It comes back to you, and stays that way, if
+
+- someone other than you or the listed bots writes something,
+- a later change touches a file that wasn't in the pull request before, unless it is a
+  test or text, or a file that needs a closer look,
+- an agent closes a finding without a fix, and the bot doesn't agree,
+- it changes and is someone else's work, or for someone else's issue,
+- the go-ahead expires, its passkey is removed, or a review bot stays silent,
+- GitHub can't be read for a while, or doesn't merge within a minute after the check run.
+
+It is then under **Look closely** on the page, with the reason and a link to what changed.
+The page also lists what was merged this way in the last week.
+
+### What agents have to do
+
+If the pull request changes after your go-ahead, an agent has to say that the change is
+covered. That is a comment on the pull request, with the full commit and a reason:
+
+```text
+guichet: 0123456789abcdef0123456789abcdef01234567 is covered by the go-ahead
+It fixes the empty list that the review found.
+```
+
+If it isn't covered, the first line is `guichet: COMMIT needs a new go-ahead`. An answer to
+a finding has to start with "Fixed" if it is fixed. If the finding has no thread, the
+answer has to link to the review.
+
+### What can still slip through
+
+- **A comment in the last seconds.** GitHub doesn't merge with an open review thread, but
+  it has no rule for other comments. After the check run, the program looks every second
+  and takes it back if there is something new. If GitHub was faster, the page tells you
+  under **Look at these again**.
+- **A dishonest agent.** It uses your GitHub account, so the program can't tell its words
+  from yours. It can get ordinary changes merged that you didn't see, in the files that
+  the pull request already had. That is why your own comments don't stop a merge either:
+  use **Withdraw**.
+- **The program being stopped** right after the check run. It takes that back when it
+  starts again, if GitHub hasn't merged by then.
 
 This shows what a go-ahead that is given now would wait for, and changes nothing:
 
@@ -322,4 +366,3 @@ without a result after it means that the program was stopped in between, and
 ## Not there yet
 
 - A merge queue makes commits of its own, which nobody can approve here.
-- [Merge when it's done](#merge-when-its-done) doesn't mark anything yet.

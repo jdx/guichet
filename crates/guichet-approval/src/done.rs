@@ -119,7 +119,7 @@ impl Post {
     }
 
     /// When it got the text that it has now.
-    fn written(&self) -> Timestamp {
+    pub fn written(&self) -> Timestamp {
         self.edited_at.unwrap_or(self.at).max(self.at)
     }
 

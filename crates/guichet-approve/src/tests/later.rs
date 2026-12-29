@@ -1,0 +1,524 @@
+//! What becomes of a go-ahead. Whatever is new has to stop the merge every time.
+
+use super::look::{check_run, comment};
+use super::when_done::setup as empty;
+use super::*;
+use crate::pending;
+use jiff::SignedDuration;
+
+/// A pull request that has a go-ahead, with everything done except its CI.
+fn setup() -> Setup {
+    let setup = empty();
+    setup.checks(None);
+    let given = setup.confirm("when-done", &seven()).json();
+    assert_eq!(given["outcomes"][0]["done"], true, "{given}");
+    setup.round();
+    assert!(setup.waits("final is still running"));
+    setup
+}
+
+impl Setup {
+    fn checks(&self, ci: Option<&str>) {
+        let checks = json!([
+            check_run(Some("github-actions"), "final", ci),
+            check_run(Some("coderabbitai"), "CodeRabbit", Some("SUCCESS")),
+        ]);
+        self.talk("checks", checks);
+    }
+
+    fn pass(&self) {
+        self.checks(Some("SUCCESS"));
+    }
+
+    fn later(&self, time: SignedDuration) {
+        self.ahead.fetch_add(time.as_secs(), Ordering::SeqCst);
+    }
+
+    /// The next look, after enough time that it isn't too soon for a mark.
+    fn round(&self) {
+        self.later(SignedDuration::from_mins(3));
+        self.app.desk.round();
+    }
+
+    fn waits(&self, why: &str) -> bool {
+        let Some(pending) = self.pending() else {
+            return false;
+        };
+        let waits = self.app.desk.progress.of(&pending).waits;
+        pending.asks.is_empty() && waits.iter().any(|w| w.contains(why))
+    }
+
+    fn asks(&self, why: &str) -> bool {
+        (self.pending()).is_some_and(|p| p.asks.iter().any(|a| a.contains(why)))
+    }
+
+    /// The results of the marks on GitHub, in order.
+    fn conclusions(&self) -> Vec<String> {
+        let marks = self.github.marks().into_iter();
+        marks
+            .map(|m| m["conclusion"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn last_entry(&self) -> journal::Entry {
+        let mut lines = journal::read(self.dir.path()).unwrap();
+        lines.pop().unwrap().unwrap()
+    }
+
+    /// Say as an agent that commit `b` is covered.
+    fn vouch(&self) {
+        let mut word = comment(50, "User", "octo-agent");
+        let body = format!(
+            "guichet: {} is covered by the go-ahead\nIt fixes a typo.",
+            commit('b')
+        );
+        word["body"] = body.into();
+        self.talk("comments", json!([word]));
+    }
+}
+
+#[test]
+fn it_is_marked_once_everything_is_done() {
+    let setup = setup();
+    assert!(setup.github.marks().is_empty());
+    let list = setup.list();
+    assert!(list.contains("Waits for: "), "{list}");
+    assert!(list.contains("final is still running"), "{list}");
+    assert!(list.contains("Approve it right away"), "{list}");
+
+    setup.pass();
+    setup.github.world().merges_after = Some(2);
+    setup.round();
+    assert_eq!(setup.conclusions(), ["success"]);
+    let mark = &setup.github.marks()[0];
+    assert_eq!(mark["head_sha"], commit('a'));
+    let summary = mark["output"]["summary"].as_str().unwrap();
+    assert!(!summary.contains("exactly this commit"), "{summary}");
+    assert_eq!(setup.pending(), None);
+    let expected = [
+        Event::GoAhead,
+        Event::Approving,
+        Event::Approved,
+        Event::Merged,
+    ];
+    assert_eq!(setup.events()[1..], expected);
+    assert_eq!(setup.last_entry().detail, None);
+    let list = setup.list();
+    assert!(list.contains("1 merged when done"), "{list}");
+    assert!(!list.contains("Look at these again"), "{list}");
+}
+
+#[test]
+fn a_later_harmless_fix_needs_no_second_approval() {
+    let setup = setup();
+    let fixed = json!({
+        "filename": "src/lib.rs", "status": "modified", "patch": "@@ -1 +1 @@\n-one\n+three",
+    });
+    setup.github.push(7, &commit('b'));
+    (setup.github.world().files_of).insert(7, vec![fixed]);
+    setup.pass();
+    setup.round();
+    assert!(setup.waits("no agent has said"));
+    assert!(setup.github.marks().is_empty());
+    setup.vouch();
+    setup.github.world().merges_after = Some(0);
+    setup.round();
+    assert_eq!(setup.conclusions(), ["success"]);
+    assert_eq!(setup.github.marks()[0]["head_sha"], commit('b'));
+    let list = setup.list();
+    let compare = format!("{REPOSITORY}/compare/{}..{}", commit('a'), commit('b'));
+    assert!(list.contains(&compare), "{list}");
+}
+
+/// Why the owner is asked, and what to do for that.
+type Stop = (&'static str, fn(&Setup));
+
+/// Everything that has to stop a merge.
+fn stops() -> Vec<Stop> {
+    vec![
+        ("someone wrote something", |setup| {
+            setup.talk("comments", json!([comment(1, "User", "someone")]));
+        }),
+        ("an unknown bot", |setup| {
+            setup.talk("comments", json!([comment(1, "Bot", "stranger")]));
+        }),
+        ("touches Cargo.lock", |setup| {
+            setup.github.push(7, &commit('b'));
+            setup.github.files(7, &["src/lib.rs", "Cargo.lock"]);
+            setup.vouch();
+        }),
+        ("the go-ahead has expired", |setup| {
+            setup.later(SignedDuration::from_hours(72));
+        }),
+        ("the passkey that it was given with was removed", |setup| {
+            setup.app.desk.passkeys.remove("phone").unwrap();
+        }),
+        ("closed without a fix", |setup| {
+            let mut remark = comment(3, "Bot", "coderabbitai");
+            remark["originalCommit"] = json!({ "oid": commit('a') });
+            let thread = json!({
+                "id": "T", "isResolved": true, "resolvedBy": { "login": "octo-agent" },
+                "comments": { "totalCount": 1, "nodes": [remark] },
+            });
+            setup.talk("threads", json!([thread]));
+        }),
+        ("review threads to be resolved", |setup| {
+            setup.github.world().threads_are_free = true;
+        }),
+    ]
+}
+
+#[test]
+fn whatever_needs_the_owner_stops_it_for_good() {
+    for (why, stop) in stops() {
+        let setup = setup();
+        setup.pass();
+        stop(&setup);
+        setup.round();
+        assert!(setup.asks(why), "{why}: {:?}", setup.pending());
+        // Also if the reason goes away again.
+        for name in ["comments", "threads"] {
+            setup.talk(name, json!([]));
+        }
+        setup.github.world().threads_are_free = false;
+        setup.github.push(7, &commit('a'));
+        setup.github.files(7, &["src/lib.rs"]);
+        for _ in 0..3 {
+            setup.round();
+        }
+        assert!(setup.github.marks().is_empty(), "{why}");
+        assert_eq!(setup.last_entry().event, Event::Asked, "{why}");
+        let list = setup.list();
+        assert!(list.contains("doesn't cover it anymore"), "{why}: {list}");
+        assert!(list.contains("Look closely"), "{why}: {list}");
+    }
+}
+
+#[test]
+fn what_is_new_after_the_mark_takes_it_back() {
+    let someone = json!([comment(1, "User", "someone")]);
+    let finding = json!([{
+        "id": "T", "isResolved": false, "resolvedBy": null,
+        "comments": { "totalCount": 1, "nodes": [comment(3, "Bot", "coderabbitai")] },
+    }]);
+    let running = json!([check_run(Some("github-actions"), "final", None)]);
+    for (name, value, asks) in [
+        ("comments", someone, vec!["someone wrote something"]),
+        ("threads", finding, vec![]),
+        ("checks", running, vec![]),
+    ] {
+        let setup = setup();
+        setup.pass();
+        setup.github.world().after_mark = Some((name, value));
+        setup.round();
+        assert_eq!(setup.conclusions(), ["success", "failure"], "{name}");
+        let pending = setup.pending().unwrap();
+        assert_eq!(pending.marked, None);
+        assert_eq!(pending.asks, asks, "{name}");
+        assert_eq!(setup.last_entry().event, Event::Withdrawn);
+        // It isn't marked again while it is there.
+        setup.round();
+        assert_eq!(setup.conclusions().len(), 2, "{name}");
+    }
+}
+
+#[test]
+fn a_new_commit_after_the_mark_takes_it_back() {
+    let setup = setup();
+    setup.pass();
+    setup.github.world().push_after_mark = Some(commit('b'));
+    setup.round();
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    // The next look decides about the new one.
+    let pending = setup.pending().unwrap();
+    assert_eq!((pending.marked, pending.asks), (None, vec![]));
+    let marks = setup.github.marks();
+    assert!(marks.iter().all(|m| m["head_sha"] == commit('a')));
+}
+
+#[test]
+fn what_slips_through_is_reported() {
+    let setup = setup();
+    setup.pass();
+    {
+        let mut world = setup.github.world();
+        // GitHub merges before the program looks the next time.
+        world.merges_after = Some(0);
+        let mut late = comment(2, "User", "later");
+        late["createdAt"] = "2099-01-01T00:00:00Z".into();
+        world.after_mark = Some(("comments", json!([comment(1, "User", "someone"), late])));
+    }
+    // The first look after the mark sees the comment, and GitHub merges with that answer.
+    setup.round();
+    assert_eq!(setup.last_entry().event, Event::Merged);
+    let list = setup.list();
+    assert!(list.contains("Look at these again"), "{list}");
+    assert!(setup.pending().is_none_or(|p| p.marked.is_none()));
+
+    // It was merged before the first look.
+    let setup = self::setup();
+    setup.pass();
+    setup
+        .github
+        .change(7, |pull| pull["merged_at"] = Value::Null);
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let mut late = comment(2, "User", "later");
+    late["createdAt"] = "2099-01-01T00:00:00Z".into();
+    setup.talk("comments", json!([comment(1, "User", "someone"), late]));
+    setup.github.change(7, |pull| {
+        pull["state"] = "closed".into();
+        pull["merged_at"] = "2026-12-01T00:00:00Z".into();
+    });
+    setup.round();
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    // What came after the merge isn't in there.
+    assert_eq!(entry.detail.as_deref(), Some("someone wrote something"));
+    assert_eq!(setup.pending(), None);
+    let list = setup.list();
+    assert!(list.contains("Look at these again"), "{list}");
+}
+
+#[test]
+fn a_mark_does_not_stay_if_github_does_not_merge() {
+    let setup = setup();
+    setup.pass();
+    setup.round();
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert!(setup.asks("didn't merge it within a minute"));
+}
+
+#[test]
+fn a_forgotten_mark_is_taken_back() {
+    // The program was stopped between saving and marking, or right after the mark.
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    setup.round();
+    assert_eq!(setup.conclusions(), ["failure"]);
+    assert_eq!(setup.pending().unwrap().marked, None);
+    // The go-ahead still counts.
+    setup.pass();
+    setup.github.world().merges_after = Some(0);
+    setup.round();
+    assert_eq!(setup.conclusions(), ["failure", "success"]);
+    assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn an_unclear_mark_is_taken_back_until_that_works() {
+    let setup = setup();
+    setup.pass();
+    setup.github.world().broken_marks = Some(502);
+    setup.round();
+    assert!(setup.events().contains(&Event::Unconfirmed));
+    assert_eq!(setup.pending().unwrap().marked, Some(commit('a')));
+    setup.github.world().broken_marks = None;
+    setup.round();
+    assert_eq!(setup.pending().unwrap().marked, None);
+    assert_eq!(setup.conclusions().last().unwrap(), "failure");
+
+    // If GitHub says no, there is nothing to take back.
+    let setup = self::setup();
+    setup.pass();
+    setup.github.world().refused_mark = Some(commit('a'));
+    setup.round();
+    assert_eq!(setup.last_entry().event, Event::Refused);
+    assert_eq!(setup.pending().unwrap().marked, None);
+}
+
+#[test]
+fn withdrawing_stops_it() {
+    let setup = setup();
+    setup.pass();
+    setup.confirm("withdraw", &seven());
+    setup.round();
+    assert_eq!(setup.conclusions(), ["failure"]);
+
+    // An old mark that the owner doesn't see goes too, and with a new go-ahead as well.
+    for action in ["withdraw", "when-done"] {
+        let setup = self::setup();
+        let mut pending = setup.pending().unwrap();
+        pending.marked = Some(commit('c'));
+        pending::save(setup.dir.path(), &pending).unwrap();
+        setup.confirm(action, &seven());
+        assert_eq!(setup.pending().unwrap().marked, Some(commit('c')));
+        setup.round();
+        let last = setup.github.marks().pop().unwrap();
+        assert_eq!(last["conclusion"], "failure");
+        assert_eq!(last["head_sha"], commit('c'));
+        let gone = setup.pending().is_none();
+        assert_eq!(gone, action == "withdraw");
+    }
+}
+
+/// Look, and do something right after the first look, before the one that comes with the mark.
+fn between_looks(setup: &Setup, change: impl FnOnce()) {
+    let desk = &setup.app.desk;
+    setup.later(SignedDuration::from_mins(3));
+    let before = setup.github.world().queries;
+    std::thread::scope(|scope| {
+        // Without the turn, it can't go on to the mark.
+        let turn = desk.turn();
+        let looking = scope.spawn(|| desk.round());
+        let known = || {
+            let pending = setup.pending().unwrap();
+            desk.progress.of(&pending).waits.is_empty()
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        while setup.github.world().queries == before || !known() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        change();
+        drop(turn);
+        looking.join().unwrap();
+    });
+}
+
+#[test]
+fn it_looks_again_right_before_the_mark() {
+    let setup = setup();
+    setup.pass();
+    between_looks(&setup, || {
+        setup.talk("comments", json!([comment(1, "User", "someone")]));
+    });
+    assert!(setup.github.marks().is_empty());
+    setup.round();
+    assert!(setup.asks("someone wrote something"));
+
+    // A withdrawal at that time counts too.
+    let setup = self::setup();
+    setup.pass();
+    between_looks(&setup, || {
+        pending::remove(setup.dir.path(), REPOSITORY, 7).unwrap();
+    });
+    assert!(setup.github.marks().is_empty());
+    assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn a_withdrawal_after_the_mark_takes_it_back() {
+    let setup = setup();
+    setup.pass();
+    // GitHub has the mark, but doesn't answer before the go-ahead is over.
+    setup.github.world().hold_marks = true;
+    setup.later(SignedDuration::from_mins(3));
+    std::thread::scope(|scope| {
+        let looking = scope.spawn(|| setup.app.desk.round());
+        let until = Instant::now() + Duration::from_secs(10);
+        while setup.github.marks().is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut pending = setup.pending().unwrap();
+        assert_eq!(pending.marked, Some(commit('a')));
+        pending.over = true;
+        pending::save(setup.dir.path(), &pending).unwrap();
+        assert!(setup.github.world().hold_marks, "it took too long");
+        setup.github.world().hold_marks = false;
+        looking.join().unwrap();
+    });
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert_eq!(setup.pending(), None);
+    // It didn't wait for the end of the minute, which would ask.
+    assert!(!setup.events().contains(&Event::Asked));
+}
+
+#[test]
+fn a_github_that_cannot_be_read_marks_nothing() {
+    let setup = setup();
+    setup.pass();
+    setup.github.world().broken = Some(503);
+    setup.round();
+    assert!(setup.waits("couldn't be looked at"));
+    setup.later(SignedDuration::from_hours(1));
+    setup.round();
+    assert!(setup.pending().unwrap().asks.is_empty());
+    setup.later(SignedDuration::from_hours(1));
+    setup.round();
+    assert!(setup.asks("couldn't be looked at for too long"));
+    setup.github.world().broken = None;
+    setup.round();
+    assert!(setup.github.marks().is_empty());
+
+    // It expires without GitHub too.
+    let setup = self::setup();
+    setup.github.world().broken = Some(503);
+    setup.later(SignedDuration::from_hours(72));
+    setup.round();
+    assert!(setup.asks("the go-ahead has expired"));
+
+    // One that works in between starts that again.
+    let setup = self::setup();
+    for _ in 0..3 {
+        setup.github.world().broken = Some(503);
+        setup.later(SignedDuration::from_mins(90));
+        setup.round();
+        setup.github.world().broken = None;
+        setup.round();
+    }
+    assert!(setup.pending().unwrap().asks.is_empty());
+}
+
+#[test]
+fn nothing_is_marked_without_the_log_or_a_place_to_save() {
+    let setup = setup();
+    setup.pass();
+    let log = setup.dir.path().join(journal::FILE);
+    let text = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    setup.round();
+    assert!(setup.github.marks().is_empty());
+    assert_eq!(setup.pending().unwrap().marked, None);
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::write(&log, text).unwrap();
+
+    // The new version of the file can't be written.
+    let dir = setup.dir.path().join("when-done");
+    let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+    std::fs::create_dir(file.path().with_extension("new")).unwrap();
+    setup.round();
+    assert!(setup.github.marks().is_empty());
+}
+
+#[test]
+fn a_closed_one_is_over() {
+    for merged_at in [Value::Null, json!("2026-12-01T00:00:00Z")] {
+        let setup = setup();
+        setup.pass();
+        setup.github.change(7, |pull| {
+            pull["state"] = "closed".into();
+            pull["merged_at"] = merged_at.clone();
+        });
+        setup.round();
+        assert_eq!(setup.pending(), None);
+        assert_eq!(setup.last_entry().event, Event::Ended);
+        assert!(setup.github.marks().is_empty());
+    }
+}
+
+#[test]
+fn a_damaged_one_does_not_stop_the_others() {
+    let setup = setup();
+    setup.pass();
+    let damaged = setup.dir.path().join("when-done/example+widget+8.json");
+    std::fs::write(damaged, "{").unwrap();
+    setup.github.world().merges_after = Some(0);
+    setup.round();
+    assert_eq!(setup.conclusions(), ["success"]);
+}
+
+#[test]
+fn the_page_says_if_nothing_looks() {
+    let setup = setup();
+    let list = setup.list();
+    assert!(!list.contains("Nothing has looked at it"), "{list}");
+    setup.later(SignedDuration::from_mins(11));
+    let list = setup.list();
+    assert!(list.contains("Nothing has looked at it"), "{list}");
+}

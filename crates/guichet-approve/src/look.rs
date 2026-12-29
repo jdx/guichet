@@ -240,6 +240,23 @@ pub fn look(
         pull.state == "open" && pull.merged_at.is_none(),
         "it is already merged or closed"
     );
+    look_at(github, repository, pull, owner, before, now)
+}
+
+/// Like [`look`], for a pull request that was just read. It can also be merged.
+pub fn look_at(
+    github: &GitHub,
+    repository: &str,
+    pull: Pull,
+    owner: &str,
+    before: Option<&Look>,
+    now: Timestamp,
+) -> Result<Look> {
+    let number = pull.number;
+    let state = match pull.merged_at {
+        Some(_) => "MERGED",
+        None => "OPEN",
+    };
     let before = before.filter(|b| b.pull.head.sha == pull.head.sha);
     let default = pull.base.repo.as_ref().map(|r| r.default_branch.as_str());
     let into_default = default == Some(&pull.base.branch) && pull.stack.is_none();
@@ -273,7 +290,7 @@ pub fn look(
         answer.head_ref_oid == pull.head.sha
             && answer.base_ref_name == pull.base.branch
             && answer.updated_at == pull.updated_at()
-            && answer.state == "OPEN",
+            && answer.state == state,
         "it changed while it was being read"
     );
     let mut checks = Vec::new();

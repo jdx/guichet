@@ -25,6 +25,13 @@ pub struct Pending {
     /// if the reason is gone.
     #[serde(default)]
     pub asks: Vec<String>,
+    /// The commit that has a mark because of this, or may have one. If GitHub doesn't
+    /// merge it soon, the mark has to be taken back.
+    #[serde(default)]
+    pub marked: Option<String>,
+    /// It was withdrawn or replaced, and only the mark is left to take back.
+    #[serde(default)]
+    pub over: bool,
 }
 
 fn path(dir: &Path, repository: &str, number: u64) -> PathBuf {
@@ -33,15 +40,28 @@ fn path(dir: &Path, repository: &str, number: u64) -> PathBuf {
     dir.join(DIR).join(name)
 }
 
+/// All of them, and why some can't be read.
+pub fn all(dir: &Path) -> Result<Vec<Result<Pending>>> {
+    let dir = dir.join(DIR);
+    let list = match std::fs::read_dir(&dir) {
+        Ok(list) => list,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).wrap_err_with(|| format!("could not read {}", dir.display())),
+    };
+    let mut all = Vec::new();
+    for entry in list {
+        let path = entry?.path();
+        if path.extension().is_some_and(|end| end == "json") {
+            all.push(read(&path).transpose());
+        }
+    }
+    // One can be gone by now.
+    Ok(all.into_iter().flatten().collect())
+}
+
 pub fn get(dir: &Path, repository: &str, number: u64) -> Result<Option<Pending>> {
     let path = path(dir, repository, number);
-    let read = || match std::fs::read(&path) {
-        Ok(text) => Ok(Some(serde_json::from_slice(&text)?)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    };
-    let read: Result<_> = read();
-    read.wrap_err_with(|| format!("could not read {}", path.display()))
+    read(&path)
 }
 
 /// Replaces an earlier one for the same pull request.
@@ -63,4 +83,14 @@ pub fn remove(dir: &Path, repository: &str, number: u64) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+fn read(path: &Path) -> Result<Option<Pending>> {
+    let read = || match std::fs::read(path) {
+        Ok(text) => Ok(Some(serde_json::from_slice(&text)?)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    };
+    let read: Result<_> = read();
+    read.wrap_err_with(|| format!("could not read {}", path.display()))
 }
