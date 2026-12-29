@@ -1,0 +1,122 @@
+// Made-up data for the page, in the shape of `Store::page`.
+
+export const NOW = 1_800_000_000;
+export const at = (seconds) => new Date(seconds * 1000).toISOString();
+const MINUTE = 60;
+const HOUR = 3600;
+const DAY = 86400;
+
+export function row(change = {}, status = {}) {
+  return {
+    report: JSON.stringify({
+      status: {
+        doubts: [],
+        list: { at: at(NOW - 600), counted: 1853, saved: 1853 },
+        saved: { arrivals: 4130, threads: 1901, subjects: 1899, unrecognized: 2, unlisted: 48 },
+        gaps: [],
+        first_check: at(NOW - DAY),
+        comparison: { at: at(NOW - 2 * HOUR), missing: 0, late: 0, unread: 0 },
+        ...status,
+      },
+      longest_without_check: 300,
+      longest_without_list: 2700,
+      longest_without_comparison: 43200,
+    }),
+    current: 1,
+    last_check: NOW - 60,
+    error: null,
+    work: [],
+    waiting: waiting([]),
+    pulls: pulls({}),
+    ...change,
+  };
+}
+
+export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ...change });
+export const pulls = (change) => ({ ready: [], stuck: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
+
+export function item(id, change = {}) {
+  const { repo = "example/widget", path = "issues", number = id, age = HOUR, ...rest } = change;
+  return {
+    id,
+    done: false,
+    name: `${repo}#${number}`,
+    url: `https://github.com/${repo}/${path}/${number}`,
+    title: `Example ${number}`,
+    by: "someone",
+    since: at(NOW - age),
+    closed: false,
+    answered: false,
+    mine: false,
+    ...rest,
+  };
+}
+
+export function pull(number, change = {}) {
+  const { repo = "example/widget", age = HOUR, below = [], ...rest } = change;
+  const url = (number) => `https://github.com/${repo}/pull/${number}`;
+  return {
+    name: `${repo}#${number}`,
+    url: url(number),
+    title: `Example ${number}`,
+    state: "ready",
+    why: [],
+    updated: at(NOW - age),
+    approved: false,
+    onto: null,
+    size: { additions: 41, deletions: 9 },
+    release: false,
+    below: below.map(([number, approved]) => ({ number, url: url(number), approved })),
+    ...rest,
+  };
+}
+
+export const SETTINGS = { APPROVALS: "https://approve.example example/widget example/gadget" };
+
+const WAITING = [
+  item(1, { number: 2231, title: "Let a task name the tools it needs", by: "mira-okt", age: 3 * HOUR }),
+  item(2, { number: 418, repo: "example/lathe", path: "discussions", title: "Is the checksum file trusted before the signature is checked?", by: "tobias-wren", age: 6 * HOUR }),
+  item(3, { number: 97, repo: "example/gadget", title: "Cache isn't used on network drives", by: "sofie-lund", age: DAY, answered: true }),
+  item(4, { number: 131, repo: "example/gadget", path: "pull", title: "Remove the old lock file format", by: "hb-renner", age: 2 * DAY, answered: true, mine: true }),
+  item(5, { number: 52, repo: "example/sprocket", title: "Crash when the home folder is missing", by: "ana-reis", age: 4 * DAY, answered: true, closed: true }),
+];
+const READY = [
+  pull(2236, { title: "fix(cache): keep entries when the clock goes backwards", age: 12 * MINUTE }),
+  pull(2234, { title: "feat(run): show which task failed first", age: 40 * MINUTE, size: { additions: 1118, deletions: 32 } }),
+  pull(140, { repo: "example/gadget", title: "refactor(store): split reads from writes", age: 50 * MINUTE }),
+  pull(141, { repo: "example/gadget", title: "feat(store): read from a second copy", age: 55 * MINUTE, onto: "split", below: [[140, false]] }),
+  pull(58, { repo: "example/sprocket", title: "fix(cli): say which file couldn't be read", age: 2 * HOUR }),
+  pull(2230, { title: "chore: release 3.8.0", age: DAY, release: true, approved: true }),
+];
+const STUCK = [
+  pull(409, { repo: "example/lathe", title: "test: run the slow tests on Windows too", age: 5 * HOUR, state: "settled", why: ["failed: test (windows-latest)"] }),
+];
+const REST = [
+  pull(2240, { title: "feat: ask before a large download", state: "settling", why: ["reviewer is still reviewing"] }),
+  pull(422, { repo: "example/lathe", title: "docs: a page about versions", state: "settled", why: ["2 checks still running"] }),
+];
+const WORK = [
+  { name: "example/widget#2229", url: "https://github.com/example/widget/issues/2229", by: { agent: "claude", session: "0b5c" }, since: at(NOW - 25 * MINUTE) },
+  { name: "example/lathe#417", url: "https://github.com/example/lathe/pull/417", by: { agent: "codex", session: "" }, since: at(NOW - HOUR) },
+];
+const SECURITY = [
+  { repo: "example/lathe", url: "https://github.com/example/lathe/security/advisories", count: 12, newest: at(NOW - 2 * DAY) },
+  { repo: "example/widget", url: "https://github.com/example/widget/security/advisories", count: 1, newest: at(NOW - 9 * DAY) },
+];
+const UNSEEN = [{ name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private" }];
+const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list[i % list.length], ...change(i) }));
+
+/** Every state of the page. */
+export const STATES = {
+  normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN }), pulls: pulls({ ready: READY, stuck: STUCK, rest: REST }), work: WORK }),
+  busy: row({
+    waiting: waiting([{ ...WAITING[0], id: 99, done: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
+    pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),
+    work: WORK,
+  }),
+  empty: row({ work: WORK }),
+  blind: row({ work: WORK, waiting: waiting([], { security: SECURITY, unseen: UNSEEN }) }),
+  unsure: row({ last_check: NOW - 47 * MINUTE, error: "GitHub answered 503", waiting: waiting(WAITING), pulls: pulls({ ready: READY, stuck: STUCK }) }),
+  unsureEmpty: row({ last_check: NOW - 47 * MINUTE, error: "GitHub answered 503" }),
+  first: row({ waiting: waiting(WAITING.slice(0, 2), { behind: 1540, total: 1850 }), pulls: pulls({ ready: READY.slice(0, 3), behind: 12 }) }),
+};

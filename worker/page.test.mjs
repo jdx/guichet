@@ -1,0 +1,215 @@
+// Tests of what the page says, without a Worker or a browser.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { NOW, SETTINGS, STATES, at, item, pull, pulls, row, waiting } from "./examples.mjs";
+import { approvalPage, doubts, holes, render, renderError, stuckHours } from "./src/page.js";
+
+const html = (row, settings = SETTINGS) => render(row, NOW, "America/Chicago", "n", settings);
+const headline = (page) => /<h1[^>]*>(.*?)<\/h1>/.exec(page)[1].replace(/<[^>]+>/g, "");
+/** Every link, wherever it goes, so that an unexpected one is noticed. */
+const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => link);
+/** The row of something, up to the next one. */
+const part = (page, id) => page.slice(page.indexOf(`id="${id}"`)).split(/<div class="row|<\/section>/)[0];
+const text = (page) => page.replace(/<[^>]+>/g, "|");
+
+test("a fresh report without doubts is sure", () => {
+  assert.deepEqual([doubts(row(), NOW), holes(row(), NOW)], [[], []]);
+  const page = html(row());
+  assert.match(page, /<span id="state">Nothing missed, 1 min ago</);
+  assert.equal(headline(page), "Nothing needs you");
+  assert.doesNotMatch(page, /id="doubt"/);
+  assert.match(page, /GitHub lists 1,853 threads, and all of them are saved/);
+  assert.match(page, /No gaps since Jan 14, 2027/);
+});
+
+test("the page never claims more than it knows", () => {
+  const some = { waiting: waiting([item(7)]) };
+  const cases = [
+    [{ report: null }, {}, /hasn't read the list/],
+    [{ last_check: NOW - 301, error: "<503>" }, {}, /last successful check was 5 min ago.*failed: <503>/],
+    [{ last_check: null }, {}, /last successful check was never/],
+    [{ current: 0 }, {}, /didn't get the result/],
+    [{}, { list: { at: at(NOW - 2701), counted: 1, saved: 1 } }, /complete read of the list was 45 min ago/],
+    [{}, { doubts: ["Nothing was checked."] }, /Nothing was checked/],
+    [{ waiting: waiting([item(7)], { behind: 1, total: 9 }) }, {}, /still has to look at 1 thing that/],
+    [{ waiting: waiting([item(7)], { behind: 1540, total: 1850 }) }, {}, /1,540 of 1,850 things .* about 3 more hours/],
+    [{ waiting: waiting([item(7)], { failed: 2 }) }, {}, /couldn't look at 2 things/],
+    [{ pulls: undefined }, {}, /hasn't searched for your pull requests/],
+    [{ pulls: pulls({ partial: true }) }, {}, /may be missing. The last search for them was 1 min ago/],
+    [{ pulls: pulls({ behind: 2 }) }, {}, /still has to look at 2 pull requests/],
+  ];
+  for (const [change, status, why] of cases) {
+    const full = row({ ...some, ...change }, status);
+    assert.match([...doubts(full, NOW), ...holes(full, NOW)].join(" "), why);
+    const page = html(full);
+    assert.equal(headline(page), "At least 1 waiting for you", `${why}`);
+    assert.match(page, /id="doubt".*href="https:\/\/github\.com\/notifications"/);
+    const empty = html({ ...full, waiting: { ...full.waiting, items: [] } });
+    assert.equal(headline(empty), "guichet can't say if anything needs you", `${why}`);
+    for (const page_ of [page, empty]) assert.doesNotMatch(page_, /Nothing missed|Nothing needs you|<script(?! type="module" src="\/live.js">)/);
+  }
+  assert.match(html(row({ report: null })), /<b>Not complete yet</);
+  assert.match(html(STATES.first), /<b>Not complete yet</);
+  assert.match(html(STATES.unsure), /<b>Something may be missing here</);
+  assert.equal(headline(html({})), "guichet can't say if anything needs you");
+});
+
+test("the headline leads to each list and leaves out what is empty", () => {
+  assert.equal(headline(html(STATES.normal)), "5 waiting for you, 6 ready to merge and 1 stuck");
+  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#waiting", "#ready", "#stuck"]);
+  for (const id of ["waiting", "ready", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
+  const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
+  assert.equal(headline(page), "1 stuck");
+  assert.doesNotMatch(page, /<h2 id="(waiting|ready)">/);
+});
+
+test("each row says why someone waits", () => {
+  const kinds = [
+    [{ answered: false }, "Never answered"],
+    [{ answered: true }, "Replied after you"],
+    [{ answered: null }, "Had the last word"],
+    [{ answered: true, mine: true }, "Replied after you"],
+    [{ answered: true, mine: true, path: "pull" }, "Wrote on your pull request"],
+    [{ answered: true, mine: null, path: "pull" }, "Replied after you"],
+    [{ answered: true, mine: true, path: "pull", closed: true }, "Wrote after it was closed"],
+  ];
+  for (const [change, kind] of kinds) {
+    const page = part(html(row({ waiting: waiting([item(7, change)]) })), "w7");
+    assert.ok(text(page).includes(`|${kind}|`), kind);
+    assert.match(page, /name="item" value="7"><input type="hidden" name="until" value="1799996400"><button aria-label="Nothing to do: Example 7">/);
+  }
+  const named = part(html(row({ waiting: waiting([item(7, { title: null })]) })), "w7");
+  assert.match(named, /href="https:\/\/github\.com\/example\/widget\/issues\/7">example\/widget#7</);
+});
+
+test("what has nothing to do can be taken back and isn't counted", () => {
+  const items = [item(1, { done: true }), ...Array.from({ length: 9 }, (_, i) => item(i + 2, { age: i * 86400 }))];
+  const page = html(row({ waiting: waiting(items) }));
+  assert.equal(headline(page), "9 waiting for you");
+  assert.match(part(page, "w1"), /Taken off the list: Example 1<.*action="\/undo".*Undo</);
+  const [shown, more] = page.split('id="more-waiting"');
+  assert.equal(shown.match(/class="row wait"/g).length, 6);
+  assert.match(more, /<summary>3 more, the oldest from 8 days ago</);
+  assert.equal(more.match(/class="row wait"/g).length, 3);
+  // One or two more are shown.
+  assert.doesNotMatch(html(row({ waiting: waiting(items.slice(0, 9)) })), /more-waiting/);
+  const last = html(row({ waiting: waiting([item(1, { done: true })]) }));
+  assert.equal(headline(last), "Nothing needs you");
+  assert.match(last, /Undo</);
+});
+
+test("what guichet can't see is said, and has no button", () => {
+  const page = html(STATES.blind);
+  assert.equal(headline(page), "Nothing needs you that guichet can see");
+  const reports = part(page, "reports");
+  assert.match(text(reports), /Security reports\|.*can't see which of 13 are still open.*example\/lathe\| \(12\), \|example\/widget\| \(1\).*newest 2 days ago/);
+  assert.doesNotMatch(reports, /<button|<form/);
+  assert.match(page, /1 that guichet can't look into.*private\/issues\/4">Something private</);
+  // They come first.
+  const normal = html(STATES.normal);
+  assert.ok(normal.indexOf('id="reports"') < normal.indexOf('id="w1"'));
+  for (const id of ["blind", "normal"]) assert.match(html(STATES[id]), /Nothing missed/);
+});
+
+const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&#38;")}`;
+
+test("pull requests lead to the approval page, or to GitHub where there is none", () => {
+  const ready = [
+    pull(1),
+    pull(2, { below: [[1, false]], onto: "one" }),
+    pull(3, { below: [[2, false], [1, false]], onto: "two" }),
+    pull(4, { below: [[5, true]], onto: "five" }),
+    pull(5, { approved: true }),
+    pull(6, { repo: "example/other", onto: "<i>", size: null, release: true }),
+  ];
+  const page = html(row({ pulls: pulls({ ready }) }));
+  const button = (number, repo = "widget") => /class="button" href="([^"]+)"[^>]*>([^<]+)</.exec(part(page, `pr-example/${repo}#${number}`)).slice(1);
+  assert.deepEqual(button(1), [confirm(1), "Approve"]);
+  assert.deepEqual(button(2), [confirm(1, 2), "Approve both"]);
+  assert.deepEqual(button(3), [confirm(2, 1, 3), "Approve all 3"]);
+  assert.deepEqual(button(4), [confirm(4), "Approve"]);
+  assert.deepEqual(button(5), ["https://github.com/example/widget/pull/5", "Merge on GitHub"]);
+  assert.deepEqual(button(6, "other"), ["https://github.com/example/other/pull/6", "Merge on GitHub"]);
+  assert.match(part(page, "pr-example/widget#2"), /#2 · \+41 −9 · on top of #1 · 1 h ago/);
+  assert.match(part(page, "pr-example/other#6"), /#6 · release · goes into &#60;i&#62; · 1 h ago/);
+  assert.ok(page.includes(`<a class="button main all" href="${confirm(1, 2, 3, 4)}">Look at these 4 and approve<`));
+
+  // Without the setting, everything leads to GitHub, and a wrong one is said.
+  for (const none of [undefined, "", " ", "example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
+    const page = html(row({ pulls: pulls({ ready }) }), { APPROVALS: none });
+    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/$)/.test(link)), none);
+    assert.equal(page.includes("APPROVALS doesn&#39;t start with an https address"), Boolean(none?.trim()));
+  }
+  const { has } = approvalPage(SETTINGS.APPROVALS);
+  assert.ok(has("https://github.com/Example/Widget/pull/7"));
+  for (const link of ["https://github.com/example/widget/issues/7", "https://github.com/example/other/pull/7", "https://example.com/example/widget/pull/7"]) {
+    assert.ok(!has(link), link);
+  }
+});
+
+test("at most 50 are approved at once, and never one without what is below", () => {
+  const button = (ready) => /class="button main all" href="([^"]+)">([^<]+)</.exec(html(row({ pulls: pulls({ ready }) })));
+  const many = (n) => Array.from({ length: n }, (_, i) => pull(i + 1));
+  assert.equal(button(many(1)), null);
+  assert.match(button(many(50))[2], /^Look at all 50 /);
+  const [, link, label] = button([...many(49), pull(200, { below: [[199, false]] }), ...many(60).slice(49)]);
+  assert.match(label, /^Look at the first 50 /);
+  assert.equal(link.match(/pr=/g).length, 50);
+  assert.doesNotMatch(link, /%2F(200|199)(&|$)/);
+});
+
+test("what isn't ready says why", () => {
+  const page = html(STATES.normal);
+  assert.match(text(part(page, "pr-example/lathe#409")), /failed: test \(windows-latest\), and nobody has worked on it for 5 h\|/);
+  assert.match(text(page), /2 other pull requests of yours, not ready yet.*#2240 · reviewer is still reviewing/);
+  assert.match(page, /href="https:\/\/approve.example\/">Everything on the approval page/);
+  assert.deepEqual([undefined, "", " 12 ", "0"].map((s) => stuckHours(s).hours), [4, 4, 12, 0]);
+  for (const wrong of ["soon", "-1", "1e9", "0.5"]) {
+    assert.match(html(row(), { STUCK_HOURS: wrong }), /STUCK_HOURS isn&#39;t a whole number/);
+  }
+});
+
+test("the page shows what is being worked on", () => {
+  assert.match(html(row()), /Nothing is being worked on/);
+  assert.match(html(STATES.normal), /<details class="fold" id="work"><summary>2 being worked on<.*issues\/2229">example\/widget#2229<\/a><br><span class="meta">claude, started 25 min ago · 0b5c</);
+  // It is open if there is nothing else.
+  assert.match(html(STATES.empty), /id="work" open>/);
+});
+
+test("the page shows how it knows that nothing is missing", () => {
+  const page = (comparison, more) => text(html(row({}, { comparison, ...more })));
+  for (const none of [undefined, null]) assert.match(page(none), /separate check hasn't run yet/);
+  const found = { at: at(NOW - 7200), missing: 0, late: 0, unread: 0 };
+  assert.match(page(found), /separate check found nothing missing 2 h ago/);
+  assert.match(page({ ...found, missing: 2, late: 1, unread: 3 }), /2 missing, 1 late, 3 not checked/);
+  assert.doesNotMatch(page(found), /overdue/);
+  assert.match(page({ ...found, at: at(NOW - 43201) }), /nothing is missing\. \|One check is overdue/);
+  const gap = { from: at(NOW - 9000), to: at(NOW - 8000), covered: true, removed: 0 };
+  assert.match(page(found, { gaps: [gap] }), /Gap from .* to .*: covered; a thread marked done in it may not show/);
+  assert.match(text(html(row({ error: "<oh>" }))), /The latest check failed: &#60;oh&#62;/);
+});
+
+test("text from outside stays text", () => {
+  const bad = `"><script>alert('x')</script>`;
+  const thing = { name: bad, url: bad, title: bad, by: bad };
+  const evil = row({
+    error: bad,
+    last_check: NOW - 9999,
+    waiting: waiting([item(1, thing), item(2, { ...thing, done: true })], { unseen: [thing], security: [{ repo: bad, url: bad, count: 1, newest: at(NOW) }] }),
+    pulls: pulls({ ready: [pull(1, { ...thing, onto: bad })], stuck: [pull(2, { ...thing, why: [bad] })], rest: [pull(3, { ...thing, why: [bad] })] }),
+    work: [{ ...thing, by: { agent: bad, session: bad }, since: at(NOW) }],
+  });
+  for (const page of [html(evil, { APPROVALS: bad, STUCK_HOURS: bad }), renderError(bad, NOW, "America/Chicago", "n")]) {
+    assert.equal(page.match(/<script/g).length, 1);
+    assert.ok(!page.includes("alert('x')"));
+  }
+});
+
+test("an error never looks like an empty list", () => {
+  const page = renderError("the database failed", NOW, "America/Chicago", "n");
+  assert.equal(headline(page), "guichet can't show your lists");
+  assert.match(page, /the database failed, at Jan 15, 2027, 2:00:00 AM/);
+  assert.deepEqual(links(page), ["/", "https://github.com/notifications"]);
+  assert.doesNotMatch(page, /Nothing needs you|Nothing missed/);
+});

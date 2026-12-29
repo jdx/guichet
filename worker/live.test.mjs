@@ -1,0 +1,155 @@
+// Tests of `live.js` in a real browser, where a minute takes a second.
+
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { after, before, describe, test } from "node:test";
+import { findBrowser, open } from "./browser.mjs";
+import { NOW, item, pull, pulls, row, waiting } from "./examples.mjs";
+import { errorPage, page } from "./src/page.js";
+
+const program = findBrowser();
+// CI has one. A test that is skipped there would go unnoticed.
+const skip = !program && !process.env.CI && "there is no Chrome or Chromium; set GUICHET_TEST_BROWSER";
+const SPEED = 60;
+const FASTER = `{
+  const [wait, now, start] = [setTimeout, Date.now, Date.now()];
+  window.setTimeout = (run, ms) => wait(run, ms / ${SPEED});
+  Date.now = () => start + (now() - start) * ${SPEED};
+}`;
+
+let browser;
+before(async () => {
+  if (!skip) browser = await open(program);
+});
+after(() => browser?.close());
+
+/** The Worker's page with these items, for one tab. */
+async function visit(t, items, size) {
+  const world = { items, down: false, slow: 0, loads: 0, origins: [], ready: [] };
+  const answer = async (request, body) => {
+    if (request.url === "/live.js") {
+      return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
+    }
+    if (world.down) return errorPage("made up", "UTC", NOW);
+    if (request.method === "POST") {
+      world.origins.push(request.headers.origin);
+      const id = Number(new URLSearchParams(body).get("item"));
+      world.items = world.items.map((item) => (item.id === id ? { ...item, done: request.url === "/nothing-to-do" } : item));
+      return new Response(null, { status: 303, headers: { location: "/" } });
+    }
+    world.loads++;
+    return page(row({ waiting: waiting(world.items), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+  };
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    const { status, headers, body: content } = await answer(request, body);
+    response.writeHead(status, Object.fromEntries(headers));
+    response.end(content ? Buffer.from(await new Response(content).arrayBuffer()) : undefined);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => (server.closeAllConnections(), server.close()));
+  world.origin = `http://127.0.0.1:${server.address().port}`;
+  world.tab = await browser.tab(world.origin, { script: FASTER, ...size });
+  // It would be gone after a reload.
+  await world.tab.run("window.same = true");
+  return world;
+}
+const many = (n, first = 1) => Array.from({ length: n }, (_, i) => item(first + i));
+const top = (id) => `document.getElementById("${id}").getBoundingClientRect().top`;
+
+// Each has its own tab and server, so they can run at the same time.
+describe("in a browser", { concurrency: true, skip }, () => {
+  test("an update keeps what is open and where the user is", async (t) => {
+    const world = await visit(t, many(20));
+    const { run, until } = world.tab;
+    await run(`document.getElementById("more-waiting").open = true; document.getElementById("w12").scrollIntoView()`);
+    await run(`document.querySelector("#w12 button").focus({ preventScroll: true })`);
+    const before = await run(top("w12"));
+    world.items = [item(100), ...world.items.filter(({ id }) => id !== 3 && id !== 11), item(101)];
+    world.ready = [pull(7)];
+    await until(`!!document.getElementById("w101")`);
+    assert.ok(Math.abs((await run(top("w12"))) - before) < 1.5, "the row stays in its place");
+    assert.equal(await run(`document.getElementById("more-waiting").open`), true);
+    assert.equal(await run(`document.activeElement.closest(".row").id`), "w12");
+    assert.equal(await run(`document.getElementById("w3")`), null);
+    assert.equal(await run("window.same"), true);
+    assert.equal(await run("document.title"), "20 waiting for you and 1 ready to merge · guichet");
+    const order = await run(`[...document.querySelectorAll(".row")].map(({ id }) => id).join()`);
+    const expected = [...world.items.map(({ id }) => `w${id}`), "pr-example/widget#7"];
+    assert.equal(order, expected.join());
+  });
+
+  test("what the user closes stays closed", async (t) => {
+    // Without anything to do, the page opens what is being worked on.
+    const world = await visit(t, many(9));
+    const { run, until } = world.tab;
+    await run(`document.getElementById("proof").open = true`);
+    world.items = [];
+    await until(`document.querySelector("h1").textContent === "Nothing needs you"`);
+    assert.equal(await run(`document.getElementById("proof").open`), true);
+    await run(`document.getElementById("proof").open = false`);
+    world.items = many(1);
+    await until(`!!document.getElementById("w1")`);
+    assert.equal(await run(`document.getElementById("proof").open`), false);
+  });
+
+  test("nothing changes while the user touches the page", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    await run(`window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`);
+    world.items = many(3);
+    await new Promise((done) => setTimeout(done, 2500));
+    assert.equal(await run(`document.getElementById("w3")`), null);
+    await run("clearInterval(touching)");
+    await until(`!!document.getElementById("w3")`);
+  });
+
+  test("nothing to do, and undo", async (t) => {
+    const world = await visit(t, many(10));
+    const { run, until } = world.tab;
+    const press = (id) => run(`document.querySelector("#w${id} button").click()`);
+    await Promise.all([press(2), press(3)]);
+    await until(`document.querySelectorAll(".gone").length === 2`);
+    assert.match(await run(`document.getElementById("w2").textContent`), /^Taken off the list: Example 2Undo$/);
+    assert.equal(await run(`document.activeElement.closest(".row").id`), "w3");
+    assert.equal(await run(`document.querySelector("h1").textContent`), "8 waiting for you");
+    await press(2);
+    await until(`document.querySelectorAll(".gone").length === 1`);
+    assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
+    assert.equal(await run("window.same"), true);
+
+    // The same without the script. The browser has to say where the form is from.
+    await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
+    await until(`!window.same && document.querySelectorAll(".gone").length === 2`);
+    assert.deepEqual(world.origins, Array(4).fill(world.origin));
+  });
+
+  test("a page that can't be updated says so, and recovers", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
+    assert.deepEqual([await run(visible("old")), await run(visible("state"))], [false, true]);
+    world.down = true;
+    await until(visible("old"));
+    assert.equal(await run(visible("state")), false, "it doesn't say that nothing was missed");
+    assert.equal(await run(`document.querySelectorAll(".wait").length`), 2, "the lists stay");
+    await run(`document.querySelector("#w1 button").click()`);
+    await until(`document.querySelector("#w1 button").textContent.startsWith("Didn't work")`);
+    assert.equal(await run(`document.querySelector("#w1 button").disabled`), false);
+    world.down = false;
+    await until(`!(${visible("old")})`);
+    assert.equal(await run(visible("state")), true);
+    assert.equal(await run(`document.querySelector("#w1 button").textContent`), "Nothing to do");
+  });
+
+  test("the page after an error becomes the lists", async (t) => {
+    const world = await visit(t, many(2));
+    world.down = true;
+    await world.tab.run("location.reload()").catch(() => {});
+    await world.tab.until(`document.querySelector("h1").textContent === "guichet can't show your lists"`);
+    world.down = false;
+    await world.tab.until(`document.querySelectorAll(".wait").length === 2`);
+  });
+});

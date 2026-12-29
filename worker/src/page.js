@@ -1,17 +1,44 @@
-// The status page. guichet writes a report after every complete read of the
-// list; the page adds what only the time of reading can tell.
+// guichet's page: what needs the user, from facts alone. `live.js` keeps it up to date in
+// the browser.
+//
+// guichet writes a report after every complete read of GitHub's list; the page adds what
+// only the time of reading can tell. It must never say that nothing is missing, or that
+// nothing needs the user, while that isn't sure.
+
+import { STYLE } from "./style.js";
+
+const NOTIFICATIONS = "https://github.com/notifications";
+/** So many pull requests fit in one confirmation of `guichet-approve`. */
+const MOST_APPROVALS = 50;
+/** So many rows of a list are shown. The others are behind a line with their number. */
+const ROWS = { waiting: 6, ready: 7, stuck: 6 };
+/** With more to look at, guichet has just started, and not just fallen behind. */
+const FIRST_START = 100;
+/** About so many items does the Worker look at in an hour. */
+const LOOKS_AN_HOUR = 500;
 
 /**
  * `row` is what `Store::page` in `guichet-store` returns, and `settings` has the ones
  * that `approvalPage` and `stuckHours` read.
  */
-export function page(row, timeZone, settings) {
+export function page(row, timeZone, settings, now = Date.now() / 1000) {
   const nonce = crypto.randomUUID();
-  return new Response(render(row, Date.now() / 1000, timeZone, nonce, settings), {
+  return respond(200, nonce, render(row, now, timeZone, nonce, settings));
+}
+
+/** For when the lists can't be read. `error` is for whoever signed in. */
+export function errorPage(error, timeZone, now = Date.now() / 1000) {
+  const nonce = crypto.randomUUID();
+  return respond(500, nonce, renderError(error, now, timeZone, nonce));
+}
+
+function respond(status, nonce, html) {
+  return new Response(html, {
+    status,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
       // With `no-referrer`, the browser doesn't say where the page's own forms are from.
       "referrer-policy": "same-origin",
       "x-content-type-options": "nosniff",
@@ -25,7 +52,10 @@ export function doubts(row, now) {
   const { status, longest_without_check, longest_without_list } = JSON.parse(row.report);
   const found = [...status.doubts];
   if (now - row.last_check > longest_without_check) {
-    found.unshift(`The last successful check was ${ago(row.last_check, now)}.`);
+    const last = row.last_check ? ago(row.last_check, now) : "never";
+    found.unshift(
+      `The last successful check was ${last}. What arrived after that isn't on this page. guichet keeps trying.${row.error ? ` The latest check failed: ${row.error}` : ""}`,
+    );
   }
   const listed = status.list ? Date.parse(status.list.at) / 1000 : 0;
   if (now - listed > longest_without_list) {
@@ -36,6 +66,30 @@ export function doubts(row, now) {
   return found;
 }
 
+/** Why the lists may be incomplete, although every notification is saved. */
+export function holes(row, now) {
+  const { behind = 0, total, failed = 0 } = row.waiting ?? {};
+  const found = [];
+  if (behind >= FIRST_START) {
+    const hours = Math.max(1, Math.round(behind / LOOKS_AN_HOUR));
+    found.push(
+      `guichet still has to look at ${number(behind)} of ${count(total, "thing")} that sent a notification. That takes about ${count(hours, "more hour")}. The newest come first.`,
+    );
+  } else if (behind) {
+    found.push(`guichet still has to look at ${count(behind, "thing")} that sent a notification.`);
+  }
+  if (failed) found.push(`guichet couldn't look at ${count(failed, "thing")}. It tries again within half an hour.`);
+  // There is none before the first look.
+  const { searched, partial = true, behind: late = 0 } = row.pulls ?? {};
+  if (!searched) {
+    found.push("guichet hasn't searched for your pull requests yet.");
+  } else if (partial) {
+    found.push(`Some pull requests may be missing. The last search for them was ${ago(seconds(searched), now)}.`);
+  }
+  if (late) found.push(`guichet still has to look at ${count(late, "pull request")}.`);
+  return found;
+}
+
 /**
  * Where pull requests are approved, from a setting such as
  * `https://machine.example.ts.net example/widget example/gadget`: the address of
@@ -43,20 +97,22 @@ export function doubts(row, now) {
  */
 export function approvalPage(setting) {
   const [address, ...names] = (setting ?? "").split(/[\s,]+/).filter(Boolean);
-  if (!address) return { link: () => undefined };
+  const none = { has: () => false };
+  if (!address) return none;
   const url = URL.parse(address);
   if (url?.protocol !== "https:") {
-    return { problem: "The setting APPROVALS doesn't start with an https address.", link: () => undefined };
+    return { ...none, problem: "The setting APPROVALS doesn't start with an https address." };
   }
   const repos = new Set(names.map((name) => name.toLowerCase()));
   return {
     list: `${url.origin}/`,
-    /** Undefined if it isn't a pull request in one of the repositories. */
-    link(item) {
-      const [, repo] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(item) ?? [];
-      if (!repos.has(repo?.toLowerCase())) return;
-      return `${url.origin}/confirm?pr=${encodeURIComponent(item)}`;
+    /** This is a pull request in one of the repositories. */
+    has(link) {
+      const [, repo] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(link) ?? [];
+      return repos.has(repo?.toLowerCase());
     },
+    /** Where these are approved together. */
+    confirm: (links) => `${url.origin}/confirm?${links.map((link) => `pr=${encodeURIComponent(link)}`).join("&")}`,
   };
 }
 
@@ -67,164 +123,275 @@ export function stuckHours(setting) {
   return { hours: 4, problem: "The setting STUCK_HOURS isn't a whole number of hours, so it is 4." };
 }
 
+/** Why someone waits for the user. */
+function kind({ closed, mine, answered, url }) {
+  if (closed) return "Wrote after it was closed";
+  if (mine && url.includes("/pull/")) return "Wrote on your pull request";
+  if (answered === false) return "Never answered";
+  return answered ? "Replied after you" : "Had the last word";
+}
+
+function waitingRow(item, now) {
+  const { id, done, name, url, title, by, since } = item;
+  const text = escape(title ?? name);
+  const form = (path, label) =>
+    `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}"><input type="hidden" name="until" value="${seconds(since)}"><button aria-label="${label}: ${text}">${label}</button></form>`;
+  if (done) {
+    return `<div class="row gone" id="w${escape(id)}"><span>Taken off the list: ${text}</span>${form("/undo", "Undo")}</div>`;
+  }
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${kind(item)}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(name)} · ${escape(by)}, ${ago(seconds(since), now)}</span>${form("/nothing-to-do", "Nothing to do")}</div>`;
+}
+
+/** GitHub's notification doesn't say which report it is about, or whether it is still open. */
+function reportsRow(security, now) {
+  const total = security.reduce((sum, { count }) => sum + count, 0);
+  const newest = Math.max(...security.map(({ newest }) => seconds(newest)));
+  const links = security.map(({ repo, url, count }) => `<a href="${escape(url)}">${escape(repo)}</a> (${number(count)})`);
+  const what = total === 1 ? "whether one is still open" : `which of ${number(total)} are still open`;
+  return `<div class="row wait reports" id="reports"><span class="kind">Security reports</span><span class="title">guichet can't see ${what}</span><span class="meta">${links.join(", ")} · the newest ${ago(newest, now)}</span></div>`;
+}
+
+/** The pull requests that have to be approved for this one, with those below it. */
+const unapproved = ({ url, approved, below }) =>
+  approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
+
+function readyRow(pull, approvals, now) {
+  const { name, url, title, updated, approved, onto, below, size, release } = pull;
+  const parts = [escape(name)];
+  if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
+  if (release) parts.push("release");
+  if (below.length) parts.push(`on top of #${below[0].number}`);
+  else if (onto) parts.push(`goes into ${escape(onto)}`);
+  if (approved) parts.push("approved");
+  parts.push(ago(seconds(updated), now));
+  const links = approvals.has(url) ? unapproved(pull) : [];
+  const label = ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`;
+  const button = links.length
+    ? `<a class="button" href="${escape(approvals.confirm(links))}" aria-label="${label}: ${escape(title)}">${label}</a>`
+    : `<a class="button" href="${escape(url)}" aria-label="Merge on GitHub: ${escape(title)}">Merge on GitHub</a>`;
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${parts.join(" · ")}</span>${button}</div>`;
+}
+
+function stuckRow({ name, url, title, why, updated }, now) {
+  const since = ago(seconds(updated), now).replace(/ ago$/, "");
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why.join(", "))}, and nobody has worked on it for ${since}</span></span></div>`;
+}
+
+const pullId = (name) => `pr-${escape(name)}`;
+
+/** The large button: approve what can be approved, as far as it fits. */
+function approveAll(ready, approvals) {
+  const links = new Set();
+  let left = false;
+  for (const pull of ready) {
+    if (!approvals.has(pull.url)) continue;
+    // Never one without what is below it.
+    const more = unapproved(pull).filter((link) => !links.has(link));
+    if (links.size + more.length > MOST_APPROVALS) left = true;
+    else more.forEach((link) => links.add(link));
+  }
+  if (links.size < 2) return "";
+  const which = links.size === ready.length ? "all" : left ? "the first" : "these";
+  return `<a class="button main all" href="${escape(approvals.confirm([...links]))}">Look at ${which} ${links.size} and approve</a><p class="note">Opens the approval page. It needs your private network and your passkey.</p>`;
+}
+
+/** Everything after the first `shown` rows is behind a line that says how many there are. */
+function folded(id, rows, shown, text) {
+  // One or two more take no more room than that line.
+  const counted = rows.filter(({ done }) => !done).length;
+  if (counted <= shown + 2) return rows.map(({ html }) => html).join("");
+  let left = shown;
+  const at = rows.findIndex(({ done }) => !done && left-- === 0);
+  const html = (some) => some.map(({ html }) => html).join("");
+  return `${html(rows.slice(0, at))}${fold(`more-${id}`, text(counted - shown), html(rows.slice(at)))}`;
+}
+
+const fold = (id, summary, body, open = false) =>
+  `<details class="fold" id="${id}"${open ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
+
+const list = (rows) => `<ul class="day">${rows.map((row) => `<li>${row}</li>`).join("")}</ul>`;
+
 /** What the independent check found, in a few words. */
 function found({ missing, late, unread }) {
-  const parts = [`${missing || "nothing"} missing`];
-  if (late) parts.push(`${late} late`);
-  if (unread) parts.push(`${unread} not checked`);
+  const parts = [`${missing ? number(missing) : "nothing"} missing`];
+  if (late) parts.push(`${number(late)} late`);
+  if (unread) parts.push(`${number(unread)} not checked`);
   return parts.join(", ");
 }
 
-export function render(row, now, timeZone, nonce, settings = {}) {
-  const approvals = approvalPage(settings.APPROVALS);
-  const stuckAfter = stuckHours(settings.STUCK_HOURS);
-  const approve = (url) => {
-    const link = approvals.link(url);
-    return link ? ` · <a href="${escape(link)}">Approve</a>` : "";
+/** How guichet knows that nothing is missing. */
+function proof(row, now, time) {
+  const { status, longest_without_comparison } = row.report ? JSON.parse(row.report) : {};
+  const facts = [];
+  let overdue = false;
+  if (status?.list) {
+    const { list, saved, gaps, first_check, comparison } = status;
+    const missing = list.counted - list.saved;
+    facts.push(
+      `GitHub lists ${count(list.counted, "thread")}, and ${missing ? `${number(missing)} of them aren't saved` : "all of them are saved"}. It was read completely ${ago(seconds(list.at), now)}`,
+      `${count(saved.arrivals, "update")} of ${count(saved.threads, "thread")} are saved. GitHub doesn't list ${number(saved.unlisted)} of the threads anymore, and guichet doesn't know what ${number(saved.unrecognized)} are about`,
+    );
+    if (!gaps.length) facts.push(`No gaps since ${time(first_check)}`);
+    for (const gap of gaps) {
+      const note = !gap.covered
+        ? "not covered"
+        : gap.removed
+          ? "covered, but threads left the list in it"
+          : "covered; a thread marked done in it may not show";
+      facts.push(`Gap from ${time(gap.from)} to ${time(gap.to)}: ${note}`);
+    }
+    // A report from before there was one doesn't have it.
+    const compared = comparison && seconds(comparison.at);
+    overdue = now - compared > longest_without_comparison;
+    facts.push(
+      comparison
+        ? `A second, separate check found ${found(comparison)} ${ago(compared, now)}${overdue ? ". It is overdue" : ""}`
+        : "The second, separate check hasn't run yet",
+    );
+  }
+  facts.push(row.last_check ? `The last successful check was ${ago(row.last_check, now)}` : "No check was successful yet");
+  if (row.error) facts.push(`<span class="bad">The latest check failed: ${escape(row.error)}</span>`);
+  facts.push("guichet can't see your pull requests in private repositories");
+  return { facts, overdue };
+}
+
+/** "At least 5 waiting for you, 2 ready to merge and 1 stuck", with links to the lists. */
+function headline(counts, isSure, isBlind) {
+  const parts = counts.filter(([n]) => n).map(([n, text, id]) => [`${number(n)} ${text}`, id]);
+  if (!parts.length) {
+    if (!isSure) return ["guichet can't say if anything needs you"];
+    return [isBlind ? "Nothing needs you that guichet can see" : "Nothing needs you"];
+  }
+  const start = isSure ? "" : "At least ";
+  const join = (texts) => {
+    const last = texts.pop();
+    return `${start}${texts.length ? `${texts.join(", ")} and ` : ""}${last}`;
   };
-  const why = doubts(row, now);
-  const report = row.report && JSON.parse(row.report);
-  const status = report?.status;
-  // A report from before there was one doesn't have it.
-  const comparison = status?.comparison;
-  const compared = comparison ? Date.parse(comparison.at) / 1000 : now;
-  const overdue = now - compared > report?.longest_without_comparison;
+  return [join(parts.map(([text]) => text)), join(parts.map(([text, id]) => `<a href="#${id}">${text}</a>`))];
+}
+
+export function render(row, now, timeZone, nonce, settings = {}) {
   const time = (text) =>
     new Date(text).toLocaleString("en", { timeZone, dateStyle: "medium", timeStyle: "short" });
-  const facts = [];
-  if (status) {
-    const { list, saved } = status;
-    facts.push(
-      ["GitHub lists", list.counted],
-      ["Saved", list.saved],
-      ["Missing", list.counted - list.saved],
-      ["Arrivals", saved.arrivals],
-      ["Threads", saved.threads],
-      ["Unrecognized", saved.unrecognized],
-      ["Not listed anymore", saved.unlisted],
-      ["Gaps", status.gaps.length],
-      ["Last check", ago(row.last_check, now)],
-      ["Last complete read", ago(Date.parse(list.at) / 1000, now)],
-      ["Since", time(status.first_check)],
-    );
-    if (comparison) {
-      facts.push(["Independent check", `${found(comparison)}, ${ago(compared, now)}`]);
-    }
+  const approvals = approvalPage(settings.APPROVALS);
+  const missed = doubts(row, now);
+  const unsure = [...missed, ...holes(row, now)];
+  const { items = [], behind = 0, unseen = [], security = [] } = row.waiting ?? {};
+  const { ready = [], stuck = [], rest = [] } = row.pulls ?? {};
+  const work = row.work ?? [];
+
+  const waits = items.filter(({ done }) => !done);
+  const [title, linked = title] = headline(
+    [
+      [waits.length, "waiting for you", "waiting"],
+      [ready.length, "ready to merge", "ready"],
+      [stuck.length, "stuck", "stuck"],
+    ],
+    !unsure.length,
+    unseen.length + security.length > 0,
+  );
+  const isFirst = !row.report || behind >= FIRST_START;
+  const doubt = unsure.length
+    ? `<div class="doubt" id="doubt" role="status"><b>${isFirst ? "Not complete yet" : "Something may be missing here"}</b>${unsure.map((why) => `<p>${escape(why)}</p>`).join("")}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
+    : "";
+  const problems = [approvals.problem, stuckHours(settings.STUCK_HOURS).problem].filter(Boolean);
+  const wrong = problems.length
+    ? `<div class="doubt" id="settings"><b>A setting is wrong</b>${problems.map((why) => `<p>${escape(why)}</p>`).join("")}</div>`
+    : "";
+  const state = !unsure.length
+    ? `Nothing missed, ${ago(row.last_check, now)}`
+    : row.last_check
+      ? `Last check ${ago(row.last_check, now)}`
+      : "No check yet";
+
+  const more = (n) => `${number(n)} more`;
+  const oldest = Math.min(...waits.map(({ since }) => seconds(since)));
+  const waiting = folded(
+    "waiting",
+    items.map((item) => ({ done: item.done, html: waitingRow(item, now) })),
+    ROWS.waiting,
+    (n) => `${more(n)}, the oldest from ${ago(oldest, now)}`,
+  );
+  const reports = security.length ? reportsRow(security, now) : "";
+  const section = (id, name, body) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}</h2>${body}</section>` : "");
+  const rows = (pulls, row) => pulls.map((pull) => ({ html: row(pull) }));
+  const merge = folded("ready", rows(ready, (pull) => readyRow(pull, approvals, now)), ROWS.ready, more);
+  const halted = folded("stuck", rows(stuck, (pull) => stuckRow(pull, now)), ROWS.stuck, more);
+
+  const link = ({ name, url, title }) => `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
+  const meta = (text) => `<br><span class="meta">${text}</span>`;
+  const folds = [];
+  if (unseen.length) {
+    const rows = unseen.map((item) => link(item) + meta(escape(item.name)));
+    folds.push(fold("unseen", `${number(unseen.length)} that guichet can't look into`, `<p class="note">They are in private repositories or gone, so guichet doesn't know if someone waits for you there.</p>${list(rows)}`));
   }
-  const gaps = (status?.gaps ?? []).map((gap) => {
-    const note = !gap.covered
-      ? "not covered"
-      : gap.removed
-        ? "covered, but threads left the list in it"
-        : "covered; a thread marked done in it may not show";
-    return `${time(gap.from)} to ${time(gap.to)}: ${note}`;
-  });
-  // Nothing here says whether claimed work was closed since. The approval page asks
-  // GitHub, and refuses a pull request that isn't open.
-  const work = (row.work ?? []).map(({ name, url, by, since }) => {
-    const link = `<a href="${escape(url)}">${escape(name)}</a>`;
-    const who = `${escape(by.agent)}, started ${ago(Date.parse(since) / 1000, now)}`;
-    return `<li>${link}${approve(url)}<br>${who}${by.session && `<br><small>${escape(by.session)}</small>`}</li>`;
-  });
-  const { items: waiting = [], behind = 0, unknown = 0 } = row.waiting ?? {};
-  const button = (path, id, since, label) =>
-    `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}"><input type="hidden" name="until" value="${Date.parse(since) / 1000}"><button>${label}</button></form>`;
-  const waits = waiting.map(({ id, done, name, url, title, by, since, closed, answered }) => {
-    if (done) return `<li>Taken off the list: ${escape(title ?? name)}${button("/undo", id, since, "Undo")}</li>`;
-    const reply = { true: "answered before", false: "never answered" }[answered];
-    const state = closed ? "it was closed" : reply;
-    const link = `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
-    const when = ago(Date.parse(since) / 1000, now);
-    return `<li>${link}${closed ? "" : approve(url)}<br><small>${escape(name)} · ${escape(by)} wrote ${when}${state ? ` · ${state}` : ""}</small>${button("/nothing-to-do", id, since, "Nothing to do")}</li>`;
-  });
-  const left = waiting.filter(({ done }) => !done).length;
-  const holes = [];
-  if (behind) holes.push(`guichet still has to look at ${count(behind, "item")}.`);
-  if (unknown) holes.push(`It can't see the state of ${count(unknown, "item")} on GitHub.`);
-  // There is none before the first look.
-  const { ready = [], stuck = [], rest = [], searched, partial = true, behind: late = 0 } = row.pulls ?? {};
-  const pull = ({ name, url, title, state, why, updated, approved, onto }) => {
-    const parts = [escape(name), `changed ${ago(Date.parse(updated) / 1000, now)}`];
-    if (onto) parts.push(`goes into ${escape(onto)}`);
-    if (approved) parts.push("approved");
-    if (state !== "ready") parts.push(escape(state));
-    const link = `<a href="${escape(url)}">${escape(title)}</a>`;
-    const reasons = why.length ? `<br><small>${escape(why.join(" · "))}</small>` : "";
-    return `<li>${link}${state === "ready" && !approved ? approve(url) : ""}<br><small>${parts.join(" · ")}</small>${reasons}</li>`;
-  };
-  const pulls = (list, none) =>
-    list.length ? `<ul class="work">${list.map(pull).join("")}</ul>` : `<p>${none}</p>`;
-  const missing = ["guichet can't see pull requests in private repositories."];
-  if (!searched) missing.push("It hasn't searched for yours yet.");
-  else if (partial) missing.push(`Some may be missing: the last search was ${ago(Date.parse(searched) / 1000, now)}.`);
-  if (late) missing.push(`It still has to look at ${count(late, "pull request")}.`);
-  const items = (list) => `<ul>${list.map((text) => `<li>${escape(text)}</li>`).join("")}</ul>`;
+  if (rest.length) {
+    const rows = rest.map((pull) => link(pull) + meta([pull.name, ...pull.why].map(escape).join(" · ")));
+    if (approvals.list) rows.push(`<a href="${escape(approvals.list)}">Everything on the approval page</a>`);
+    folds.push(fold("rest", `${count(rest.length, "other pull request")} of yours, not ready yet`, list(rows)));
+  }
+  if (work.length) {
+    const rows = work.map(({ name, url, by, since }) =>
+      link({ name, url }) + meta(`${escape(by.agent)}, started ${ago(seconds(since), now)}${by.session && ` · ${escape(by.session)}`}`),
+    );
+    const isEmpty = !waits.length && !ready.length && !stuck.length;
+    folds.push(fold("work", `${number(work.length)} being worked on`, list(rows), isEmpty));
+  } else {
+    folds.push(`<p class="note" id="work">Nothing is being worked on.</p>`);
+  }
+  const { facts, overdue } = proof(row, now, time);
+  folds.push(
+    fold("proof", `How guichet checks that nothing is missing${overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts)),
+  );
+
+  const old = `<div class="doubt" id="old" role="status" hidden><b>This page is old</b><p>It is from ${escape(time(now * 1000))} and couldn't be updated. What changed after that isn't here.</p><p><a href="/">Load it again</a></p></div>`;
+  return whole(
+    title,
+    nonce,
+    `<div class="top"><b>guichet</b><span id="state">${state}</span></div>${old}${doubt}${wrong}<h1 id="headline">${linked}</h1><div class="cols" id="lists"><div class="waiting" id="left">${section("waiting", "Waiting for you", reports + waiting)}</div><div class="pulls" id="right">${section("ready", "Ready to merge", merge && merge + approveAll(ready, approvals))}${section("stuck", "Stuck", halted)}</div><div id="rest-of-it">${folds.join("")}</div></div>`,
+  );
+}
+
+export function renderError(error, now, timeZone, nonce) {
+  const time = new Date(now * 1000).toLocaleString("en", { timeZone, dateStyle: "medium", timeStyle: "medium" });
+  return whole(
+    "guichet can't show your lists",
+    nonce,
+    `<div class="top"><b>guichet</b></div><h1 id="headline">guichet can't show your lists</h1><p>Nothing that was saved is lost, but this page doesn't know what needs you.</p><div class="buttons"><a class="button main" href="/">Try again</a><a class="button" href="${NOTIFICATIONS}">Look at GitHub's own list</a></div>${fold("why", "What exactly failed", `<p class="meta">${escape(error)}, at ${escape(time)}</p>`)}`,
+  );
+}
+
+function whole(title, nonce, body) {
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="60">
-<title>${why.length ? "Not sure" : "Sure"} · guichet</title>
-<style nonce="${nonce}">
-  :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
-  body { max-width: 34rem; margin: 3rem auto; padding: 0 1rem; }
-  h1 { margin: 0; font-size: 2rem; }
-  h1 span { color: light-dark(#15803d, #4ade80); }
-  h1 .no { color: light-dark(#b91c1c, #f87171); }
-  dl { display: grid; grid-template-columns: auto 1fr; margin: 0 0 2rem; }
-  h2 { margin: 2rem 0 .5rem; font-size: 1.2rem; }
-  dt, dd { margin: 0; padding: .4rem 0; border-bottom: 1px solid color-mix(in srgb, currentcolor 15%, transparent); }
-  dd { text-align: right; font-variant-numeric: tabular-nums; }
-  ul { padding-left: 1.2rem; }
-  li { overflow-wrap: anywhere; }
-  .work { list-style: none; padding: 0; }
-  .work li { margin: .8rem 0; }
-  small { opacity: .7; }
-  summary { cursor: pointer; }
-</style>
-<h1>${why.length ? `<span class="no">Not sure</span>` : "<span>Sure</span>"}</h1>
-<p>${why.length ? "guichet may have missed something:" : "guichet has every notification that GitHub lists."}</p>
-${why.length ? items(why) : ""}
-${row.error ? `<p>The latest check failed: ${escape(row.error)}</p>` : ""}
-${overdue ? `<p>The independent check is overdue. It last ran ${ago(compared, now)}.</p>` : ""}
-${approvals.list ? `<p><a href="${escape(approvals.list)}">Pull requests to approve</a></p>` : ""}
-${approvals.problem ? `<p>${escape(approvals.problem)}</p>` : ""}
-<h2>Waiting for you${left ? ` (${left})` : ""}</h2>
-${holes.length ? `<p>This list may be incomplete. ${holes.join(" ")}</p>` : ""}
-${waits.length ? `<ul class="work">${waits.join("")}</ul>` : "<p>Nobody.</p>"}
-<h2>Ready to merge${ready.length ? ` (${ready.length})` : ""}</h2>
-<p><small>${missing.join(" ")}</small></p>
-${pulls(ready, "None.")}
-<h2>Stuck${stuck.length ? ` (${stuck.length})` : ""}</h2>
-<p><small>Yours that need work, that nobody has claimed and that haven't changed for ${count(stuckAfter.hours, "hour")}.</small></p>
-${stuckAfter.problem ? `<p>${escape(stuckAfter.problem)}</p>` : ""}
-${pulls(stuck, "None.")}
-${rest.length ? `<details><summary>${count(rest.length, "other pull request")}</summary>${pulls(rest)}</details>` : ""}
-<h2>In progress</h2>
-${work.length ? `<ul class="work">${work.join("")}</ul>` : "<p>Nobody has claimed anything.</p>"}
-<h2>Details</h2>
-<dl>${facts.map(([name, value]) => `<dt>${escape(name)}</dt><dd>${escape(value)}</dd>`).join("")}</dl>
-${gaps.length ? `<h2>Gaps</h2>${items(gaps)}` : ""}
+<title>${title} · guichet</title>
+<style nonce="${nonce}">${STYLE}</style>
+<script type="module" src="/live.js"></script>
+<noscript><meta http-equiv="refresh" content="60"></noscript>
+<body><main class="wrap" id="page">${body}</main></body>
 </html>
 `;
 }
 
+const seconds = (time) => Date.parse(time) / 1000;
+
 function ago(then, now) {
   const secs = Math.max(0, Math.floor(now - then));
-  const [n, unit] =
-    secs < 60
-      ? [secs, "second"]
-      : secs < 3600
-        ? [Math.floor(secs / 60), "minute"]
-        : secs < 86400
-          ? [Math.floor(secs / 3600), "hour"]
-          : [Math.floor(secs / 86400), "day"];
-  return `${count(n, unit)} ago`;
+  if (secs < 60) return "just now";
+  if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)} h ago`;
+  return `${count(Math.floor(secs / 86400), "day")} ago`;
+}
+
+function number(n) {
+  return n.toLocaleString("en");
 }
 
 function count(n, unit) {
-  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+  return `${number(n)} ${unit}${n === 1 ? "" : "s"}`;
 }
 
 function escape(text) {

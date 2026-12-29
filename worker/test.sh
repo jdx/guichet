@@ -47,7 +47,7 @@ start worker/wrangler.jsonc "$port"
 access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@example.com" } } },'
 sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1))
-node --test worker/test.mjs || {
+node --test worker/test.mjs worker/page.test.mjs worker/live.test.mjs || {
   cat "$dir/log-$port"
   exit 1
 }

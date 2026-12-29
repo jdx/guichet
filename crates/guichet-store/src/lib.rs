@@ -21,7 +21,7 @@ pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
 pub use database::{Memory, ready};
 pub use pulls::{DuePull, Found, Pull, Pulls};
-pub use states::{Due, Look, State, Waiting, WaitingItem};
+pub use states::{Due, Look, Reports, State, Unseen, Waiting, WaitingItem};
 pub use status::status;
 pub use turn::Turn;
 
@@ -33,7 +33,7 @@ const GITHUB: &str = "github";
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -42,6 +42,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("states.sql"),
     include_str!("pulls.sql"),
     include_str!("done.sql"),
+    include_str!("unrecognized.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.

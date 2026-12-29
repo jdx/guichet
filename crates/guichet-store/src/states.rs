@@ -85,10 +85,34 @@ pub struct State {
 #[derive(Debug, Serialize)]
 pub struct Waiting {
     pub items: Vec<WaitingItem>,
-    /// Items that guichet should have looked at by now.
+    /// Items that guichet should have looked at by now, out of `total`.
     pub behind: i64,
-    /// Items that it can't look at.
-    pub unknown: i64,
+    /// Only counted while guichet is behind, because that reads every row.
+    pub total: Option<i64>,
+    /// Items where the last look failed. It is tried again.
+    pub failed: i64,
+    /// Items that GitHub doesn't show to guichet.
+    pub unseen: Vec<Unseen>,
+    pub security: Vec<Reports>,
+}
+
+/// Something that guichet knows only from its notification.
+#[derive(Debug, Serialize)]
+pub struct Unseen {
+    pub name: String,
+    pub url: String,
+    pub title: Option<String>,
+}
+
+/// The private security reports in a repository that sent a notification. That says
+/// neither which report it is nor whether it is still open.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Reports {
+    pub repo: String,
+    pub url: String,
+    pub count: i64,
+    /// When something last happened in one of them.
+    pub newest: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
@@ -252,7 +276,22 @@ impl Store {
         #[derive(Deserialize)]
         struct Counts {
             behind: i64,
-            unknown: i64,
+            failed: i64,
+            total: Option<i64>,
+        }
+        #[derive(Deserialize)]
+        struct UnseenRow {
+            repo: String,
+            #[serde(rename = "type")]
+            kind: String,
+            number: u64,
+            title: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct ReportsRow {
+            repo: String,
+            count: i64,
+            newest: i64,
         }
         let results = self
             .db
@@ -280,9 +319,33 @@ impl Store {
                     (now - UNDO).as_second(),
                 ),
                 sql!(
-                    "SELECT (SELECT count(*) FROM states WHERE due_at <= ?1) AS behind,
-                       (SELECT count(*) FROM states WHERE hidden OR error IS NOT NULL) AS unknown",
+                    "SELECT behind,
+                       (SELECT count(*) FROM states
+                        WHERE (hidden OR error IS NOT NULL) AND NOT hidden) AS failed,
+                       iif(behind, (SELECT count(*) FROM states), NULL) AS total
+                     FROM (SELECT count(*) AS behind FROM states WHERE due_at <= ?1)",
                     (now - BEHIND).as_second(),
+                ),
+                sql!(
+                    "SELECT s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                       a.payload ->> '$.subject.title' AS title
+                     FROM states st JOIN subjects s ON s.id = st.subject_id
+                       LEFT JOIN arrivals a ON a.id = (SELECT max(a.id)
+                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
+                         WHERE t.subject_id = s.id)
+                     WHERE (st.hidden OR st.error IS NOT NULL) AND st.hidden
+                     ORDER BY a.id DESC"
+                ),
+                // GitHub's entry for a security report has no link and no number.
+                sql!(
+                    "SELECT repo, count(DISTINCT key) AS count, max(updated_at) AS newest
+                     FROM (SELECT t.key, a.updated_at,
+                         a.payload ->> '$.repository.full_name' AS repo
+                       FROM threads t INDEXED BY threads_unrecognized
+                         CROSS JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
+                       WHERE t.subject_id IS NULL
+                         AND a.payload ->> '$.subject.type' = 'RepositoryAdvisory')
+                     WHERE repo IS NOT NULL GROUP BY repo ORDER BY newest DESC, repo"
                 ),
             ])
             .await?;
@@ -307,11 +370,37 @@ impl Store {
                 mine: row.mine.map(|mine| mine != 0),
             })
         };
+        let unseen = |row| -> Result<Unseen> {
+            let row: UnseenRow = parse(row)?;
+            let item = Item {
+                id: 0,
+                repo: row.repo,
+                kind: row.kind,
+                number: row.number,
+            };
+            Ok(Unseen {
+                name: item.to_string(),
+                url: item.url(),
+                title: row.title,
+            })
+        };
+        let reports = |row| -> Result<Reports> {
+            let row: ReportsRow = parse(row)?;
+            Ok(Reports {
+                url: format!("https://github.com/{}/security/advisories", row.repo),
+                repo: row.repo,
+                count: row.count,
+                newest: Timestamp::from_second(row.newest)?,
+            })
+        };
         let counts: Counts = one(&results[1])?;
         Ok(Waiting {
             items: results[0].iter().map(item).collect::<Result<_>>()?,
             behind: counts.behind,
-            unknown: counts.unknown,
+            total: counts.total,
+            failed: counts.failed,
+            unseen: results[2].iter().map(unseen).collect::<Result<_>>()?,
+            security: results[3].iter().map(reports).collect::<Result<_>>()?,
         })
     }
 }
@@ -425,6 +514,41 @@ mod tests {
             ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
             assert_eq!(ready(store.due(at(100), 1)).unwrap().len(), 1, "{arrivals}");
         }
+    }
+
+    #[test]
+    fn security_reports_are_counted_for_each_repository() {
+        let store = Store::in_memory().unwrap();
+        let entry = |id: u32, updated, kind: &str, repo: &str| {
+            format!(
+                r#"{{"id":"{id}","updated_at":"{}","reason":"subscribed",
+                  "subject":{{"title":"Example","type":"{kind}","url":null}},
+                  "repository":{{"id":{},"full_name":"example/{repo}"}}}}"#,
+                at(updated),
+                repo.len(),
+            )
+        };
+        let save = |entries: &[String]| {
+            let check = ready(store.begin_check(Kind::Quick, at(500))).unwrap();
+            let body = format!("[{}]", entries.join(","));
+            ready(store.save_page(check, &body, at(500))).unwrap();
+        };
+        save(&[
+            entry(1, 100, "RepositoryAdvisory", "widget"),
+            entry(2, 200, "RepositoryAdvisory", "widget"),
+            entry(3, 150, "RepositoryAdvisory", "lathe"),
+            entry(4, 400, "SomethingNew", "lathe"),
+        ]);
+        // The same report again.
+        save(&[entry(1, 300, "RepositoryAdvisory", "widget")]);
+        let reports = |repo: &str, count, newest| Reports {
+            repo: format!("example/{repo}"),
+            url: format!("https://github.com/example/{repo}/security/advisories"),
+            count,
+            newest: at(newest),
+        };
+        let found = ready(store.waiting(at(500))).unwrap().security;
+        assert_eq!(found, [reports("widget", 2, 300), reports("lathe", 1, 150)]);
     }
 
     /// The numbers that are listed, and whether each is done.
@@ -590,17 +714,26 @@ mod tests {
         assert_eq!(names().len(), 3);
 
         // The page says what it doesn't know.
-        let unsure = |now| (waiting(now).behind, waiting(now).unknown);
-        assert_eq!((unsure(900), unsure(900 + 180)), ((0, 0), (3, 0)));
-        for (look, unknown) in [
-            (Look::Failed("GitHub answered 500".into()), 1),
-            (Look::Unchanged, 0),
-            (Look::Hidden, 1),
+        let unsure = |now| {
+            let waiting = waiting(now);
+            (waiting.behind, waiting.failed, waiting.unseen.len())
+        };
+        assert_eq!((unsure(900), unsure(900 + 180)), ((0, 0, 0), (3, 0, 0)));
+        assert_eq!((waiting(900).total, waiting(1080).total), (None, Some(3)));
+        for (look, failed, unseen) in [
+            (Look::Failed("GitHub answered 500".into()), 1, 0),
+            (Look::Unchanged, 0, 0),
+            (Look::Hidden, 0, 1),
         ] {
             let due = ready(store.due(at(900), 1)).unwrap().remove(0);
             ready(store.looked(&due, &look, Some(at(900)))).unwrap();
-            assert_eq!(unsure(900), (0, unknown), "{look:?}");
+            assert_eq!(unsure(900), (0, failed, unseen), "{look:?}");
         }
+        let unseen = waiting(900).unseen.remove(0);
+        assert_eq!(
+            unseen.title,
+            Some(unseen.name.replace("example/widget#", "Example "))
+        );
         assert_eq!(names().len(), 2);
     }
 }

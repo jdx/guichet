@@ -8,6 +8,14 @@ The Worker shows a page for whoever signs in: who is waiting for you, which of y
 requests are ready to merge or stuck, what is being worked on and whether
 [anything can be missing](status.md).
 
+The headline says how much there is, and each part of it leads to its list. A long list
+shows its first rows, and a line with the number of the others. The page updates itself
+every minute, and leaves open what you have opened.
+
+If guichet can't be sure that everything is there, a yellow box says what may be missing,
+and the headline says "At least". If the page itself can't be updated, it says that it is
+old.
+
 ## Open it for yourself
 
 Without a login in front of it, the page stays closed:
@@ -38,6 +46,14 @@ mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put MACHINES --name guich
 
 It isn't a secret, but a deploy keeps secrets and removes other settings.
 
+Each row says why it is there: nobody ever answered, they replied after you, they wrote on
+your pull request, or they wrote after it was closed.
+
+**Security reports** come first, but guichet can't see them: GitHub's notification doesn't
+say which report it is about, and the token for notifications can't read reports. So the
+page only says how many there were, and links to the reports of each repository. What is in
+private repositories is behind a line of its own, for the same reason.
+
 ## Your pull requests
 
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
@@ -60,5 +76,7 @@ repositories it is for:
 https://machine.example.ts.net example/widget example/gadget
 ```
 
-The page then links to the list of pull requests to approve, and from each pull request
-it shows in these repositories to its approval. guichet itself can't approve anything.
+**Approve** then leads from each pull request that is ready to its approval. If it is on top
+of others that aren't approved, they go along: "Approve both". The large button leads to all of
+them, at most 50 at once. In other repositories, and once it is approved, **Merge on GitHub**
+leads to the pull request. guichet itself can't approve or merge anything.
