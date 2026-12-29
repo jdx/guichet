@@ -79,13 +79,7 @@ pub fn save(dir: &Path, pending: &Pending) -> Result<()> {
 }
 
 pub fn remove(dir: &Path, repository: &str, number: u64) -> Result<()> {
-    let path = path(dir, repository, number);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            Err(e).wrap_err_with(|| format!("could not remove {}", path.display()))
-        }
-        _ => Ok(()),
-    }
+    files::remove(&path(dir, repository, number))
 }
 
 fn read(path: &Path) -> Result<Option<Pending>> {
