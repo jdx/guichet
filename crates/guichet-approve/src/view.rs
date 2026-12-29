@@ -1,10 +1,10 @@
 //! What the pages show, all of it read from GitHub.
 
 use crate::desk::{Desk, Target};
-use crate::github::{ChangedFile, Checks, Pull, Reviews};
-use crate::parallel;
+use crate::github::{ChangedFile, Checks, Conclusion, Pull, Reviews};
 use crate::risk::{Risk, risks};
-use eyre::Result;
+use crate::{journal, parallel};
+use eyre::{Result, ensure};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,8 @@ pub struct Section {
 pub struct Row {
     pub pull: Pull,
     pub state: State,
+    /// Whether an older commit still has an approval.
+    pub approved_before: bool,
 }
 
 /// CI and reviews. Either can be missing without hiding the other.
@@ -71,6 +73,8 @@ impl Cache {
 }
 
 fn list(desk: &Desk) -> Listing {
+    // The list is still useful without it. Withdrawing says what is wrong.
+    let approved = journal::approved(&desk.config.dir).unwrap_or_default();
     let repositories = desk
         .config
         .repositories
@@ -81,6 +85,9 @@ fn list(desk: &Desk) -> Listing {
                 .open_pulls(repository)
                 .map(|(pulls, complete)| Section {
                     rows: parallel(&pulls, |pull| Row {
+                        approved_before: approved
+                            .get(&(repository.clone(), pull.number))
+                            .is_some_and(|commits| commits.iter().any(|c| *c != pull.head.sha)),
                         pull: pull.clone(),
                         state: state(desk, repository, pull),
                     }),
@@ -98,6 +105,38 @@ fn state(desk: &Desk, repository: &str, pull: &Pull) -> State {
         checks: (desk.github.checks(repository, &pull.head.sha)).map_err(|e| format!("{e:#}")),
         reviews: (desk.github.reviews(repository, pull.number)).map_err(|e| format!("{e:#}")),
     }
+}
+
+/// The commits of a pull request that have an approval to take back.
+pub struct Approvals {
+    pub pull: Pull,
+    pub targets: Vec<Target>,
+}
+
+/// GitHub is asked about the newest commit, and the log knows older ones.
+pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals> {
+    let pull = desk.github.pull(repository, number)?;
+    ensure!(
+        pull.state == "open" && pull.merged_at.is_none(),
+        "it is already merged or closed"
+    );
+    let mut commits = journal::approved(&desk.config.dir)?
+        .remove(&(repository.to_string(), number))
+        .unwrap_or_default();
+    let checks = desk.github.checks(repository, &pull.head.sha)?;
+    if checks.mark == Some(Conclusion::Success) {
+        commits.insert(pull.head.sha.clone());
+    }
+    ensure!(!commits.is_empty(), "it has no approval");
+    let target = |commit| Target {
+        repository: repository.to_string(),
+        number,
+        commit,
+    };
+    Ok(Approvals {
+        targets: commits.into_iter().map(target).collect(),
+        pull,
+    })
 }
 
 /// Read one pull request. Its files have to be known, or it can't be approved.

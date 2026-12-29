@@ -7,7 +7,7 @@
 use crate::Clock;
 use crate::desk::{Action, Desk, MAX_TARGETS, Target};
 use crate::page;
-use crate::view::{Cache, details};
+use crate::view::{Cache, approvals, details};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -167,30 +167,45 @@ async fn confirm(
                 )),
             }
         }
-        let mut found = Vec::new();
-        let read = crate::parallel(&pulls, |(repository, number)| {
-            details(&app.desk, repository, *number)
-        });
-        for ((repository, number), details) in pulls.iter().zip(read) {
-            let problem = match details {
-                Ok(details) => match (action, details.pull.problem()) {
-                    (Action::Withdraw, _) if details.pull.state == "open" => {
-                        found.push(details);
-                        continue;
+        match action {
+            Action::Approve => {
+                let found = read(&pulls, &mut refused, |repository, number| {
+                    let details = details(&app.desk, repository, number)?;
+                    match details.pull.problem() {
+                        Some(problem) => Err(eyre::eyre!(problem)),
+                        None => Ok(details),
                     }
-                    (_, Some(problem)) => problem,
-                    (_, None) => {
-                        found.push(details);
-                        continue;
-                    }
-                },
-                Err(e) => format!("{e:#}"),
-            };
-            refused.push((format!("{repository}#{number}"), problem));
+                });
+                page::confirm(&found, &refused)
+            }
+            Action::Withdraw => {
+                let found = read(&pulls, &mut refused, |repository, number| {
+                    approvals(&app.desk, repository, number)
+                });
+                page::withdraw(&found, &refused)
+            }
         }
-        page::confirm(action, &found, &refused)
     });
     Ok(html(page.await?))
+}
+
+/// Read each pull request, and note why the others can't be included.
+fn read<T: Send>(
+    pulls: &[(String, u64)],
+    refused: &mut Vec<(String, String)>,
+    f: impl Fn(&str, u64) -> eyre::Result<T> + Sync,
+) -> Vec<T> {
+    let results = crate::parallel(pulls, |(repository, number)| {
+        f(repository, *number).map_err(|e| (format!("{repository}#{number}"), format!("{e:#}")))
+    });
+    let mut found = Vec::new();
+    for result in results {
+        match result {
+            Ok(one) => found.push(one),
+            Err(reason) => refused.push(reason),
+        }
+    }
+    found
 }
 
 async fn new_passkey() -> Html<String> {

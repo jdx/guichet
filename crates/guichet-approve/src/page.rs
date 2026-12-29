@@ -1,10 +1,10 @@
 //! The pages. `maud` escapes everything that is put into them.
 
-use crate::desk::Action;
+use crate::desk::Target;
 use crate::github::{ChangedFile, Conclusion, Pull};
 use crate::risk::Risk;
 use crate::text::plain;
-use crate::view::{Details, Listing, Row, Section, State};
+use crate::view::{Approvals, Details, Listing, Row, Section, State};
 use maud::{DOCTYPE, Html as Markup, html};
 
 /// Longer titles and names are cut off.
@@ -87,7 +87,10 @@ fn section(repository: &str, section: &Section) -> Markup {
                 li {
                     @if approved(row) {
                         span.good { "approved" } " "
-                        a href=(format!("/confirm?action=withdraw&pr={link}")) { "Withdraw" }
+                        (withdraw_link(&link))
+                    } @else if row.approved_before {
+                        span.warn { "an earlier commit is still approved" } " "
+                        (withdraw_link(&link))
                     } @else if let Some(problem) = row.pull.problem() {
                         span.quiet { "Can't be approved: " (problem) }
                     }
@@ -104,6 +107,10 @@ fn section(repository: &str, section: &Section) -> Markup {
             }
         }
     }
+}
+
+fn withdraw_link(link: &str) -> Markup {
+    html! { a href=(format!("/confirm?action=withdraw&pr={link}")) { "Withdraw" } }
 }
 
 fn mark(state: &State) -> Option<Conclusion> {
@@ -146,22 +153,71 @@ fn facts(pull: &Pull, state: &State) -> Markup {
     }
 }
 
-pub fn confirm(action: Action, found: &[Details], refused: &[(String, String)]) -> Markup {
-    let (title, verb) = match action {
-        Action::Approve => ("Confirm the approval", "Approve"),
-        Action::Withdraw => ("Withdraw the approval", "Withdraw"),
-    };
+pub fn confirm(found: &[Details], refused: &[(String, String)]) -> Markup {
     let targets: Vec<_> = found.iter().map(|d| &d.target).collect();
-    // Can't fail: it is only text and numbers.
-    let targets = serde_json::to_string(&targets).unwrap_or_default();
-    let name = match action {
-        Action::Approve => "approve",
-        Action::Withdraw => "withdraw",
+    let content = html! {
+        @for details in found { (self::details(details)) }
+        @if !found.is_empty() {
+            p.quiet {
+                "Everything here was read from GitHub. Titles, branches and file names were "
+                "written by whoever opened the pull request."
+            }
+        }
     };
+    let button = format!("Approve {}", count(found.len() as u64, "pull request"));
+    confirmation(
+        "Confirm the approval",
+        "approve",
+        &targets,
+        &button,
+        content,
+        refused,
+    )
+}
+
+pub fn withdraw(found: &[Approvals], refused: &[(String, String)]) -> Markup {
+    let targets: Vec<_> = found.iter().flat_map(|a| &a.targets).collect();
+    let content = html! {
+        @for Approvals { pull, targets } in found {
+            section.pull {
+                @for (i, target) in targets.iter().enumerate() {
+                    @if i == 0 { h2 { (target.repository) " #" (target.number) } }
+                    p {
+                        code.commit { (target.commit) }
+                        @if target.commit == pull.head.sha { " the newest commit" }
+                        @else { " an earlier commit, which counts again if it comes back" }
+                    }
+                }
+                p.quiet { bdi { (plain(&pull.title, MAX)) } }
+            }
+        }
+    };
+    let button = format!("Withdraw {}", count(targets.len() as u64, "approval"));
+    confirmation(
+        "Withdraw the approval",
+        "withdraw",
+        &targets,
+        &button,
+        content,
+        refused,
+    )
+}
+
+/// What both pages share: what isn't included, and the button for the rest.
+fn confirmation(
+    title: &str,
+    action: &str,
+    targets: &[&Target],
+    button: &str,
+    content: Markup,
+    refused: &[(String, String)],
+) -> Markup {
+    // Can't fail: it is only text and numbers.
+    let json = serde_json::to_string(targets).unwrap_or_default();
     layout(
         title,
         html! {
-            @if found.is_empty() && refused.is_empty() { p { "Nothing is selected." } }
+            @if targets.is_empty() && refused.is_empty() { p { "Nothing is selected." } }
             @if !refused.is_empty() {
                 section.refused {
                     h2 { "Not included" }
@@ -170,15 +226,9 @@ pub fn confirm(action: Action, found: &[Details], refused: &[(String, String)]) 
                     } }
                 }
             }
-            @for details in found { (self::details(details)) }
-            @if !found.is_empty() {
-                p.quiet {
-                    "Everything here was read from GitHub. Titles, branches and file names were "
-                    "written by whoever opened the pull request."
-                }
-                button #confirm data-action=(name) data-targets=(targets) {
-                    (verb) " " (count(found.len() as u64, "pull request"))
-                }
+            (content)
+            @if !targets.is_empty() {
+                button #confirm data-action=(action) data-targets=(json) { (button) }
                 p #status role="status" {}
                 ul #outcomes {}
             }

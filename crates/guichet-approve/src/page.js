@@ -56,7 +56,8 @@ async function confirmTargets(button) {
   for (const outcome of outcomes) {
     const item = document.createElement("li");
     item.className = outcome.done ? "good" : "bad";
-    item.textContent = `${outcome.repository} #${outcome.number}: ${outcome.message}`;
+    const commit = outcome.commit.slice(0, 10);
+    item.textContent = `${outcome.repository} #${outcome.number} (${commit}): ${outcome.message}`;
     list.append(item);
   }
   const failed = outcomes.filter((outcome) => !outcome.done).length;

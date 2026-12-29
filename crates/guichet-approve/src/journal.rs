@@ -6,6 +6,7 @@
 use eyre::{Result, WrapErr};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -98,16 +99,79 @@ pub fn read(dir: &Path) -> Result<Vec<Result<Entry, String>>> {
         .collect())
 }
 
+/// The commits of each pull request that have an approval, or may have one.
+///
+/// An approval stays on its commit when a newer one arrives, and counts again if
+/// the commit comes back.
+pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> {
+    /// Marked, and being marked without a result yet.
+    type State = (bool, bool);
+    let mut commits: BTreeMap<(String, u64, String), State> = BTreeMap::new();
+    for entry in read(dir)?.into_iter().flatten() {
+        let (Some(repository), Some(number), Some(commit)) =
+            (entry.repository, entry.number, entry.commit)
+        else {
+            continue;
+        };
+        let state = commits.entry((repository, number, commit)).or_default();
+        *state = match (entry.event, *state) {
+            (Event::Approving, (marked, _)) => (marked, true),
+            (Event::Approved | Event::Unconfirmed, _) => (true, false),
+            (Event::Withdrawn, _) => (false, false),
+            (Event::Refused, (marked, _)) => (marked, false),
+            (_, state) => state,
+        };
+    }
+    let mut approved: HashMap<_, BTreeSet<_>> = HashMap::new();
+    for ((repository, number, commit), state) in commits {
+        if state != (false, false) {
+            approved
+                .entry((repository, number))
+                .or_default()
+                .insert(commit);
+        }
+    }
+    Ok(approved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn keeps_half_a_line_apart() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = Entry {
+    fn knows_which_commits_are_approved() {
+        use Event::*;
+        for (events, expected) in [
+            (vec![], false),
+            (vec![Approving, Approved], true),
+            (vec![Approving, Refused], false),
+            (vec![Approving, Unconfirmed], true),
+            // The program was stopped before it got an answer.
+            (vec![Approving], true),
+            (vec![Approving, Approved, Withdrawing, Withdrawn], false),
+            (vec![Approving, Approved, Withdrawing], true),
+            (vec![Approving, Approved, Withdrawing, Refused], true),
+            (vec![Approving, Approved, Withdrawing, Unconfirmed], true),
+            (vec![Approving, Approved, Approving, Refused], true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            for event in &events {
+                let entry = Entry {
+                    commit: Some("abc".into()),
+                    ..entry(*event)
+                };
+                append(tmp.path(), &entry).unwrap();
+            }
+            let approved = approved(tmp.path()).unwrap();
+            let found = approved.contains_key(&("example/widget".to_string(), 7));
+            assert_eq!(found, expected, "{events:?}");
+        }
+    }
+
+    fn entry(event: Event) -> Entry {
+        Entry {
             at: Timestamp::UNIX_EPOCH,
-            event: Event::Approved,
+            event,
             passkey: "phone".into(),
             passkey_id: "id".into(),
             confirmation: None,
@@ -116,7 +180,13 @@ mod tests {
             commit: None,
             check_run: None,
             detail: None,
-        };
+        }
+    }
+
+    #[test]
+    fn keeps_half_a_line_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = entry(Event::Approved);
         append(tmp.path(), &entry).unwrap();
         let path = tmp.path().join(FILE);
         let mut text = std::fs::read(&path).unwrap();

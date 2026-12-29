@@ -30,6 +30,8 @@ pub struct World {
     pub broken_marks: Option<u16>,
     /// Give the pull request this commit once its files were read.
     pub push_after_files: Option<String>,
+    /// Someone pushed another commit and brought this one back meanwhile.
+    pub push_and_restore: bool,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +54,7 @@ impl FakeGitHub {
             "state": "open",
             "draft": false,
             "merged_at": null,
+            "updated_at": "2026-01-01T00:00:00Z",
             "user": { "login": "octo-agent" },
             "head": {
                 "ref": format!("fix-{number}"),
@@ -104,6 +107,8 @@ fn require_app_login(token: &str) {
 
 async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response {
     let method = request.method().to_string();
+    let query = request.uri().query().unwrap_or_default().to_string();
+    let page: usize = (query.rsplit_once("&page=")).map_or(1, |(_, page)| page.parse().unwrap());
     let path = request.uri().path().to_string();
     let login = request.headers()["authorization"]
         .to_str()
@@ -167,7 +172,16 @@ async fn answer(State(github): State<FakeGitHub>, request: Request) -> Response 
             if let Some(new) = world.push_after_files.take() {
                 world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
             }
-            json!(files)
+            if world.push_and_restore {
+                world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
+            }
+            json!(
+                files
+                    .iter()
+                    .skip((page - 1) * 100)
+                    .take(100)
+                    .collect::<Vec<_>>()
+            )
         }
         ("GET", ["repos", "example", "widget", "pulls", _, "reviews"]) => json!(world.reviews),
         ("GET", ["repos", "example", "widget", "commits", sha, "check-runs"]) => {

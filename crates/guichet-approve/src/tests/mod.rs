@@ -297,11 +297,27 @@ fn only_marking_uses_a_token_that_can_write() {
 fn takes_an_approval_back() {
     let setup = Setup::new();
     setup.confirm("approve", &seven());
-    let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
-    assert!(page.contains("Withdraw 1 pull request"), "{page}");
+    let withdraw = || setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
+    let page = withdraw();
+    assert!(
+        page.contains("Withdraw 1 approval") && page.contains("newest"),
+        "{page}"
+    );
 
-    // The old commit could come back, so a newer one doesn't matter.
+    // The old commit could come back, so its approval is still offered.
     setup.github.push(7, &commit('b'));
+    setup.app.listing.clear();
+    assert!(
+        setup
+            .get("/")
+            .text
+            .contains("an earlier commit is still approved")
+    );
+    let page = withdraw();
+    assert!(
+        page.contains(&commit('a')) && !page.contains(&commit('b')),
+        "{page}"
+    );
     let answer = setup.confirm("withdraw", &seven()).json();
     assert_eq!(answer["outcomes"][0]["message"], "Approval withdrawn");
     let marks = setup.github.marks();
@@ -412,6 +428,63 @@ fn a_change_while_the_page_is_made_is_noticed() {
         vec![json!({ "filename": "a", "status": "modified", "contents_url": url })];
     let page = setup.get(CONFIRM_SEVEN).text;
     assert!(page.contains("changed while it was being read"), "{page}");
+}
+
+#[test]
+fn withdraws_several_commits_of_one_pull_request() {
+    let setup = Setup::new();
+    setup.confirm("approve", &seven());
+    setup.github.push(7, &commit('b'));
+    setup.confirm("approve", &json!([target(7, &commit('b'))]));
+    let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
+    assert!(page.contains("Withdraw 2 approvals"), "{page}");
+    let both = json!([target(7, &commit('a')), target(7, &commit('b'))]);
+    assert!(setup.start("approve", &both).error().contains("twice"));
+    let answer = setup.confirm("withdraw", &both).json();
+    assert_eq!(answer["outcomes"].as_array().unwrap().len(), 2);
+    let marks = setup.github.marks();
+    assert!(marks[2..].iter().all(|m| m["conclusion"] == "failure"));
+    assert_eq!(marks.len(), 4);
+}
+
+#[test]
+fn a_list_of_only_deleted_files_has_to_hold_still() {
+    let setup = Setup::new();
+    let noticed = || {
+        setup
+            .get(CONFIRM_SEVEN)
+            .text
+            .contains("changed while it was being read")
+    };
+    let removed = |n: usize| {
+        let url = format!("https://api.github.com/x?ref={}", commit('f'));
+        json!({ "filename": format!("old/{n}"), "status": "removed", "contents_url": url })
+    };
+    setup.github.world().files = vec![removed(0)];
+    assert!(!noticed());
+    setup.github.world().push_and_restore = true;
+    assert!(noticed());
+
+    // A page of a longer list can have only deleted files too.
+    let mut files: Vec<_> = (0..101).map(removed).collect();
+    files[0] = json!({ "filename": "new", "status": "added" });
+    setup.github.push(7, &commit('a'));
+    setup.github.world().files = files.clone();
+    assert!(noticed());
+    files.swap(1, 100);
+    files[100] = json!({ "filename": "newer", "status": "added" });
+    setup.github.push(7, &commit('a'));
+    setup.github.world().files = files;
+    assert!(!noticed());
+
+    // GitHub's times have no fractions, so it also must not have changed just now.
+    setup.github.world().push_and_restore = false;
+    setup.github.world().files = vec![removed(0)];
+    let now = Timestamp::now().to_string();
+    setup
+        .github
+        .change(7, |pull| pull["updated_at"] = now.clone().into());
+    assert!(noticed());
 }
 
 #[test]

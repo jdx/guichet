@@ -18,7 +18,8 @@ that agents can't reach.
    commits, as a GitHub App. A rule on the default branch requires that check from
    that app, and auto-merge does the rest.
 
-It can take an approval back while a pull request is open, with a failed check run.
+It can take an approval back while a pull request is open, with a failed check run. That
+includes approvals of earlier commits, which would count again if the commit came back.
 It never merges, pushes or changes code, and the app has no permission to.
 
 ## What protects an approval

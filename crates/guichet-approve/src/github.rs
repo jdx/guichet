@@ -21,8 +21,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Pages of 100 entries to read before giving up on a complete list.
+/// Entries on a page of a list.
+const PAGE: usize = 100;
+/// Pages to read before giving up on a complete list.
 const MAX_PAGES: usize = 30;
+/// GitHub gives times in whole seconds, so a change right after another one
+/// can't be told from it.
+const SETTLED: SignedDuration = SignedDuration::from_secs(5);
 
 /// What the app may be allowed to do. More is reported as a problem.
 pub const PERMISSIONS: &[(&str, &str)] = &[
@@ -72,6 +77,8 @@ pub struct Pull {
     #[serde(default)]
     pub draft: bool,
     pub merged_at: Option<Timestamp>,
+    /// Every push changes it, even one that brings an old commit back.
+    updated_at: Timestamp,
     pub user: Option<User>,
     pub head: Side,
     pub base: Side,
@@ -292,8 +299,10 @@ impl GitHub {
 
     /// The files that `pull` changes, and whether that is all of them.
     ///
-    /// GitHub lists them for the newest commit, whichever that is by now. Each
-    /// entry names its commit, so a list for another one is noticed.
+    /// GitHub lists them for the newest commit, whichever that is by now, so a
+    /// push at the right moment could show the files of another one. Entries name
+    /// their commit, except for deleted files. A page with nothing else only
+    /// counts if the pull request didn't change at all around the time.
     pub fn files(&self, repository: &str, pull: &Pull) -> Result<(Vec<ChangedFile>, bool)> {
         let path = format!("/repos/{repository}/pulls/{}/files", pull.number);
         let (files, complete) = self.pages::<ChangedFile>(repository, &path)?;
@@ -305,10 +314,16 @@ impl GitHub {
                     .and_then(|url| url.rsplit_once('?'))
                     .is_some_and(|(_, query)| query == commit)
         };
+        // Without a page, there is nothing that names a commit either.
+        let named = !files.is_empty()
+            && (files.chunks(PAGE)).all(|page| page.iter().any(|f| f.status != "removed"));
+        let quiet = pull.updated_at + SETTLED < (self.clock)();
         let again = self.pull(repository, pull.number)?;
         ensure!(
-            files.iter().all(same) && again.head.sha == pull.head.sha,
-            "it changed while it was being read. Load the page again"
+            files.iter().all(same)
+                && again.head.sha == pull.head.sha
+                && (named || (quiet && again.updated_at == pull.updated_at)),
+            "it changed while it was being read. Load the page again in a few seconds"
         );
         let complete = complete && files.len() as u64 == pull.changed_files;
         Ok((files, complete))
@@ -468,9 +483,9 @@ impl GitHub {
         let separator = if path.contains('?') { '&' } else { '?' };
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
-            let path = format!("{path}{separator}per_page=100&page={page}");
+            let path = format!("{path}{separator}per_page={PAGE}&page={page}");
             let entries: Vec<T> = self.read(repository, &path)?;
-            let last = entries.len() < 100;
+            let last = entries.len() < PAGE;
             all.extend(entries);
             if last {
                 return Ok((all, true));

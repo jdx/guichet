@@ -111,10 +111,14 @@ impl Desk {
                     && is_commit(&target.commit),
                 "the list has an invalid entry"
             );
+            // An approval is about the newest commit, so there is one for each
+            // pull request. Older ones can still have an approval to take back.
             ensure!(
-                (targets[..i].iter())
-                    .all(|t| (&t.repository, t.number) != (&target.repository, target.number)),
-                "the list has a pull request twice"
+                (targets[..i].iter()).all(|t| {
+                    (&t.repository, t.number) != (&target.repository, target.number)
+                        || (action == Action::Withdraw && t.commit != target.commit)
+                }),
+                "the list has an entry twice"
             );
         }
         let passkeys = self.passkeys.load()?.passkeys;
