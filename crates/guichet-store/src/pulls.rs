@@ -6,7 +6,7 @@ use guichet_core::{Around, Blocker, Facts, Item, PullState, Size, is_stuck, judg
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// A review bot that hasn't been seen in a repository for this long isn't used there
 /// anymore.
@@ -116,8 +116,8 @@ fn stack(pulls: &mut [Placed]) {
         let stack = |upper: &Placed| {
             let mut below: Vec<Lower> = Vec::new();
             let mut unready = None;
-            let mut next = vec![upper];
-            while let Some(at) = next.pop() {
+            let mut next = VecDeque::from([upper]);
+            while let Some(at) = next.pop_front() {
                 let Some(numbers) = &at.below else {
                     unready.get_or_insert("guichet doesn't know yet what it is on top of".into());
                     continue;
@@ -623,6 +623,29 @@ mod tests {
         let circle = lists(&|f, n| f.below = Some(vec![n % 3 + 1]));
         assert!(circle.ready.iter().all(|pull| pull.below.len() == 2));
         assert_eq!(circle.ready.len(), 3);
+    }
+
+    #[test]
+    fn the_nearest_below_comes_first() {
+        let store = Store::in_memory().unwrap();
+        let old = NOW - 9000;
+        search(&store, &[1, 2, 3, 4, 5, 6], old, NOW);
+        for at_pull in due(&store, NOW) {
+            let mut facts = seen(NOW, old, Vec::new());
+            // 4 and 5 have the same branch, and each is on top of others.
+            facts.below = Some(match at_pull.number {
+                6 => vec![4, 5],
+                5 => vec![3],
+                4 => vec![1],
+                3 => vec![2],
+                _ => vec![],
+            });
+            ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
+        }
+        let all = ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap();
+        let top = all.ready.iter().find(|p| p.name.ends_with("#6")).unwrap();
+        let below: Vec<_> = top.below.iter().map(|l| l.number).collect();
+        assert_eq!(below, [4, 5, 1, 3, 2]);
     }
 
     #[test]
