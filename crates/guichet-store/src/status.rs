@@ -3,7 +3,7 @@
 use crate::database::sql;
 use crate::{Store, one, parse};
 use eyre::Result;
-use guichet_core::{GAP, Gap, LONGEST_WITHOUT_LIST, List, Saved, Status, ago};
+use guichet_core::{Comparison, GAP, Gap, LONGEST_WITHOUT_LIST, List, Saved, Status, ago};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -38,6 +38,14 @@ struct GapRow {
     to_at: i64,
     overlaps: i64,
     removed: i64,
+}
+
+#[derive(Deserialize)]
+struct ComparisonRow {
+    at: i64,
+    missing: u32,
+    late: u32,
+    unread: u32,
 }
 
 pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
@@ -92,6 +100,7 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
              WHERE to_at - from_at > ?1 ORDER BY from_at",
                 GAP.as_secs(),
             ),
+            sql!("SELECT at, missing, late, unread FROM comparison"),
         ])
         .await?;
 
@@ -129,6 +138,18 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
             removed: row.removed,
         });
     }
+    let comparison = match results[4].first() {
+        Some(row) => {
+            let row: ComparisonRow = parse(row)?;
+            Some(Comparison {
+                at: Timestamp::from_second(row.at)?,
+                missing: row.missing,
+                late: row.late,
+                unread: row.unread,
+            })
+        }
+        None => None,
+    };
 
     let mut doubts = Vec::new();
     match (&list, last_check) {
@@ -170,6 +191,9 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
             gap.from, gap.to, gap.removed
         ));
     }
+    if let Some(Comparison { missing: 1.., .. }) = comparison {
+        doubts.push("The independent check found something that isn't saved.".into());
+    }
     Ok(Status {
         sure: doubts.is_empty(),
         doubts,
@@ -179,5 +203,6 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
         first_check,
         last_check,
         error,
+        comparison,
     })
 }

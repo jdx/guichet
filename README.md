@@ -113,8 +113,8 @@ prefix_rule(pattern = ["guichet", ["start", "stop", "list", "status"]], decision
 
 ## Status page
 
-The Worker also shows the status as a page, for whoever signs in. Without a login
-in front of it, the page stays closed:
+The Worker also shows the status as a page, with what is being worked on, for whoever
+signs in. Without a login in front of it, the page stays closed:
 
 1. Give the Worker a domain of yours, under **Settings** > **Domains & Routes** in
    the Cloudflare dashboard.

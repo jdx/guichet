@@ -3,8 +3,8 @@
 //
 // `GET /` is the status page, for whoever signed in with Cloudflare Access.
 // What `API` lists is for whoever has the token: the `guichet` command, and
-// `/saved` for `scripts/independent-check`. None of it reads out what a
-// notification says.
+// `/saved` and `/compared` for `scripts/independent-check`. None of it reads out
+// what a notification says.
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, initSync, report } from "../build/guichet_worker.js";
@@ -13,7 +13,7 @@ import { page } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["GET /status", "GET /list", "POST /saved", "POST /start", "POST /stop"];
+const API = ["GET /status", "GET /list", "POST /saved", "POST /compared", "POST /start", "POST /stop"];
 
 export default {
   async scheduled(_controller, env) {

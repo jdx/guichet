@@ -32,9 +32,22 @@ export function doubts(row, now) {
   return found;
 }
 
+/** What the independent check found, in a few words. */
+function found({ missing, late, unread }) {
+  const parts = [`${missing || "nothing"} missing`];
+  if (late) parts.push(`${late} late`);
+  if (unread) parts.push(`${unread} not checked`);
+  return parts.join(", ");
+}
+
 export function render(row, now, timeZone, nonce) {
   const why = doubts(row, now);
-  const status = row.report && JSON.parse(row.report).status;
+  const report = row.report && JSON.parse(row.report);
+  const status = report?.status;
+  // A report from before there was one doesn't have it.
+  const comparison = status?.comparison;
+  const compared = comparison ? Date.parse(comparison.at) / 1000 : now;
+  const overdue = now - compared > report?.longest_without_comparison;
   const time = (text) =>
     new Date(text).toLocaleString("en", { timeZone, dateStyle: "medium", timeStyle: "short" });
   const facts = [];
@@ -53,6 +66,9 @@ export function render(row, now, timeZone, nonce) {
       ["Last complete read", ago(Date.parse(list.at) / 1000, now)],
       ["Since", time(status.first_check)],
     );
+    if (comparison) {
+      facts.push(["Independent check", `${found(comparison)}, ${ago(compared, now)}`]);
+    }
   }
   const gaps = (status?.gaps ?? []).map((gap) => {
     const note = !gap.covered
@@ -61,6 +77,11 @@ export function render(row, now, timeZone, nonce) {
         ? "covered, but threads left the list in it"
         : "covered; a thread marked done in it may not show";
     return `${time(gap.from)} to ${time(gap.to)}: ${note}`;
+  });
+  const work = (row.work ?? []).map(({ name, url, by, since }) => {
+    const link = `<a href="${escape(url)}">${escape(name)}</a>`;
+    const who = `${escape(by.agent)}, started ${ago(Date.parse(since) / 1000, now)}`;
+    return `<li>${link}<br>${who}${by.session && `<br><small>${escape(by.session)}</small>`}</li>`;
   });
   const items = (list) => `<ul>${list.map((text) => `<li>${escape(text)}</li>`).join("")}</ul>`;
   return `<!doctype html>
@@ -76,15 +97,24 @@ export function render(row, now, timeZone, nonce) {
   h1 { margin: 0; font-size: 2rem; }
   h1 span { color: light-dark(#15803d, #4ade80); }
   h1 .no { color: light-dark(#b91c1c, #f87171); }
-  dl { display: grid; grid-template-columns: 1fr auto; margin: 2rem 0; }
+  dl { display: grid; grid-template-columns: auto 1fr; margin: 0 0 2rem; }
+  h2 { margin: 2rem 0 .5rem; font-size: 1.2rem; }
   dt, dd { margin: 0; padding: .4rem 0; border-bottom: 1px solid color-mix(in srgb, currentcolor 15%, transparent); }
   dd { text-align: right; font-variant-numeric: tabular-nums; }
+  ul { padding-left: 1.2rem; }
   li { overflow-wrap: anywhere; }
+  .work { list-style: none; padding: 0; }
+  .work li { margin: .8rem 0; }
+  small { opacity: .7; }
 </style>
 <h1>${why.length ? `<span class="no">Not sure</span>` : "<span>Sure</span>"}</h1>
 <p>${why.length ? "guichet may have missed something:" : "guichet has every notification that GitHub lists."}</p>
 ${why.length ? items(why) : ""}
 ${row.error ? `<p>The latest check failed: ${escape(row.error)}</p>` : ""}
+${overdue ? `<p>The independent check is overdue. It last ran ${ago(compared, now)}.</p>` : ""}
+<h2>In progress</h2>
+${work.length ? `<ul class="work">${work.join("")}</ul>` : "<p>Nobody has claimed anything.</p>"}
+<h2>Details</h2>
 <dl>${facts.map(([name, value]) => `<dt>${escape(name)}</dt><dd>${escape(value)}</dd>`).join("")}</dl>
 ${gaps.length ? `<h2>Gaps</h2>${items(gaps)}` : ""}
 </html>

@@ -4,12 +4,15 @@
     independent-check record DIR        save GitHub's whole notification list,
                                         and each time someone called for you
     independent-check compare DIR CONF  look up everything recorded in what
-                                        guichet saved, day by day
+                                        guichet saved, day by day, and tell
+                                        guichet the result
 
 Run `record` a few times a day, at times that have nothing to do with guichet's.
 CONF is the directory with guichet's `config.toml` and `token`. This only reads
-from GitHub and from guichet. DIR holds private data: keep it outside any
-repository. `compare` exits with 1 if anything is missing.
+from GitHub. DIR holds private data: keep it outside any repository.
+
+`compare` exits with 1 if anything is missing, late or couldn't be read. That stays
+so until the record that shows it is removed.
 """
 
 import collections
@@ -20,6 +23,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -201,8 +205,11 @@ def worker(config):
 
     def ask(path, body):
         data = json.dumps(body).encode()
-        with opener.open(urllib.request.Request(url + path, data, headers), timeout=60) as answer:
-            return json.load(answer)
+        try:
+            with opener.open(urllib.request.Request(url + path, data, headers), timeout=60) as answer:
+                return json.load(answer)
+        except urllib.error.HTTPError as error:
+            sys.exit(f"guichet's Worker answered {error.code}: {error.read(300)}")
 
     return ask
 
@@ -225,11 +232,15 @@ def compare(folder, config):
         answer = ask("/saved", {"after": rows[-1]["id"]})
     days = collections.defaultdict(collections.Counter)
     problems = set()
+    # The same thing is in many records, but counts once in the result.
+    found = {"missing": set(), "late": set(), "unread": set()}
+    newest = 0
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
         with open(os.path.join(folder, name)) as file:
             data = json.load(file)
         day = days[name[:8]]
         day["records"] += 1
+        newest = max(newest, data["at"])
         due = data["at"] + ALLOWED_DELAY
         for key, updated in {(e["id"], seconds(e["updated_at"])) for e in data["list"]}:
             day["entries"] += 1
@@ -240,15 +251,19 @@ def compare(folder, config):
                 day["replaced"] += updated not in saved[key]
             elif later:
                 day["LATE"] += 1
+                found["late"].add(key)
                 problems.add(f"thread {key} was saved {min(later) - data['at']} seconds after {name}")
             elif now < due:
                 day["not due"] += 1
             else:
                 day["MISSING"] += 1
+                found["missing"].add(key)
                 problems.add(f"thread {key}, updated at {updated}, is missing since {name}")
         # Something may have been missed there, so the day doesn't count.
         for part in data["unread"]:
             day["UNREAD"] += 1
+            # The numbers and the time in a note differ from record to record.
+            found["unread"].add(re.sub(r"^\d+ of \d+ | updated:>=\S+", "", part))
             problems.add(f"{name} couldn't read {part}")
         for repo, kind, number, at, what in data["called"]:
             # What was marked done before guichet's first check can't be there.
@@ -261,9 +276,11 @@ def compare(folder, config):
             later = [when for updated, when in notices if updated >= seconds(at) - CLOCKS]
             if later and min(later) > due:
                 day["LATE"] += 1
+                found["late"].add(call)
                 problems.add(f"{call} was saved {min(later) - data['at']} seconds after {name}")
             elif not later and now >= due:
                 day["NO NOTICE"] += 1
+                found["missing"].add(call)
                 problems.add(f"{call} isn't saved")
             elif not later:
                 day["not due"] += 1
@@ -272,8 +289,11 @@ def compare(folder, config):
     for day, counts in sorted(days.items()):
         print(day + "".join(f"{counts[c]:>11}" for c in columns))
     print(*sorted(problems)[:50], sep="\n")
-    bad = sum(day["LATE"] + day["MISSING"] + day["NO NOTICE"] + day["UNREAD"] for day in days.values())
-    return 1 if bad or not days else 0
+    if not days:
+        return 1
+    at = datetime.fromtimestamp(newest, timezone.utc).isoformat()
+    ask("/compared", {"at": at, **{name: len(things) for name, things in found.items()}})
+    return 1 if any(found.values()) else 0
 
 
 if __name__ == "__main__":

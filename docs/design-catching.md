@@ -167,6 +167,10 @@ mentions, assignments and review requests, which is the second check. `compare`
 then asks the Worker what it saved and when, and counts, for each day, what is
 missing, was saved late or couldn't be checked. All of these should be zero.
 
+It also tells the Worker how many different things that were. If anything isn't
+saved, guichet isn't sure anymore. guichet's own checks don't depend on this one, so
+if it is overdue, the page and `guichet status` only say so.
+
 ## Access to GitHub
 
 GitHub only lets classic tokens read notifications. The `notifications` scope is
@@ -195,7 +199,7 @@ command asks the Worker, which has one address for each command.
 The token doesn't open the notifications themselves. It shows the status, who works
 on what, and for the independent check when each update was saved and which
 repository, type and number it is about, without names, titles or GitHub's JSON. All
-it can change is who works on what.
+it can change is who works on what, and the result of the independent check.
 
 ### The status page
 
@@ -208,7 +212,10 @@ guichet saves the result after every complete full read, and the page shows it. 
 gap always ends with a full read, so no gap is missing from the report. The page
 adds what depends on the time of looking: it says that it isn't sure if the last
 successful check or full read is too old, or if the report isn't from the latest
-full read.
+full read. What the independent check found is part of the report, so it can take
+until the next full read to show.
+
+What is being worked on is read each time.
 
 ### Deploying
 
