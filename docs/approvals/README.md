@@ -260,7 +260,8 @@ The rule on the default branch has to require that conversations are resolved. T
 also needs the permission **Issues: read-only**, to see whether a pull request is for
 someone else's issue. After you add it, GitHub asks you to accept it for the installation.
 
-Then add this to `config.toml`:
+Then add this to the installed `config.toml` and restart the program, because it reads
+the file only when it starts:
 
 ```toml
 [when_done]
