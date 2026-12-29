@@ -470,7 +470,9 @@ impl GitHub {
         below: &[Pull],
     ) -> Result<(Vec<ChangedFile>, bool)> {
         let path = format!("/repos/{repository}/pulls/{}/files", pull.number);
-        let (files, complete) = self.pages::<ChangedFile>(repository, &path)?;
+        // Whether there is another page doesn't matter. GitHub's count is right even if
+        // it is more than the list can have.
+        let (files, _) = self.pages::<ChangedFile>(repository, &path)?;
         let commit = format!("ref={}", pull.head.sha);
         let same = |f: &ChangedFile| {
             // A deleted file is only in the commit before.
@@ -487,7 +489,7 @@ impl GitHub {
             unchanged,
             "it changed while it was being read. Load the page again in a few seconds"
         );
-        let complete = complete && files.len() as u64 == pull.changed_files;
+        let complete = files.len() as u64 == pull.changed_files;
         Ok((files, complete))
     }
 
