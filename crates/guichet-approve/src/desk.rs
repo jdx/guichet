@@ -4,7 +4,7 @@
 //! two minutes, and only as long as the program runs.
 
 use crate::config::Config;
-use crate::github::{Conclusion, GitHub, MarkError, is_commit};
+use crate::github::{Conclusion, GitHub, MarkError, Pull, is_commit};
 use crate::journal::{self, Entry, Event};
 use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::{Clock, files, parallel};
@@ -38,6 +38,17 @@ pub struct Target {
     pub repository: String,
     pub number: u64,
     pub commit: String,
+}
+
+impl Target {
+    /// The newest commit of `pull`.
+    pub fn of(repository: &str, pull: &Pull) -> Self {
+        Self {
+            repository: repository.to_string(),
+            number: pull.number,
+            commit: pull.head.sha.clone(),
+        }
+    }
 }
 
 /// What happened to one [`Target`].
@@ -183,7 +194,7 @@ impl Desk {
             .used(&result)
             .wrap_err("nothing was changed")?;
         Ok(parallel(&targets, |target| {
-            self.settle(action, target, id, &passkey)
+            self.settle(action, target, &targets, id, &passkey)
         }))
     }
 
@@ -195,7 +206,17 @@ impl Desk {
 
     /// Mark one commit after its confirmation. It never fails as a whole, so
     /// that the page can show what happened to each pull request.
-    fn settle(&self, action: Action, target: &Target, id: &str, by: &Named) -> Outcome {
+    ///
+    /// `all` is everything in the same confirmation.
+    fn settle(
+        &self,
+        action: Action,
+        target: &Target,
+        all: &[Target],
+        id: &str,
+        by: &Named,
+    ) -> Outcome {
+        let valid = self.still_valid(action, target, all);
         let log = |event, check_run, detail: Option<&str>| {
             let _lock = files::lock(&self.config.dir)?;
             let entry = Entry {
@@ -207,6 +228,7 @@ impl Desk {
                 repository: Some(target.repository.clone()),
                 number: Some(target.number),
                 commit: Some(target.commit.clone()),
+                on: valid.clone().unwrap_or_default(),
                 check_run,
                 detail: detail.map(str::to_string),
             };
@@ -233,7 +255,7 @@ impl Desk {
 
         let (done, message) = if let Err(e) = log(intent, None, None) {
             (false, format!("Not sent to GitHub: {e:#}"))
-        } else if let Err(reason) = self.still_valid(action, target) {
+        } else if let Err(reason) = &valid {
             refused(format!("Not sent to GitHub: {reason}"))
         } else {
             match (self.github).mark(&target.repository, &target.commit, conclusion, id) {
@@ -262,8 +284,14 @@ impl Desk {
         }
     }
 
-    /// Ask GitHub again right before marking.
-    fn still_valid(&self, action: Action, target: &Target) -> Result<(), String> {
+    /// Ask GitHub again right before marking. Returns the open pull requests below,
+    /// which an approval covers too.
+    fn still_valid(
+        &self,
+        action: Action,
+        target: &Target,
+        all: &[Target],
+    ) -> Result<Vec<u64>, String> {
         let pull = (self.github)
             .pull(&target.repository, target.number)
             .map_err(|e| format!("{e:#}"))?;
@@ -278,6 +306,18 @@ impl Desk {
                         &pull.head.sha[..10]
                     ));
                 }
+                let below =
+                    (self.github.below(&target.repository, &pull)).map_err(|e| format!("{e:#}"))?;
+                for lower in &below {
+                    let lower = Target::of(&target.repository, lower);
+                    if !all.contains(&lower) && !self.is_approved(&lower)? {
+                        return Err(format!(
+                            "it is on top of #{}, which isn't approved. Approve them together",
+                            lower.number
+                        ));
+                    }
+                }
+                Ok(below.iter().map(|lower| lower.number).collect())
             }
             // Taking an approval back can only block a merge. An older commit
             // can become the newest one again, so that doesn't matter here.
@@ -285,9 +325,15 @@ impl Desk {
                 if pull.merged_at.is_some() || pull.state != "open" {
                     return Err("it is already merged or closed".into());
                 }
+                Ok(Vec::new())
             }
         }
-        Ok(())
+    }
+
+    fn is_approved(&self, target: &Target) -> Result<bool, String> {
+        (self.github.checks(&target.repository, &target.commit))
+            .map(|checks| checks.mark == Some(Conclusion::Success))
+            .map_err(|e| format!("{e:#}"))
     }
 
     /// Make a challenge for a new passkey. Needs the code from the machine.

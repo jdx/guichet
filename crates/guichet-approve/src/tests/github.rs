@@ -21,6 +21,9 @@ pub struct World {
     pub pulls: BTreeMap<u64, Value>,
     pub files: Vec<Value>,
     pub check_runs: Vec<Value>,
+    /// What the newest commit of each pull request was made on top of, if that
+    /// isn't what it goes into.
+    pub parents: BTreeMap<u64, String>,
     pub reviews: Vec<Value>,
     /// Everything that was sent with `POST`, except for tokens.
     pub posts: Vec<(String, Value)>,
@@ -53,9 +56,9 @@ pub struct World {
     pub push_after_files: Option<String>,
     /// Give a pull request this commit once the list was read.
     pub push_after_list: Option<(u64, String)>,
-    /// Someone changed the commit or the base and changed it back, while the
-    /// files were read.
-    pub change_and_restore: bool,
+    /// Someone changed the commit or the base of this one and changed it back,
+    /// while files were read.
+    pub change_and_restore: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -97,6 +100,27 @@ impl FakeGitHub {
             "commits": 1,
         });
         self.world().pulls.insert(number, pull);
+    }
+
+    /// Put pull requests on top of each other, the lowest one first.
+    pub fn stack(&self, numbers: &[u64]) {
+        for (i, number) in numbers.iter().enumerate() {
+            let below = i
+                .checked_sub(1)
+                .map(|i| self.world().pulls[&numbers[i]].clone());
+            self.change(*number, |pull| {
+                pull["stack"] = json!({
+                    "number": numbers[0] + 1000,
+                    "position": i + 1,
+                    "size": numbers.len(),
+                    "base": { "ref": "main", "sha": "f".repeat(40) },
+                });
+                if let Some(below) = &below {
+                    pull["base"]["ref"] = below["head"]["ref"].clone();
+                    pull["base"]["sha"] = below["head"]["sha"].clone();
+                }
+            });
+        }
     }
 
     pub fn change(&self, number: u64, change: impl Fn(&mut Value)) {
@@ -207,6 +231,27 @@ fn respond(
                 }
             }
         }
+        ("GET", ["repos", "example", "widget", "stacks", number]) => {
+            let mut pulls: Vec<_> = (world.pulls.values())
+                .filter(|p| p["stack"]["number"].as_u64() == number.parse().ok())
+                .collect();
+            pulls.sort_by_key(|p| p["stack"]["position"].as_u64());
+            json!({ "pull_requests": pulls })
+        }
+        ("GET", ["repos", "example", "widget", "pulls", number, "commits"]) => {
+            let number = number.parse().unwrap();
+            let pull = &world.pulls[&number];
+            let parent = match world.parents.get(&number) {
+                Some(parent) => json!(parent),
+                None => pull["base"]["sha"].clone(),
+            };
+            // Two commits, so that the lower one isn't in the first entry's parents.
+            let middle = format!("{number:040}");
+            json!([
+                { "sha": middle, "parents": [{ "sha": parent }] },
+                { "sha": pull["head"]["sha"], "parents": [{ "sha": middle }] },
+            ])
+        }
         ("GET", ["repos", "example", "widget", "pulls", number, "files"]) => {
             let number = number.parse().unwrap();
             let sha = world.pulls[&number]["head"]["sha"].clone();
@@ -226,8 +271,9 @@ fn respond(
             if world.slow_files {
                 world.ahead += 10;
             }
-            if world.change_and_restore {
-                world.pulls.get_mut(&number).unwrap()["updated_at"] = "2026-01-01T00:00:01Z".into();
+            if let Some(changed) = world.change_and_restore {
+                world.pulls.get_mut(&changed).unwrap()["updated_at"] =
+                    "2026-01-01T00:00:01Z".into();
             }
             json!(
                 files

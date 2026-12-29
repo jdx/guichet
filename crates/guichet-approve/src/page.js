@@ -50,11 +50,11 @@ async function confirmTargets(button, status) {
       },
     },
   });
+  const again = document.createElement("a");
+  again.href = "/";
+  again.textContent = "Load the list again";
   if (outcomes.length === 1) {
     status.className = outcomes[0].done ? "status good" : "status bad";
-    const again = document.createElement("a");
-    again.href = "/";
-    again.textContent = "Load the list again";
     status.replaceChildren(`${outcomes[0].message}. `, again);
     return;
   }
@@ -67,7 +67,7 @@ async function confirmTargets(button, status) {
     list.append(item);
   }
   const failed = outcomes.filter((outcome) => !outcome.done).length;
-  status.textContent = failed ? `${failed} of ${outcomes.length} didn't work.` : "Done.";
+  status.replaceChildren(failed ? `${failed} of ${outcomes.length} didn't work. ` : "Done. ", again);
 }
 
 async function addPasskey(code, status) {

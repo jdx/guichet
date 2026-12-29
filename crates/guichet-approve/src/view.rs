@@ -6,7 +6,7 @@ use crate::risk::{Risk, risks};
 use crate::{journal, parallel};
 use eyre::{Result, ensure};
 use jiff::{SignedDuration, Timestamp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Loading the page again within this time doesn't ask GitHub again.
@@ -32,13 +32,18 @@ pub struct Row {
     pub state: State,
     /// Whether an older commit still has an approval.
     pub approved_before: bool,
+    /// The open pull requests that it is on top of, the lowest one first.
+    pub below: Vec<Pull>,
     /// Only read if it waits for an approval.
     pub files: Files,
+    /// What one tap on the list approves: this one, and those below that aren't
+    /// approved. Empty unless the list shows what each of them changes.
+    pub offer: Vec<Target>,
 }
 
 impl Row {
     pub fn approved(&self) -> bool {
-        (self.state.checks.as_ref()).is_ok_and(|c| c.mark == Some(Conclusion::Success))
+        self.state.approved()
     }
 
     /// Waiting for an approval, and able to get one.
@@ -46,12 +51,47 @@ impl Row {
         !self.approved() && self.pull.problem().is_none()
     }
 
-    /// What one tap on the list approves. Only there if the list can show what
-    /// it changes.
-    pub fn target(&self, repository: &str) -> Option<Target> {
-        let known = matches!(&self.files, Files::Read(changes) if changes.complete);
-        (self.waiting() && known).then(|| target(repository, &self.pull))
+    /// Whether the list shows everything that it changes.
+    fn shown(&self) -> bool {
+        matches!(&self.files, Files::Read(changes) if changes.complete)
     }
+}
+
+/// See [`Row::offer`].
+fn offer(repository: &str, row: &Row, rows: &[Row]) -> Option<Vec<Target>> {
+    if !row.waiting() || !row.shown() {
+        return None;
+    }
+    let mut offer = Vec::new();
+    for pull in &row.below {
+        let target = Target::of(repository, pull);
+        let lower = (rows.iter()).find(|r| Target::of(repository, &r.pull) == target)?;
+        if lower.approved() {
+            continue;
+        }
+        if !lower.shown() {
+            return None;
+        }
+        offer.push(target);
+    }
+    offer.push(Target::of(repository, &row.pull));
+    Some(offer)
+}
+
+/// Put the pull requests of a stack together, the lowest one first.
+fn stacked(rows: Vec<Row>) -> Vec<Row> {
+    let mut first = HashMap::new();
+    let mut rows: Vec<_> = (rows.into_iter().enumerate())
+        .map(|(i, row)| {
+            let place = match &row.pull.stack {
+                Some(stack) => (*first.entry(stack.number).or_insert(i), stack.position),
+                None => (i, 0),
+            };
+            (place, row)
+        })
+        .collect();
+    rows.sort_by_key(|(place, _)| *place);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 pub enum Files {
@@ -80,10 +120,19 @@ pub struct State {
     pub reviews: Result<Reviews, String>,
 }
 
+impl State {
+    /// Whether the commit is known to have an approval.
+    pub fn approved(&self) -> bool {
+        (self.checks.as_ref()).is_ok_and(|c| c.mark == Some(Conclusion::Success))
+    }
+}
+
 /// Everything about one pull request that its approval is about.
 pub struct Details {
     pub target: Target,
     pub pull: Pull,
+    /// The open pull requests that it is on top of, the lowest one first.
+    pub below: Vec<Pull>,
     pub changes: Changes,
     pub state: State,
 }
@@ -148,10 +197,13 @@ fn list(desk: &Desk) -> Listing {
             .open_pulls(repository)
             .map(|(pulls, complete)| {
                 let pulls: Vec<_> = pulls.into_iter().enumerate().collect();
-                let rows = parallel(&pulls, |(i, pull)| {
+                let mut rows = stacked(parallel(&pulls, |(i, pull)| {
                     let commits = approved.get(&(repository.clone(), pull.number));
                     row(desk, repository, pull, commits, *i < MAX_READ)
-                });
+                }));
+                for i in 0..rows.len() {
+                    rows[i].offer = offer(repository, &rows[i], &rows).unwrap_or_default();
+                }
                 Section { rows, complete }
             })
             .map_err(|e| format!("{e:#}"));
@@ -174,16 +226,19 @@ fn row(
         pull: pull.clone(),
         state: state(desk, repository, pull),
         approved_before: approved.is_some_and(|c| c.iter().any(|c| *c != pull.head.sha)),
+        below: Vec::new(),
         files: Files::NotRead,
+        offer: Vec::new(),
     };
     if read && row.waiting() {
         row.files = match changes(desk, repository, pull.number) {
             // CI and the title above belong to the commit in the list.
-            Ok((new, _)) if new.head.sha != pull.head.sha => {
+            Ok((new, _, _)) if new.head.sha != pull.head.sha => {
                 Files::Failed("it has a new commit. Load the page again".into())
             }
-            Ok((new, changes)) => {
+            Ok((new, below, changes)) => {
                 row.pull = new;
+                row.below = below;
                 Files::Read(changes)
             }
             Err(e) => Files::Failed(format!("{e:#}")),
@@ -238,27 +293,22 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
 
 /// Read one pull request. Its files have to be known, or it can't be approved.
 pub fn details(desk: &Desk, repository: &str, number: u64) -> Result<Details> {
-    let (pull, changes) = changes(desk, repository, number)?;
+    let (pull, below, changes) = changes(desk, repository, number)?;
     Ok(Details {
-        target: target(repository, &pull),
+        target: Target::of(repository, &pull),
         state: state(desk, repository, &pull),
         pull,
+        below,
         changes,
     })
 }
 
-fn target(repository: &str, pull: &Pull) -> Target {
-    Target {
-        repository: repository.to_string(),
-        number: pull.number,
-        commit: pull.head.sha.clone(),
-    }
-}
-
-/// A pull request as it is now, and what it changes.
-fn changes(desk: &Desk, repository: &str, number: u64) -> Result<(Pull, Changes)> {
+/// A pull request as it is now, those that it is on top of, and what it changes
+/// itself.
+fn changes(desk: &Desk, repository: &str, number: u64) -> Result<(Pull, Vec<Pull>, Changes)> {
     let pull = desk.github.pull(repository, number)?;
-    let (files, complete) = desk.github.files(repository, &pull)?;
+    let below = desk.github.below(repository, &pull)?;
+    let (files, complete) = desk.github.files(repository, &pull, &below)?;
     let mut files: Vec<_> = files
         .into_iter()
         .map(|file| {
@@ -270,5 +320,5 @@ fn changes(desk: &Desk, repository: &str, number: u64) -> Result<(Pull, Changes)
         })
         .collect();
     files.sort_by_key(|(_, risks)| risks.is_empty());
-    Ok((pull, Changes { files, complete }))
+    Ok((pull, below, Changes { files, complete }))
 }

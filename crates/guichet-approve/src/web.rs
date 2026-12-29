@@ -4,10 +4,9 @@
 //! Nobody logs in: whoever can reach the page can look at it. Every change
 //! needs a passkey.
 
-use crate::Clock;
 use crate::desk::{Action, Desk, MAX_TARGETS, Target};
-use crate::page;
-use crate::view::{Cache, approvals, details};
+use crate::view::{Cache, Details, approvals, details};
+use crate::{Clock, journal, page};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -169,16 +168,56 @@ async fn confirm(
         }
         match action {
             Action::Approve => {
-                let found = read(&pulls, &mut refused, |repository, number| {
+                let ask = |repository: &str, number| {
                     let details = details(&app.desk, repository, number)?;
                     match details.pull.problem() {
                         Some(problem) => Err(eyre::eyre!(problem)),
                         None => Ok(details),
                     }
-                });
-                page::confirm(&found, &refused)
+                };
+                let mut found = read(&pulls, &mut refused, ask);
+                // An approval covers what is below too, so that is shown as well.
+                let mut more = Vec::new();
+                for upper in &found {
+                    for lower in &upper.below {
+                        let pull = (upper.target.repository.clone(), lower.number);
+                        if !pulls.contains(&pull) && !more.contains(&pull) {
+                            more.push(pull);
+                        }
+                    }
+                }
+                let more = read(&more, &mut refused, ask);
+                found.extend(more.into_iter().filter(|d| !d.state.approved()));
+                if found.len() > MAX_TARGETS {
+                    let text = format!(
+                        "At most {MAX_TARGETS} pull requests fit in one confirmation, and with \
+                         those below, these are {}.",
+                        found.len()
+                    );
+                    return page::message("Too many", &text);
+                }
+                page::confirm(&lowest_first(found), &refused)
             }
             Action::Withdraw => {
+                // An approval of what is on top covers these changes too.
+                let mut above = Vec::new();
+                for (repository, number) in &pulls {
+                    match journal::on_top(&config.dir, repository, *number) {
+                        Ok(numbers) => {
+                            above.extend(numbers.into_iter().map(|n| (repository.clone(), n)));
+                        }
+                        Err(e) => refused.push((
+                            format!("What is on top of {repository}#{number}"),
+                            format!("{e:#}"),
+                        )),
+                    }
+                }
+                let asked = pulls.len();
+                for pull in above {
+                    if !pulls.contains(&pull) {
+                        pulls.push(pull);
+                    }
+                }
                 let mut found = read(&pulls, &mut refused, |repository, number| {
                     approvals(&app.desk, repository, number)
                 });
@@ -189,11 +228,28 @@ async fn confirm(
                     approvals.targets.truncate(room);
                     room -= approvals.targets.len();
                 }
-                page::withdraw(&found, left, &refused)
+                page::withdraw(&found, left, pulls.len() > asked, &refused)
             }
         }
     });
     Ok(html(page.await?))
+}
+
+/// Put each one after those that it is on top of. Otherwise, the order stays.
+fn lowest_first(mut rest: Vec<Details>) -> Vec<Details> {
+    let mut sorted = Vec::new();
+    while !rest.is_empty() {
+        let is_below = |lower: &Details, upper: &Details| {
+            lower.target.repository == upper.target.repository
+                && (upper.below.iter()).any(|p| p.number == lower.target.number)
+        };
+        // Some may have changed in between, so that each seems to be on top.
+        let next = (rest.iter())
+            .position(|upper| !rest.iter().any(|lower| is_below(lower, upper)))
+            .unwrap_or(0);
+        sorted.push(rest.remove(next));
+    }
+    sorted
 }
 
 /// Read each pull request, and note why the others can't be included.

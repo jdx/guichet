@@ -23,8 +23,29 @@ all be read, or if 30 newer ones are open in its repository. The list then links
 second page.
 
 It can take an approval back while a pull request is open, with a failed check run. That
-includes approvals of earlier commits, which would count again if the commit came back.
+includes approvals of earlier commits, which would count again if the commit came back,
+and of pull requests on top.
 It never merges, pushes or changes code, and the app has no permission to.
+
+### Stacks
+
+[Stacked pull requests](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs)
+are listed together, the lowest one first. The button of each one approves it together
+with everything below that isn't approved yet, with one passkey prompt.
+
+GitHub doesn't have auto-merge for stacks yet, so someone has to merge an approved one.
+Let the agent that made it do that, with the number of the highest approved pull
+request. This merges it and everything below at once, or nothing:
+
+```bash
+gh stack merge NUMBER --yes --squash
+```
+
+Approve and merge the whole stack if you can. If only the lower part is merged, GitHub
+rebases the rest. That makes new commits, which need a new approval.
+
+Pull requests that go into each other's branches only count as a stack if GitHub knows
+it. `gh stack link NUMBER NUMBER`, the lowest one first, turns them into one.
 
 ## What protects an approval
 
@@ -42,6 +63,10 @@ It never merges, pushes or changes code, and the app has no permission to.
 - **Only pull requests into the default branch.** A check run counts for every pull
   request with the same commit. One into another branch could show a harmless
   difference there, and its commit could then go into the default branch.
+- **In a stack, nothing is approved without what is below.** A commit contains
+  everything it was made on top of. So each pull request below has to be in the same
+  confirmation or be approved already, and each one has to be made on top of the newest
+  commit of the one below. If it isn't, the stack has to be rebased first.
 - **Other sites can't use the page.** It answers only to its own host name, takes
   changes only from its own origin, and can't be put in a frame.
 - **If anything is unclear beforehand, nothing is sent.** That includes GitHub being down,
