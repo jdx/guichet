@@ -1,21 +1,8 @@
 // The status page. guichet writes a report after every complete read of the
 // list; the page adds what only the time of reading can tell.
 
-const QUERY = `SELECT
-  (SELECT report FROM reports) AS report,
-  (SELECT check_id FROM reports) = (SELECT max(check_id) FROM lists) AS current,
-  (SELECT max(finished_at) FROM checks WHERE result = 'ok') AS last_check,
-  (SELECT error FROM checks WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1) AS error`;
-
-export async function page(env, timeZone) {
-  let row;
-  try {
-    row = await env.DB.prepare(QUERY).first();
-  } catch (error) {
-    // guichet creates its tables when it first runs.
-    if (!String(error?.message).includes("no such table")) throw error;
-    row = {};
-  }
+/** `row` is what `Store::page` in `guichet-store` returns. */
+export function page(row, timeZone) {
   const nonce = crypto.randomUUID();
   return new Response(render(row, Date.now() / 1000, timeZone, nonce), {
     headers: {

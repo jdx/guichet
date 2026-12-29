@@ -212,8 +212,9 @@ a GitHub environment that only `main` can use, and can edit this Worker and
 nothing else. The Rust code is compiled in a step before, without the token,
 because a build runs code from every dependency.
 
-The Worker adds missing tables when it runs, so the page has to work with a
-database that doesn't have its table yet.
+The Worker adds missing tables before it uses the database. A new version can be
+live a little before the old one stops, so it can't change a table that the old one
+uses in a way that breaks it.
 
 ### JavaScript and Rust
 

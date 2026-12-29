@@ -1,4 +1,4 @@
-// Tests of the Worker. `worker/test` runs them.
+// Tests of the Worker. `mise run test-worker` runs them.
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

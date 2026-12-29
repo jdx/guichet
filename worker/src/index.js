@@ -5,7 +5,7 @@
 // `GET /status` is the same as JSON, for whoever has the token.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { check, initSync, status } from "../build/guichet_worker.js";
+import { check, initSync, report, status } from "../build/guichet_worker.js";
 import { batch, Host } from "./host.js";
 import { page } from "./page.js";
 
@@ -21,7 +21,7 @@ export default {
     const route = `${request.method} ${new URL(request.url).pathname}`;
     try {
       if (route === "GET /" && (await isSignedIn(ctx))) {
-        return await page(env, request.cf?.timezone);
+        return page(JSON.parse(await report(new Host(env))), request.cf?.timezone);
       }
       if (route === "GET /status" && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await status(new Host(env))));

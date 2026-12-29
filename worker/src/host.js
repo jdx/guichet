@@ -19,7 +19,7 @@ export class Host {
   /** Read `path` from GitHub. guichet never changes anything there, so there is
    * no way to send anything but a GET. */
   async get(path, etag) {
-    // `worker/test` has a GitHub of its own.
+    // The tests have a GitHub of its own.
     const response = await fetch(`${this.#env.GITHUB_API ?? GITHUB}/${path}`, {
       method: "GET",
       headers: {

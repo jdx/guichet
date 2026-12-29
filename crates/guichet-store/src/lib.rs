@@ -238,12 +238,31 @@ impl Store {
         }
     }
 
-    /// Save the status for the page. `check` is the full read it comes from.
+    /// What the status page shows: the last report, and what changed since.
+    pub async fn page(&self) -> Result<Row> {
+        let mut results = self
+            .db
+            .batch(&[sql!(
+                "SELECT
+                   (SELECT report FROM reports) AS report,
+                   (SELECT check_id FROM reports) = (SELECT max(check_id) FROM lists) AS current,
+                   (SELECT max(finished_at) FROM checks WHERE result = 'ok') AS last_check,
+                   (SELECT error FROM checks WHERE finished_at IS NOT NULL
+                    ORDER BY id DESC LIMIT 1) AS error"
+            )])
+            .await?;
+        let row = results.pop().and_then(|mut rows| rows.pop());
+        row.ok_or_eyre("the database's answer is incomplete")
+    }
+
+    /// Save the status for the page. `check` is the full read it comes from. If
+    /// another check has saved a newer list, its report stays.
     pub async fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
         let report = serde_json::to_string(&Report::new(status(self, now).await?))?;
         self.db
             .batch(&[sql!(
-                "INSERT INTO reports (id, check_id, report) VALUES (1, ?1, ?2)
+                "INSERT INTO reports (id, check_id, report)
+                 SELECT 1, check_id, ?2 FROM lists WHERE check_id = ?1
              ON CONFLICT (id) DO UPDATE SET check_id = excluded.check_id, report = excluded.report",
                 check,
                 report,
@@ -462,15 +481,34 @@ mod tests {
         ));
         ready(db.batch(&statements)).unwrap();
         let store = ready(Store::open(Box::new(db))).unwrap();
-        ready(store.save_report(1, Timestamp::UNIX_EPOCH)).unwrap();
-        ready(store.save_report(1, Timestamp::UNIX_EPOCH)).unwrap();
-        let rows = ready(
-            store
-                .db
-                .batch(&[sql!("SELECT count(*) AS n FROM reports JOIN checks")]),
-        )
-        .unwrap();
-        assert_eq!(rows[0][0]["n"], 1);
+        assert!(ready(store.page()).unwrap()["report"].is_null());
+    }
+
+    #[test]
+    fn a_late_report_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let totals = Totals {
+            counted: 0,
+            read: 0,
+            steady: true,
+        };
+        let read = || {
+            let check = ready(store.begin_check(Kind::Full, now)).unwrap();
+            ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
+            check
+        };
+        let current = || ready(store.page()).unwrap()["current"].clone();
+        let (first, second) = (read(), read());
+        ready(store.save_report(first, now)).unwrap();
+        assert!(current().is_null());
+        for check in [second, second, first] {
+            ready(store.save_report(check, now)).unwrap();
+            assert_eq!(current(), 1);
+        }
+        // The page can tell that the list is newer than the report.
+        read();
+        assert_eq!(current(), 0);
     }
 
     #[test]

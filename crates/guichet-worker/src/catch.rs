@@ -116,7 +116,8 @@ impl<G: GitHub> Catcher<'_, G> {
     /// Run the check that is due. Trouble with GitHub or the database is part of
     /// the [`Report`].
     pub async fn check(&mut self, clock: &impl Fn() -> Timestamp) -> Report {
-        let kind = self.due(clock());
+        let started = clock();
+        let kind = self.due(started);
         let mut report = Report {
             kind,
             outcome: Outcome::Ok,
@@ -124,7 +125,7 @@ impl<G: GitHub> Catcher<'_, G> {
             totals: None,
             warning: None,
         };
-        let id = match self.store.begin_check(kind, clock()).await {
+        let id = match self.store.begin_check(kind, started).await {
             Ok(id) => id,
             Err(err) => {
                 self.memory.failed = true;
@@ -169,9 +170,9 @@ impl<G: GitHub> Catcher<'_, G> {
             0
         };
         if report.outcome == Outcome::Ok {
-            self.memory.last_ok = Some(now);
+            self.memory.last_ok = Some(started);
             if kind == Kind::Full {
-                self.memory.last_full_ok = Some(now);
+                self.memory.last_full_ok = Some(started);
                 // The page notices that its report is from an older read.
                 if let Err(err) = self.store.save_report(id, now).await {
                     report.warning = Some(format!("could not update the page: {err:#}"));

@@ -24,8 +24,9 @@ trap stop EXIT
 
 # start CONFIG PORT
 start() {
-  wrangler dev --config "$1" --port "$2" --persist-to "$dir/state" --env-file "$dir/env" \
-    --test-scheduled --var "GITHUB_API:http://127.0.0.1:$GUICHET_TEST_GITHUB_PORT" >"$dir/log-$2" 2>&1 </dev/null &
+  wrangler dev worker/src/index.js --config "$1" --port "$2" --persist-to "$dir/state" \
+    --env-file "$dir/env" --var "GITHUB_API:http://127.0.0.1:$GUICHET_TEST_GITHUB_PORT" \
+    --test-scheduled >"$dir/log-$2" 2>&1 </dev/null &
   local worker=$!
   workers+=("$worker")
   for _ in {1..60}; do
@@ -42,8 +43,7 @@ cargo build --package guichet
 start worker/wrangler.jsonc "$port"
 # The same Worker, with someone signed in.
 access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@example.com" } } },'
-sed -e "s|\"main\": \"|\"main\": \"$PWD/worker/|" -e "s|^{|{ $access|" \
-  worker/wrangler.jsonc >"$dir/wrangler.jsonc"
+sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1))
 node --test worker/test.mjs || {
   cat "$dir/log-$port"

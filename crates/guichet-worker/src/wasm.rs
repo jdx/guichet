@@ -70,6 +70,13 @@ pub async fn check(host: Host) -> Result<bool, JsError> {
     Ok(report.is_none_or(|r| !matches!(r.outcome, Outcome::Failed(_)) && r.warning.is_none()))
 }
 
+/// What the status page shows, as JSON.
+#[wasm_bindgen]
+pub async fn report(host: Host) -> Result<String, JsError> {
+    let run = async { Ok(serde_json::to_string(&store(&host).await?.page().await?)?) };
+    run.await.map_err(thrown)
+}
+
 /// The status as JSON.
 #[wasm_bindgen(js_name = status)]
 pub async fn status_json(host: Host) -> Result<String, JsError> {
