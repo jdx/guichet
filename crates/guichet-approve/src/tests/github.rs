@@ -46,6 +46,8 @@ pub struct World {
     pub no_date: bool,
     /// Give the pull request this commit once its files were read.
     pub push_after_files: Option<String>,
+    /// Give a pull request this commit once the list was read.
+    pub push_after_list: Option<(u64, String)>,
     /// Someone changed the commit or the base and changed it back, while the
     /// files were read.
     pub change_and_restore: bool,
@@ -169,13 +171,14 @@ fn respond(
             json!({ "token": format!("token-{kind}"), "expires_at": "2100-01-01T00:00:00Z" })
         }
         ("GET", ["repos", "example", "widget", "pulls"]) => {
-            json!(
-                world
-                    .pulls
-                    .values()
-                    .filter(|p| p["state"] == "open")
-                    .collect::<Vec<_>>()
-            )
+            let open: Vec<_> = (world.pulls.values())
+                .filter(|p| p["state"] == "open")
+                .cloned()
+                .collect();
+            if let Some((number, new)) = world.push_after_list.take() {
+                world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
+            }
+            json!(open)
         }
         ("GET", ["repos", "example", "widget", "pulls", number]) => {
             match world.pulls.get(&number.parse().unwrap()) {

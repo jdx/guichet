@@ -1,7 +1,5 @@
 "use strict";
 
-const status = document.getElementById("status");
-
 function toBytes(text) {
   const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
   return Uint8Array.from(binary, (c) => c.charCodeAt(0));
@@ -25,7 +23,7 @@ async function send(path, body) {
 
 const withBytes = (list) => (list || []).map((c) => ({ ...c, id: toBytes(c.id) }));
 
-async function confirmTargets(button) {
+async function confirmTargets(button, status) {
   const { action } = button.dataset;
   const targets = JSON.parse(button.dataset.targets);
   const { id, options } = await send("/api/confirm/start", { action, targets });
@@ -52,7 +50,15 @@ async function confirmTargets(button) {
       },
     },
   });
-  const list = document.getElementById("outcomes");
+  if (outcomes.length === 1) {
+    status.className = outcomes[0].done ? "status good" : "status bad";
+    const again = document.createElement("a");
+    again.href = "/";
+    again.textContent = "Load the list again";
+    status.replaceChildren(`${outcomes[0].message}. `, again);
+    return;
+  }
+  const list = button.parentElement.querySelector(".outcomes");
   for (const outcome of outcomes) {
     const item = document.createElement("li");
     item.className = outcome.done ? "good" : "bad";
@@ -64,7 +70,7 @@ async function confirmTargets(button) {
   status.textContent = failed ? `${failed} of ${outcomes.length} didn't work.` : "Done.";
 }
 
-async function addPasskey(code) {
+async function addPasskey(code, status) {
   const { id, options } = await send("/api/passkeys/start", { code });
   const publicKey = {
     ...options.publicKey,
@@ -89,28 +95,37 @@ async function addPasskey(code) {
   status.textContent = `Added "${name}".`;
 }
 
+// A browser asks for one passkey at a time.
+let busy = false;
+
 // Each confirmation works once, so the button comes back only after a failure.
 async function run(button, action) {
+  if (busy) return;
+  busy = true;
   button.disabled = true;
-  status.className = "";
+  const status = button.parentElement.querySelector(".status");
+  status.className = "status";
   status.textContent = "Waiting for your passkey…";
   try {
-    await action();
+    await action(status);
   } catch (error) {
-    status.className = "bad";
+    status.className = "status bad";
     status.textContent = `It didn't work: ${error.message}`;
     button.disabled = false;
+  } finally {
+    busy = false;
   }
 }
 
-const button = document.getElementById("confirm");
-if (button) button.addEventListener("click", () => run(button, () => confirmTargets(button)));
+for (const button of document.querySelectorAll("button[data-targets]")) {
+  button.addEventListener("click", () => run(button, (status) => confirmTargets(button, status)));
+}
 
 const form = document.getElementById("add");
 if (form) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const code = document.getElementById("code").value;
-    run(form.querySelector("button"), () => addPasskey(code));
+    run(form.querySelector("button"), (status) => addPasskey(code, status));
   });
 }

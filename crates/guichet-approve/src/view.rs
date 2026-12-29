@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 
 /// Loading the page again within this time doesn't ask GitHub again.
 const FRESH: SignedDuration = SignedDuration::from_secs(15);
+/// The list reads the files of this many pull requests of each repository, the
+/// newest ones. The others can be approved on a page of their own.
+const MAX_READ: usize = 30;
 
 /// The open pull requests of every configured repository.
 pub struct Listing {
@@ -29,6 +32,46 @@ pub struct Row {
     pub state: State,
     /// Whether an older commit still has an approval.
     pub approved_before: bool,
+    /// Only read if it waits for an approval.
+    pub files: Files,
+}
+
+impl Row {
+    pub fn approved(&self) -> bool {
+        (self.state.checks.as_ref()).is_ok_and(|c| c.mark == Some(Conclusion::Success))
+    }
+
+    /// Waiting for an approval, and able to get one.
+    pub fn waiting(&self) -> bool {
+        !self.approved() && self.pull.problem().is_none()
+    }
+
+    /// What one tap on the list approves. Only there if the list can show what
+    /// it changes.
+    pub fn target(&self, repository: &str) -> Option<Target> {
+        let known = matches!(&self.files, Files::Read(changes) if changes.complete);
+        (self.waiting() && known).then(|| target(repository, &self.pull))
+    }
+}
+
+pub enum Files {
+    NotRead,
+    Failed(String),
+    Read(Changes),
+}
+
+/// The files that a pull request changes.
+pub struct Changes {
+    /// Those that deserve a closer look are first.
+    pub files: Vec<(ChangedFile, Vec<Risk>)>,
+    /// Whether that is all of them.
+    pub complete: bool,
+}
+
+impl Changes {
+    pub fn risks(&self) -> BTreeSet<Risk> {
+        self.files.iter().flat_map(|(_, r)| r).copied().collect()
+    }
 }
 
 /// CI and reviews. Either can be missing without hiding the other.
@@ -41,15 +84,8 @@ pub struct State {
 pub struct Details {
     pub target: Target,
     pub pull: Pull,
-    pub files: Vec<(ChangedFile, Vec<Risk>)>,
-    pub complete: bool,
+    pub changes: Changes,
     pub state: State,
-}
-
-impl Details {
-    pub fn risks(&self) -> BTreeSet<Risk> {
-        self.files.iter().flat_map(|(_, r)| r).copied().collect()
-    }
 }
 
 #[derive(Default)]
@@ -88,15 +124,13 @@ fn list(desk: &Desk) -> Listing {
             let section = desk
                 .github
                 .open_pulls(repository)
-                .map(|(pulls, complete)| Section {
-                    rows: parallel(&pulls, |pull| Row {
-                        approved_before: approved
-                            .get(&(repository.clone(), pull.number))
-                            .is_some_and(|commits| commits.iter().any(|c| *c != pull.head.sha)),
-                        pull: pull.clone(),
-                        state: state(desk, repository, pull),
-                    }),
-                    complete,
+                .map(|(pulls, complete)| {
+                    let pulls: Vec<_> = pulls.into_iter().enumerate().collect();
+                    let rows = parallel(&pulls, |(i, pull)| {
+                        let commits = approved.get(&(repository.clone(), pull.number));
+                        row(desk, repository, pull, commits, *i < MAX_READ)
+                    });
+                    Section { rows, complete }
                 })
                 .map_err(|e| format!("{e:#}"));
             (repository.clone(), section)
@@ -106,6 +140,35 @@ fn list(desk: &Desk) -> Listing {
         log_problem,
         repositories,
     }
+}
+
+fn row(
+    desk: &Desk,
+    repository: &str,
+    pull: &Pull,
+    approved: Option<&BTreeSet<String>>,
+    read: bool,
+) -> Row {
+    let mut row = Row {
+        pull: pull.clone(),
+        state: state(desk, repository, pull),
+        approved_before: approved.is_some_and(|c| c.iter().any(|c| *c != pull.head.sha)),
+        files: Files::NotRead,
+    };
+    if read && row.waiting() {
+        row.files = match changes(desk, repository, pull.number) {
+            // CI and the title above belong to the commit in the list.
+            Ok((new, _)) if new.head.sha != pull.head.sha => {
+                Files::Failed("it has a new commit. Load the page again".into())
+            }
+            Ok((new, changes)) => {
+                row.pull = new;
+                Files::Read(changes)
+            }
+            Err(e) => Files::Failed(format!("{e:#}")),
+        };
+    }
+    row
 }
 
 fn state(desk: &Desk, repository: &str, pull: &Pull) -> State {
@@ -154,6 +217,25 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
 
 /// Read one pull request. Its files have to be known, or it can't be approved.
 pub fn details(desk: &Desk, repository: &str, number: u64) -> Result<Details> {
+    let (pull, changes) = changes(desk, repository, number)?;
+    Ok(Details {
+        target: target(repository, &pull),
+        state: state(desk, repository, &pull),
+        pull,
+        changes,
+    })
+}
+
+fn target(repository: &str, pull: &Pull) -> Target {
+    Target {
+        repository: repository.to_string(),
+        number: pull.number,
+        commit: pull.head.sha.clone(),
+    }
+}
+
+/// A pull request as it is now, and what it changes.
+fn changes(desk: &Desk, repository: &str, number: u64) -> Result<(Pull, Changes)> {
     let pull = desk.github.pull(repository, number)?;
     let (files, complete) = desk.github.files(repository, &pull)?;
     let mut files: Vec<_> = files
@@ -167,15 +249,5 @@ pub fn details(desk: &Desk, repository: &str, number: u64) -> Result<Details> {
         })
         .collect();
     files.sort_by_key(|(_, risks)| risks.is_empty());
-    Ok(Details {
-        target: Target {
-            repository: repository.to_string(),
-            number,
-            commit: pull.head.sha.clone(),
-        },
-        state: state(desk, repository, &pull),
-        pull,
-        files,
-        complete,
-    })
+    Ok((pull, Changes { files, complete }))
 }

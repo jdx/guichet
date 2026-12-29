@@ -773,6 +773,99 @@ fn points_out_what_needs_a_closer_look() {
     assert!(position("Cargo.lock") < position("src/lib.rs"), "{page}");
 }
 
+/// The lists that the buttons on the page ask to approve.
+fn offered(page: &str) -> Vec<Value> {
+    page.split("data-targets=\"")
+        .skip(1)
+        .map(|rest| rest.split_once('"').unwrap().0.replace("&quot;", "\""))
+        .map(|json| serde_json::from_str(&json).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_list_approves_each_pull_request_by_itself() {
+    let setup = Setup::new();
+    // With one, there is nothing to select.
+    let page = setup.get("/").text;
+    assert_eq!(offered(&page), [seven()]);
+    assert!(!page.contains("checkbox"), "{page}");
+    assert!(page.contains("+3 −1 in 1 file, 1 commit"), "{page}");
+
+    setup.github.push(8, &commit('b'));
+    setup.app.listing.clear();
+    let page = setup.get("/").text;
+    let eight = json!([target(8, &commit('b'))]);
+    assert_eq!(offered(&page), [seven(), eight.clone()]);
+    assert_eq!(page.matches("checkbox").count(), 2);
+
+    // It approves the commit that the list showed, or nothing.
+    setup.github.push(7, &commit('c'));
+    let message = setup.refused("approve", &offered(&page)[0]);
+    assert!(message.contains("new commit, cccccccccc"), "{message}");
+    setup.confirm("approve", &offered(&page)[1]);
+    assert_eq!(setup.github.marks().len(), 1);
+    assert_eq!(setup.github.marks()[0]["head_sha"], commit('b'));
+    // What is approved isn't offered again.
+    assert_eq!(
+        offered(&setup.get("/").text),
+        [json!([target(7, &commit('c'))])]
+    );
+}
+
+#[test]
+fn the_list_points_out_what_needs_a_closer_look() {
+    let setup = Setup::new();
+    let workflow =
+        |n| json!({ "filename": format!(".github/workflows/{n}.yml"), "status": "added" });
+    setup.github.world().files = (1..=7).map(workflow).collect();
+    setup
+        .github
+        .change(7, |pull| pull["changed_files"] = 7.into());
+    let page = setup.get("/").text;
+    assert_eq!(offered(&page), [seven()]);
+    assert!(page.contains("<strong>workflows</strong>"), "{page}");
+    assert!(page.contains(".github/workflows/5.yml"), "{page}");
+    assert!(!page.contains(".github/workflows/6.yml"), "{page}");
+    assert!(page.contains("and 2 more like these"), "{page}");
+}
+
+#[test]
+fn the_list_offers_nothing_that_it_cannot_show() {
+    let setup = Setup::new();
+    let not_offered = |reason: &str| {
+        setup.app.listing.clear();
+        let page = setup.get("/").text;
+        assert!(page.contains(reason), "{page}");
+        assert!(offered(&page).is_empty(), "{page}");
+        assert!(page.contains("Look at it and approve"), "{page}");
+    };
+    // GitHub doesn't list every file.
+    setup
+        .github
+        .change(7, |pull| pull["changed_files"] = 2.into());
+    not_offered("What is missing can be anything");
+    // The pull request changes while its files are read.
+    setup.github.push(7, &commit('a'));
+    setup.github.world().push_after_files = Some(commit('c'));
+    not_offered("changed while it was being read");
+    // It changes after the list was read, but before its files are.
+    setup.github.push(7, &commit('a'));
+    setup.github.world().push_after_list = Some((7, commit('c')));
+    not_offered("it has a new commit");
+}
+
+#[test]
+fn the_list_reads_the_files_of_the_newest_ones_only() {
+    let setup = Setup::new();
+    for number in 101..=135 {
+        setup.github.push(number, &format!("{number:040x}"));
+    }
+    let page = setup.get("/").text;
+    assert_eq!(offered(&page).len(), 30);
+    assert_eq!(page.matches("weren't read for this list").count(), 6);
+    assert_eq!(page.matches("checkbox").count(), 36);
+}
+
 #[test]
 fn only_open_pull_requests_into_the_default_branch() {
     let setup = Setup::new();
