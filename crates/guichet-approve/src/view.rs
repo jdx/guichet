@@ -2,6 +2,7 @@
 
 use crate::desk::{Desk, Target};
 use crate::github::{ChangedFile, Checks, Conclusion, Pull, Reviews, UNAVAILABLE};
+use crate::pending::{self, Pending};
 use crate::{journal, parallel};
 use guichet_approval::risk::{Risk, risks};
 use jdx_err::{Report, Result, ensure, err};
@@ -26,6 +27,8 @@ pub struct Listing {
     pub down: bool,
     pub choices: Vec<Choice>,
     pub approved: Vec<Approved>,
+    /// Those that merge when they are done.
+    pub going: Vec<Approved>,
     /// What can't be shown completely, and so can't be approved.
     pub refused: Vec<Refused>,
     /// Those whose files weren't read, because many newer ones are open, and what is
@@ -54,6 +57,10 @@ pub struct Details {
     pub state: State,
     /// Whether an older commit still has an approval.
     pub approved_before: bool,
+    /// Whether a go-ahead can be given for "merge it when it's done".
+    pub can_wait: bool,
+    /// An earlier go-ahead that doesn't cover it anymore.
+    pub asks: Option<Pending>,
 }
 
 /// A pull request that can be approved now.
@@ -63,7 +70,7 @@ pub struct Choice {
     /// with this one, because its commit contains theirs.
     pub with: Vec<Target>,
     /// Whether this one or something in `with` changes files that deserve a closer
-    /// look. It isn't included until someone ticks it.
+    /// look, or has a go-ahead that doesn't cover it anymore. It isn't included until someone ticks it.
     pub careful: bool,
     /// Whether nothing says that this one or something in `with` can't merge yet.
     pub ready: bool,
@@ -121,7 +128,7 @@ fn choices(found: Vec<Details>, approved: &[Target]) -> (Vec<Choice>, Vec<Refuse
     // What the page shows about each one that can be approved.
     let known: Vec<_> = (found.iter())
         .map(|d| {
-            let careful = !d.changes.risks().is_empty();
+            let careful = !d.changes.risks().is_empty() || d.asks.is_some();
             (d.target.clone(), careful, d.state.ready() && !d.pull.draft)
         })
         .collect();
@@ -267,6 +274,7 @@ impl Cache {
 enum Row {
     Open(Box<Details>),
     Approved(Box<Approved>),
+    Going(Box<Approved>),
     Refused(Refused),
     Unread(Refused),
     Elsewhere(Refused),
@@ -322,6 +330,7 @@ fn list(desk: &Desk) -> Listing {
                     approved.push(one.target.clone());
                     listing.approved.push(*one);
                 }
+                Row::Going(one) => listing.going.push(*one),
                 Row::Refused(refused) => listing.refused.push(refused),
                 Row::Unread(refused) => {
                     unread.extend(refused.pull.as_ref().map(|(_, number)| *number));
@@ -366,6 +375,17 @@ fn row(
             state,
         }));
     }
+    let asks = match pending::get(&desk.config.dir, repository, pull.number) {
+        Ok(Some(pending)) if pending.asks.is_empty() => {
+            return Row::Going(Box::new(Approved {
+                target: Target::of(repository, pull),
+                pull: pull.clone(),
+                state,
+            }));
+        }
+        Ok(asks) => asks,
+        Err(e) => return Row::Refused(refused(e)),
+    };
     if let Some(problem) = pull.problem() {
         return Row::Elsewhere(refused(err!(problem)));
     }
@@ -388,6 +408,8 @@ fn row(
     match read {
         Ok((pull, below, changes)) => Row::Open(Box::new(Details {
             target: Target::of(repository, &pull),
+            can_wait: can_wait(desk, repository, &pull),
+            asks,
             pull,
             below,
             changes,
@@ -451,6 +473,9 @@ fn look(desk: &Desk, repository: &str, number: u64) -> Result<Result<Details, Ta
     let (below, changes) = changes(desk, repository, &pull)?;
     Ok(Ok(Details {
         target,
+        can_wait: can_wait(desk, repository, &pull),
+        asks: pending::get(&desk.config.dir, repository, number)?
+            .filter(|pending| !pending.asks.is_empty()),
         pull,
         below,
         changes,
@@ -458,6 +483,11 @@ fn look(desk: &Desk, repository: &str, number: u64) -> Result<Result<Details, Ta
         // Only the list says so, because it is where approvals are taken back.
         approved_before: false,
     }))
+}
+
+/// GitHub has no auto-merge for a stack.
+fn can_wait(desk: &Desk, repository: &str, pull: &Pull) -> bool {
+    desk.config.rules(repository).is_some() && pull.stack.is_none()
 }
 
 /// Put each one after those that it is on top of. Otherwise, the order stays.
@@ -525,6 +555,10 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
     // there does no harm.
     let checks = desk.github.checks(repository, &pull.head.sha);
     if checks.map_or(true, |c| c.mark == Some(Conclusion::Success)) {
+        commits.insert(pull.head.sha.clone());
+    }
+    // Withdrawing ends its go-ahead too. If that can't be read, it may have one.
+    if !matches!(pending::get(&desk.config.dir, repository, number), Ok(None)) {
         commits.insert(pull.head.sha.clone());
     }
     ensure!(!commits.is_empty(), "it has no approval");

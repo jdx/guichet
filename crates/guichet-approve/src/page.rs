@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
+use crate::pending::Pending;
 use crate::text::plain;
 use crate::view::{Approvals, Approved, Asked, Changes, Choice, Details, Listing, Refused, State};
 use guichet_approval::risk::Risk;
@@ -128,6 +129,7 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
     let nothing = sure
         && listing.choices.is_empty()
         && listing.approved.is_empty()
+        && listing.going.is_empty()
         && listing.elsewhere.is_empty();
     main(
         &title,
@@ -153,6 +155,13 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
                 section {
                     h2 { "Approved, not merged yet" }
                     ul { @for one in &listing.approved { (approved(one)) } }
+                }
+            }
+            @if !listing.going.is_empty() {
+                section {
+                    h2 { "Merge when they're done" }
+                    p.why { "You gave your go-ahead. If something needs you, they come back up." }
+                    ul { @for one in &listing.going { (approved(one)) } }
                 }
             }
             @if !later.is_empty() {
@@ -229,7 +238,12 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
                     ul { @for choice in choices { (entry(choice, Pick::No, false, true)) } }
                     (from_others())
                 }
-                (dock(button("approve", &targets, "Approve")))
+                (dock(html! {
+                    @if choices[0].details.can_wait && targets.len() == 1 {
+                        (when_done(&targets, ""))
+                    }
+                    (button("approve", &targets, "Approve"))
+                }))
             } @else {
                 (sections(&shown, false))
                 (dock(ticked(&shown)))
@@ -394,6 +408,8 @@ fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
         changes,
         state,
         approved_before,
+        can_wait,
+        asks,
     } = details;
     let link = link(&target.repository, target.number);
     let id = id(target);
@@ -440,8 +456,9 @@ fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
                     }
                 }
                 p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                @if let Some(pending) = asks { (needs_you(pending, target)) }
                 (on_top(below, with))
-                @if choice.careful && risks.is_empty() {
+                @if choice.careful && risks.is_empty() && asks.is_none() {
                     p.careful { "What it is on top of deserves a closer look too" }
                 }
                 (facts(pull, state))
@@ -464,6 +481,7 @@ fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
                             @if targets.len() == 1 { "Approve just this one" }
                             @else { "Approve just these " (targets.len()) }
                         }
+                        @if *can_wait { (when_done(std::slice::from_ref(target), "only")) }
                     }
                 }
             }
@@ -637,6 +655,31 @@ fn ticked(choices: &[&Choice]) -> Markup {
     html! {
         @if !choices.is_empty() {
             button.main type="button" data-action="approve" data-max=(MAX_TARGETS) disabled { "Approve" }
+        }
+    }
+}
+
+/// The second button next to Approve.
+fn when_done(targets: &[Target], class: &str) -> Markup {
+    html! {
+        button class=(class) type="button" data-action="when-done" data-targets=(json(targets)) {
+            "Merge when it's done"
+        }
+    }
+}
+
+/// Why an earlier go-ahead is over.
+fn needs_you(pending: &Pending, target: &Target) -> Markup {
+    let (old, new) = (&pending.go.commit, &target.commit);
+    html! {
+        p.careful {
+            strong { "Your go-ahead doesn't cover it anymore: " }
+            bdi { (plain(&pending.asks.join(", "), MAX_PATH)) }
+            @if old != new {
+                ". "
+                a href=(format!("https://github.com/{}/compare/{old}..{new}", target.repository))
+                    target="_blank" rel="noreferrer" { "What changed since" }
+            }
         }
     }
 }

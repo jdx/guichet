@@ -214,6 +214,31 @@ fn a_go_ahead_covers_what_was_there() {
 }
 
 #[test]
+fn a_go_ahead_says_what_it_excuses() {
+    let (_, mut seen) = world();
+    seen.posts.clear();
+    assert!(excused(&seen, &rules()).is_empty());
+    seen.posts.push(post(2, person("someone"), 15, "Wait."));
+    seen.posts.push(post(3, person("someone"), 16, "Really."));
+    let found = "<!-- coderabbit-ai-generated:v1 -->\nOutside diff";
+    seen.posts
+        .push(review(7, bot("coderabbitai"), 5, OLD, found));
+    seen.threads
+        .push(thread(bot("cursor"), OLD, "Not changing this."));
+    seen.threads.push(thread(bot("cursor"), OLD, "Fixed."));
+    // It doesn't excuse this one.
+    let mut open = thread(bot("cursor"), OLD, "Not changing this.");
+    open.resolved = false;
+    seen.threads.push(open);
+    let expected = [
+        "someone wrote something (2 times)",
+        "a review thread was closed without a fix or the reviewer's agreement",
+        "coderabbitai wrote findings without a thread",
+    ];
+    assert_eq!(excused(&seen, &rules()), expected);
+}
+
+#[test]
 fn a_persons_word_asks_the_owner() {
     asks("someone wrote", |_, s| {
         s.posts.push(post(2, person("someone"), 15, "Wait."))

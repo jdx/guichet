@@ -83,6 +83,10 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .dock:has(#said:only-child:empty) { visibility: hidden; }
 .dock #said { flex: 1 1 10rem; }
 #said:empty { position: absolute; }
+/* What a go-ahead covers too. Only that can be answered then. */
+.dock:has(.covers) > button { display: none; }
+.covers { list-style: disc; padding-left: 1.2rem; margin: 0.4rem 0 0.8rem; color: var(--ink); }
+.covers + .buttons { margin: 0; }
 .dock button { min-width: 11rem; margin-left: auto; }
 
 input[type="text"] {

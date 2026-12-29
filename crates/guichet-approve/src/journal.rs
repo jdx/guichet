@@ -26,6 +26,8 @@ pub enum Event {
     Refused,
     /// GitHub may or may not have taken it.
     Unconfirmed,
+    /// The owner said "merge it when it's done". That marks nothing by itself.
+    GoAhead,
     PasskeyAdded,
     PasskeyRemoved,
 }
@@ -137,7 +139,7 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
                 state.open.remove(&entry.confirmation);
             }
             Event::Withdrawn => *state = State::default(),
-            Event::Withdrawing | Event::PasskeyAdded | Event::PasskeyRemoved => {}
+            Event::Withdrawing | Event::GoAhead | Event::PasskeyAdded | Event::PasskeyRemoved => {}
         }
     }
     let mut approved: HashMap<_, BTreeSet<_>> = HashMap::new();
@@ -190,6 +192,7 @@ mod tests {
             (vec![(1, Approving), (1, Unconfirmed)], true),
             // The program was stopped before it got an answer.
             (vec![(1, Approving)], true),
+            (vec![(1, GoAhead)], false),
             (vec![(1, Approving), (2, Withdrawing), (2, Refused)], true),
             (vec![(1, Approving), (2, Approving), (2, Refused)], true),
             (

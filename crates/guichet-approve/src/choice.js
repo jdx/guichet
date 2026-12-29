@@ -37,10 +37,11 @@ export class Refused extends Error {}
  * Get a passkey's confirmation for exactly `targets`. Returns what happened to each.
  *
  * `send` posts to the program and throws `Refused` if it said no. `ask` asks for the
- * passkey.
+ * passkey. `agree` shows what a go-ahead excuses first, and throws if that isn't wanted.
  */
-export async function confirm(action, targets, send, ask) {
-  const { id, options } = await send("/api/confirm/start", { action, targets });
+export async function confirm(action, targets, send, ask, agree) {
+  const { id, options, covers = [] } = await send("/api/confirm/start", { action, targets });
+  if (covers.length) await agree(covers);
   const credential = await ask(options);
   try {
     const { outcomes } = await send("/api/confirm/finish", { id, targets, credential });
@@ -76,12 +77,14 @@ export function result(action, outcomes) {
   const done = outcomes.filter((o) => o.done);
   const unclear = outcomes.filter((o) => !o.done && o.unclear);
   const failed = outcomes.filter((o) => !o.done && !o.unclear);
-  const word = action === "approve" ? "Approved" : "Withdrew";
-  const what = action === "approve" ? "pull request" : "approval";
+  const word = { approve: "Approved", withdraw: "Withdrew" }[action] ?? "Go-ahead for";
+  const what = action === "withdraw" ? "approval" : "pull request";
   const all = `${outcomes.length} ${what}${outcomes.length === 1 ? "" : "s"}`;
   let title = `${word} ${done.length} of ${outcomes.length}`;
   if (done.length === outcomes.length) title = `${word} ${all}`;
   else if (unclear.length === outcomes.length) title = "It isn't known whether that worked";
-  else if (!done.length && !unclear.length) title = `${word} nothing`;
+  else if (!done.length && !unclear.length) {
+    title = action === "when-done" ? "No go-ahead was given" : `${word} nothing`;
+  }
   return { title, done, unclear, failed };
 }

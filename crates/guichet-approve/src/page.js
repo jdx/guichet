@@ -78,6 +78,22 @@ async function askForPasskey(options) {
   };
 }
 
+/** Say what a go-ahead excuses, and wait until that is fine. */
+function agree(covers) {
+  const list = make("ul", "covers", ...covers.map((what) => make("li", "", what)));
+  const yes = make("button", "main", "That's fine");
+  const no = make("button", "", "Cancel");
+  say("Your go-ahead covers this too:");
+  said.append(list, make("span", "buttons", yes, no));
+  return new Promise((resolve, reject) => {
+    yes.addEventListener("click", () => {
+      say("Waiting for your passkey…");
+      resolve();
+    });
+    no.addEventListener("click", () => reject(new Refused("you cancelled it")));
+  });
+}
+
 /** Why nothing was changed. The program says that itself, but a browser doesn't. */
 function whyNot(error) {
   // Browsers say this if it was closed, took too long or no passkey fits.
@@ -97,7 +113,7 @@ function row(name, ...lines) {
 /** Replace the page with what happened, what didn't, and what was left out. */
 function show(action, outcomes, left) {
   const { title, done, unclear, failed } = result(action, outcomes);
-  const approving = action === "approve";
+  const approving = action !== "withdraw";
   const again = (outcome, text) => {
     const link = make("a", "", text);
     const pull = `https://github.com/${outcome.repository}/pull/${outcome.number}`;
@@ -111,7 +127,8 @@ function show(action, outcomes, left) {
       make("span", "meta", `commit ${o.commit.slice(0, 10)}`),
       ...lines,
     );
-  const plain = approving ? "Approved" : "Approval withdrawn";
+  const waits = action === "when-done";
+  const plain = { approve: "Approved", withdraw: "Approval withdrawn" }[action] ?? "Go-ahead given";
   const list = {
     done: done.map((o) =>
       outcomeRow(o, ...(o.message === plain ? [] : [make("span", "careful", o.message)])),
@@ -123,7 +140,9 @@ function show(action, outcomes, left) {
       outcomeRow(o, make("span", "bad", o.message), again(o, "Look at it again")),
     ),
   };
-  const next = approving
+  const next = waits
+    ? "It merges once CI, reviews and findings are done, if auto-merge is on. If something needs you, it is back on the list."
+    : approving
     ? "GitHub merges each one when its CI passes, if auto-merge is on. A new commit needs a new approval."
     : "GitHub doesn't merge what needs these until you approve it again.";
   const heading = make("h1", "", title);
@@ -133,9 +152,9 @@ function show(action, outcomes, left) {
     ...(done.length ? [make("p", "", next)] : []),
     ...document.querySelectorAll("[data-more]"),
     document.getElementById("after").content.cloneNode(true),
-    ...section(approving ? "Not approved" : "Not withdrawn", list.failed),
+    ...section(waits ? "No go-ahead" : approving ? "Not approved" : "Not withdrawn", list.failed),
     ...section("Not known", list.unclear),
-    ...section(approving ? "Approved" : "Withdrawn", list.done),
+    ...section(waits ? "Merges when it's done" : approving ? "Approved" : "Withdrawn", list.done),
     ...left.flatMap(([title, rows]) =>
       section(title, rows.map(([what, why]) => row(what, make("span", "meta", why)))),
     ),
@@ -158,7 +177,7 @@ async function run(button) {
   freeze(true);
   say("Waiting for your passkey…");
   try {
-    const outcomes = await confirm(action, targets, send, askForPasskey);
+    const outcomes = await confirm(action, targets, send, askForPasskey, agree);
     show(action, outcomes, left);
   } catch (error) {
     freeze(false);

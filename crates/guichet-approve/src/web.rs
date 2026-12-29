@@ -197,7 +197,9 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
             }
         }
         match action {
-            Action::Approve => page::confirm(&asked(&app.desk, &pulls, refused), single, config),
+            Action::Approve | Action::WhenDone => {
+                page::confirm(&asked(&app.desk, &pulls, refused), single, config)
+            }
             Action::Withdraw => {
                 // Approvals of what was on top cover these changes too. Others of the
                 // same pull requests don't.
@@ -276,8 +278,8 @@ async fn confirm_start(
     body: Result<Json<ConfirmStart>, JsonRejection>,
 ) -> Answer {
     answer(app, body, |app, body| {
-        let (id, options) = app.desk.start(body.action, body.targets)?;
-        Ok(json!({ "id": id, "options": options }))
+        let started = app.desk.start(body.action, body.targets)?;
+        Ok(json!({ "id": started.id, "options": started.options, "covers": started.covers }))
     })
     .await
 }

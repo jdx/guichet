@@ -18,7 +18,7 @@ fn rules() -> Rules {
     }
 }
 
-fn check_run(app: Option<&str>, name: &str, conclusion: Option<&str>) -> Value {
+pub fn check_run(app: Option<&str>, name: &str, conclusion: Option<&str>) -> Value {
     json!({
         "__typename": "CheckRun",
         "name": name,
@@ -31,7 +31,7 @@ fn check_run(app: Option<&str>, name: &str, conclusion: Option<&str>) -> Value {
     })
 }
 
-fn comment(number: u64, kind: &str, by: &str) -> Value {
+pub fn comment(number: u64, kind: &str, by: &str) -> Value {
     json!({
         "url": format!("https://github.com/{REPOSITORY}/pull/7#issuecomment-{number}"),
         "createdAt": "2026-01-01T00:00:00Z",

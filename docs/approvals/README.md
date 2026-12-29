@@ -245,6 +245,54 @@ they open one, with `gh pr merge --auto --squash LINK`. If the repository or its
 don't allow squash merges, use `--merge` or `--rebase` instead. Without auto-merge, an
 approved pull request stays open until someone merges it.
 
+## Merge when it's done
+
+Without this, every new commit needs a new approval. This part is off until you turn it
+on for a repository. You then give your go-ahead once, with the passkey, before the
+reviews and fixes are finished.
+
+::: warning Not finished
+The program can take a go-ahead and show what it waits for. It doesn't mark anything
+because of one yet, so you still have to approve the pull request.
+:::
+
+The rule on the default branch has to require that conversations are resolved. The app
+also needs the permission **Issues: read-only**, to see whether a pull request is for
+someone else's issue. After you add it, GitHub asks you to accept it for the installation.
+
+Then add this to `config.toml`:
+
+```toml
+[when_done]
+owner = "example"
+# These are the defaults:
+# lasts_hours = 72
+# patience_hours = 2
+
+[when_done.repositories."example/widget"]
+ci = ["github-actions:final"]
+reviewers = ["coderabbitai", "cursor"]
+```
+
+- `owner` is the GitHub account that you and your agents use.
+- `ci` has the checks that must pass, as `APP:NAME`. `reviewers` has the review bots that
+  must finish. Both can be empty, but not left out.
+- `quiet_bots` has bots whose comments don't matter. `careful` has the starts of paths
+  whose later changes always need you.
+- `lasts_hours` is how long a go-ahead counts, and `patience_hours` how long to wait for a
+  review bot.
+
+**Merge when it's done** is then next to **Approve**, except for stacks. If something
+would need you afterwards, such as a comment that is already there, the page lists it
+first, because your go-ahead covers it. A go-ahead is only about what was there when you
+pressed the button. **Withdraw** ends it, and so does an approval.
+
+This shows what a go-ahead that is given now would wait for, and changes nothing:
+
+```bash
+sudo -u _approve guichet-approve look https://github.com/example/widget/pull/7
+```
+
 ## Looking back
 
 ```bash
@@ -273,4 +321,4 @@ without a result after it means that the program was stopped in between, and
 ## Not there yet
 
 - A merge queue makes commits of its own, which nobody can approve here.
-- It can't approve later commits by itself once they meet some conditions.
+- [Merge when it's done](#merge-when-its-done) doesn't mark anything yet.
