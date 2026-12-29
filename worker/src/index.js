@@ -20,7 +20,9 @@ export default {
   async scheduled(_controller, env) {
     // What went wrong with the check is in the database. This marks the run in
     // Cloudflare too.
-    if (!(await check(new Host(env), env.MACHINES ?? ""))) throw new Error("the check failed; see the status page");
+    const { MACHINES, REVIEWERS, APPROVAL_CHECK } = env;
+    const settings = JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
+    if (!(await check(new Host(env), settings))) throw new Error("the check failed; see the status page");
   },
 
   async fetch(request, env, ctx) {

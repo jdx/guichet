@@ -79,6 +79,82 @@ The page says how many items are overdue for a look, and how many the Worker can
 such as those in private repositories. A look that failed is tried again after half an
 hour.
 
+## The user's pull requests
+
+guichet knows how far along each open pull request of the user is. Drafts don't count.
+It never merges anything, and no AI is involved:
+
+| State | Meaning |
+| --- | --- |
+| **Working** | Nothing is known to be finished yet, or it is claimed and its newest commit is less than 30 minutes old |
+| **Settling** | A review isn't finished, a finding is open, or a person waits for an answer |
+| **Settled** | Only CI, a conflict or a rule on GitHub is left |
+| **Ready** | None of that. The user can merge it |
+
+One that is shown as ready too early is much worse than one that is missing. So anything
+that guichet can't read, doesn't know or saw too long ago keeps a pull request from being
+ready. After a new commit, it waits for five minutes, because checks need some time to show
+up. Before it calls one ready, it asks GitHub once more if anything has changed.
+
+One that needs work is **stuck** if nobody has claimed it and nothing has changed for some
+hours. It needs work if CI has failed or it has a conflict or open findings.
+
+### Finding them
+
+The user's own pull requests often send no notification. So the Worker searches for the
+open ones every five minutes, by author. What isn't found anymore leaves the list, unless
+GitHub says that the search was incomplete. The search shows the Worker only what its token
+can see, so pull requests in private repositories are missing.
+
+### CI and merging
+
+Every check and commit status of the newest commit has to have passed, whether GitHub
+requires it or not. Without any, a pull request can't be ready.
+
+If GitHub says that merging is blocked, guichet reads the rules of the branch. That is fine
+if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
+adds, and everything else that they require is there. The list is for what waits for this
+approval. The older branch protection settings can't be read, so guichet can't tell there,
+and says so. In someone else's project, nothing is ready, because the user can't merge.
+
+### Review bots
+
+A review bot has finished if its check run on the newest commit says so. guichet accepts
+only results that it knows, because a rate-limited review ends as `neutral`, like one with
+findings. So a review that was paused, rate-limited or cancelled isn't finished. A review
+that the bot skips because of the title, or because there are no files to review, is.
+
+A bot that has reviewed anything in the repository in the last two weeks is expected to
+review each pull request there. While it has no check on the newest commit, the review is
+missing. If a bot hasn't reviewed anything there yet, guichet can't miss it.
+
+### Findings
+
+GitHub's REST API doesn't say if a review thread is resolved. Only the GraphQL API does,
+which takes nothing but `POST`, and [guichet only sends `GET`](design-catching.md#access-to-github).
+So a thread counts as open until one of these is true:
+
+- The user had the last word in it. Agents write with the user's account.
+- The bot that began it has marked it as addressed or withdrawn, as CodeRabbit does.
+
+In about 2,400 threads of the user's pull requests, this was wrong in the dangerous
+direction 8 times, mostly after the user had declined a finding. In the other direction,
+about one in six resolved threads counts as open. An answer makes it count as closed.
+
+Some findings have no thread, because a bot wrote them into the text of a review or a
+comment. guichet recognizes them by their headings, and treats a layout that it doesn't
+know in a review as findings too. They need a look until the user writes a comment about
+them, which has to mention the bot or the word "finding". guichet can't tell if that comment
+answers all of them. It also can't see findings that a bot writes into an ordinary comment
+under a new heading.
+
+### What it costs
+
+This shares the 30 requests a minute with [who is waiting](#who-is-waiting), which comes
+first, and stops at the same limit. A look takes about seven requests, and three if nothing
+was written since the last one. Every look is repeated: after 5 minutes while something is
+running, after 10 if it is ready, and after 30 otherwise.
+
 ## Text from strangers
 
 Titles are written by anyone, and could be written to mislead an agent. The commands
