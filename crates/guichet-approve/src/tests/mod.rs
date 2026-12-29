@@ -637,11 +637,16 @@ fn a_passkey_that_is_removed_while_it_waits_is_refused() {
         // One is held by GitHub, and the other one waits for its turn.
         let asked = || setup.app.desk.asked_for_turn.load(Ordering::SeqCst);
         let limit = Instant::now() + Duration::from_secs(10);
-        while (setup.github.marks().is_empty() || asked() < 2) && Instant::now() < limit {
+        let ready = || !setup.github.marks().is_empty() && asked() == 2;
+        while !ready() && Instant::now() < limit {
             std::thread::sleep(Duration::from_millis(1));
         }
-        setup.app.desk.passkeys.remove("phone").unwrap();
+        let in_time = ready();
+        let removed = setup.app.desk.passkeys.remove("phone");
+        // Before anything can panic, because the scope waits for the requests.
         setup.github.world().hold_marks = false;
+        assert!(in_time, "the confirmations didn't get to their turn");
+        removed.unwrap();
         replies.map(|reply| reply.join().unwrap())
     });
     assert_eq!(setup.github.marks().len(), 1);
