@@ -921,8 +921,19 @@ fn the_list_reads_the_files_of_the_newest_ones_only() {
     assert_eq!(offered(&page), newest);
     assert_eq!(boxes(&page).len(), 30);
     assert!(page.contains("At least 30 pull requests wait"), "{page}");
-    assert!(page.contains("6 older ones"), "{page}");
+    assert!(page.contains("6 that this page didn't read"), "{page}");
     assert_eq!(page.matches("Look at it and approve").count(), 6);
+
+    // What is on top of an older one is only complete on its own page.
+    setup.github.stack(&[7, 135]);
+    setup.app.listing.clear();
+    let page = setup.get("/").text;
+    assert_eq!(boxes(&page).len(), 29);
+    assert!(!page.contains("This isn't everything"), "{page}");
+    let own = "/confirm?pr=https://github.com/example/widget/pull/135";
+    assert!(page.contains(&format!("href=\"{own}\"")), "{page}");
+    let both = json!([target(7, &"a".repeat(40)), target(135, &commit(135))]);
+    assert_eq!(offered(&setup.get(own).text), [both]);
 }
 
 #[test]
@@ -1054,10 +1065,21 @@ fn what_is_not_ready_is_behind_a_line() {
         assert_eq!(ticked(&page), lowest(1));
         assert_eq!(boxes(&page).len(), 1);
         let (_, behind) = page.split_once("2 that aren't ready").unwrap();
+        assert!(page.contains("1 pull request waits"), "{page}");
         // They can still be approved.
         assert_eq!(offered(behind), [lowest(2), lowest(3)]);
         assert!(!page.contains("CI has passed"), "{page}");
     }
+    // If nothing else is left, the page doesn't say that nothing waits.
+    setup.confirm("approve", &lowest(1));
+    let page = setup.get("/").text;
+    assert!(
+        page.contains("Nothing is ready for your approval"),
+        "{page}"
+    );
+    assert_eq!(offered(&page).len(), 2, "{page}");
+    setup.confirm("withdraw", &lowest(1));
+
     // Someone who asked for them sees them right away.
     let link = "https://github.com/example/widget/pull";
     let page = setup

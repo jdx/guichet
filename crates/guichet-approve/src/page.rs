@@ -66,7 +66,8 @@ pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
     let doubts = !listing.incomplete.is_empty() || !listing.refused.is_empty();
     let sure = !doubts && listing.unread.is_empty();
     let title = match ready.len() {
-        0 if sure => "Nothing waits for your approval".into(),
+        0 if sure && later.is_empty() => "Nothing waits for your approval".into(),
+        0 if sure => "Nothing is ready for your approval".into(),
         0 => "It isn't certain what waits for your approval".into(),
         n => format!(
             "{}{} {} for your approval",
@@ -111,8 +112,8 @@ pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
             }
             @if !listing.unread.is_empty() {
                 (fold(
-                    &format!("{} that this page didn't read", count(listing.unread.len(), "older one")),
-                    "It reads the newest ones of each repository. Open an older one by itself to approve it.",
+                    &format!("{} that this page didn't read", listing.unread.len()),
+                    "It reads the files of the newest ones in each repository. Older ones and what is on top of them can be approved on their own page.",
                     &listing.unread,
                     true,
                 ))

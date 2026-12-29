@@ -28,7 +28,8 @@ pub struct Listing {
     pub approved: Vec<Approved>,
     /// What can't be shown completely, and so can't be approved.
     pub refused: Vec<Refused>,
-    /// Those whose files weren't read, because many newer ones are open.
+    /// Those whose files weren't read, because many newer ones are open, and what is
+    /// on top of them. Each can still be approved on its own page.
     pub unread: Vec<Refused>,
     /// Those that no approval here is for, whatever they change.
     pub elsewhere: Vec<Refused>,
@@ -311,8 +312,9 @@ fn list(desk: &Desk) -> Listing {
                 continue;
             }
         };
-        let mut found = Vec::new();
+        let mut found: Vec<Details> = Vec::new();
         let mut approved = Vec::new();
+        let mut unread = Vec::new();
         for row in rows {
             match row {
                 Row::Open(details) => found.push(*details),
@@ -321,9 +323,21 @@ fn list(desk: &Desk) -> Listing {
                     listing.approved.push(*one);
                 }
                 Row::Refused(refused) => listing.refused.push(refused),
-                Row::Unread(refused) => listing.unread.push(refused),
+                Row::Unread(refused) => {
+                    unread.extend(refused.pull.as_ref().map(|(_, number)| *number));
+                    listing.unread.push(refused);
+                }
                 Row::Elsewhere(refused) => listing.elsewhere.push(refused),
             }
+        }
+        let (above, found): (Vec<_>, Vec<_>) = (found.into_iter())
+            .partition(|d| d.below.iter().any(|lower| unread.contains(&lower.number)));
+        for details in above {
+            let reason = err!("it is on top of one that wasn't read for this page");
+            listing.unread.push(Refused {
+                standing: details.state.standing(details.approved_before),
+                ..Refused::new(repository, details.target.number, &reason)
+            });
         }
         let (choices, refused) = choices(found, &approved);
         listing.choices.extend(choices);
