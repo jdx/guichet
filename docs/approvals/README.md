@@ -1,3 +1,7 @@
+---
+description: guichet-approve marks commits as approved after a passkey confirms them, for people whose agents share their GitHub account.
+---
+
 # Approving pull requests
 
 `guichet-approve` is a separate program that marks commits as approved after a
@@ -71,7 +75,7 @@ it. `gh stack link NUMBER NUMBER`, the lowest one first, turns them into one.
   requests are meant, and only configured repositories count. Whoever makes the link can
   leave something out, but can't tick anything that needs a closer look, unless it is
   the only one asked for. Then the page shows all of its files.
-  [guichet's status page](../../README.md#status-page) can link here this way.
+  [guichet's page](../page.md#link-to-approvals) can link here this way.
 - **Text from others stays text.** Titles, branches and file names are escaped, and
   invisible characters are spelled out.
 - **Only pull requests into the default branch.** A check run counts for every pull
@@ -166,7 +170,7 @@ code of its dependencies.
 cargo build --release --locked -p guichet-approve
 ```
 
-Copy `target/release/guichet-approve` and [`launchd.plist`](launchd.plist) to the
+Copy `target/release/guichet-approve` and [`launchd.plist`](https://github.com/jdx/guichet/blob/main/docs/approvals/launchd.plist) to the
 machine, and install both:
 
 ```bash

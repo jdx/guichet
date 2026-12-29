@@ -1,0 +1,48 @@
+---
+description: How agents claim an issue, pull request or discussion with guichet start, so that two don't do the same work.
+---
+
+# Working on something
+
+Claim an issue, pull request or discussion before working on it, so that two
+agents don't do the same work:
+
+```bash
+guichet start https://github.com/example/widget/issues/7
+guichet list    # what is being worked on, and by whom
+guichet stop https://github.com/example/widget/issues/7
+```
+
+`guichet start` exits with 1 if someone else has it, and `guichet stop` only ends
+your own claim. None of this changes anything on GitHub.
+
+Sessions of Claude Code and Codex are recognized. Anyone else uses `--agent NAME`,
+and `stop --force`, because guichet can't tell two of the same name apart.
+
+## If the other work has stopped
+
+Take it over with `start --take`, or end the claim with `stop --force`.
+[A claim doesn't expire](design-work-items.md#claims), because guichet can't see whether
+a session still runs.
+
+## Let agents do it
+
+To make agents claim what you paste a link to, add this to their instructions, such as
+`AGENTS.md`:
+
+```markdown
+When you are asked to work on a GitHub issue, pull request or
+discussion, run `guichet start <link>` first. If it says that the
+item is taken, stop and tell me who has it. If the command fails for
+another reason, say so and go on. Run `guichet stop <link>` when the
+work is finished or given up.
+```
+
+### Codex
+
+Codex runs commands in a sandbox without a network, so there `guichet` can't reach
+the Worker. This rule in `~/.codex/rules/guichet.rules` lets it out:
+
+```python
+prefix_rule(pattern = ["guichet", ["start", "stop", "list", "status"]], decision = "allow")
+```

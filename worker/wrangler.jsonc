@@ -9,7 +9,7 @@
   "d1_databases": [{ "binding": "DB" }],
   // How often GitHub is checked.
   "triggers": { "crons": ["* * * * *"] },
-  // See "Setting it up" in the README.
+  // See docs/start.md.
   "secrets": { "required": ["GITHUB_TOKEN", "TOKEN_SHA256"] },
   // Requests carry notifications, so nothing about them is logged.
   "observability": { "enabled": false }
