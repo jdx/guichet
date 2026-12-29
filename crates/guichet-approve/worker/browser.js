@@ -10,15 +10,92 @@
   }
   if (location.pathname === "/enroll") {
     select("section").hidden = false;
-    select("#create").onclick = async () => {
+    const command = select("#command");
+    const input = select("#options");
+    const create = select("#create");
+    const response = select("#response");
+    const hint = select("#hint");
+    const steps = [select("#start"), select("#register"), select("#finish")];
+    function step(current) {
+      steps.forEach((item, index) => {
+        item.classList.toggle("done", index < current);
+        if (index === current) item.setAttribute("aria-current", "step");
+        else item.removeAttribute("aria-current");
+      });
+    }
+    function copy(button, field) {
+      const label = button.textContent;
+      button.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(field.value || field.textContent);
+          button.textContent = "Copied";
+          setTimeout(() => { button.textContent = label; }, 2000);
+        } catch {
+          if (field === response) {
+            select("#fallback").open = true;
+            response.select();
+          } else {
+            window.getSelection().selectAllChildren(command);
+          }
+          status.textContent = "Copy the selected text manually.";
+        }
+      };
+    }
+    command.textContent = "guichet-approve enroll-worker " + location.origin;
+    copy(select("#copy-command"), command);
+    copy(select("#copy-response"), response);
+    let publicKey;
+    function prepare(value) {
+      publicKey = null;
+      create.disabled = true;
+      step(0);
+      if (!value) {
+        hint.textContent = "Open the link from your terminal to enable this step.";
+        return;
+      }
+      if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON) {
+        hint.textContent = "Use a current browser with passkey support.";
+        return;
+      }
       try {
-        const options = JSON.parse(select("#options").value);
-        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey);
-        const key = await navigator.credentials.create({ publicKey });
-        select("#response").value = JSON.stringify(key.toJSON());
-        status.textContent = "Return the response to the computer that started enrollment.";
+        if (!value.startsWith("{")) {
+          const link = new URL(value);
+          if (link.origin !== location.origin || link.pathname !== "/enroll") throw new Error();
+          value = new URLSearchParams(link.hash.slice(1)).get("options");
+        }
+        publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(JSON.parse(value).publicKey);
+        create.disabled = false;
+        step(1);
+        hint.textContent = "Continue only if you started this request in your own terminal.";
       } catch {
-        status.textContent = "Could not create a passkey. Start enrollment again.";
+        hint.textContent = "Invalid enrollment request. Paste the complete link or run the command again.";
+        select("#manual").open = true;
+      }
+    }
+    const link = location.hash ? location.href : "";
+    if (link) history.replaceState(null, "", "/enroll");
+    prepare(link);
+    // Opening the terminal link in this same tab only changes the fragment.
+    // Start fresh so a previous response can never accompany new options.
+    window.onhashchange = () => location.reload();
+    input.oninput = () => prepare(input.value.trim());
+    create.onclick = async () => {
+      create.disabled = input.disabled = true;
+      status.textContent = "";
+      try {
+        const key = await navigator.credentials.create({ publicKey });
+        response.value = JSON.stringify(key.toJSON());
+        input.value = "";
+        select("#manual").open = false;
+        select("#manual").hidden = true;
+        create.hidden = true;
+        hint.textContent = "Passkey created. Finish in your terminal to verify it.";
+        step(2);
+        select("#result").hidden = false;
+        select("#copy-response").focus();
+      } catch {
+        create.disabled = input.disabled = false;
+        hint.textContent = "Could not create the passkey. Try again or restart the command if it expired.";
       }
     };
     return;

@@ -249,8 +249,14 @@ fn enroll_worker(origin: &str) -> Result<()> {
     let (options, state) =
         party.start_passkey_registration(Uuid::new_v4(), "owner", "owner", None)?;
     let start = std::time::Instant::now();
-    eprintln!("Paste this into {origin}/enroll, then paste the response here:");
-    eprintln!("{}", serde_json::to_string(&options)?);
+    // Keep registration state in this process. The fragment never goes in
+    // the HTTP request to the Worker.
+    let fragment = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("options", &serde_json::to_string(&options)?)
+        .finish();
+    eprintln!("Open this private link on your device within two minutes:");
+    eprintln!("{origin}/enroll#{fragment}");
+    eprintln!("Paste the response from that page here and press Enter.");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     if start.elapsed().as_secs() >= guichet_approval::CHALLENGE_SECONDS {

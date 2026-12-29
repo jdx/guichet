@@ -44,22 +44,28 @@ function credential(options, registration = false, flags = 5) {
 }
 
 async function enroll() {
+  let enrollmentLink, enrollmentOptions;
   const program = resolve(process.env.CARGO_TARGET_DIR || "target", "debug/guichet-approve");
   const child = spawn(program, ["enroll-worker", origin]);
   const done = once(child, "close");
   let result = "";
   child.stdout.on("data", (chunk) => { result += chunk; });
   createInterface({ input: child.stderr }).on("line", (line) => {
-    if (line.startsWith("{")) child.stdin.end(JSON.stringify(credential(JSON.parse(line), true)) + "\n");
+    if (!line.startsWith(origin + "/enroll#")) return;
+    enrollmentLink = line;
+    const link = new URL(line);
+    assert.equal(link.search, "");
+    enrollmentOptions = JSON.parse(new URLSearchParams(link.hash.slice(1)).get("options"));
+    child.stdin.end(JSON.stringify(credential(enrollmentOptions, true)) + "\n");
   });
   assert.equal((await done)[0], 0);
-  return result.trim();
+  return { passkey: result.trim(), enrollmentLink, enrollmentOptions };
 }
 
 test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 60000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["index.js", "page.js", "browser.js", "github.js", "build"]) {
+  for (const file of ["index.js", "page.js", "browser.js", "page.css", "github.js", "build"]) {
     cpSync(join(import.meta.dirname, file), join(dir, file), { recursive: true });
   }
   const config = JSON.parse(readFileSync(join(import.meta.dirname, "wrangler.jsonc")));
@@ -102,11 +108,12 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
     };
   `);
   const app = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const { passkey, enrollmentLink, enrollmentOptions } = await enroll();
   const vars = {
     ORIGIN: origin, OWNER: "owner@example.org", APP_ID: "8",
     REPOSITORIES: JSON.stringify({ "example/widget": 9 }),
     APP_KEY: app.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
-    INTERNAL_KEY: text(randomBytes(32)), PASSKEY: await enroll(),
+    INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey,
   };
   writeFileSync(join(dir, ".dev.vars"), Object.entries(vars).map(([k,v]) => k+"='"+v+"'").join("\n"));
   const child = spawn("wrangler", ["dev", "--local", "--port", String(port)], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
@@ -124,21 +131,51 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   }
   t.after(() => { if (!t.passed) console.log(log.slice(-1800)); });
   assert.equal((await request("/")).status, 200);
-  // Run the actual bundled response without any Worker globals.
+  const css = await request("/page.css");
+  assert.equal(css.headers.get("content-type"), "text/css");
+  assert.match(await css.text(), /color-scheme: light dark/);
+  // Use the served script without any Worker globals.
   const script = await (await request("/page.js")).text();
-  for (const pathname of ["/", "/enroll"]) {
-    const form = { hidden: true };
-    const section = { hidden: true };
-    const create = {};
-    const elements = { form, section, "#create": create };
-    await runInNewContext(script, {
-      document: { querySelector: selector => elements[selector] },
-      location: new URL(pathname, origin), URL,
-    });
-    assert.equal(form.hidden, pathname !== "/");
-    assert.equal(section.hidden, pathname !== "/enroll");
-    if (pathname === "/enroll") assert.equal(typeof create.onclick, "function");
-  }
+  let elements = {};
+  const document = { querySelector: selector => elements[selector] ??= {
+    hidden: true, textContent: "", value: "", focus() {}, select() {},
+    classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+  } };
+  await runInNewContext(script, { document, location: new URL(origin), URL });
+  assert.equal(elements.form.hidden, false);
+  const PublicKeyCredential = { parseCreationOptionsFromJSON: options => options };
+  const location = new URL(enrollmentLink);
+  const context = {
+    document, location, URL, URLSearchParams, PublicKeyCredential,
+    window: { PublicKeyCredential },
+    history: { replaceState: (_, __, path) => { location.href = new URL(path, origin); } },
+    navigator: { credentials: { create: async options => {
+      assert.equal(options.publicKey.challenge, enrollmentOptions.publicKey.challenge);
+      return { toJSON: () => credential(options, true) };
+    } } },
+  };
+  await runInNewContext(script, context);
+  assert.equal(location.hash, "");
+  assert.equal(elements.section.hidden, false);
+  const create = elements["#create"];
+  assert.equal(create.disabled, false);
+  await create.onclick();
+  assert.equal(elements["#result"].hidden, false);
+  assert.equal(JSON.parse(elements["#response"].value).id, text(id));
+  await elements["#copy-response"].onclick();
+  assert.equal(elements["#fallback"].open, true);
+  // Direct visits require input. Keep supporting older CLIs that print JSON.
+  elements = {};
+  await runInNewContext(script, context);
+  const manual = elements["#create"];
+  assert.equal(manual.disabled, true);
+  const input = elements["#options"];
+  input.value = "broken";
+  input.oninput();
+  assert.equal(manual.disabled, true);
+  input.value = JSON.stringify(enrollmentOptions);
+  input.oninput();
+  assert.equal(manual.disabled, false);
   assert.equal((await request("/unsigned")).status, 403);
   assert.equal((await request("/direct")).status, 403);
   assert.equal((await request("/start", { pr }, "https://other.example")).status, 403);
