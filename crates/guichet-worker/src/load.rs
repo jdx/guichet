@@ -122,7 +122,7 @@ impl World {
                     "additions": 5, "deletions": 2, "labels": [],
                     "head": { "sha": format!("{number}x{commit}") },
                     "base": { "ref": "main",
-                        "repo": { "id": repo(number) + 1, "default_branch": "main" } } })
+                        "repo": { "id": repo(number) + 1, "full_name": parts[1..3].join("/"), "default_branch": "main" } } })
             }
             ["commits", sha, "check-runs", _] => {
                 let (number, commit) = sha.split_once('x').unwrap();
