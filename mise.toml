@@ -80,4 +80,30 @@ run = ["aube exec vitepress build", "node .vitepress/check-links.js"]
 
 [tasks.ci]
 description = "Run everything CI runs"
-depends = ["lint", "test", "test-worker", "render", "build-docs"]
+depends = [
+  "lint",
+  "test",
+  "test-worker",
+  "test-approvals",
+  "render",
+  "build-docs",
+]
+
+[tasks.build-approvals]
+description = "Build the optional self-hosted approval Worker"
+tools = { "github:wasm-bindgen/wasm-bindgen" = "0.2.131" }
+run = """
+rustup target add wasm32-unknown-unknown
+cargo build --locked --release --target wasm32-unknown-unknown -p guichet-approval
+wasm-bindgen --target web --no-typescript --out-dir crates/guichet-approve/worker/build \
+  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/guichet_approval.wasm"
+"""
+
+[tasks.test-approvals]
+description = "Test the approval Worker locally with a software passkey"
+depends = ["build-approvals"]
+tools = { node = "24", "npm:wrangler" = "4.177.0" }
+run = """
+cargo build --locked -p guichet-approve
+node --test crates/guichet-approve/worker/test.mjs
+"""

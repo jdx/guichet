@@ -19,7 +19,8 @@ The documentation is on [guichet.jdx.dev](https://guichet.jdx.dev). Its source i
 - [Set it up](https://guichet.jdx.dev/start) on your own Cloudflare account
 - [Claim an issue or pull request](https://guichet.jdx.dev/working) before working on it
 - [Approve pull requests with a passkey](https://guichet.jdx.dev/approvals/), if agents
-  use your GitHub account. `guichet-approve` is a separate program for that
+  use your GitHub account. Run `guichet-approve` on your own server or
+  [on Cloudflare](https://guichet.jdx.dev/approvals/cloudflare)
 - [How it works](https://guichet.jdx.dev/design-catching)
 - [Commands](https://guichet.jdx.dev/cli/)
 
@@ -28,6 +29,7 @@ The documentation is on [guichet.jdx.dev](https://guichet.jdx.dev). Its source i
 ```bash
 mise run test
 mise run test-worker # against the Worker with a local D1
+mise run test-approvals # against the approval Worker with a software passkey
 mise run lint
 mise run render      # after changing the command line
 mise run docs        # show the documentation while you write
