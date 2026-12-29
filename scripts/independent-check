@@ -214,6 +214,38 @@ def worker(config):
     return ask
 
 
+KINDS = {
+    "mention": "the mention",
+    "AssignedEvent": "the assignment",
+    "ReviewRequestedEvent": "the review request",
+}
+# guichet shows this many names.
+MOST_NAMES = 20
+
+
+def look_up(path):
+    """What GitHub says, or None. A name is nice to have, so nothing depends on it."""
+    try:
+        return json.loads(gh("--method", "GET", path))
+    except (SystemExit, OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def describe(thing):
+    """Say what is missing, without its title: a thread, or a call for the user."""
+    if isinstance(thing, str):
+        thread = look_up(f"notifications/threads/{thing}")
+        if not thread:
+            return f"notification {thing}"
+        number = re.search(r"/(\d+)$", thread["subject"]["url"] or "")
+        what = f"#{number[1]}" if number else f", {thread['subject']['type']}"
+        return f"{thread['repository']['full_name']}{what}"
+    repo, kind, number, at, what = thing
+    known = look_up(f"repositories/{repo}")
+    where = f"{known['full_name']}#{number}" if known else f"{kind} {number} of repository {repo}"
+    return f"{KINDS.get(what, what)} of {at} in {where}"
+
+
 def compare(folder, config):
     ask = worker(config)
     answer = ask("/saved", {"after": 0})
@@ -280,7 +312,7 @@ def compare(folder, config):
                 problems.add(f"{call} was saved {min(later) - data['at']} seconds after {name}")
             elif not later and now >= due:
                 day["NO NOTICE"] += 1
-                found["missing"].add(call)
+                found["missing"].add((repo, kind, number, at, what))
                 problems.add(f"{call} isn't saved")
             elif not later:
                 day["not due"] += 1
@@ -292,7 +324,10 @@ def compare(folder, config):
     if not days:
         return 1
     at = datetime.fromtimestamp(newest, timezone.utc).isoformat()
-    ask("/compared", {"at": at, **{name: len(things) for name, things in found.items()}})
+    names = [describe(thing) for thing in sorted(found["missing"], key=str)[:MOST_NAMES]]
+    for what in names:
+        print(f"missing: {what}")
+    ask("/compared", {"at": at, "names": names, **{part: len(things) for part, things in found.items()}})
     return 1 if any(found.values()) else 0
 
 

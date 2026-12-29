@@ -46,6 +46,9 @@ If guichet knows of a reason why it could have missed something, `guichet status
   time it can't be sure about. That stays, so look at GitHub's own list for that time.
 - **Threads left the list around a gap.** Others may have left with them before guichet
   saw them. That stays too.
+- **The independent check found something that isn't saved.** guichet names it, so look at it
+  on GitHub. It can also be something that GitHub never sent a notification about, such as a
+  review request to a team. That stays until the check's records of it are removed.
 
 ## What `Sure: yes` can't promise
 
