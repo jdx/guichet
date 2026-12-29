@@ -26,7 +26,7 @@ const broken = [];
 let count = 0;
 for (const [file, html] of pages) {
   const page = `/${file.replace(/(^|\/)index\.html$/, "$1").replace(/\.html$/, "")}`;
-  for (const [, href] of html.matchAll(/<a\s[^>]*?href="([^"]*)"/g)) {
+  for (const [, href] of html.matchAll(/<a(?=\s)[^>]*?\shref="([^"]*)"/g)) {
     const url = new URL(text(href), site + page);
     if (url.origin !== site) continue;
     count++;
