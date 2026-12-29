@@ -207,6 +207,9 @@ without a result after it means that the program was stopped in between, and
   the program by its signature, which changes with every build. The file is readable
   only by the program's account. Turn on FileVault to protect it while the machine is
   off.
+- **Passkeys may sync between your devices,** for example with iCloud Keychain. Whoever
+  gets into your synced passkeys still has to reach the page, so keep it on a private
+  network. Passkeys that don't sync work too, such as those on a hardware security key.
 - **Files, not a database.** There is one server and few entries. Challenges are only in
   memory, so a restart makes them all invalid.
 - **It has its own access to GitHub.** `guichet-github` can only read, and it stays that
