@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Check guichet against GitHub without using any of guichet's code.
+
+    independent-check record DIR        save GitHub's whole notification list,
+                                        and each time someone called for you
+    independent-check compare DIR CONF  look up everything recorded in guichet's
+                                        database, day by day
+
+Run `record` a few times a day, at times that have nothing to do with guichet's.
+CONF is the directory with guichet's `config.toml` and `token`. This only reads
+from GitHub and from the database. DIR holds private data: keep it outside any
+repository. `compare` exits with 1 if anything is missing.
+"""
+
+import collections
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+# guichet may need this long to save something: one full read and one retry.
+ALLOWED_DELAY = 20 * 60
+# GitHub may date a notification a little before the event it is about.
+CLOCKS = 60
+PAGE = "pageInfo { hasNextPage endCursor }"
+POST = "createdAt bodyHTML author { login }"
+# Posts are long, so these two ask for few results at a time.
+MENTIONS = """query($q: String!, $since: DateTime!, $after: String) {
+  search(query: $q, type: ISSUE, first: 20, after: $after) { issueCount PAGE nodes { __typename
+    ... on Issue { number POST repository { databaseId }
+      posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT]) { filteredCount nodes { ...Post } } }
+    ... on PullRequest { number POST repository { databaseId }
+      posts: timelineItems(last: 100, since: $since, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+        filteredCount nodes { ...Post } } } } } }
+fragment Post on Node {
+  ... on IssueComment { POST }
+  ... on PullRequestReview { POST submittedAt comments(last: 100) { totalCount nodes { bodyHTML } } } }"""
+DISCUSSIONS = """query($q: String!, $after: String) {
+  search(query: $q, type: DISCUSSION, first: 20, after: $after) { discussionCount PAGE nodes {
+    ... on Discussion { number POST repository { databaseId }
+      comments(last: 100) { totalCount nodes { POST replies(last: 100) { totalCount nodes { POST } } } } } } } }"""
+REQUESTS = """query($q: String!, $me: String!, $since: DateTime!, $after: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount PAGE nodes { __typename
+    ... on Issue { number repository { databaseId }
+      timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { filteredCount nodes { ...Event } } }
+    ... on PullRequest { number repository { databaseId }
+      timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT, REVIEW_REQUESTED_EVENT]) {
+        filteredCount nodes { ...Event } } } } } }
+fragment Event on Node { __typename
+  ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
+  ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer {
+    ... on User { login }
+    ... on Team { members(first: 20, query: $me) { nodes { login } } } } } }"""
+
+
+def gh(*args):
+    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        sys.exit(f"gh api failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def whole_list():
+    """GitHub's whole list. If its length changes during the read, a thread may have
+    moved to a page that was already read, so it is read again. A thread that
+    changes meanwhile is left for the next record: a busy list never holds still."""
+
+    def count():
+        head = gh("--method", "GET", "--include", "notifications?all=true&per_page=1")
+        last = re.search(r'[?&]page=(\d+)>; rel="last"', head)
+        return int(last[1]) if last else len(json.loads(head[head.index("[") :]))
+
+    def page(number):
+        path = f"notifications?all=true&per_page=50&page={number}"
+        return json.loads(gh("--method", "GET", path))
+
+    for _ in range(5):
+        before = count()
+        with ThreadPoolExecutor(4) as pool:
+            pages = list(pool.map(page, range(1, before // 50 + 2)))
+        rows = {row["id"]: row["updated_at"] for rows in pages for row in rows}
+        if before == len(rows) == count():
+            return [{"id": key, "updated_at": at} for key, at in rows.items()]
+    sys.exit("GitHub's list moved during every read; nothing was recorded")
+
+
+def search(unread, query, count, **variables):
+    query = query.replace("PAGE", PAGE).replace("POST", POST)
+    found, after = [], None
+    while True:
+        fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
+        fields += ["-f", f"after={after}"] if after else []
+        answer = json.loads(gh("graphql", "-f", f"query={query}", *fields))["data"]["search"]
+        found += answer["nodes"]
+        after = answer["pageInfo"]["endCursor"]
+        if not answer["pageInfo"]["hasNextPage"]:
+            break
+    if answer[count] > len(found):
+        unread.append(f"{answer[count] - len(found)} of {answer[count]} results for {variables['q']}")
+    return found
+
+
+def called_for(since):
+    """Times someone mentioned, assigned or asked the user, from GitHub's search,
+    and what of the search was too long to read.
+
+    Mentions are looked up in the text of posts: GitHub has an event for the first
+    one in a thread, but not for every one after it.
+    """
+    me = json.loads(gh("--method", "GET", "user"))["login"]
+    found, unread = set(), []
+
+    def add(item, kind, at, what):
+        found.add((item["repository"]["databaseId"], kind, item["number"], at, what))
+
+    # GitHub links only real mentions, and not what is in a code block.
+    mention = re.compile(rf'class="user-mention[^>]*>@{re.escape(me)}</a>', re.IGNORECASE)
+
+    def when(post):
+        # A review is written first and notifies when it is submitted.
+        return post.get("submittedAt") or post["createdAt"]
+
+    def nodes(part, item):
+        """All entries, or a note if GitHub has more than it sent."""
+        count = part["filteredCount"] if "filteredCount" in part else part["totalCount"]
+        if count > len(part["nodes"]):
+            unread.append(f"all of number {item['number']} in repository {item['repository']['databaseId']}")
+        return part["nodes"]
+
+    def add_mentions(item, kind, posts):
+        for post in [item, *posts]:
+            if (post["author"] or {}).get("login") == me or when(post) < since:
+                continue
+            parts = nodes(post["comments"], item) if "submittedAt" in post else []
+            if any(mention.search(text["bodyHTML"]) for text in [post, *parts]):
+                add(item, kind, when(post), "mention")
+
+    for item in search(unread, MENTIONS, "issueCount", q=f"mentions:{me} updated:>={since}", since=since):
+        add_mentions(item, item["__typename"], nodes(item["posts"], item))
+    # A request ends with the review, so look for the reviews too. No search finds
+    # an assignment or a request that someone took back.
+    for role in ["assignee", "review-requested", "reviewed-by"]:
+        for item in search(unread, REQUESTS, "issueCount", q=f"{role}:{me} updated:>={since}", me=me, since=since):
+            for event in nodes(item["timelineItems"], item):
+                who = event.get("requestedReviewer") or event.get("assignee") or {}
+                by = (event.get("by") or {}).get("login")
+                asked = [who, *(who.get("members") or {"nodes": []})["nodes"]]
+                if me in [user.get("login") for user in asked] and by != me:
+                    add(item, item["__typename"], event["createdAt"], event["__typename"])
+    for item in search(unread, DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
+        comments = nodes(item["comments"], item)
+        replies = [reply for comment in comments for reply in nodes(comment["replies"], item)]
+        add_mentions(item, "Discussion", comments + replies)
+    return sorted(found), unread
+
+
+def record(folder):
+    os.umask(0o077)
+    os.makedirs(folder, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    called, unread = called_for(since)
+    data = {"list": whole_list(), "called": called, "unread": unread}
+    # What came while this was reading has until then plus the allowed delay.
+    data["at"] = int(time.time())
+    path = os.path.join(folder, now.strftime(f"%Y%m%dT%H%M%SZ-{os.getpid()}.json"))
+    with open(path + ".partial", "w") as file:
+        json.dump(data, file)
+    os.rename(path + ".partial", path)
+    print(f"recorded {len(data['list'])} entries and {len(data['called'])} mentions, assignments and requests")
+    for part in unread:
+        print(f"couldn't read {part}")
+
+
+def seconds(text):
+    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+
+
+def database(config):
+    """Return a function that runs one query through guichet's Worker."""
+    with open(os.path.join(config, "config.toml"), "rb") as file:
+        url = tomllib.load(file)["url"].rstrip("/") + "/batch"
+    if not url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")):
+        sys.exit("the address of the Worker has to start with https://")
+    with open(os.path.join(config, "token")) as file:
+        headers = {"authorization": f"Bearer {file.read().strip()}", "user-agent": "independent-check"}
+
+    class NoRedirects(urllib.request.HTTPRedirectHandler):
+        """A redirect would take the token to another server."""
+
+        def redirect_request(self, *_):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirects)
+
+    def rows(sql):
+        body = json.dumps([{"sql": sql, "params": []}]).encode()
+        with opener.open(urllib.request.Request(url, body, headers), timeout=60) as answer:
+            return [tuple(row.values()) for row in json.load(answer)[0]]
+
+    return rows
+
+
+def compare(folder, config):
+    rows = database(config)
+    now = time.time()
+    saved = collections.defaultdict(dict)
+    for key, updated, at in rows("SELECT thread_key, updated_at, saved_at FROM arrivals"):
+        saved[key][updated] = min(at, saved[key].get(updated, at))
+    # The notifications about each issue, pull request and discussion.
+    about = collections.defaultdict(list)
+    for repo, kind, number, updated, at in rows(
+        "SELECT s.repo_id, s.type, s.ref, a.updated_at, a.saved_at FROM subjects s"
+        " JOIN threads t ON t.subject_id = s.id"
+        " JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key"
+    ):
+        about[repo, kind, number].append((updated, at))
+    [(start,)] = rows("SELECT min(started_at) AS start FROM checks")
+    if start is None:
+        sys.exit("guichet hasn't checked GitHub yet")
+    days = collections.defaultdict(collections.Counter)
+    problems = set()
+    for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
+        with open(os.path.join(folder, name)) as file:
+            data = json.load(file)
+        day = days[name[:8]]
+        day["records"] += 1
+        due = data["at"] + ALLOWED_DELAY
+        for key, updated in {(e["id"], seconds(e["updated_at"])) for e in data["list"]}:
+            day["entries"] += 1
+            # A newer update replaces an older one in GitHub's list, so an
+            # update that guichet never saw is accounted for by the next.
+            later = [at for when, at in saved.get(key, {}).items() if when >= updated]
+            if later and min(later) <= due:
+                day["replaced"] += updated not in saved[key]
+            elif later:
+                day["LATE"] += 1
+                problems.add(f"thread {key} was saved {min(later) - data['at']} seconds after {name}")
+            elif now < due:
+                day["not due"] += 1
+            else:
+                day["MISSING"] += 1
+                problems.add(f"thread {key}, updated at {updated}, is missing since {name}")
+        # Something may have been missed there, so the day doesn't count.
+        for part in data["unread"]:
+            day["UNREAD"] += 1
+            problems.add(f"{name} couldn't read {part}")
+        for repo, kind, number, at, what in data["called"]:
+            # What was marked done before guichet's first check can't be there.
+            if seconds(at) < start:
+                continue
+            day["called"] += 1
+            # An older notification about the same thing isn't about this call.
+            call = f"{what} at {at} in {kind} {number} of repository {repo}"
+            notices = about.get((repo, kind, str(number)), [])
+            later = [when for updated, when in notices if updated >= seconds(at) - CLOCKS]
+            if later and min(later) > due:
+                day["LATE"] += 1
+                problems.add(f"{call} was saved {min(later) - data['at']} seconds after {name}")
+            elif not later and now >= due:
+                day["NO NOTICE"] += 1
+                problems.add(f"{call} isn't saved")
+            elif not later:
+                day["not due"] += 1
+    columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE", "UNREAD"]
+    print("day     " + "".join(f"{c:>11}" for c in columns))
+    for day, counts in sorted(days.items()):
+        print(day + "".join(f"{counts[c]:>11}" for c in columns))
+    print(*sorted(problems)[:50], sep="\n")
+    bad = sum(day["LATE"] + day["MISSING"] + day["NO NOTICE"] + day["UNREAD"] for day in days.values())
+    return 1 if bad or not days else 0
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["record", folder]:
+            record(folder)
+        case ["compare", folder, config]:
+            sys.exit(compare(folder, config))
+        case _:
+            sys.exit(__doc__)

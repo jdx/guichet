@@ -142,17 +142,19 @@ reminder next to every gap.
 - **Anything GitHub doesn't notify about**, such as some mentions added by
   editing.
 
-The daily second check is for the last two. It searches GitHub for mentions,
-assignments and review requests, and compares them with what was saved. It is a
-separate change.
+The second check below looks for threads that were done too soon. It dates a
+mention by its post, so one that was added later by editing can go unnoticed. So
+can an assignment or a review request that someone took back: no search finds it.
 
 ### Checking guichet itself
 
 A test of guichet that uses its own records proves little. The acceptance test
-is a separate script that shares no code with it. The script saves GitHub's
-whole list at its own times, then looks up every entry in the database. The
-stage is finished after seven days in a row without a missing entry or an
-uncovered gap.
+is a separate script, `scripts/independent-check`, that shares no code with it.
+
+A few times a day, `record` saves GitHub's whole list. It also searches for recent
+mentions, assignments and review requests, which is the second check. `compare`
+then looks everything up in guichet's database and counts, for each day, what is
+missing, was saved late or couldn't be checked. All of these should be zero.
 
 ## Access to GitHub
 
