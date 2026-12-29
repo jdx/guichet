@@ -7,7 +7,7 @@ use crate::{journal, parallel};
 use eyre::{Result, ensure};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Loading the page again within this time doesn't ask GitHub again.
 const FRESH: SignedDuration = SignedDuration::from_secs(15);
@@ -89,24 +89,50 @@ pub struct Details {
 }
 
 #[derive(Default)]
-pub struct Cache(Mutex<Option<(Timestamp, Arc<Listing>)>>);
+pub struct Cache {
+    /// Held while GitHub is asked.
+    reading: Mutex<()>,
+    kept: Mutex<Kept>,
+}
+
+#[derive(Default)]
+struct Kept {
+    /// How often it was cleared.
+    cleared: u64,
+    listing: Option<(Timestamp, Arc<Listing>)>,
+}
 
 impl Cache {
     /// Only one reader asks GitHub at a time. The others wait for its answer.
     pub fn get(&self, desk: &Desk, now: Timestamp) -> Arc<Listing> {
-        let mut cached = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, listing)) = &*cached
-            && now.duration_since(*at).abs() < FRESH
-        {
-            return listing.clone();
-        }
+        let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        let cleared = {
+            let kept = self.kept();
+            if let Some((at, listing)) = &kept.listing
+                && now.duration_since(*at).abs() < FRESH
+            {
+                return listing.clone();
+            }
+            kept.cleared
+        };
         let listing = Arc::new(list(desk));
-        *cached = Some((now, listing.clone()));
+        let mut kept = self.kept();
+        // Otherwise something was approved meanwhile, and this may not show it.
+        if kept.cleared == cleared {
+            kept.listing = Some((now, listing.clone()));
+        }
         listing
     }
 
+    /// Doesn't wait for a reader, so that the answer to an approval doesn't either.
     pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut kept = self.kept();
+        kept.cleared += 1;
+        kept.listing = None;
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -116,26 +142,21 @@ fn list(desk: &Desk) -> Listing {
         Ok(approved) => (approved, None),
         Err(e) => (Default::default(), Some(format!("{e:#}"))),
     };
-    let repositories = desk
-        .config
-        .repositories
-        .iter()
-        .map(|repository| {
-            let section = desk
-                .github
-                .open_pulls(repository)
-                .map(|(pulls, complete)| {
-                    let pulls: Vec<_> = pulls.into_iter().enumerate().collect();
-                    let rows = parallel(&pulls, |(i, pull)| {
-                        let commits = approved.get(&(repository.clone(), pull.number));
-                        row(desk, repository, pull, commits, *i < MAX_READ)
-                    });
-                    Section { rows, complete }
-                })
-                .map_err(|e| format!("{e:#}"));
-            (repository.clone(), section)
-        })
-        .collect();
+    let repositories = parallel(&desk.config.repositories, |repository| {
+        let section = desk
+            .github
+            .open_pulls(repository)
+            .map(|(pulls, complete)| {
+                let pulls: Vec<_> = pulls.into_iter().enumerate().collect();
+                let rows = parallel(&pulls, |(i, pull)| {
+                    let commits = approved.get(&(repository.clone(), pull.number));
+                    row(desk, repository, pull, commits, *i < MAX_READ)
+                });
+                Section { rows, complete }
+            })
+            .map_err(|e| format!("{e:#}"));
+        (repository.clone(), section)
+    });
     Listing {
         log_problem,
         repositories,

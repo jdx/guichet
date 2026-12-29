@@ -795,14 +795,14 @@ fn the_list_approves_each_pull_request_by_itself() {
     setup.app.listing.clear();
     let page = setup.get("/").text;
     let eight = json!([target(8, &commit('b'))]);
-    assert_eq!(offered(&page), [seven(), eight.clone()]);
+    assert_eq!(offered(&page), [eight, seven()]);
     assert_eq!(page.matches("checkbox").count(), 2);
 
     // It approves the commit that the list showed, or nothing.
     setup.github.push(7, &commit('c'));
-    let message = setup.refused("approve", &offered(&page)[0]);
+    let message = setup.refused("approve", &offered(&page)[1]);
     assert!(message.contains("new commit, cccccccccc"), "{message}");
-    setup.confirm("approve", &offered(&page)[1]);
+    setup.confirm("approve", &offered(&page)[0]);
     assert_eq!(setup.github.marks().len(), 1);
     assert_eq!(setup.github.marks()[0]["head_sha"], commit('b'));
     // What is approved isn't offered again.
@@ -857,13 +857,47 @@ fn the_list_offers_nothing_that_it_cannot_show() {
 #[test]
 fn the_list_reads_the_files_of_the_newest_ones_only() {
     let setup = Setup::new();
+    let commit = |number: u64| format!("{number:040x}");
     for number in 101..=135 {
-        setup.github.push(number, &format!("{number:040x}"));
+        setup.github.push(number, &commit(number));
     }
     let page = setup.get("/").text;
-    assert_eq!(offered(&page).len(), 30);
+    let newest: Vec<_> = ((106..=135).rev())
+        .map(|number| json!([target(number, &commit(number))]))
+        .collect();
+    assert_eq!(offered(&page), newest);
     assert_eq!(page.matches("weren't read for this list").count(), 6);
     assert_eq!(page.matches("checkbox").count(), 36);
+}
+
+#[test]
+fn an_approval_does_not_wait_for_a_slow_list() {
+    let setup = Setup::new();
+    setup.github.world().hold_files = true;
+    let answer = std::thread::scope(|scope| {
+        let list = scope.spawn(|| setup.get("/"));
+        let until = Instant::now() + Duration::from_secs(10);
+        while !setup.github.world().holding_files {
+            assert!(Instant::now() < until, "the list never asked for files");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let start = setup.start("approve", &seven()).json();
+        let credential = setup.passkey.get(&start["options"]);
+        let setup = &setup;
+        let approval = scope.spawn(move || setup.finish(&start, &seven(), credential));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !approval.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let in_time = approval.is_finished();
+        setup.github.world().hold_files = false;
+        assert!(in_time, "the approval waited for the list");
+        list.join().unwrap();
+        approval.join().unwrap().json()
+    });
+    assert_eq!(answer["outcomes"][0]["done"], true, "{answer}");
+    // The list that was read meanwhile doesn't know about it, so it isn't kept.
+    assert!(offered(&setup.get("/").text).is_empty());
 }
 
 #[test]

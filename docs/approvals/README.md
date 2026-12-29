@@ -16,10 +16,11 @@ that agents can't reach.
    GitHub App. A rule on the default branch requires that check from that app, and
    auto-merge does the rest.
 
-To approve several with one passkey prompt, select them. A second page then shows
-every file of each one, and your passkey confirms that exact list. A pull request has no
-button on the list if its files couldn't all be read, or if 30 newer ones are open in its
-repository. The list then links to its second page.
+To approve several with one passkey prompt, select them. A second page then shows the
+files of each one, with a warning if GitHub doesn't list all of them, and your passkey
+confirms that exact list. A pull request has no button on the list if its files couldn't
+all be read, or if 30 newer ones are open in its repository. The list then links to its
+second page.
 
 It can take an approval back while a pull request is open, with a failed check run. That
 includes approvals of earlier commits, which would count again if the commit came back.
