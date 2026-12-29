@@ -237,7 +237,9 @@ impl Store {
             .batch(&[sql!(
                 // Also where guichet hasn't looked yet. It would find the same word there.
                 concat!(
-                    "UPDATE states SET waiting = iif(word_at <= ?2, 0, waiting), done_until = ?2, done_at = ?3
+                    "UPDATE states SET waiting = iif(word_at <= ?2, 0, waiting), done_until = ?2,
+                       -- Undo only brings back where someone waited.
+                       done_at = iif(waiting AND word_at <= ?2, ?3, NULL)
                      WHERE subject_id IN ",
                     places!(),
                     " AND EXISTS (SELECT 1 FROM states w
@@ -261,12 +263,12 @@ impl Store {
                 concat!(
                     "UPDATE states SET
                        -- The last word can be gone since, or the whole item.
-                       waiting = iif(word_at <= done_until AND NOT hidden, 1, waiting),
+                       waiting = iif(done_at IS NOT NULL AND word_at <= done_until AND NOT hidden, 1, waiting),
                        done_until = NULL, done_at = NULL, etag = NULL,
                        -- Always a new time, so that a look that is under way, which has seen
                        -- it as done, isn't saved.
                        due_at = iif(due_at <= ?2, due_at - 1, ?2)
-                     WHERE done_at IS NOT NULL AND subject_id IN ",
+                     WHERE done_until IS NOT NULL AND subject_id IN ",
                     places!()
                 ),
                 item,
@@ -735,6 +737,38 @@ mod tests {
         ready(store.undo(id, at(200))).unwrap();
         let both = ready(store.due(at(200), 9)).unwrap();
         assert!(both.len() == 2 && both.iter().all(|d| d.waits(&waits(50))));
+    }
+
+    #[test]
+    fn undo_doesnt_bring_back_an_old_place_where_nobody_waited() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        notify(&store, 2, 100);
+        let look = |number, look: &Look| {
+            let due = ready(store.due(at(200), 9)).unwrap();
+            let due = due.into_iter().find(|d| d.number == number).unwrap();
+            ready(store.looked(&due, look, None)).unwrap();
+        };
+        let answered = |second| {
+            Look::Seen(State {
+                word: Some(("me".into(), at(second))),
+                ..State::default()
+            })
+        };
+        look(1, &answered(40));
+        look(2, &waits(50));
+        let link = |text| guichet_core::Link::parse(text).unwrap();
+        let id = ready(store.waiting(at(100))).unwrap().items[0].id;
+        ready(store.moved(&link("example/widget#1"), id, at(100))).unwrap();
+        ready(store.nothing_to_do(id, at(50), at(100))).unwrap();
+        ready(store.undo(id, at(101))).unwrap();
+        assert_eq!(
+            listed(&store, 101),
+            [("example/widget#2".to_string(), false)]
+        );
+        // The user has answered in the new place. The old one isn't looked at yet.
+        look(2, &answered(60));
+        assert!(listed(&store, 101).is_empty());
     }
 
     #[test]
