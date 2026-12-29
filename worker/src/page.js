@@ -97,6 +97,9 @@ export function holes(row, now) {
  * Where pull requests are approved, from a setting such as
  * `https://machine.example.ts.net example/widget example/gadget`: the address of
  * `guichet-approve`, and the repositories it is for. guichet only links there.
+ *
+ * With `single` between them, it is the one for Cloudflare. That has no list, and takes one
+ * pull request at a time, only into the default branch.
  */
 export function approvalPage(setting) {
   const [address, ...names] = (setting ?? "").split(/[\s,]+/).filter(Boolean);
@@ -107,8 +110,12 @@ export function approvalPage(setting) {
     return { ...none, problem: "The setting APPROVALS doesn't start with an https address." };
   }
   const repos = new Set(names.map((name) => name.toLowerCase()));
+  const single = repos.delete("single");
+  const wrong = [...repos].find((name) => !name.includes("/"));
   return {
-    list: `${url.origin}/`,
+    single,
+    list: single ? undefined : `${url.origin}/`,
+    problem: wrong && `The setting APPROVALS has "${wrong}", which isn't a repository.`,
     /** This is a pull request in one of the repositories. */
     has(link) {
       const [, repo] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(link) ?? [];
@@ -169,7 +176,10 @@ function readyRow(pull, approvals, now) {
   parts.push(ago(seconds(updated), now));
   const links = approvals.has(url) ? unapproved(pull) : [];
   const label = ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`;
-  const button = links.length > MOST_APPROVALS
+  const button = approvals.single && onto && links.length
+    // What it goes into has to be merged first.
+    ? `<a class="button" href="${escape(url)}" aria-label="Open on GitHub: ${escape(title)}">Open on GitHub</a>`
+    : links.length > MOST_APPROVALS
     ? `<a class="button" href="${escape(approvals.list)}" aria-label="Approval page: ${escape(title)}">Approval page</a>`
     : links.length
     ? `<a class="button" href="${escape(approvals.confirm(links))}" aria-label="${label}: ${escape(title)}">${label}</a>`
@@ -186,6 +196,7 @@ const pullId = (name) => `pr-${escape(name)}`;
 
 /** The large button: approve what can be approved, as far as it fits. */
 function approveAll(ready, approvals) {
+  if (approvals.single) return "";
   const [links, wanted] = [new Set(), new Set()];
   for (const pull of ready) {
     if (!approvals.has(pull.url)) continue;

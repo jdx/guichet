@@ -80,3 +80,14 @@ https://machine.example.ts.net example/widget example/gadget
 of others that aren't approved, they go along: "Approve both". The large button leads to all of
 them, at most 50 at once. In other repositories, and once it is approved, **Merge on GitHub**
 leads to the pull request. guichet itself can't approve or merge anything.
+
+The [approval page on Cloudflare](approvals/cloudflare.md) takes one pull request at a time,
+and only into the default branch. Say so with the word `single`:
+
+```text
+https://approve.example.org single example/widget
+```
+
+There is no large button then, and a pull request on top of another one gets **Open on
+GitHub**. It can be approved once the one below it is merged and it goes into the default
+branch.
