@@ -669,6 +669,19 @@ fn a_check_that_takes_too_long_gives_up() {
 }
 
 #[test]
+fn the_last_request_ends_in_time() {
+    for threads in [200, 250, 300] {
+        for seconds in 10..=30 {
+            let w = World::new(threads);
+            w.fake.seconds.set(seconds);
+            w.tick().unwrap();
+            let took = w.fake.now.get() - START;
+            assert!(took <= 180, "{took}: {threads} threads, {seconds} seconds");
+        }
+    }
+}
+
+#[test]
 fn a_check_that_was_cut_off_is_followed_by_a_full_one() {
     let w = World::new(200);
     w.tick().unwrap();

@@ -2,7 +2,8 @@
 // This is the only place that uses the GitHub token.
 
 const GITHUB = "https://api.github.com";
-const TIMEOUT = 60_000;
+// `TURN` in `crates/guichet-worker` leaves time for this.
+const TIMEOUT = 30_000;
 
 export class Host {
   #env;

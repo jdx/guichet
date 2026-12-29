@@ -21,9 +21,10 @@ const MOST_PAGES: i64 = 1000;
 
 /// A check that takes longer gives up. A full read takes about half a minute.
 const LONGEST_CHECK: SignedDuration = SignedDuration::from_secs(150);
-/// One that is still running then was cut off. The difference leaves time to save
-/// how it ended.
-const TURN: SignedDuration = SignedDuration::from_mins(3);
+/// One that is still running then was cut off. The difference leaves time for a
+/// last request, which `worker/src/host.js` stops after 30 seconds, and to save how
+/// the check ended.
+const TURN: SignedDuration = SignedDuration::from_secs(210);
 
 /// What GitHub last said about how fast to go.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -270,7 +271,7 @@ impl<G: GitHub> Catcher<'_, G> {
     ) -> Result<(i64, Totals, Vec<Listed>)> {
         let mut new = 0;
         let mut entries = Vec::new();
-        let before = self.count().await?;
+        let before = self.count(check, clock).await?;
         for number in 1.. {
             if number > MOST_PAGES {
                 bail!("GitHub's list has no end");
@@ -283,7 +284,7 @@ impl<G: GitHub> Catcher<'_, G> {
                 break;
             }
         }
-        let counted = self.count().await?;
+        let counted = self.count(check, clock).await?;
         check.is_in_time(clock())?;
         let keys: BTreeSet<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
         let totals = Totals {
@@ -326,7 +327,8 @@ impl<G: GitHub> Catcher<'_, G> {
     }
 
     /// With one entry per page, the number of the last page is the total.
-    async fn count(&mut self) -> Result<i64> {
+    async fn count(&mut self, check: Current, clock: &impl Fn() -> Timestamp) -> Result<i64> {
+        check.is_in_time(clock())?;
         let res = self.get("notifications?all=true&per_page=1", None).await?;
         if res.status != 200 {
             bail!("GitHub answered {}", res.status);
