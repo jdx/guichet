@@ -54,28 +54,30 @@ out of reach of agents. Use a browser they don't control.
    | REPOSITORIES | JSON such as `{"example/widget":12345}` using the ID from `gh api repos/example/widget --jq .id` |
 
    Generate a fresh internal key and convert the GitHub App key to base64
-   PKCS#8 DER. Use a shell with pipefail enabled.
+   PKCS#8 DER. Use Bash or Zsh for these examples.
 
    ```sh
-   set -o pipefail
-   internal=$(openssl rand -hex 32) && test -n "$internal" &&
-     printf '%s' "$internal" | wrangler secret put INTERNAL_KEY
-   unset internal
-   app_key=$(openssl pkcs8 -topk8 -nocrypt -in /path/to/app.pem -outform DER |
-     openssl base64 -A) && test -n "$app_key" &&
-     printf '%s' "$app_key" | wrangler secret put APP_KEY
-   unset app_key
+   (
+     set -o pipefail
+     internal=$(openssl rand -hex 32) && test -n "$internal" &&
+       app_key=$(openssl pkcs8 -topk8 -nocrypt -in /path/to/app.pem -outform DER |
+         openssl base64 -A) && test -n "$app_key" &&
+       printf '%s' "$internal" | wrangler secret put INTERNAL_KEY &&
+       printf '%s' "$app_key" | wrangler secret put APP_KEY
+   )
    ```
 
-4. Check that an unsigned browser cannot view the page. Sign in on your device
+4. Check that a signed-out browser cannot view the page. Sign in on your device
    and open `https://approve.example.org/enroll`. Run the following command,
    substituting your origin. Copy the options into the page, create the passkey,
    then copy its response back to the terminal within two minutes.
 
    ```sh
-   passkey=$(../../../target/release/guichet-approve enroll-worker https://approve.example.org) &&
-     test -n "$passkey" && printf '%s' "$passkey" | wrangler secret put PASSKEY
-   unset passkey
+   (
+     set -o pipefail
+     passkey=$(../../../target/release/guichet-approve enroll-worker https://approve.example.org) &&
+       test -n "$passkey" && printf '%s' "$passkey" | wrangler secret put PASSKEY
+   )
    ```
 
    The CLI verifies the response locally. Only the operator can replace the
