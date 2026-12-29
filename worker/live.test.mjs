@@ -26,12 +26,16 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, loads: 0, origins: [], ready: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, origins: [], ready: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
-    if (world.down) return errorPage("made up", "UTC", NOW);
+    world.asked++;
+    if (world.down) {
+      await new Promise((done) => setTimeout(done, world.slow));
+      return errorPage("made up", "UTC", NOW);
+    }
     if (request.method === "POST") {
       world.origins.push(request.headers.origin);
       const id = Number(new URLSearchParams(body).get("item"));
@@ -84,6 +88,38 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(order, expected.join());
   });
 
+  test("the row that the user reads stays, not the heading above it", async (t) => {
+    const world = await visit(t, many(3));
+    const { run, until } = world.tab;
+    const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
+    world.ready = ready;
+    const first = "pr-example/widget#1";
+    await until(`!!document.getElementById("${first}")`);
+    await run(`document.getElementById("more-ready").open = true; document.getElementById("ready").scrollIntoView()`);
+    const before = await run(top(first));
+    world.ready = [pull(100), pull(101), ...ready];
+    await until(`!!document.getElementById("pr-example/widget#100")`);
+    assert.ok(Math.abs((await run(top(first))) - before) < 1.5, "the row stays in its place");
+  });
+
+  test("with two columns, the row under the pointer stays", async (t) => {
+    const world = await visit(t, many(30), { width: 1200 });
+    const { run, until, point } = world.tab;
+    const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
+    world.ready = ready;
+    const read = "pr-example/widget#9";
+    await until(`!!document.getElementById("${read}")`);
+    await run(`for (const id of ["more-waiting", "more-ready"]) document.getElementById(id).open = true; document.getElementById("${read}").scrollIntoView({ block: "center" })`);
+    const left = await run(`document.getElementById("${read}").getBoundingClientRect().left`);
+    const before = await run(top(read));
+    await point(left + 20, before + 10);
+    await until(`document.getElementById("${read}").matches(":hover")`);
+    world.items = [item(100), ...world.items];
+    world.ready = [pull(100), pull(101), pull(102), ...ready];
+    await until(`!!document.getElementById("pr-example/widget#100")`);
+    assert.ok(Math.abs((await run(top(read))) - before) < 1.5, "the row stays in its place");
+  });
+
   test("what the user closes stays closed", async (t) => {
     // Without anything to do, the page opens what is being worked on.
     const world = await visit(t, many(9));
@@ -107,6 +143,22 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.getElementById("w3")`), null);
     await run("clearInterval(touching)");
     await until(`!!document.getElementById("w3")`);
+  });
+
+  test("nor when an update fails while they do", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
+    Object.assign(world, { down: true, slow: 300 });
+    const { asked } = world;
+    while (world.asked === asked) await new Promise((done) => setTimeout(done, 5));
+    // The answer is on its way.
+    await run(`window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`);
+    await until(`!(${visible("state")})`);
+    await new Promise((done) => setTimeout(done, 500));
+    assert.equal(await run(visible("old")), false, "nothing moves under their finger");
+    await run("clearInterval(touching)");
+    await until(visible("old"));
   });
 
   test("nothing to do, and undo", async (t) => {

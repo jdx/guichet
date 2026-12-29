@@ -55,17 +55,32 @@ function match(from, to) {
   }
 }
 
+/** What is on the screen and where, starting with what the user most likely reads. */
+function places() {
+  const seen = [...root().querySelectorAll("[id]")]
+    .map((element) => [element, element.getBoundingClientRect()])
+    .filter(([, { top, bottom, height }]) => height > 0 && bottom > 0 && top < innerHeight);
+  const outer = new Set(seen.map(([element]) => element.parentElement.closest("[id]")));
+  // After a tap, a phone goes on saying that the finger is there.
+  const points = matchMedia("(hover: hover)").matches;
+  const rank = ([element, { top }]) => {
+    // Something new can come between a heading or a list and the row that they read.
+    if (outer.has(element)) return 4;
+    if (!element.matches(".row, .fold")) return 3;
+    if (points && element.matches(":hover")) return 0;
+    return top >= 0 ? 1 : 2;
+  };
+  const ranked = seen.map((place) => ({ element: place[0], top: place[1].top, rank: rank(place) }));
+  return ranked.sort((a, b) => a.rank - b.rank || a.top - b.top);
+}
+
 /** Do `change`, and keep what the user looks at in its place. */
 function inPlace(change) {
   // At the top, the headline and the doubts are what they look at.
-  const seen = scrollY > 0 ? [...root().querySelectorAll("[id]")] : [];
-  const places = seen
-    .map((element) => [element, element.getBoundingClientRect()])
-    .filter(([, { top, height }]) => height > 0 && top >= 0 && top < innerHeight)
-    .map(([element, { top }]) => [element, top]);
+  const seen = scrollY > 0 ? places() : [];
   change();
-  const [kept, top] = places.find(([element]) => element.isConnected) ?? [];
-  if (kept) scrollBy({ top: kept.getBoundingClientRect().top - top, behavior: "instant" });
+  const kept = seen.find(({ element }) => element.isConnected);
+  if (kept) scrollBy({ top: kept.element.getBoundingClientRect().top - kept.top, behavior: "instant" });
 }
 
 /** Load the page, or send a form. Throws unless the Worker answers with the page. */
@@ -86,12 +101,13 @@ function show({ page, title }) {
   updated = Date.now();
 }
 
-/** Say that this page is old. It must not go on saying that nothing was missed. */
+/** Stop saying that nothing was missed. This moves nothing. */
+const doubt = () => document.getElementById("state")?.classList.add("old");
+
+/** Say that this page is old. */
 function outdated() {
-  inPlace(() => {
-    document.getElementById("state")?.classList.add("old");
-    document.getElementById("old")?.removeAttribute("hidden");
-  });
+  doubt();
+  inPlace(() => document.getElementById("old")?.removeAttribute("hidden"));
 }
 
 function later(after) {
@@ -112,7 +128,11 @@ async function update() {
     if (touched + UNTOUCHED > Date.now()) return later(UNTOUCHED);
     show(next);
   } catch {
-    if (mine === started) outdated();
+    if (mine !== started) return;
+    doubt();
+    // The rest would move the page under their finger. The next try is soon.
+    if (touched + UNTOUCHED > Date.now()) return later(UNTOUCHED);
+    outdated();
   }
   later(EVERY);
 }
@@ -155,7 +175,7 @@ for (const kind of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
 function back() {
   if (document.hidden) return;
   const old = Date.now() - updated;
-  if (old > 2 * EVERY) document.getElementById("state")?.classList.add("old");
+  if (old > 2 * EVERY) doubt();
   touched = 0;
   later(Math.max(0, EVERY - old));
 }

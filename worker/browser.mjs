@@ -77,7 +77,8 @@ export async function open(program) {
         const { data } = await tell("Page.captureScreenshot", { captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: await run("document.documentElement.scrollHeight"), scale: 1 } });
         return Buffer.from(data, "base64");
       };
-      return { run, until, picture };
+      const point = (x, y) => tell("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      return { run, until, picture, point };
     },
     async close() {
       const ended = new Promise((done) => child.on("exit", done));
