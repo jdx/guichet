@@ -33,6 +33,9 @@ jobs:
         with:
           backend: github
           cache-generation: v1
+          # Jobs with the same key would share one entry, and only the first to
+          # finish would save what it built.
+          cache-key-suffix: lint
       - run: mise run lint
         env:
           ARBITRE_ONLINE: 1
@@ -67,6 +70,7 @@ jobs:
         with:
           backend: github
           cache-generation: v1
+          cache-key-suffix: test
       - run: mise run test
 
   test-worker:
@@ -85,6 +89,7 @@ jobs:
         with:
           backend: github
           cache-generation: v1
+          cache-key-suffix: test-worker
       - run: mise run test-worker
 
   final:
