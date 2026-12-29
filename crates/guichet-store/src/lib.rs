@@ -244,7 +244,8 @@ impl Store {
                 "INSERT INTO items (subject_id, thread_id, created_at)
                  SELECT DISTINCT subject_id, iif(subject_id IS NULL, id, NULL), ?1 FROM threads t
                  WHERE NOT EXISTS (SELECT 1 FROM items WHERE subject_id = t.subject_id)
-                   AND NOT EXISTS (SELECT 1 FROM items WHERE thread_id = t.id)
+                   AND (t.subject_id IS NOT NULL
+                     OR NOT EXISTS (SELECT 1 FROM items WHERE thread_id = t.id))
                  ON CONFLICT DO NOTHING",
                 now.as_second(),
             ));
@@ -569,14 +570,25 @@ mod tests {
             (status.doubts.contains(&doubt), status.saved.items)
         };
         assert_eq!(doubted(), (true, 0));
-        let check = ready(store.begin_check(Kind::Full, now)).unwrap();
-        let totals = Totals {
-            counted: 0,
-            read: 0,
-            steady: true,
+        let read = || {
+            let check = ready(store.begin_check(Kind::Full, now)).unwrap();
+            let totals = Totals {
+                counted: 0,
+                read: 0,
+                steady: true,
+            };
+            ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
         };
-        ready(store.finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))).unwrap();
+        read();
         assert_eq!(doubted(), (false, 1));
+
+        // An older version finds out what the thread is about.
+        let subject = "INSERT INTO subjects VALUES (1, 5, 'example/widget', 0, 'Issue', '7')";
+        let sql = [sql!(subject), sql!("UPDATE threads SET subject_id = 1")];
+        ready(store.db.batch(&sql)).unwrap();
+        assert_eq!(doubted(), (true, 1));
+        read();
+        assert_eq!(doubted(), (false, 2));
     }
 
     #[test]

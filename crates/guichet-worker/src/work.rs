@@ -26,8 +26,13 @@ pub async fn start(
 }
 
 /// End the claim, whoever holds it. Returns that claim.
-pub async fn stop(store: &Store, request: &StopRequest, now: Timestamp) -> Result<Option<Claim>> {
-    match store.find(&link(&request.link)?).await? {
+pub async fn stop(
+    github: &impl GitHub,
+    store: &Store,
+    request: &StopRequest,
+    now: Timestamp,
+) -> Result<Option<Claim>> {
+    match item(github, store, &link(&request.link)?, now).await? {
         Some(item) => store.stop(item.id, now).await,
         None => Ok(None),
     }
@@ -40,20 +45,25 @@ fn link(text: &str) -> Result<Link> {
     }
 }
 
-/// The item a link is about. GitHub is only asked about what never sent a
-/// notification.
+/// The item a link is about.
+///
+/// GitHub is asked first, because only it knows where a renamed repository or a
+/// moved issue is now. Otherwise the old and the new link would be two items. The
+/// database helps with what GitHub doesn't show to guichet, such as an issue in a
+/// private repository that sent a notification, and while GitHub is down.
 async fn item(
     github: &impl GitHub,
     store: &Store,
     link: &Link,
     now: Timestamp,
 ) -> Result<Option<Item>> {
-    if let Some(item) = store.find(link).await? {
-        return Ok(Some(item));
+    let found = subject(github, link).await;
+    if let Ok(Some(subject)) = &found {
+        return Ok(Some(store.item(subject, now).await?));
     }
-    match subject(github, link).await? {
-        Some(subject) => Ok(Some(store.item(&subject, now).await?)),
-        None => Ok(None),
+    match store.find(link).await? {
+        Some(item) => Ok(Some(item)),
+        None => found.map(|_| None),
     }
 }
 
@@ -84,7 +94,8 @@ async fn subject(github: &impl GitHub, link: &Link) -> Result<Option<Subject>> {
         };
         let kind = match url {
             _ if real.discussion => "Discussion",
-            _ if url.contains("/pull/") => "PullRequest",
+            // https://github.com/OWNER/REPOSITORY/pull/7
+            _ if url.split('/').nth(5) == Some("pull") => "PullRequest",
             _ => "Issue",
         };
         let Some(repo) = get::<Repository>(github, &format!("repos/{}", real.repo)).await? else {
@@ -103,7 +114,20 @@ async fn subject(github: &impl GitHub, link: &Link) -> Result<Option<Subject>> {
 
 /// `None` if it doesn't exist, or doesn't anymore.
 async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Option<T>> {
-    let res = github.get(path, None).await?;
+    let mut res = github.get(path, None).await?;
+    // GitHub redirects from the old name of a repository, and from where an issue
+    // was before it was moved.
+    for _ in 0..3 {
+        if !matches!(res.status, 301 | 302 | 307 | 308) {
+            break;
+        }
+        let location = res.header("location").unwrap_or_default();
+        let Some(path) = location.strip_prefix("https://api.github.com/") else {
+            bail!("GitHub redirected to somewhere else");
+        };
+        let path = path.to_string();
+        res = github.get(&path, None).await?;
+    }
     match res.status {
         200 => serde_json::from_str(&res.body)
             .map(Some)
@@ -129,6 +153,10 @@ mod tests {
             self.1.borrow_mut().push(path.into());
             let body = self.0.iter().find(|(p, _)| *p == path);
             Ok(match body {
+                Some((_, "down")) => Response::new(503, &[], "{}".into()),
+                Some((_, to)) if to.starts_with("https:") => {
+                    Response::new(301, &[("Location", to.to_string())], "{}".into())
+                }
                 Some((_, body)) => Response::new(200, &[], body.to_string()),
                 None => Response::new(404, &[], "{}".into()),
             })
@@ -174,49 +202,138 @@ mod tests {
             assert_eq!(found, ("Discussion".into(), 8));
         }
 
-        // GitHub follows an issue to where it was moved.
+        // GitHub redirects to where an issue was moved.
         let moved = (
             "repos/example/old/issues/3",
+            "https://api.github.com/repositories/5/issues/9",
+        );
+        let there = (
+            "repositories/5/issues/9",
             r#"{"html_url":"https://github.com/example/widget/issues/9"}"#,
         );
-        let found = kind_and_number(vec![moved, REPO], "example/old#3");
+        let found = kind_and_number(vec![moved, there, REPO], "example/old#3");
         assert_eq!(found, ("Issue".into(), 9));
+    }
+
+    #[test]
+    fn a_repository_can_be_called_pull() {
+        let issue = (
+            "repos/pull/pull/issues/7",
+            r#"{"html_url":"https://github.com/pull/pull/issues/7"}"#,
+        );
+        let repo = (
+            "repos/pull/pull",
+            r#"{"id":6,"full_name":"pull/pull","private":false}"#,
+        );
+        let fake = Fake(vec![issue, repo], Default::default());
+        let found = ready(subject(&fake, &link("pull/pull#7").unwrap()));
+        assert_eq!(found.unwrap().unwrap().kind, "Issue");
+    }
+
+    #[test]
+    fn redirects_only_lead_to_github() {
+        for (to, asked) in [
+            ("https://api.github.com.example/x", 1),
+            ("https://api.github.com/repos/example/widget/issues/7", 4),
+        ] {
+            let fake = Fake(
+                vec![("repos/example/widget/issues/7", to)],
+                Default::default(),
+            );
+            assert!(ready(subject(&fake, &link("example/widget#7").unwrap())).is_err());
+            assert_eq!(fake.1.borrow().len(), asked, "{to}");
+        }
+    }
+
+    fn by(session: &str) -> Worker {
+        Worker {
+            agent: "claude".into(),
+            session: session.into(),
+        }
+    }
+
+    fn ask(fake: &Fake, store: &Store, link: &str, session: &str) -> Result<Started> {
+        let request = StartRequest {
+            link: link.into(),
+            by: by(session),
+            take: false,
+        };
+        ready(start(fake, store, &request, Timestamp::UNIX_EPOCH))
+    }
+
+    fn end(fake: &Fake, store: &Store, link: &str) -> Result<Option<Claim>> {
+        let request = StopRequest { link: link.into() };
+        ready(stop(fake, store, &request, Timestamp::UNIX_EPOCH))
     }
 
     #[test]
     fn two_sessions_ask_for_the_same_thing() {
         let fake = Fake(vec![ISSUE, REPO], Default::default());
         let store = Store::in_memory().unwrap();
-        let now = Timestamp::UNIX_EPOCH;
-        let ask = |link: &str, session: &str| {
-            let by = Worker {
-                agent: "claude".into(),
-                session: session.into(),
-            };
-            let request = StartRequest {
-                link: link.into(),
-                by,
-                take: false,
-            };
-            ready(start(&fake, &store, &request, now))
-        };
-        let first = ask("example/widget#7", "1").unwrap();
+        let first = ask(&fake, &store, "example/widget#7", "1").unwrap();
         assert!(matches!(first, Started::Started { .. }), "{first:?}");
-        let second = ask("https://github.com/example/widget/pull/7", "2").unwrap();
+        let link = "https://github.com/example/widget/pull/7";
+        let second = ask(&fake, &store, link, "2").unwrap();
         assert!(matches!(second, Started::Taken { .. }), "{second:?}");
-        // GitHub was asked only once.
-        assert_eq!(fake.1.borrow().len(), 2);
+        let unknown = ask(&fake, &store, "example/widget#1", "1").unwrap();
+        assert_eq!(unknown, Started::Unknown);
+        assert_eq!(end(&fake, &store, link).unwrap().unwrap().by, by("1"));
+        assert_eq!(end(&fake, &store, link).unwrap(), None);
 
-        assert_eq!(ask("example/widget#1", "1").unwrap(), Started::Unknown);
         fake.1.borrow_mut().clear();
-        assert!(ask("example/..#1", "1").is_err());
+        assert!(ask(&fake, &store, "example/..#1", "1").is_err());
         assert!(fake.1.borrow().is_empty());
+    }
 
-        let request = StopRequest {
-            link: "example/widget#7".into(),
+    #[test]
+    fn the_old_and_the_new_link_are_one_item() {
+        let store = Store::in_memory().unwrap();
+        // It is saved under its old address, as after a notification.
+        let before = Subject {
+            repo_id: 4,
+            repo: "example/old".into(),
+            private: false,
+            kind: "Issue".into(),
+            number: 3,
         };
-        let ended = ready(stop(&store, &request, now)).unwrap();
-        assert_eq!(ended.unwrap().by.session, "1");
-        assert_eq!(ready(stop(&store, &request, now)).unwrap(), None);
+        ready(store.item(&before, Timestamp::UNIX_EPOCH)).unwrap();
+        let moved = (
+            "repos/example/old/issues/3",
+            "https://api.github.com/repos/example/widget/issues/7",
+        );
+        let fake = Fake(vec![moved, ISSUE, REPO], Default::default());
+        let old = ask(&fake, &store, "example/old#3", "1").unwrap();
+        assert!(matches!(old, Started::Started { .. }), "{old:?}");
+        let new = ask(&fake, &store, "example/widget#7", "2").unwrap();
+        assert!(matches!(new, Started::Taken { .. }), "{new:?}");
+        assert_eq!(
+            end(&fake, &store, "example/old#3").unwrap().unwrap().by,
+            by("1")
+        );
+    }
+
+    #[test]
+    fn the_database_helps_when_github_doesnt() {
+        let store = Store::in_memory().unwrap();
+        let known = Fake(vec![ISSUE, REPO], Default::default());
+        ask(&known, &store, "example/widget#7", "1").unwrap();
+        end(&known, &store, "example/widget#7").unwrap().unwrap();
+
+        let hidden = Fake(vec![], Default::default());
+        let down = Fake(
+            vec![
+                ("repos/example/widget/issues/7", "down"),
+                ("repos/example/widget/issues/8", "down"),
+            ],
+            Default::default(),
+        );
+        for fake in [&hidden, &down] {
+            let start = ask(fake, &store, "example/widget#7", "1").unwrap();
+            assert!(matches!(start, Started::Started { .. }), "{start:?}");
+            assert!(end(fake, &store, "example/widget#7").unwrap().is_some());
+        }
+        // Down is not the same as unknown.
+        assert!(ask(&down, &store, "example/widget#8", "1").is_err());
+        assert!(end(&down, &store, "example/widget#8").is_err());
     }
 }

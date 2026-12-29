@@ -7,7 +7,7 @@ export class GitHub {
   /** In GitHub's order: the thread it notified about last comes first. */
   list = [];
   requests = [];
-  /** What else there is to read, by path. */
+  /** What else there is to read, by path. A string is a redirect. */
   pages = {};
   down = false;
 
@@ -32,6 +32,7 @@ export class GitHub {
     if (this.down) return response.writeHead(503).end();
     if (url.pathname !== "/notifications") {
       const found = this.pages[url.pathname];
+      if (typeof found === "string") return response.writeHead(301, { location: found }).end("{}");
       return response.writeHead(found ? 200 : 404).end(JSON.stringify(found ?? {}));
     }
     const size = Number(url.searchParams.get("per_page"));

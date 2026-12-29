@@ -88,7 +88,7 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
-            "/stop" => json(&work::stop(&store, &request(&body)?, clock()).await?),
+            "/stop" => json(&work::stop(&host, &store, &request(&body)?, clock()).await?),
             _ => bail!("there is no {path}"),
         }
     };

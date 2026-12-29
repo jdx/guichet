@@ -147,7 +147,7 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
   t.after(() => server.close());
 
-  // The test before this one saved a notification about it.
+  // GitHub doesn't show it, but the test before this one saved a notification.
   const link = "https://github.com/example/widget/issues/7";
   let run = await guichet("one", "start", link);
   assert.equal(run.stdout, `Started example/widget#7. It is yours: ${link}\n`);
@@ -155,15 +155,17 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   run = await guichet("two", "start", link);
   assert.equal(run.code, 1);
   assert.match(run.stdout, /is taken: claude \(session one\), started/);
-  assert.deepEqual(github.requests, []);
 
   // GitHub knows this one, but never sent a notification.
   github.pages = {
     "/repos/example/other/issues/3": { html_url: "https://github.com/example/other/pull/3" },
     "/repos/example/other": { id: 2, full_name: "example/other", private: false },
+    "/repos/example/before/issues/3": "https://api.github.com/repos/example/other/issues/3",
   };
   run = await guichet("two", "start", "example/other#3");
   assert.match(run.stdout, /yours: https:\/\/github.com\/example\/other\/pull\/3/);
+  run = await guichet("one", "start", "https://github.com/example/before/issues/3");
+  assert.match(run.stdout, /^example\/other#3 is taken: claude \(session two\)/);
   assert.ok(github.requests.every((r) => r.method === "GET"));
   run = await guichet("two", "start", "example/other#4");
   assert.match(run.stderr, /GitHub doesn't show example\/other#4/);

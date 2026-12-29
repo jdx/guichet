@@ -36,10 +36,9 @@ stops, an end, so the history stays.
 Issues, pull requests and discussions share their numbers within a repository. So
 `example/widget#7` is enough, and a link of the wrong kind still finds the item.
 
-guichet looks in its own database first. It asks GitHub only about what it has
-never seen, and then uses the address GitHub answers with, because the
-repository may have been renamed or the issue moved. A repository that was
-renamed after its last notification is found that way as well.
+guichet asks GitHub where a link leads now, because a repository may have been
+renamed or an issue moved. So the old and the new link are the same item. It looks
+in its own database if GitHub doesn't show the link, or can't be reached.
 
 The Worker asks, with the token it reads notifications with. That token can't read
 private repositories. So what is private can only be claimed once a notification
@@ -54,4 +53,5 @@ that agents run print only the repository, number and link, never a title.
 
 - An item is about one subject. An issue and the pull request that fixes it
   have an item each.
+- If an issue is moved while someone works on it, the claim stays at the old place.
 - Items have no state besides being worked on or not. A closed issue still has one.

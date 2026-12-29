@@ -66,7 +66,8 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
                (SELECT count(*) FROM items) AS items,
                (SELECT count(*) FROM threads t
                 WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.subject_id = t.subject_id)
-                  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id)) AS without_item"
+                  AND (t.subject_id IS NOT NULL
+                    OR NOT EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id))) AS without_item"
             ),
             sql!(
                 "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
