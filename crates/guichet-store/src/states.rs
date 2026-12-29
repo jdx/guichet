@@ -105,29 +105,39 @@ impl Store {
         results[0].iter().map(parse).collect()
     }
 
-    /// Save what a look found, and when to look again. If there was a notification
-    /// meanwhile, it stays due.
+    /// Save what a look found, and when to look again. This does nothing if there was a
+    /// notification or another look meanwhile, because then this one may be outdated.
     pub async fn looked(&self, at: &Due, look: &Look, again: Option<Timestamp>) -> Result<()> {
+        let id = at.subject_id;
         let again = again.map(Timestamp::as_second);
-        let state = match look {
+        let save = match look {
             Look::Unchanged => sql!(
-                "UPDATE states SET error = NULL WHERE subject_id = ?1 AND error IS NOT NULL",
-                at.subject_id,
+                "UPDATE states SET due_at = ?3, error = NULL WHERE subject_id = ?1 AND due_at = ?2",
+                id,
+                at.due_at,
+                again,
             ),
             Look::Failed(error) => sql!(
-                "UPDATE states SET error = ?2 WHERE subject_id = ?1",
-                at.subject_id,
+                "UPDATE states SET due_at = ?3, error = ?4 WHERE subject_id = ?1 AND due_at = ?2",
+                id,
+                at.due_at,
+                again,
                 error,
             ),
             Look::Hidden => sql!(
-                "UPDATE states SET etag = NULL, error = NULL, hidden = 1, waiting = 0
-                 WHERE subject_id = ?1",
-                at.subject_id,
+                "UPDATE states SET due_at = ?3, etag = NULL, error = NULL, hidden = 1, waiting = 0
+                 WHERE subject_id = ?1 AND due_at = ?2",
+                id,
+                at.due_at,
+                again,
             ),
             Look::Seen(state) => sql!(
-                "UPDATE states SET etag = ?2, error = NULL, hidden = 0, closed = ?3, answered = ?4,
-                   word_by = ?5, word_at = ?6, waiting = ?7 WHERE subject_id = ?1",
-                at.subject_id,
+                "UPDATE states SET due_at = ?3, etag = ?4, error = NULL, hidden = 0, closed = ?5,
+                   answered = ?6, word_by = ?7, word_at = ?8, waiting = ?9
+                 WHERE subject_id = ?1 AND due_at = ?2",
+                id,
+                at.due_at,
+                again,
                 state.etag,
                 i64::from(state.closed),
                 i64::from(state.answered),
@@ -136,13 +146,7 @@ impl Store {
                 i64::from(state.waiting),
             ),
         };
-        let due = sql!(
-            "UPDATE states SET due_at = ?3 WHERE subject_id = ?1 AND due_at = ?2",
-            at.subject_id,
-            at.due_at,
-            again,
-        );
-        self.db.batch(&[state, due]).await?;
+        self.db.batch(&[save]).await?;
         Ok(())
     }
 
@@ -282,6 +286,17 @@ mod tests {
         notify(&store, 1, 111);
         ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
         assert_eq!(ready(store.due(at(111), 1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_slow_look_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = ready(store.due(at(110), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
+        ready(store.looked(&due, &waits(90), Some(at(900)))).unwrap();
+        assert!(ready(store.waiting(at(0))).unwrap().items.is_empty());
+        assert!(ready(store.due(at(999), 1)).unwrap().is_empty());
     }
 
     #[test]

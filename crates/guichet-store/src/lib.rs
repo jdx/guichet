@@ -269,6 +269,15 @@ impl Store {
                 "DELETE FROM items WHERE thread_id IS NOT NULL AND EXISTS
                    (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.subject_id IS NOT NULL)"
             ));
+            // The same for one from before there were states.
+            statements.push(sql!(
+                "INSERT INTO states (subject_id, due_at)
+                 SELECT DISTINCT s.id, ?1 FROM threads t JOIN subjects s ON s.id = t.subject_id
+                 WHERE s.type IN ('Issue', 'PullRequest', 'Discussion')
+                   AND NOT EXISTS (SELECT 1 FROM states WHERE subject_id = s.id)
+                 ON CONFLICT DO NOTHING",
+                now.as_second(),
+            ));
         }
         let results = self.db.batch(&statements).await?;
         match results.get(2) {
@@ -685,8 +694,10 @@ mod tests {
         let sql = [sql!(subject), sql!("UPDATE threads SET subject_id = 1")];
         ready(store.db.batch(&sql)).unwrap();
         assert_eq!(doubted(), (true, 1));
+        assert!(ready(store.due(now, 9)).unwrap().is_empty());
         read();
         assert_eq!(doubted(), (false, 1));
+        assert_eq!(ready(store.due(now, 9)).unwrap().len(), 1);
     }
 
     #[test]

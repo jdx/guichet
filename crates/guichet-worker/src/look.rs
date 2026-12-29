@@ -21,8 +21,6 @@ const LONGEST: SignedDuration = SignedDuration::from_secs(40);
 /// Nothing tells guichet that the user has answered, so it looks again.
 const AGAIN: SignedDuration = SignedDuration::from_mins(10);
 const AFTER_FAILURE: SignedDuration = SignedDuration::from_mins(30);
-/// Closing something also changes labels and branches. Nobody answers this fast.
-const CLOSING: SignedDuration = SignedDuration::from_secs(10);
 const PER_PAGE: i64 = 100;
 
 /// Look at what is due. An `Err` is about the run, or about the last item. That one
@@ -109,7 +107,6 @@ struct Thing {
     state: String,
     comments: i64,
     created_at: Timestamp,
-    updated_at: Timestamp,
     /// GitHub doesn't have this for discussions.
     #[serde(default)]
     closed_at: Option<Timestamp>,
@@ -173,10 +170,6 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
         ..State::default()
     };
     let closed_at = thing.closed_at.filter(|_| state.closed);
-    if closed_at.is_some_and(|closed| thing.updated_at.duration_since(closed) <= CLOSING) {
-        return Ok(Look::Seen(state));
-    }
-
     let opening = thing.created_at;
     let post = Post {
         user: thing.user,
@@ -396,7 +389,7 @@ mod tests {
             world.waiting().pop()
         };
         let waits = |who: &str, since, answered| Some((who.to_string(), since, answered));
-        let cases: [(&str, Option<i64>, Comments, _); 11] = [
+        let cases: [(&str, Option<i64>, Comments, _); 12] = [
             ("someone", None, &[], waits("someone", 100, false)),
             ("me", None, &[], None),
             ("ci[bot]", None, &[], None),
@@ -412,6 +405,12 @@ mod tests {
             // Closing it was the answer.
             ("someone", Some(300), &[("someone", 299)], None),
             ("someone", Some(300), &[("ci[bot]", 900)], None),
+            (
+                "me",
+                Some(300),
+                &[("someone", 303)],
+                waits("someone", 303, true),
+            ),
             (
                 "someone",
                 Some(300),
