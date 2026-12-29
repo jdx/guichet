@@ -67,8 +67,9 @@ def gh(*args):
 
 
 def whole_list():
-    """GitHub's whole list. Reading it again until it holds still is the only way
-    to know that no thread moved to a page that was already read."""
+    """GitHub's whole list. If its length changes during the read, a thread may have
+    moved to a page that was already read, so it is read again. A thread that
+    changes meanwhile is left for the next record: a busy list never holds still."""
 
     def count():
         head = gh("--method", "GET", "--include", "notifications?all=true&per_page=1")
@@ -168,7 +169,7 @@ def record(folder):
     data = {"list": whole_list(), "called": called, "unread": unread}
     # What came while this was reading has until then plus the allowed delay.
     data["at"] = int(time.time())
-    path = os.path.join(folder, now.strftime("%Y%m%dT%H%M%SZ.json"))
+    path = os.path.join(folder, now.strftime(f"%Y%m%dT%H%M%SZ-{os.getpid()}.json"))
     with open(path + ".partial", "w") as file:
         json.dump(data, file)
     os.rename(path + ".partial", path)
@@ -265,6 +266,8 @@ def compare(folder, config):
             elif not later and now >= due:
                 day["NO NOTICE"] += 1
                 problems.add(f"{call} isn't saved")
+            elif not later:
+                day["not due"] += 1
     columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE", "UNREAD"]
     print("day     " + "".join(f"{c:>11}" for c in columns))
     for day, counts in sorted(days.items()):
