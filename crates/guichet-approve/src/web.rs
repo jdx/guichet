@@ -175,6 +175,7 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
         return Ok(Html(page::too_many()).into_response());
     }
     let reading = match links.len() {
+        0 => return Ok(Html(page::nothing(app.desk.config.guichet.as_ref())).into_response()),
         1 => "this pull request".to_string(),
         n => format!("{n} pull requests"),
     };

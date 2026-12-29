@@ -84,6 +84,10 @@ pub fn too_many() -> String {
     whole("Too many", html! { p { (text) } (back(None)) })
 }
 
+pub fn nothing(guichet: Option<&Url>) -> String {
+    whole("Nothing is selected", back(guichet))
+}
+
 fn back(guichet: Option<&Url>) -> Markup {
     html! {
         p.buttons {
@@ -196,7 +200,6 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
     }
     let shown: Vec<_> = choices.iter().collect();
     let title = match (choices.len(), approved.len(), refused.len()) {
-        (0, 0, 0) => "Nothing is selected",
         (0, _, 0) => "Already approved",
         (0, ..) => "Nothing can be approved here",
         (1, ..) => "Approve this pull request?",

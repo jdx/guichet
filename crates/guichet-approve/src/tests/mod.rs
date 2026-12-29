@@ -972,6 +972,20 @@ fn says_at_once_what_it_reads() {
 }
 
 #[test]
+fn reads_nothing_without_a_link() {
+    let setup = Setup::new();
+    for path in ["/confirm", "/confirm?action=withdraw"] {
+        let page = setup.get(path).text;
+        assert!(
+            page.contains("<h1 tabindex=\"-1\">Nothing is selected</h1>"),
+            "{page}"
+        );
+        assert!(page.contains("Back to guichet"), "{page}");
+        assert!(!page.contains("Reading"), "{page}");
+    }
+}
+
+#[test]
 fn leads_back_to_guichet_only_if_it_knows_where_that_is() {
     let setup = Setup::new();
     let button = r#"href="https://guichet.example/">Back to guichet<"#;
