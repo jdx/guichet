@@ -824,13 +824,15 @@ fn a_required_check_can_be_from_a_review_bot() {
     let judge = |conclusion: &str| {
         let (go, mut seen) = world();
         seen.checks[3].conclusion = Some(conclusion.into());
-        seen.checks[3].summary = "Bugbot Review: found nothing".into();
+        seen.checks[3].summary = "Bugbot completed review and found 1 potential issue".into();
         let mut rules = rules();
         rules.ci.push("cursor:Cursor Bugbot".into());
         judge(&go, &seen, &rules)
     };
     assert_eq!(judge("success"), Verdict::Mark);
-    assert!(matches!(judge("neutral"), Verdict::Wait(_)));
+    // That is a finished review, but a required check has to pass.
+    let not_passed = vec!["Cursor Bugbot hasn't passed".to_string()];
+    assert_eq!(judge("neutral"), Verdict::Wait(not_passed));
 }
 
 #[test]
