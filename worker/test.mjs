@@ -222,8 +222,8 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   assert.match(run.stdout, /isn't yours: claude \(session two\)/);
   run = await guichet("two", "start", "not a link\nat all");
   assert.match(run.stderr, /^Error: .*not a link\\nat all.*\n$/);
-  run = await guichet("two", "start", "example/other#4");
-  assert.match(run.stderr, /^Error: GitHub doesn't show example\/other#4 .*\n$/);
+  run = await guichet("two", "start", "\nexample/other#4");
+  assert.match(run.stderr, /^Error: GitHub doesn't show "\\nexample\/other#4" .*\n$/);
 
   const list = async () => (await guichet("one", "list")).stdout.trim().split("\n");
   assert.equal((await list()).length, 2);

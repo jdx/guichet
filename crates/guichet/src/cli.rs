@@ -138,7 +138,7 @@ fn start(args: StartWork) -> Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
         Started::Unknown => bail!(
-            "GitHub doesn't show {} to guichet, so it can't be claimed. That is normal in a \
+            "GitHub doesn't show {:?} to guichet, so it can't be claimed. That is normal in a \
              private repository that never sent a notification",
             request.link
         ),
