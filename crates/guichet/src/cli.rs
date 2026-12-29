@@ -3,7 +3,8 @@ use crate::config::Config;
 use crate::session;
 use eyre::{Result, bail};
 use guichet_core::{
-    Claim, Gap, InProgress, Link, StartRequest, Started, Status, StopRequest, Stopped, Worker, ago,
+    Claim, Comparison, Gap, InProgress, Link, StartRequest, Started, Status, StopRequest, Stopped,
+    Worker, ago,
 };
 use jiff::Timestamp;
 use std::process::ExitCode;
@@ -226,6 +227,23 @@ fn print_status(status: &Status, now: Timestamp) {
             _ => "threads left the list in it",
         };
         println!("    {} to {}: {note}", gap.from, gap.to);
+    }
+    if let Some(found) = &status.comparison {
+        let Comparison {
+            missing,
+            late,
+            unread,
+            ..
+        } = found;
+        println!(
+            "  Compared      {missing} missing, {late} late, {unread} not checked ({}{})",
+            ago(found.at, now),
+            if found.is_overdue(now) {
+                ", OVERDUE"
+            } else {
+                ""
+            }
+        );
     }
     println!();
     if let Some(error) = &status.error {

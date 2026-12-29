@@ -17,6 +17,9 @@ pub const GAP: SignedDuration = SignedDuration::from_mins(5);
 
 /// Without a complete read of the list for this long, guichet isn't sure.
 pub const LONGEST_WITHOUT_LIST: SignedDuration = SignedDuration::from_mins(45);
+/// The independent check runs a few times a day. After this long, something is
+/// wrong with it.
+pub const LONGEST_WITHOUT_COMPARISON: SignedDuration = SignedDuration::from_hours(12);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -66,6 +69,27 @@ pub struct Status {
     pub last_check: Option<Timestamp>,
     /// The latest check, if it failed.
     pub error: Option<String>,
+    /// What the independent check found, if it ever ran.
+    pub comparison: Option<Comparison>,
+}
+
+/// What `scripts/independent-check` found when it compared guichet with GitHub.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Comparison {
+    /// When it last read GitHub's list.
+    pub at: Timestamp,
+    /// Threads, mentions, assignments and review requests that aren't saved.
+    pub missing: u32,
+    /// What was saved, but too late.
+    pub late: u32,
+    /// What it couldn't read on GitHub, so something may be missing there.
+    pub unread: u32,
+}
+
+impl Comparison {
+    pub fn is_overdue(&self, now: Timestamp) -> bool {
+        now.duration_since(self.at) > LONGEST_WITHOUT_COMPARISON
+    }
 }
 
 /// GitHub's list at the last complete full read.
@@ -111,6 +135,8 @@ pub struct Report {
     pub longest_without_check: i64,
     /// The same without a complete read of the list.
     pub longest_without_list: i64,
+    /// Seconds after which the independent check is overdue.
+    pub longest_without_comparison: i64,
 }
 
 impl Report {
@@ -119,6 +145,7 @@ impl Report {
             status,
             longest_without_check: GAP.as_secs(),
             longest_without_list: LONGEST_WITHOUT_LIST.as_secs(),
+            longest_without_comparison: LONGEST_WITHOUT_COMPARISON.as_secs(),
         }
     }
 }

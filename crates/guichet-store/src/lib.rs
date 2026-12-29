@@ -7,10 +7,11 @@ mod turn;
 
 use database::sql;
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
-use guichet_core::{Kind, Outcome, Report, Totals};
+use guichet_core::{Comparison, InProgress, Kind, Outcome, Report, Totals};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
@@ -25,11 +26,12 @@ const GITHUB: &str = "github";
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
     include_str!("items.sql"),
+    include_str!("comparison.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -269,7 +271,8 @@ impl Store {
         }
     }
 
-    /// What the status page shows: the last report, and what changed since.
+    /// What the status page shows: the last report, what changed since, and what is
+    /// being worked on.
     pub async fn page(&self) -> Result<Row> {
         let mut results = self
             .db
@@ -283,7 +286,31 @@ impl Store {
             )])
             .await?;
         let row = results.pop().and_then(|mut rows| rows.pop());
-        row.ok_or_eyre("the database's answer is incomplete")
+        let mut row = row.ok_or_eyre("the database's answer is incomplete")?;
+        let work = self.in_progress().await?;
+        let work = work.iter().map(|InProgress { item, claim }| {
+            json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since })
+        });
+        row.insert("work".into(), work.collect());
+        Ok(row)
+    }
+
+    /// Save what the independent check found. A look at older records doesn't
+    /// replace a newer result.
+    pub async fn compared(&self, found: Comparison, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO comparison (id, at, missing, late, unread) VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET at = excluded.at, missing = excluded.missing,
+               late = excluded.late, unread = excluded.unread WHERE excluded.at >= at",
+                // A clock that is ahead must not hide that the check has stopped.
+                found.at.min(now).as_second(),
+                found.missing,
+                found.late,
+                found.unread,
+            )])
+            .await?;
+        Ok(())
     }
 
     /// What was saved and when, for the independent check, which compares it with
@@ -796,6 +823,37 @@ mod tests {
         // The page can tell that the list is newer than the report.
         read();
         assert_eq!(current(), 0);
+    }
+
+    #[test]
+    fn what_the_independent_check_misses_is_a_doubt() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let found = |second, missing| Comparison {
+            at: at(second),
+            missing,
+            late: 2,
+            unread: 0,
+        };
+        let status = || {
+            let status = ready(status(&store, at(100))).unwrap();
+            let doubt = "The independent check found something that isn't saved.".to_string();
+            (status.comparison, status.doubts.contains(&doubt))
+        };
+        assert_eq!(status(), (None, false));
+        for (sent, saved, doubt) in [
+            (found(50, 0), found(50, 0), false),
+            (found(60, 3), found(60, 3), true),
+            // It looked at older records.
+            (found(55, 0), found(60, 3), true),
+            // Its clock is ahead.
+            (found(9000, 0), found(100, 0), false),
+        ] {
+            ready(store.compared(sent, at(100))).unwrap();
+            assert_eq!(status(), (Some(saved), doubt));
+        }
+        assert!(!found(0, 0).is_overdue(at(12 * 3600)));
+        assert!(found(0, 0).is_overdue(at(12 * 3600 + 1)));
     }
 
     #[test]

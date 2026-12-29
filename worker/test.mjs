@@ -27,6 +27,7 @@ function row(change = {}, status = {}) {
       },
       longest_without_check: 300,
       longest_without_list: 2700,
+      longest_without_comparison: 43200,
     }),
     current: 1,
     last_check: NOW - 30,
@@ -51,6 +52,33 @@ test("the page never claims more than it knows", () => {
   assert.match(why(row({ last_check: NOW + 2100 }), NOW + 2101), /complete read of the list was 45/);
   assert.match(why(row({}, { doubts: ["Nothing was checked."] })), /Nothing was checked/);
   assert.match(render({}, NOW, undefined, "n"), /<title>Not sure/);
+});
+
+test("the page shows what is being worked on", () => {
+  assert.match(render(row({ work: [] }), NOW, undefined, "n"), /Nobody has claimed anything/);
+  const work = [
+    {
+      name: "example/widget#7",
+      url: "https://github.com/example/widget/issues/7",
+      by: { agent: "claude", session: "one<two" },
+      since: at(NOW - 7200),
+    },
+    { name: "x", url: '"><script>', by: { agent: "<script>", session: "" }, since: at(NOW) },
+  ];
+  const html = render(row({ work }), NOW, undefined, "n");
+  assert.match(html, /<a href="https:[^"]+\/issues\/7">example\/widget#7<\/a><br>claude, started 2 hours/);
+  assert.match(html, /one&#60;two/);
+  assert.ok(!html.includes("<script"));
+});
+
+test("the page shows the independent check once it has run", () => {
+  const html = (comparison) => render(row({}, { comparison }), NOW, undefined, "n");
+  for (const none of [undefined, null]) assert.doesNotMatch(html(none), /ndependent check/);
+  const found = { at: at(NOW - 7200), missing: 0, late: 0, unread: 0 };
+  assert.match(html(found), /<dt>Independent check<\/dt><dd>nothing missing, 2 hours ago</);
+  assert.match(html({ ...found, missing: 2, late: 1, unread: 3 }), /2 missing, 1 late, 3 not checked/);
+  assert.doesNotMatch(html(found), /overdue/);
+  assert.match(html({ ...found, at: at(NOW - 43201) }), /overdue. It last ran 12 hours ago/);
 });
 
 test("text from outside stays text", () => {
@@ -135,12 +163,20 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   };
   const good = await compare(record);
   assert.equal(good.code, 0, good.stdout + good.stderr);
+  // Moving the first check left a gap, which is another reason not to be sure.
+  const doubted = () => now.doubts.some((doubt) => /independent check/.test(doubt));
+  now = await status();
+  const found = { at: at(last - 1200).replace(".000", ""), missing: 0, late: 0, unread: 0 };
+  assert.deepEqual([doubted(), now.comparison], [false, found]);
   record.list.push({ id: "999", updated_at: at(first) });
   record.called.push([1, "Issue", 999, at(first), "mention"]);
   const bad = await compare(record);
   assert.equal(bad.code, 1);
   assert.match(bad.stdout, /^thread 999, .* is missing/m);
   assert.match(bad.stdout, /^mention at .* in Issue 999 .* isn't saved/m);
+  now = await status();
+  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2 }]);
+  assert.match((await guichet("1", "status")).stdout, /Compared +2 missing, 0 late, 0 not checked/);
 });
 
 /** The local D1, past the Worker, which has no way in for this. */
@@ -252,7 +288,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/start", "/stop"]) {
+      for (const path of ["/saved", "/compared", "/start", "/stop"]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }
@@ -266,5 +302,10 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
   // The first test left a report in the database.
-  assert.match(await page.text(), /<dt>GitHub lists<\/dt><dd>122</);
+  const html = await page.text();
+  assert.match(html, /<dt>GitHub lists<\/dt><dd>122</);
+  assert.match(html, /Nobody has claimed anything/);
+  await guichet("one", "start", "example/widget#8");
+  assert.match(await (await fetch(`${signedIn}/`)).text(), /issues\/8">example\/widget#8<\/a><br>claude/);
+  await guichet("one", "stop", "example/widget#8");
 });
