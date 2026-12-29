@@ -77,7 +77,7 @@ const DEPENDENCY_FILES: &[&str] = &[
     "setup.py",
 ];
 
-const LOCK_WORDS: &[&str] = &["lock", "lockfile", "pylock"];
+const LOCK_WORDS: &[&str] = &["lock", "locked", "lockfile", "pylock"];
 const DATA_FORMATS: &[&str] = &["hcl", "json", "nix", "toml", "txt", "xml", "yaml", "yml"];
 
 /// `cargo.lock` and `pnpm-lock.yaml`, but not `clock.rs` or `lock.rs`. Many tools have
@@ -159,6 +159,8 @@ mod tests {
             "MODULE.bazel.lock",
             "conda-lock.yml",
             "lockfile",
+            "gems.locked",
+            "widget.opam.locked",
         ] {
             assert_eq!(risks(path), [Dependencies], "{path}");
         }
@@ -168,6 +170,7 @@ mod tests {
             "src/blocks/list.json",
             "src/clock.json",
             "src/lock.rs",
+            "src/locked.rs",
             "src/file_lock.rs",
             "web/unlock-button.tsx",
             "docs/locking.md",
