@@ -80,7 +80,14 @@ run = ["aube exec vitepress build", "node .vitepress/check-links.js"]
 
 [tasks.ci]
 description = "Run everything CI runs"
-depends = ["lint", "test", "test-worker", "test-approvals", "render", "build-docs"]
+depends = [
+  "lint",
+  "test",
+  "test-worker",
+  "test-approvals",
+  "render",
+  "build-docs",
+]
 
 [tasks.build-approvals]
 description = "Build the optional self-hosted approval Worker"
