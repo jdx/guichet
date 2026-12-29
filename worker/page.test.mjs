@@ -33,7 +33,7 @@ test("the page never claims more than it knows", () => {
     [{}, { list: { at: at(NOW - 2701), counted: 1, saved: 1 } }, /complete read of the list was 45 min ago/],
     [{}, { doubts: ["Nothing was checked."] }, /Nothing was checked/],
     [{ waiting: waiting([item(7)], { behind: 1, total: 9 }) }, {}, /still has to look at 1 thing that/],
-    [{ waiting: waiting([item(7)], { behind: 1540, total: 1850 }) }, {}, /1,540 of 1,850 things .* about 3 more hours. The newest and what has waited longest take turns/],
+    [{ waiting: waiting([item(7)], { behind: 1540, total: 1850 }) }, {}, /1,540 of 1,850 things .* about 2 more hours. The newest and what has waited longest take turns/],
     [{ waiting: waiting([item(7)], { failed: 2 }) }, {}, /couldn't look at 2 things/],
     [{ pulls: undefined }, {}, /hasn't searched for your pull requests/],
     [{ pulls: pulls({ partial: true }) }, {}, /may be missing. The last search for them was 1 min ago/],

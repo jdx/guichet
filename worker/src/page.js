@@ -14,8 +14,11 @@ const MOST_APPROVALS = 50;
 const ROWS = { waiting: 6, ready: 7, stuck: 6 };
 /** With more to look at, guichet has just started, and not just fallen behind. */
 const FIRST_START = 100;
-/** About so many items does the Worker look at in an hour. */
-const LOOKS_AN_HOUR = 500;
+/**
+ * About so many items does the Worker look at in an hour: half of what it may use of GitHub's
+ * hourly limit, with almost two requests for each.
+ */
+const LOOKS_AN_HOUR = 900;
 
 /**
  * `row` is what `Store::page` in `guichet-store` returns, and `settings` has the ones

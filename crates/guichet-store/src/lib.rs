@@ -31,9 +31,12 @@ const CLOCKS: SignedDuration = SignedDuration::from_mins(5);
 /// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
 
+/// How many missing things have their names saved.
+const MOST_NAMES: usize = 20;
+
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -41,6 +44,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("comparison.sql"),
     include_str!("states.sql"),
     include_str!("pulls.sql"),
+    include_str!("missing.sql"),
     include_str!("done.sql"),
     include_str!("unrecognized.sql"),
 ];
@@ -330,15 +334,20 @@ impl Store {
                 found.at
             );
         }
+        // It is shown in full, so a mistake there can't make the page endless.
+        let short = |name: &String| name.chars().take(200).collect::<String>();
+        let names: Vec<_> = found.names.iter().take(MOST_NAMES).map(short).collect();
         self.db
             .batch(&[sql!(
-                "INSERT INTO comparison (id, at, missing, late, unread) VALUES (1, ?1, ?2, ?3, ?4)
+                "INSERT INTO comparison (id, at, missing, late, unread, names)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (id) DO UPDATE SET at = excluded.at, missing = excluded.missing,
-               late = excluded.late, unread = excluded.unread",
+               late = excluded.late, unread = excluded.unread, names = excluded.names",
                 found.at.min(now).as_second(),
                 found.missing,
                 found.late,
                 found.unread,
+                serde_json::to_string(&names)?,
             )])
             .await?;
         Ok(())
@@ -889,11 +898,17 @@ mod tests {
             missing,
             late: 2,
             unread: 0,
+            names: vec![],
+        };
+        let doubt = || {
+            let doubts = ready(status(&store, at(100))).unwrap().doubts;
+            doubts
+                .into_iter()
+                .find(|doubt| doubt.contains("independent check"))
         };
         let status = || {
             let status = ready(status(&store, at(100))).unwrap();
-            let doubt = "The independent check found something that isn't saved.".to_string();
-            (status.comparison, status.doubts.contains(&doubt))
+            (status.comparison, doubt().is_some())
         };
         assert_eq!(status(), (None, false));
         for (sent, saved, doubt) in [
@@ -910,6 +925,26 @@ mod tests {
         ready(store.compared(found(401, 1), at(100))).unwrap_err();
         assert_eq!(status(), (Some(found(100, 0)), false));
         assert!(!found(0, 0).is_overdue(at(12 * 3600)));
+
+        let named = |missing, names: &[&str]| {
+            let names = names.iter().map(|name| name.to_string()).collect();
+            let sent = Comparison {
+                names,
+                ..found(70, missing)
+            };
+            ready(store.compared(sent, at(100))).unwrap();
+            doubt().unwrap()
+        };
+        let start = "The independent check found something that isn't saved";
+        assert_eq!(named(1, &[]), format!("{start}."));
+        let (a, b) = ("example/widget#7", "example/gadget#8");
+        assert_eq!(named(1, &[a]), format!("{start}: {a}."));
+        assert_eq!(named(5, &[a, b]), format!("{start}: {a}; {b}; and 3 more."));
+        let long = "x".repeat(999);
+        let doubt = named(30, &[long.as_str(); 30]);
+        assert_eq!(doubt.matches(&"x".repeat(200)).count(), 20);
+        assert!(doubt.ends_with("x; and 10 more."));
+        assert!(doubt.len() < 20 * 203 + 100);
         assert!(found(0, 0).is_overdue(at(12 * 3600 + 1)));
     }
 

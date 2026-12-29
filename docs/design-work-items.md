@@ -79,10 +79,10 @@ after the check that found it, and once more two minutes later. GitHub can take 
 seconds to show a review. The user's own answers send no notification. So it looks
 at everything on the list again every 10 minutes. That is free while nothing changed.
 
-Looking never gets in the way of catching. It takes at most about 30 requests a minute,
-and stops when a third of GitHub's hourly limit is left, because other programs share
-it. What is new and what has waited longest take turns. After the first start, it takes
-a few hours to go through everything.
+Looking never gets in the way of catching. It takes at most about 50 requests a minute, and
+less if little of GitHub's hourly limit is left. [What it costs](#what-it-costs) has the
+details. What is new and what has waited longest take turns. After the first start, it can
+take some hours to go through everything.
 
 The page isn't sure while items are overdue for a look, or a look has failed, which is tried
 again after half an hour. What the Worker can't see, such as items in private repositories,
@@ -111,7 +111,8 @@ It never merges anything, and no AI is involved:
 One that is shown as ready too early is much worse than one that is missing. So anything
 that guichet can't read, doesn't know or saw too long ago keeps a pull request from being
 ready. After a new commit, it waits for five minutes, because checks need some time to show
-up. Before it calls one ready, it asks GitHub once more if anything has changed.
+up. GitHub's own times tell how old a commit is at least, so an older pull request doesn't
+have to wait. Before it calls one ready, it asks GitHub once more if anything has changed.
 
 One that needs work is **stuck** if nobody has claimed it and nothing has changed for 4
 hours, or as many as the `STUCK_HOURS` setting says. The page lists the ready and
@@ -182,11 +183,26 @@ GitHub which open ones that branch belongs to. Drafts and those of others are ne
 
 ### What it costs
 
-This shares the 30 requests a minute with [who is waiting](#who-is-waiting), which comes
-first, and stops at the same limit. A look takes about seven requests, and three if nothing
-was written since the last one. A list of more than 300 checks or comments counts as
-unreadable, so that one pull request can't use up the budget. Every look is repeated: after 5 minutes while something is
-running, after 10 if it is ready, and after 30 otherwise.
+This shares each run with [who is waiting](#who-is-waiting), which comes first but
+starts nothing new after half of the requests or half of the time. A third of GitHub's
+hourly limit is left to others and to catching. The Worker spreads the rest over the
+hour, up to about 100 requests a minute. If there is a lot to do at once, it may use
+twice its even share, and gets less later.
+
+A look takes about seven requests, and three if nothing was written since the last one. A
+list of more than 300 checks or comments counts as unreadable, so that one pull request can't
+use up the budget. When guichet looks again depends on what it found:
+
+| | Next look |
+| --- | --- |
+| Something changed | Once GitHub shows all of it: 2 minutes later, or 5 after a new commit |
+| Something is running, or GitHub doesn't know yet if it can be merged | 5 to 30 minutes, longer if nothing has changed for a while |
+| No check has finished | 5 minutes to 2 hours, in the same way |
+| Ready | 10 minutes |
+| Anything else | 30 minutes, or up to 2 hours if nothing has changed for a day |
+
+`crates/guichet-worker/src/load.rs` simulates a hundred open pull requests with steady
+changes, and checks that this keeps up.
 
 ## Text from strangers
 

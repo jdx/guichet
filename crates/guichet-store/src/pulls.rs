@@ -2,7 +2,9 @@
 
 use crate::database::sql;
 use crate::{Store, one, parse};
-use guichet_core::{Around, Blocker, Facts, Item, PullState, Size, is_stuck, judge};
+use guichet_core::{
+    Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_stuck, judge,
+};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -180,7 +182,7 @@ impl Store {
     }
 
     /// Save what a search found. What isn't in there is closed or a draft now, unless
-    /// the search was `partial`. What changed is due.
+    /// the search was `partial`. What changed is due once GitHub shows all of the change.
     pub async fn searched(
         &self,
         found: &[Found],
@@ -194,14 +196,16 @@ impl Store {
                 sql!(
                     "INSERT INTO pulls (repo, number, title, updated_at, due_at)
                      SELECT e.value ->> '$.repo', e.value ->> '$.number', e.value ->> '$.title',
-                       e.value ->> '$.updated_at', ?2
+                       e.value ->> '$.updated_at', max(?2, (e.value ->> '$.updated_at') + ?3)
                      FROM json_each(?1) e WHERE true
                      ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
                        updated_at = max(updated_at, excluded.updated_at),
-                       due_at = iif(excluded.updated_at > updated_at, min(due_at, ?2), due_at)
+                       due_at = iif(excluded.updated_at > updated_at,
+                         min(due_at, excluded.due_at), due_at)
                      WHERE excluded.updated_at > updated_at OR excluded.title <> title",
                     list,
                     now.as_second(),
+                    CHANGE_SETTLES.as_secs(),
                 ),
                 sql!(
                     "DELETE FROM pulls WHERE ?2 = 0 AND (repo, number) NOT IN
@@ -232,7 +236,8 @@ impl Store {
         Ok(())
     }
 
-    /// The pull requests to look at now, at most `most`. What is due longest comes first.
+    /// The pull requests to look at now, at most `most`. What is due longest comes first,
+    /// and then what changed last.
     pub async fn due_pulls(&self, now: Timestamp, most: usize) -> Result<Vec<DuePull>> {
         #[derive(Deserialize)]
         struct DueRow {
@@ -246,7 +251,7 @@ impl Store {
             .db
             .batch(&[sql!(
                 "SELECT repo, number, updated_at, due_at, facts FROM pulls
-                 WHERE due_at <= ?1 ORDER BY due_at, repo, number LIMIT ?2",
+                 WHERE due_at <= ?1 ORDER BY due_at, updated_at DESC, repo, number LIMIT ?2",
                 now.as_second(),
                 most as i64,
             )])
@@ -660,13 +665,15 @@ mod tests {
         // The same search result again is nothing new.
         search(&store, &[1], 100, 1300);
         assert!(due(&store, 1300).is_empty());
+        // GitHub may not show all of a change right away.
         search(&store, &[1], 1500, 1600);
-        let slow = due(&store, 1600).remove(0);
+        assert!(due(&store, 1619).is_empty());
+        let slow = due(&store, 1620).remove(0);
         search(&store, &[1], 1800, 1900);
-        ready(store.looked_at_pull(&slow, &seen(1600, 1500, vec![]), at(5000))).unwrap();
+        ready(store.looked_at_pull(&slow, &seen(1620, 1500, vec![]), at(5000))).unwrap();
         let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1900))).unwrap();
         assert_eq!(pulls.rest[0].why[0], "it changed after guichet's last look");
-        assert_eq!(due(&store, 1720).len(), 1);
+        assert_eq!(due(&store, 1740).len(), 1);
     }
 
     #[test]
@@ -708,7 +715,7 @@ mod tests {
         let hour = 3600;
         for now in [0, 23 * hour] {
             search(&store, &[1, 2], now, now);
-            let first = due(&store, now).into_iter().find(|p| p.number == 1);
+            let first = due(&store, now + 120).into_iter().find(|p| p.number == 1);
             let facts = seen(now, now, vec![]);
             ready(store.looked_at_pull(&first.unwrap(), &facts, at(now))).unwrap();
         }

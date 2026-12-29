@@ -10,15 +10,15 @@ use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::{Clock, files, parallel};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use guichet_approval::*;
 use jdx_err::{Result, WrapErr, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
-use webauthn_rs::prelude::*;
 
-const CHALLENGE_TIME: SignedDuration = SignedDuration::from_mins(2);
+const CHALLENGE_TIME: SignedDuration = SignedDuration::from_secs(CHALLENGE_SECONDS as i64);
 /// Pull requests in one confirmation.
 pub const MAX_TARGETS: usize = 50;
 /// Challenges waiting at the same time.
@@ -90,15 +90,7 @@ struct Registration {
 
 impl Desk {
     pub fn new(config: Config, key_pem: &[u8], clock: Clock) -> Result<Self> {
-        let host = config.url.host_str().unwrap_or_default();
-        let webauthn = WebauthnBuilder::new(host, &config.url)
-            .and_then(|builder| {
-                builder
-                    .rp_name("guichet approvals")
-                    .timeout(CHALLENGE_TIME.unsigned_abs())
-                    .build()
-            })
-            .wrap_err("passkeys can't be used with this url")?;
+        let webauthn = relying_party(&config.url)?;
         Ok(Self {
             github: GitHub::new(&config, key_pem, clock.clone())?,
             passkeys: Passkeys::new(&config.dir, clock.clone()),
@@ -176,16 +168,7 @@ impl Desk {
             shown == targets,
             "the list isn't the one that was confirmed. Nothing was changed"
         );
-        require_own_page(credential.response.client_data_json.as_ref())
-            .wrap_err("the passkey wasn't accepted. Nothing was changed")?;
-        let result = self
-            .webauthn
-            .finish_passkey_authentication(credential, &challenge)
-            .map_err(|e| err!("the passkey wasn't accepted ({e}). Nothing was changed"))?;
-        ensure!(
-            result.user_verified(),
-            "the passkey didn't check who you are. Nothing was changed"
-        );
+        let result = verify(&self.webauthn, credential, &challenge)?;
         // The passkey may be removed while this waits for its turn.
         let _turn = self.turn();
         let passkey = (self.passkeys)
@@ -473,35 +456,10 @@ impl Desk {
         } = (self.registrations)
             .take(id, (self.clock)())
             .ok_or_else(|| err!("this took too long or was used. No passkey was added"))?;
-        require_own_page(credential.response.client_data_json.as_ref())
-            .wrap_err("the passkey wasn't accepted. No passkey was added")?;
-        let passkey = self
-            .webauthn
-            .finish_passkey_registration(credential, &challenge)
-            .map_err(|e| err!("the passkey wasn't accepted ({e}). No passkey was added"))?;
+        let passkey = register(&self.webauthn, credential, &challenge)?;
         self.passkeys.add(&invitation, passkey, user)?;
         Ok(invitation.name)
     }
-}
-
-/// Refuse an answer that was given inside another site's page.
-///
-/// `webauthn-rs` checks this only when a passkey is added.
-fn require_own_page(client_data: &[u8]) -> Result<()> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ClientData {
-        #[serde(default)]
-        cross_origin: bool,
-        top_origin: Option<serde_json::Value>,
-    }
-    let data: ClientData =
-        serde_json::from_slice(client_data).wrap_err("its answer has an unexpected form")?;
-    ensure!(
-        !data.cross_origin && data.top_origin.is_none(),
-        "it was used inside another site"
-    );
-    Ok(())
 }
 
 /// Challenges by a random id. Each can be taken once.

@@ -16,6 +16,8 @@ pub const CHANGE_SETTLES: SignedDuration = SignedDuration::from_mins(2);
 const CHANGING: SignedDuration = SignedDuration::from_mins(30);
 /// What guichet saw longer ago says nothing about now.
 const LONGEST_WITHOUT_LOOK: SignedDuration = SignedDuration::from_mins(45);
+/// The same for one that wasn't ready then. It is looked at less often.
+const LONGEST_IF_UNREADY: SignedDuration = SignedDuration::from_hours(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,7 +112,7 @@ impl fmt::Display for Blocker {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     pub repo_id: i64,
-    /// The newest commit, and when guichet first saw it.
+    /// The newest commit, and a time at which it was there already.
     pub head: String,
     pub head_at: Timestamp,
     pub looked_at: Timestamp,
@@ -188,10 +190,12 @@ pub fn judge(facts: Option<&Facts>, around: &Around, now: Timestamp) -> (PullSta
     };
     if around.changed {
         blockers.push(unknown("it changed after guichet's last look"));
-    } else if now.duration_since(facts.looked_at) > LONGEST_WITHOUT_LOOK {
-        blockers.push(unknown("guichet hasn't looked at it for a while"));
     } else if facts.is_fresh() {
-        blockers.push(unknown("it has just changed"));
+        blockers.push(unknown(if now < facts.settled_at() {
+            "it has just changed"
+        } else {
+            "it had just changed when guichet looked"
+        }));
     }
     if !facts.finished {
         blockers.push(unknown("no check of the newest commit has finished"));
@@ -208,6 +212,13 @@ pub fn judge(facts: Option<&Facts>, around: &Around, now: Timestamp) -> (PullSta
     });
     blockers.extend(silent.cloned().map(Blocker::Silent));
     blockers.extend(facts.checks.iter().cloned());
+    let longest = match blockers.is_empty() {
+        true => LONGEST_WITHOUT_LOOK,
+        false => LONGEST_IF_UNREADY,
+    };
+    if now.duration_since(facts.looked_at) > longest {
+        blockers.push(unknown("guichet hasn't looked at it for a while"));
+    }
     let rank = |state| match state {
         PullState::Working => 0,
         PullState::Settling => 1,
@@ -233,8 +244,12 @@ pub fn is_stuck(
 impl Facts {
     /// At the last look, GitHub may not have shown everything about the last change yet.
     pub fn is_fresh(&self) -> bool {
-        self.looked_at < self.head_at + COMMIT_SETTLES
-            || self.looked_at < self.updated_at + CHANGE_SETTLES
+        self.looked_at < self.settled_at()
+    }
+
+    /// From then on, GitHub shows everything about the last change.
+    pub fn settled_at(&self) -> Timestamp {
+        (self.head_at + COMMIT_SETTLES).max(self.updated_at + CHANGE_SETTLES)
     }
 }
 

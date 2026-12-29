@@ -29,11 +29,19 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Serve(Serve),
+    EnrollWorker(EnrollWorker),
     Check(Check),
     AddPasskey(AddPasskey),
     RemovePasskey(RemovePasskey),
     Passkeys(ListPasskeys),
     Log(ShowLog),
+}
+
+/// Enroll a passkey for a self-hosted approval Worker
+#[derive(Debug, usage_rs::Args)]
+struct EnrollWorker {
+    /// The exact HTTPS origin of your Worker
+    origin: String,
 }
 
 /// Serve the approval page
@@ -71,10 +79,14 @@ struct ShowLog {}
 
 pub fn run() -> Result<()> {
     let command = Cli::parse().command;
+    if let Commands::EnrollWorker(args) = &command {
+        return enroll_worker(&args.origin);
+    }
     let config = Config::load()?;
     let clock: Clock = Arc::new(Timestamp::now);
     let passkeys = Passkeys::new(&config.dir, clock.clone());
     match command {
+        Commands::EnrollWorker(_) => unreachable!(),
         Commands::Serve(_) => serve(desk(config, &clock)?, clock)?,
         Commands::Check(_) => return check(&desk(config, &clock)?),
         Commands::AddPasskey(args) => add_passkey(&config, &passkeys, &args.name)?,
@@ -219,6 +231,33 @@ fn show_log(config: &Config) -> Result<()> {
             Err(line) => println!("DAMAGED  {}", plain(&line, 2000)),
         }
     }
+    Ok(())
+}
+
+/// Registration happens on the operator's computer. The Worker never accepts
+/// enrollment or replacement of a credential through an HTTP request.
+fn enroll_worker(origin: &str) -> Result<()> {
+    use guichet_approval::{Url, Uuid, register, relying_party};
+    let url = Url::parse(origin)?;
+    if url.origin().ascii_serialization() != origin
+        || !(url.scheme() == "https"
+            || (url.scheme() == "http" && url.host_str() == Some("localhost")))
+    {
+        bail!("supply an HTTPS origin without a path");
+    }
+    let party = relying_party(&url)?;
+    let (options, state) =
+        party.start_passkey_registration(Uuid::new_v4(), "owner", "owner", None)?;
+    let start = std::time::Instant::now();
+    eprintln!("Paste this into {origin}/enroll, then paste the response here:");
+    eprintln!("{}", serde_json::to_string(&options)?);
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if start.elapsed().as_secs() >= guichet_approval::CHALLENGE_SECONDS {
+        bail!("enrollment expired");
+    }
+    let key = register(&party, &serde_json::from_str(&line)?, &state)?;
+    println!("{}", serde_json::to_string(&key)?);
     Ok(())
 }
 
