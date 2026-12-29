@@ -269,7 +269,7 @@ async fn look(
     let base = pull.base;
     let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
     let below = match &onto {
-        Some(branch) => below(github, &at.repo, branch).await?,
+        Some(branch) => below(github, &at.repo, base.repo.id, branch).await?,
         None => Some(Vec::new()),
     };
     Ok(Some(Facts {
@@ -292,10 +292,25 @@ async fn look(
 
 /// The open pull requests that want to merge this branch of the repository, also drafts and
 /// those of others. `None` if there are more than guichet reads.
-async fn below(github: &impl GitHub, repo: &str, branch: &str) -> Result<Option<Vec<u64>>> {
+async fn below(
+    github: &impl GitHub,
+    repo: &str,
+    repo_id: i64,
+    branch: &str,
+) -> Result<Option<Vec<u64>>> {
     #[derive(Deserialize)]
     struct Lower {
         number: u64,
+        head: Head,
+    }
+    #[derive(Deserialize)]
+    struct Head {
+        /// `None` if the fork is gone.
+        repo: Option<Repo>,
+    }
+    #[derive(Deserialize)]
+    struct Repo {
+        id: i64,
     }
     let (owner, _) = repo.split_once('/').unwrap_or_default();
     let head = escape(branch);
@@ -306,7 +321,10 @@ async fn below(github: &impl GitHub, repo: &str, branch: &str) -> Result<Option<
     if found.len() >= 100 || answer.header("link").is_some() {
         return Ok(None);
     }
-    Ok(Some(found.into_iter().map(|lower| lower.number).collect()))
+    // The owner can have a fork too, with a branch of the same name.
+    let is_here = |lower: &Lower| lower.head.repo.as_ref().is_some_and(|r| r.id == repo_id);
+    let here = found.into_iter().filter(is_here);
+    Ok(Some(here.map(|lower| lower.number).collect()))
 }
 
 /// The user may push to a repository. An organization's members don't always.
@@ -1057,7 +1075,13 @@ mod tests {
             let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
             world.answer(
                 below,
-                json!([{ "number": 5, "draft": true }, { "number": 6 }]),
+                json!([
+                    { "number": 5, "draft": true, "head": { "repo": { "id": 5 } } },
+                    { "number": 6, "head": { "repo": { "id": 5 } } },
+                    // Branches with the same name in a fork, and in one that is gone.
+                    { "number": 7, "head": { "repo": { "id": 8 } } },
+                    { "number": 8, "head": { "repo": null } },
+                ]),
             );
             world.run(0).unwrap();
             let far = Timestamp::from_second(i64::from(u32::MAX)).unwrap();
@@ -1084,7 +1108,11 @@ mod tests {
         let onto = json!({ "ref": "a/b", "repo": { "id": 5, "default_branch": "main" } });
         world.change(PULL, json!({ "base": onto }));
         let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
-        let many = |n: u64| (100..100 + n).map(|n| json!({ "number": n })).collect();
+        let many = |n: u64| {
+            (100..100 + n)
+                .map(|n| json!({ "number": n, "head": { "repo": null } }))
+                .collect()
+        };
         world.answer(below, Value::Array(many(100)));
         world.run(0).unwrap();
         world.run(5).unwrap();
