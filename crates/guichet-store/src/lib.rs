@@ -369,15 +369,17 @@ impl Store {
             .db
             .batch(&[
                 sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
-                // The + makes SQLite use the index on check_id, and not read them all.
+                // CROSS JOIN makes SQLite look for the few checks that saved something
+                // since then first, and not go through every arrival.
                 sql!(
-                    "SELECT DISTINCT a.thread_key, a.updated_at, a.check_id < l.check_id AS late
+                    "SELECT DISTINCT a.thread_key, a.updated_at, o.id < l.check_id AS late
                      FROM lists l JOIN checks c ON c.id = l.check_id
-                     JOIN arrivals a ON +a.source = l.source AND a.check_id > l.check_id - ?2
-                       AND (a.check_id > l.check_id OR (a.check_id < l.check_id AND a.saved_at >= c.started_at))
-                     WHERE l.source = ?1",
+                     CROSS JOIN checks o ON o.id > l.check_id OR o.result = 'running'
+                       OR (o.result IN ('ok', 'uneven', 'failed') AND o.finished_at >= c.started_at)
+                     CROSS JOIN arrivals a ON a.check_id = o.id AND a.source = l.source
+                     WHERE l.source = ?1
+                       AND (o.id > l.check_id OR (o.id < l.check_id AND a.saved_at >= c.started_at))",
                     GITHUB,
-                    OVERLAPPING,
                 ),
             ])
             .await?;
@@ -418,9 +420,6 @@ impl Store {
         })
     }
 }
-
-/// Checks can overlap, but not with one that began this many checks earlier.
-const OVERLAPPING: i64 = 100;
 
 /// How a list differs from the one before.
 struct Change {
@@ -532,7 +531,12 @@ mod tests {
             ready(store.finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(list)))
                 .unwrap()
         };
-        let (slow, fast) = (begin(0), begin(10));
+        let slow = begin(0);
+        // Its computer may have been asleep for a long time.
+        for _ in 0..150 {
+            begin(5);
+        }
+        let fast = begin(10);
         let list = save(fast, "a", 12);
         finish(fast, &list, 15);
         let late = save(slow, "b", 20);
@@ -545,10 +549,10 @@ mod tests {
         let rows = ready(
             store
                 .db
-                .batch(&[sql!("SELECT id, removed FROM checks ORDER BY id")]),
+                .batch(&[sql!("SELECT removed FROM checks ORDER BY id DESC")]),
         )
         .unwrap();
-        assert_eq!(rows[0][2]["removed"], 1);
+        assert_eq!(rows[0][0]["removed"], 1);
         assert_eq!(ready(status(&store, at(70))).unwrap().saved.unlisted, 1);
     }
 
