@@ -180,7 +180,7 @@ fn worker(agent: Option<String>) -> Result<Worker> {
 /// The Worker would refuse it too, but only after a round trip.
 fn link(text: String) -> Result<String> {
     if Link::parse(&text).is_none() {
-        bail!("this isn't a link to an issue, pull request or discussion on GitHub: {text}");
+        bail!("this isn't a link to an issue, pull request or discussion on GitHub: {text:?}");
     }
     Ok(text)
 }
