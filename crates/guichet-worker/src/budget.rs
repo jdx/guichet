@@ -22,6 +22,8 @@ pub struct Careful<G> {
     github: G,
     started: Timestamp,
     requests: Cell<u32>,
+    /// How many of them this run may make.
+    most: Cell<u32>,
     /// Requests that count against the hourly limit. An unchanged page doesn't.
     paid: Cell<i64>,
     /// How many of those this run may make. GitHub's first answer tells.
@@ -36,6 +38,7 @@ impl<G: GitHub> Careful<G> {
             github,
             started,
             requests: Cell::new(0),
+            most: Cell::new(MOST_REQUESTS),
             paid: Cell::new(0),
             share: Cell::new(None),
             low: Cell::new(false),
@@ -46,7 +49,7 @@ impl<G: GitHub> Careful<G> {
     /// It is time to stop.
     pub(crate) fn is_spent(&self, now: Timestamp) -> bool {
         self.low.get()
-            || self.requests.get() >= MOST_REQUESTS
+            || self.requests.get() >= self.most.get()
             || self
                 .share
                 .get()
@@ -68,6 +71,8 @@ impl<G: GitHub> Careful<G> {
     /// What comes next has its half of the requests, even if what came first has used more
     /// than its own. It only stops between two looks, and one look can take many.
     pub(crate) fn begin_second_half(&self) {
+        let own = self.requests.get() + MOST_REQUESTS / 2;
+        self.most.set(self.most.get().max(own));
         if let Some(share) = self.share.get() {
             let own = self.paid.get() + (share + 1) / 2;
             self.share.set(Some(share.max(own)));
@@ -174,6 +179,21 @@ mod tests {
         github.begin_second_half();
         ask(&github, 2);
         assert!(github.is_spent(now));
+        // The same for requests that don't count against the limit.
+        let left = |first| {
+            let github = Careful::new(Limit(5000, 3600), now);
+            for _ in 0..first {
+                ready(github.get("same", None)).unwrap();
+            }
+            github.begin_second_half();
+            let mut left = 0;
+            while !github.is_spent(now) {
+                ready(github.get("same", None)).unwrap();
+                left += 1;
+            }
+            left
+        };
+        assert_eq!([0, 50, 60, 120].map(left), [100, 50, 50, 50]);
         // What is left to others stays theirs.
         let github = Careful::new(Limit(1600, 1800), now);
         ask(&github, 1);

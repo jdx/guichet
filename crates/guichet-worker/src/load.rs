@@ -28,12 +28,17 @@ enum Kind {
     Failed,
     /// Failed too, and nothing has changed for days.
     Old,
+    /// No check shows up until [`SHOWS_UP`]. GitHub doesn't count that as a change.
+    Slow,
 }
+
+const SHOWS_UP: i64 = 60;
 
 /// The first `active` are active, and the others are shared out.
 fn kind(number: u64, active: u64) -> Kind {
     match number {
         n if n <= active => Kind::Active,
+        n if n > PULLS - 5 => Kind::Slow,
         n => [Kind::Ready, Kind::Failed, Kind::Old][n as usize % 3],
     }
 }
@@ -48,6 +53,7 @@ fn state(number: u64, active: u64, minute: i64) -> (i64, i64) {
         }
         Kind::Ready | Kind::Failed => (-n * 10, -n * 5),
         Kind::Old => (-n * DAY, -n * DAY / 10),
+        Kind::Slow => (-n, -n),
     }
 }
 
@@ -60,8 +66,8 @@ struct World {
     left: Cell<i64>,
     /// How many requests counted in the last minute.
     paid: Cell<i64>,
-    /// How long after the last change each one was looked at the last time.
-    looks: RefCell<BTreeMap<u64, SignedDuration>>,
+    /// When each one was looked at the last time.
+    looks: RefCell<BTreeMap<u64, Timestamp>>,
     store: Store,
 }
 
@@ -119,15 +125,22 @@ impl World {
             }
             ["commits", sha, "check-runs", _] => {
                 let (number, commit) = sha.split_once('x').unwrap();
-                let commit: i64 = commit.parse().unwrap();
+                let mut commit: i64 = commit.parse().unwrap();
+                let kind = kind(number.parse().unwrap(), self.active);
+                if kind == Kind::Slow {
+                    if minute < SHOWS_UP {
+                        return json!({ "total_count": 0, "check_runs": [] });
+                    }
+                    commit = SHOWS_UP;
+                }
                 let ends = |name: &str, app: &str, minutes, result: &str| {
                     let is_done = minute >= commit + minutes;
                     json!({ "name": name, "head_sha": sha, "started_at": at(commit),
                         "conclusion": is_done.then_some(result), "app": { "id": 1, "slug": app },
                         "output": { "title": null, "summary": null } })
                 };
-                let result = match kind(number.parse().unwrap(), self.active) {
-                    Kind::Active | Kind::Ready => "success",
+                let result = match kind {
+                    Kind::Active | Kind::Ready | Kind::Slow => "success",
                     Kind::Failed | Kind::Old => "failure",
                 };
                 let runs = [
@@ -184,9 +197,7 @@ impl GitHub for World {
             && etag.is_none()
         {
             let number = number.parse().unwrap();
-            let (_, updated) = state(number, self.active, self.now.get() / 60_000);
-            let age = time(self.now.get()).duration_since(at(updated));
-            self.looks.borrow_mut().insert(number, age);
+            self.looks.borrow_mut().insert(number, time(self.now.get()));
         }
         self.now.set(self.now.get() + ANSWER_MS);
         let body = self.body(path).to_string();
@@ -248,12 +259,19 @@ fn hours(active: u64) -> (Option<i64>, i64, BTreeMap<String, u32>) {
         }
         for pull in &pulls.ready {
             let n = number(pull);
-            if world.looks.borrow()[&n] < CHANGE_SETTLES {
+            let looked = world.looks.borrow()[&n];
+            let then = (looked.as_second() - START) / 60;
+            if looked.duration_since(at(state(n, active, then).1)) < CHANGE_SETTLES {
                 problem("listed as ready after a look that was too early".into());
             }
             let age = minute - state(n, active, minute).0;
             // The search finds a new commit within five minutes.
-            if (7..CHECKS).contains(&age) || matches!(kind(n), Kind::Failed | Kind::Old) {
+            let is_wrong = match kind(n) {
+                Kind::Active | Kind::Ready => (7..CHECKS).contains(&age),
+                Kind::Slow => minute < SHOWS_UP + CHECKS,
+                Kind::Failed | Kind::Old => true,
+            };
+            if is_wrong {
                 problem("listed as ready too early".into());
             }
         }
@@ -266,8 +284,21 @@ fn hours(active: u64) -> (Option<i64>, i64, BTreeMap<String, u32>) {
         }
         for n in 1..=PULLS {
             let (commit, updated) = state(n, active, minute);
-            let settled = minute >= commit + CHECKS + 8 && minute >= updated + 8;
-            let should = matches!(kind(n), Kind::Active | Kind::Ready) && settled;
+            let should = match kind(n) {
+                Kind::Active | Kind::Ready => {
+                    minute >= commit + CHECKS + 8 && minute >= updated + 8
+                }
+                Kind::Slow => {
+                    // A look comes after a sixth of the time without a change.
+                    let looked = (world.looks.borrow()[&n].as_second() - START) / 60;
+                    if minute < SHOWS_UP && minute - looked > (looked - updated) / 6 + 2 {
+                        problem("without checks, and not looked at in time".into());
+                    }
+                    let ends = SHOWS_UP + CHECKS;
+                    minute >= ends + (ends - updated) / 6 + 2
+                }
+                Kind::Failed | Kind::Old => false,
+            };
             if should && !is_ready(n) {
                 problem(format!("{:?} isn't listed as ready", kind(n)));
             }

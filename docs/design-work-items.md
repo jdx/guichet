@@ -163,10 +163,11 @@ under a new heading.
 
 ### What it costs
 
-This shares each run with [who is waiting](#who-is-waiting), which comes first but starts
-nothing new after half of the requests or half of the time. A third of GitHub's hourly limit is left to others and to catching. The
-Worker spreads the rest over the hour, up to about 100 requests a minute. If there is a lot
-to do at once, it may use twice its even share, and gets less later.
+This shares each run with [who is waiting](#who-is-waiting), which comes first but
+starts nothing new after half of the requests or half of the time. A third of GitHub's
+hourly limit is left to others and to catching. The Worker spreads the rest over the
+hour, up to about 100 requests a minute. If there is a lot to do at once, it may use
+twice its even share, and gets less later.
 
 A look takes about seven requests, and three if nothing was written since the last one. A
 list of more than 300 checks or comments counts as unreadable, so that one pull request can't
