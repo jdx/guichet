@@ -8,7 +8,7 @@ mod turn;
 use database::sql;
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
 use guichet_core::{Comparison, InProgress, Kind, Outcome, Report, Totals};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,6 +20,9 @@ pub use database::{Answer, Database, Row, Statement};
 pub use database::{Memory, ready};
 pub use status::status;
 pub use turn::Turn;
+
+/// The clocks of two computers may differ by this much.
+const CLOCKS: SignedDuration = SignedDuration::from_mins(5);
 
 /// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
@@ -298,12 +301,18 @@ impl Store {
     /// Save what the independent check found. It looks at all its records each time,
     /// so this replaces what it found before.
     pub async fn compared(&self, found: Comparison, now: Timestamp) -> Result<()> {
+        // It would look fresh for too long, and hide that the check has stopped.
+        if found.at.duration_since(now) > CLOCKS {
+            bail!(
+                "the newest record is from {}, which is in the future",
+                found.at
+            );
+        }
         self.db
             .batch(&[sql!(
                 "INSERT INTO comparison (id, at, missing, late, unread) VALUES (1, ?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET at = excluded.at, missing = excluded.missing,
                late = excluded.late, unread = excluded.unread",
-                // A clock that is ahead must not hide that the check has stopped.
                 found.at.min(now).as_second(),
                 found.missing,
                 found.late,
@@ -846,12 +855,14 @@ mod tests {
             (found(60, 3), found(60, 3), true),
             // The record that showed it was removed.
             (found(55, 0), found(55, 0), false),
-            // Its clock is ahead.
-            (found(9000, 0), found(100, 0), false),
+            // Its clock is a little ahead.
+            (found(400, 0), found(100, 0), false),
         ] {
             ready(store.compared(sent, at(100))).unwrap();
             assert_eq!(status(), (Some(saved), doubt));
         }
+        ready(store.compared(found(401, 1), at(100))).unwrap_err();
+        assert_eq!(status(), (Some(found(100, 0)), false));
         assert!(!found(0, 0).is_overdue(at(12 * 3600)));
         assert!(found(0, 0).is_overdue(at(12 * 3600 + 1)));
     }

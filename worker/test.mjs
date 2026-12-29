@@ -170,13 +170,18 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual([doubted(), now.comparison], [false, found]);
   record.list.push({ id: "999", updated_at: at(first) });
   record.called.push([1, "Issue", 999, at(first), "mention"]);
-  const bad = await compare(record);
+  // Two records say that the same search had too many results.
+  const unread = (n) => [`${n} of 1100 results for mentions:someone updated:>=2027-01-0${n}T00:00:00Z`];
+  record.unread = unread(1);
+  const bad = await compare(record, { ...record, unread: unread(2) });
   assert.equal(bad.code, 1);
   assert.match(bad.stdout, /^thread 999, .* is missing/m);
   assert.match(bad.stdout, /^mention at .* in Issue 999 .* isn't saved/m);
   now = await status();
-  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2 }]);
-  assert.match((await guichet("1", "status")).stdout, /Compared +2 missing, 0 late, 0 not checked/);
+  assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2, unread: 1 }]);
+  const early = await compare({ ...record, at: last + 86400 });
+  assert.match(early.stderr, /answered 500: .*in the future/);
+  assert.match((await guichet("1", "status")).stdout, /Compared +2 missing, 0 late, 1 not checked/);
 });
 
 /** The local D1, past the Worker, which has no way in for this. */
@@ -189,11 +194,13 @@ async function database() {
   throw new Error("there is no local database");
 }
 
-/** Look up a record of the independent check. */
-async function compare(record) {
+/** Look up records of the independent check. */
+async function compare(...records) {
   const dir = await configured();
   try {
-    await writeFile(join(dir, "20270104T000000Z-1.json"), JSON.stringify(record));
+    for (const [i, record] of records.entries()) {
+      await writeFile(join(dir, `20270104T000000Z-${i}.json`), JSON.stringify(record));
+    }
     return await run("scripts/independent-check", ["compare", dir, dir]);
   } finally {
     await rm(dir, { recursive: true });
