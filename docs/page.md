@@ -37,7 +37,7 @@ It isn't a secret, but a deploy keeps secrets and removes other settings.
 
 ## Your pull requests
 
-A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-user-s-pull-requests).
+A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 guichet doesn't merge anything, and can't see private repositories. More settings are for
 that, and are set the same way:
 
