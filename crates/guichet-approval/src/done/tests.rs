@@ -68,10 +68,10 @@ fn review(number: u64, author: Option<Account>, minute: i64, commit: &str, body:
 
 /// A review thread about `commit`, resolved by the owner's account.
 fn thread(author: Option<Account>, commit: &str, answer: &str) -> Thread {
-    let remark = |number, author, body| Post {
+    let remark = |number: u64, author, body| Post {
         anchor: format!("discussion_r{number}"),
         commit: Some(commit.into()),
-        ..post(number, author, 15, body)
+        ..post(number, author, 13 + number as i64, body)
     };
     Thread {
         id: "thread".into(),
@@ -456,6 +456,7 @@ fn a_declined_finding_asks_the_owner() {
         let mut last = thread.posts[0].clone();
         last.anchor = "discussion_r3".into();
         last.body = "This is still open.".into();
+        last.at = at(16);
         thread.posts.push(last);
         s.threads.push(thread);
     });
@@ -678,6 +679,11 @@ fn an_edit_counts_as_the_last_word() {
     let fixed = || thread(bot("cursor"), OLD, "Fixed.");
     let settled = |thread: &Thread| is_settled(thread, &world().1, &rules());
     assert!(settled(&fixed()));
+    // In the same second, nobody knows which one was last.
+    let mut same = fixed();
+    same.posts[0].edited_at = Some(at(15));
+    same.posts[1].at = at(15);
+    assert!(!settled(&same));
     // The bot changes what it found after the answer.
     let mut later = fixed();
     later.posts[0].edited_at = Some(at(16));
@@ -700,6 +706,11 @@ fn an_edit_counts_as_the_last_word() {
         answers(seen);
         let declined = seen.posts.iter_mut().find(|p| p.anchor.ends_with("-8"));
         declined.unwrap().edited_at = Some(at(8));
+    });
+    asks("without a thread weren't fixed", |_, seen| {
+        answers(seen);
+        let declined = seen.posts.iter_mut().find(|p| p.anchor.ends_with("-8"));
+        declined.unwrap().edited_at = Some(at(7));
     });
     // An answer from before the finding counts once it is edited.
     let early = |edited_at| {

@@ -441,6 +441,13 @@ fn says_fixed(body: &str) -> bool {
     first == "fixed"
 }
 
+/// The posts that were written last. GitHub's times have no fractions, so there can be
+/// several, and any of them could be the last word.
+fn newest<'a>(posts: impl Iterator<Item = &'a Post> + Clone) -> Vec<&'a Post> {
+    let last = posts.clone().map(Post::written).max();
+    posts.filter(|post| Some(post.written()) == last).collect()
+}
+
 fn findings(
     go: &GoAhead,
     seen: &Seen,
@@ -472,21 +479,20 @@ fn findings(
             continue;
         }
         let name = post.author.as_ref().map_or("", |by| &by.login);
-        let answer = (seen.posts.iter())
-            .filter(|answer| by_owner(answer) && answer.written() >= post.written())
-            .filter(|answer| links_to(&answer.body, &post.anchor))
-            .max_by_key(|answer| answer.written());
-        match answer {
-            None => wait.push(format!("{name} wrote findings without a thread")),
-            Some(answer) => {
-                let newer = post
-                    .commit
-                    .as_ref()
-                    .is_some_and(|commit| *commit != seen.commit);
-                if !says_fixed(&answer.body) || !newer {
-                    ask.push(format!("findings of {name} without a thread weren't fixed"));
-                }
-            }
+        let answers = (seen.posts.iter())
+            .filter(|answer| by_owner(answer) && answer.written() > post.written())
+            .filter(|answer| links_to(&answer.body, &post.anchor));
+        let answers = newest(answers);
+        if answers.is_empty() {
+            wait.push(format!("{name} wrote findings without a thread"));
+            continue;
+        }
+        let newer = post
+            .commit
+            .as_ref()
+            .is_some_and(|commit| *commit != seen.commit);
+        if !newer || !answers.iter().all(|answer| says_fixed(&answer.body)) {
+            ask.push(format!("findings of {name} without a thread weren't fixed"));
         }
     }
 }
@@ -501,9 +507,7 @@ fn links_to(text: &str, anchor: &str) -> bool {
 
 /// Whether a resolved thread is done without the owner. An agent can resolve any of them.
 fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
-    // An edit can say something new, so the last word isn't always the last comment.
-    let last = thread.posts.iter().max_by_key(|post| post.written());
-    let (Some(first), Some(last)) = (thread.posts.first(), last) else {
+    let Some(first) = thread.posts.first() else {
         return false;
     };
     let Some(author) = &first.author else {
@@ -525,8 +529,10 @@ fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
                 .any(|mark| post.body.contains(mark))
     });
     // The bot looks at the fix again, because it reviews the newer commit.
-    let fixed = last.author.as_ref().is_some_and(is_owner)
-        && says_fixed(&last.body)
+    // An edit can say something new, so the last word isn't always the last comment.
+    let answered = (newest(thread.posts.iter()).iter())
+        .all(|last| last.author.as_ref().is_some_and(is_owner) && says_fixed(&last.body));
+    let fixed = answered
         && first
             .commit
             .as_ref()
