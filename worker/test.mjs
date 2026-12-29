@@ -282,7 +282,10 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     author_association: "OWNER",
     mergeable: true,
     mergeable_state: "clean",
-    head: { sha: "abc" },
+    head: { sha: "abc", ref: "fix", repo: { id: 7 } },
+    additions: 41,
+    deletions: 9,
+    labels: [],
     base: { ref: "main", repo: { id: 7, default_branch: "main" } },
   };
   github.pages["/repos/example/quiet/commits/abc/check-runs"] = {

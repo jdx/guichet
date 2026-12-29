@@ -7,7 +7,7 @@
 use crate::budget::{Careful, MOST_REQUESTS};
 use crate::look::{People, Post, User, Word, read};
 use crate::work::follow;
-use guichet_core::{Blocker, Facts, Talk};
+use guichet_core::{Blocker, Facts, Size, Talk};
 use guichet_github::GitHub;
 use guichet_store::{DuePull, Found, Store};
 use jdx_err::{Result, WrapErr, bail};
@@ -185,11 +185,28 @@ struct PullRequest {
     mergeable_state: Option<String>,
     head: Head,
     base: Base,
+    #[serde(flatten)]
+    size: Size,
+    labels: Vec<Label>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
 }
 
 #[derive(Deserialize)]
 struct Head {
     sha: String,
+    #[serde(rename = "ref")]
+    branch: String,
+    /// `None` if the fork was deleted.
+    repo: Option<HeadRepository>,
+}
+
+#[derive(Deserialize)]
+struct HeadRepository {
+    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -259,12 +276,17 @@ async fn look(
     }
     let before = at.facts.as_ref().filter(|f| f.head == pull.head.sha);
     let base = pull.base;
+    let is_here = |repo: &HeadRepository| repo.id == base.repo.id;
+    let branch = pull.head.repo.as_ref().is_some_and(is_here);
     Ok(Some(Facts {
         repo_id: base.repo.id,
         head_at: before.map_or(now, |f| f.head_at),
         head: pull.head.sha,
         looked_at: now,
         updated_at: pull.updated_at,
+        branch: branch.then_some(pull.head.branch),
+        size: Some(pull.size),
+        release: pull.labels.iter().any(|label| label.name == "release"),
         onto: Some(base.branch).filter(|branch| *branch != base.repo.default_branch),
         finished: checks.finished,
         approved: checks.approved == Some(true),
@@ -1000,7 +1022,8 @@ mod tests {
     fn pull() -> Value {
         json!({ "state": "open", "draft": false, "updated_at": time(-60),
             "author_association": "OWNER", "mergeable": true,
-            "mergeable_state": "clean", "head": { "sha": "abc" },
+            "mergeable_state": "clean", "additions": 41, "deletions": 9, "labels": [],
+            "head": { "sha": "abc", "ref": "fix", "repo": { "id": 5 } },
             "base": { "ref": "main", "repo": { "id": 5, "default_branch": "main" } } })
     }
 
@@ -1011,6 +1034,31 @@ mod tests {
         });
         json!({ "total_count": list.len(), "incomplete_results": false,
             "items": items.collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn it_knows_the_size_the_branch_and_a_release() {
+        let seen = |change: Value| {
+            let world = World::new();
+            world.change(PULL, change);
+            world.run(0).unwrap();
+            let far = Timestamp::from_second(i64::from(u32::MAX)).unwrap();
+            let mut due = ready(world.store.due_pulls(far, 9)).unwrap();
+            due.remove(0).facts.unwrap()
+        };
+        let facts = seen(json!({}));
+        let size = facts.size.unwrap();
+        assert_eq!((size.additions, size.deletions), (41, 9));
+        assert_eq!(
+            (facts.branch.as_deref(), facts.release),
+            (Some("fix"), false)
+        );
+        assert!(seen(json!({ "labels": [{ "name": "bug" }, { "name": "release" }] })).release);
+        // A branch of a fork can have any name, also that of a branch here.
+        for repo in [json!({ "id": 6 }), Value::Null] {
+            let head = json!({ "sha": "abc", "ref": "fix", "repo": repo });
+            assert_eq!(seen(json!({ "head": head })).branch, None);
+        }
     }
 
     #[test]
@@ -1027,7 +1075,7 @@ mod tests {
         world.answer(SEARCH, search(&[(7, 9)]));
         world.change(
             PULL,
-            json!({ "head": { "sha": "def" }, "updated_at": time(9) }),
+            json!({ "head": { "sha": "def", "ref": "fix", "repo": { "id": 5 } }, "updated_at": time(9) }),
         );
         world.answer(&RUNS.replace("abc", "def"), runs(&[]));
         world.answer(
