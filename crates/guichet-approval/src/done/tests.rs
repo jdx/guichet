@@ -115,6 +115,7 @@ fn world() -> (GoAhead, Seen) {
         ],
         posts: BTreeSet::from(["issuecomment-1".into()]),
         resolved: BTreeSet::new(),
+        for_others: false,
     };
     let mut changes = go.changes.clone();
     changes[0] = change(
@@ -346,6 +347,8 @@ fn what_stays_the_same_needs_no_word() {
 #[test]
 fn someone_elses_work_asks_the_owner_if_anything_changed() {
     asks("someone else's", |_, s| s.for_others = true);
+    // Its description doesn't say so anymore.
+    asks("someone else's", |go, _| go.for_others = true);
     let same = after(|go, s| {
         unchanged(go, s);
         s.for_others = true;

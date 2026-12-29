@@ -44,6 +44,8 @@ pub struct GoAhead {
     pub posts: BTreeSet<String>,
     /// The review threads that were resolved by then.
     pub resolved: BTreeSet<String>,
+    /// [`Seen::for_others`] by then. What it says about that can be edited later.
+    pub for_others: bool,
 }
 
 /// What a pull request does to one file.
@@ -192,7 +194,7 @@ pub fn judge(go: &GoAhead, seen: &Seen, rules: &Rules) -> Verdict {
     words(go, seen, rules, &mut ask);
     let changed = changes(go, seen, rules, &mut ask);
     if changed {
-        if seen.for_others {
+        if go.for_others || seen.for_others {
             ask.push("it is someone else's work or for their issue, and it has changed".into());
         }
         match word(go, seen, rules) {
