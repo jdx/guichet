@@ -990,7 +990,7 @@ fn says_at_once_what_it_reads() {
 #[test]
 fn reads_nothing_without_a_link() {
     let setup = Setup::new();
-    for path in ["/confirm", "/confirm?action=withdraw"] {
+    for path in ["/confirm", "/confirm?pr=", "/confirm?pr=&action=withdraw"] {
         let page = setup.get(path).text;
         assert!(
             page.contains("<h1 tabindex=\"-1\">Nothing is selected</h1>"),
@@ -999,6 +999,9 @@ fn reads_nothing_without_a_link() {
         assert!(page.contains("Back to guichet"), "{page}");
         assert!(!page.contains("Reading"), "{page}");
     }
+    // Something that isn't a link is still named.
+    let page = setup.get("/confirm?pr=&pr=nothing").text;
+    assert!(page.contains("Nothing can be approved here"), "{page}");
 }
 
 #[test]

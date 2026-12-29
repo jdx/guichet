@@ -165,6 +165,7 @@ async fn confirm(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respon
     let mut links: Vec<String> = Vec::new();
     for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         match (&*name, &*value) {
+            ("pr", "") => {}
             ("pr", link) if !links.iter().any(|l| l == link) => links.push(link.to_string()),
             ("action", "withdraw") => action = Action::Withdraw,
             ("action", "approve") | ("pr", _) => {}
