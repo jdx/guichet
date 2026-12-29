@@ -58,9 +58,13 @@ out of reach of agents. Use a browser they don't control.
 
    ```sh
    set -o pipefail
-   openssl rand -hex 32 | wrangler secret put INTERNAL_KEY
-   openssl pkcs8 -topk8 -nocrypt -in /path/to/app.pem -outform DER |
-     openssl base64 -A | wrangler secret put APP_KEY
+   internal=$(openssl rand -hex 32) && test -n "$internal" &&
+     printf '%s' "$internal" | wrangler secret put INTERNAL_KEY
+   unset internal
+   app_key=$(openssl pkcs8 -topk8 -nocrypt -in /path/to/app.pem -outform DER |
+     openssl base64 -A) && test -n "$app_key" &&
+     printf '%s' "$app_key" | wrangler secret put APP_KEY
+   unset app_key
    ```
 
 4. Check that an unsigned browser cannot view the page. Sign in on your device
@@ -69,8 +73,9 @@ out of reach of agents. Use a browser they don't control.
    then copy its response back to the terminal within two minutes.
 
    ```sh
-   ../../../target/release/guichet-approve enroll-worker https://approve.example.org |
-     wrangler secret put PASSKEY
+   passkey=$(../../../target/release/guichet-approve enroll-worker https://approve.example.org) &&
+     test -n "$passkey" && printf '%s' "$passkey" | wrangler secret put PASSKEY
+   unset passkey
    ```
 
    The CLI verifies the response locally. Only the operator can replace the

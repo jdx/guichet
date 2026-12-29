@@ -19,6 +19,7 @@ async function api(path, token, body) {
       "X-GitHub-Api-Version": "2022-11-28",
     },
     redirect: "error",
+    signal: AbortSignal.timeout(20_000),
     body: body && JSON.stringify(body),
   });
   requireValid(response.ok);

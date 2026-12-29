@@ -78,7 +78,8 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
       },
     };
     let reads = 0;
-    globalThis.fetch = async (url, { body, headers }) => {
+    globalThis.fetch = async (url, { body, headers, signal }) => {
+      if (!(signal instanceof AbortSignal)) throw Error("missing GitHub deadline");
       if (url.endsWith("/installation")) return Response.json({ id: 10 });
       if (url.endsWith("/access_tokens")) {
         const {repository_ids, permissions} = JSON.parse(body);
