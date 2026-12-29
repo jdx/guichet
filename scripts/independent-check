@@ -45,7 +45,7 @@ DISCUSSIONS = """query($q: String!, $after: String) {
   search(query: $q, type: DISCUSSION, first: 20, after: $after) { discussionCount PAGE nodes {
     ... on Discussion { number POST repository { databaseId }
       comments(last: 100) { totalCount nodes { POST replies(last: 100) { totalCount nodes { POST } } } } } } } }"""
-REQUESTS = """query($q: String!, $since: DateTime!, $after: String) {
+REQUESTS = """query($q: String!, $me: String!, $since: DateTime!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) { issueCount PAGE nodes { __typename
     ... on Issue { number repository { databaseId }
       timelineItems(last: 100, since: $since, itemTypes: [ASSIGNED_EVENT]) { filteredCount nodes { ...Event } } }
@@ -54,7 +54,9 @@ REQUESTS = """query($q: String!, $since: DateTime!, $after: String) {
         filteredCount nodes { ...Event } } } } } }
 fragment Event on Node { __typename
   ... on AssignedEvent { createdAt by: actor { login } assignee { ... on User { login } } }
-  ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer { __typename ... on User { login } } } }"""
+  ... on ReviewRequestedEvent { createdAt by: actor { login } requestedReviewer {
+    ... on User { login }
+    ... on Team { members(first: 20, query: $me) { nodes { login } } } } } }"""
 
 
 def gh(*args):
@@ -140,16 +142,15 @@ def called_for(since):
 
     for item in search(unread, MENTIONS, "issueCount", q=f"mentions:{me} updated:>={since}", since=since):
         add_mentions(item, item["__typename"], nodes(item["posts"], item))
-    # A request ends with the review, so look for the reviews too.
+    # A request ends with the review, so look for the reviews too. No search finds
+    # an assignment or a request that someone took back.
     for role in ["assignee", "review-requested", "reviewed-by"]:
-        for item in search(unread, REQUESTS, "issueCount", q=f"{role}:{me} updated:>={since}", since=since):
+        for item in search(unread, REQUESTS, "issueCount", q=f"{role}:{me} updated:>={since}", me=me, since=since):
             for event in nodes(item["timelineItems"], item):
                 who = event.get("requestedReviewer") or event.get("assignee") or {}
                 by = (event.get("by") or {}).get("login")
-                # GitHub doesn't tell which team. This search finds requests to
-                # the user's teams, so take it for one of them.
-                team = role == "review-requested" and who.get("__typename") == "Team"
-                if (who.get("login") == me or team) and by != me:
+                asked = [who, *(who.get("members") or {"nodes": []})["nodes"]]
+                if me in [user.get("login") for user in asked] and by != me:
                     add(item, item["__typename"], event["createdAt"], event["__typename"])
     for item in search(unread, DISCUSSIONS, "discussionCount", q=f"involves:{me} updated:>={since}"):
         comments = nodes(item["comments"], item)
@@ -182,12 +183,22 @@ def database(config):
     """Return a function that runs one query through guichet's Worker."""
     with open(os.path.join(config, "config.toml"), "rb") as file:
         url = tomllib.load(file)["url"].rstrip("/") + "/batch"
+    if not url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")):
+        sys.exit("the address of the Worker has to start with https://")
     with open(os.path.join(config, "token")) as file:
         headers = {"authorization": f"Bearer {file.read().strip()}", "user-agent": "independent-check"}
 
+    class NoRedirects(urllib.request.HTTPRedirectHandler):
+        """A redirect would take the token to another server."""
+
+        def redirect_request(self, *_):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirects)
+
     def rows(sql):
         body = json.dumps([{"sql": sql, "params": []}]).encode()
-        with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=60) as answer:
+        with opener.open(urllib.request.Request(url, body, headers), timeout=60) as answer:
             return [tuple(row.values()) for row in json.load(answer)[0]]
 
     return rows
@@ -199,13 +210,17 @@ def compare(folder, config):
     saved = collections.defaultdict(dict)
     for key, updated, at in rows("SELECT thread_key, updated_at, saved_at FROM arrivals"):
         saved[key][updated] = min(at, saved[key].get(updated, at))
-    # The newest notification about each issue, pull request and discussion.
-    newest = {(repo, kind, number): at for repo, kind, number, at in rows(
-        "SELECT s.repo_id, s.type, s.ref, max(a.updated_at) AS newest FROM subjects s"
+    # The notifications about each issue, pull request and discussion.
+    about = collections.defaultdict(list)
+    for repo, kind, number, updated, at in rows(
+        "SELECT s.repo_id, s.type, s.ref, a.updated_at, a.saved_at FROM subjects s"
         " JOIN threads t ON t.subject_id = s.id"
-        " JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key GROUP BY s.id"
-    )}
+        " JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key"
+    ):
+        about[repo, kind, number].append((updated, at))
     [(start,)] = rows("SELECT min(started_at) AS start FROM checks")
+    if start is None:
+        sys.exit("guichet hasn't checked GitHub yet")
     days = collections.defaultdict(collections.Counter)
     problems = set()
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
@@ -239,10 +254,15 @@ def compare(folder, config):
                 continue
             day["called"] += 1
             # An older notification about the same thing isn't about this call.
-            saved_until = newest.get((repo, kind, str(number)), 0)
-            if saved_until < seconds(at) - CLOCKS and now >= due:
+            call = f"{what} at {at} in {kind} {number} of repository {repo}"
+            notices = about.get((repo, kind, str(number)), [])
+            later = [when for updated, when in notices if updated >= seconds(at) - CLOCKS]
+            if later and min(later) > due:
+                day["LATE"] += 1
+                problems.add(f"{call} was saved {min(later) - data['at']} seconds after {name}")
+            elif not later and now >= due:
                 day["NO NOTICE"] += 1
-                problems.add(f"{what} at {at} in {kind} {number} of repository {repo} isn't saved")
+                problems.add(f"{call} isn't saved")
     columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE", "UNREAD"]
     print("day     " + "".join(f"{c:>11}" for c in columns))
     for day, counts in sorted(days.items()):

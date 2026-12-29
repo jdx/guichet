@@ -143,7 +143,8 @@ reminder next to every gap.
   editing.
 
 The second check below looks for threads that were done too soon. It dates a
-mention by its post, so one that was added later by editing can go unnoticed.
+mention by its post, so one that was added later by editing can go unnoticed. So
+can an assignment or a review request that someone took back: no search finds it.
 
 ### Checking guichet itself
 
@@ -153,8 +154,7 @@ is a separate script, `scripts/independent-check`, that shares no code with it.
 A few times a day, `record` saves GitHub's whole list. It also searches for recent
 mentions, assignments and review requests, which is the second check. `compare`
 then looks everything up in guichet's database and counts, for each day, what is
-missing, was saved late or couldn't be checked. The stage is finished after seven
-days in a row without any of these and without an uncovered gap.
+missing, was saved late or couldn't be checked. All of these should be zero.
 
 ## Access to GitHub
 
