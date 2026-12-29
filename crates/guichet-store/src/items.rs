@@ -52,10 +52,12 @@ impl Store {
             .db
             .batch(&[sql!(
                 "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number
-             FROM subjects s JOIN items i ON i.subject_id = s.id
-             WHERE s.ref = ?1 AND lower(s.repo) = lower(?2)
-               AND s.type IN ('Issue', 'PullRequest', 'Discussion')
-             ORDER BY s.id DESC LIMIT 1",
+             FROM subjects l JOIN items o ON o.subject_id = l.id
+               JOIN items i ON i.id = coalesce(o.moved_to, o.id)
+               JOIN subjects s ON s.id = i.subject_id
+             WHERE l.ref = ?1 AND lower(l.repo) = lower(?2)
+               AND l.type IN ('Issue', 'PullRequest', 'Discussion')
+             ORDER BY l.id DESC LIMIT 1",
                 link.number.to_string(),
                 link.repo,
             )])
@@ -184,8 +186,9 @@ impl Store {
         })
     }
 
-    /// What `old` was about is now `item`. If someone works on it, their claim comes
-    /// along, unless someone already works on it in its new place.
+    /// What `old` was about is now `item`, and `find` remembers that. If someone works
+    /// on it, their claim comes along, unless someone already works on it in its new
+    /// place.
     pub async fn moved(&self, old: &Link, item: i64, now: Timestamp) -> Result<()> {
         let Some(old) = self.find(old).await?.filter(|old| old.id != item) else {
             return Ok(());
@@ -201,6 +204,12 @@ impl Store {
                 "UPDATE claims SET ended_at = ?2 WHERE item_id = ?1 AND ended_at IS NULL",
                 old.id,
                 now.as_second(),
+            ),
+            // It may have been moved more than once.
+            sql!(
+                "UPDATE items SET moved_to = ?2 WHERE id = ?1 OR moved_to = ?1",
+                old.id,
+                item,
             ),
         ];
         self.db.batch(&statements).await?;
@@ -306,7 +315,7 @@ mod tests {
     #[test]
     fn a_claim_moves_with_its_issue() {
         let store = Store::in_memory().unwrap();
-        let (one, two) = (worker("claude", "1"), worker("claude", "2"));
+        let one = worker("claude", "1");
         let old = Link::parse("example/widget#7").unwrap();
         let before = ready(store.item(&subject(7), at(0))).unwrap().id;
         let after = ready(store.item(&subject(9), at(0))).unwrap().id;
@@ -321,10 +330,35 @@ mod tests {
         assert_eq!(held(), [(after, "1".to_string())]);
         ready(store.moved(&old, after, at(3))).unwrap();
         assert_eq!(held(), [(after, "1".to_string())]);
-        // Whoever has it in the new place keeps it.
-        start(before, &two, 4);
-        ready(store.moved(&old, after, at(5))).unwrap();
-        assert_eq!(held(), [(after, "1".to_string())]);
+        // From now on, the old link leads there without GitHub.
+        let found = || ready(store.find(&old)).unwrap().unwrap().id;
+        assert_eq!(found(), after);
+
+        // It is moved again.
+        let last = ready(store.item(&subject(11), at(4))).unwrap().id;
+        ready(store.moved(&old, last, at(5))).unwrap();
+        assert_eq!((found(), held()), (last, vec![(last, "1".to_string())]));
+        let link = Link::parse("example/widget#9").unwrap();
+        assert_eq!(ready(store.find(&link)).unwrap().unwrap().id, last);
+    }
+
+    #[test]
+    fn whoever_has_it_in_the_new_place_keeps_it() {
+        let store = Store::in_memory().unwrap();
+        let before = ready(store.item(&subject(7), at(0))).unwrap().id;
+        let after = ready(store.item(&subject(9), at(0))).unwrap().id;
+        for (item, session) in [(before, "1"), (after, "2")] {
+            let who = worker("claude", session);
+            ready(store.start(item, &who, false, at(1))).unwrap();
+        }
+        let old = Link::parse("example/widget#7").unwrap();
+        ready(store.moved(&old, after, at(2))).unwrap();
+        let held = ready(store.in_progress()).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            (held[0].item.id, held[0].claim.by.session.as_str()),
+            (after, "2")
+        );
     }
 
     #[test]

@@ -39,8 +39,9 @@ Issues, pull requests and discussions share their numbers within a repository. S
 `example/widget#7` is enough, and a link of the wrong kind still finds the item.
 
 guichet asks GitHub where a link leads now, because a repository may have been
-renamed or an issue moved. So the old and the new link are the same item. It looks
-in its own database if GitHub doesn't show the link, or can't be reached.
+renamed or an issue moved. So the old and the new link are the same item. guichet
+remembers the moves it saw. It only relies on its own database if GitHub doesn't
+show the link, or can't be reached.
 
 The Worker asks, with the token it reads notifications with. That token can't read
 private repositories. So what is private can only be claimed once a notification

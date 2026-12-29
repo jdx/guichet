@@ -4,6 +4,8 @@ CREATE TABLE items (
   subject_id INTEGER UNIQUE REFERENCES subjects (id),
   thread_id  INTEGER UNIQUE REFERENCES threads (id),
   created_at INTEGER NOT NULL,
+  -- Where the issue is now, if it was moved.
+  moved_to   INTEGER REFERENCES items (id),
   CHECK (subject_id IS NULL OR thread_id IS NULL)
 ) STRICT;
 

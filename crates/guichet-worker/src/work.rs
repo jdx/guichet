@@ -322,6 +322,9 @@ mod tests {
         let fake = Fake(vec![moved, ISSUE, REPO], Default::default());
         let old = ask(&fake, &store, "example/old#3", "1").unwrap();
         assert!(matches!(old, Started::AlreadyYours { .. }), "{old:?}");
+        // The database remembers the move while GitHub is down.
+        let late = ask(&down, &store, "example/old#3", "2").unwrap();
+        assert!(matches!(late, Started::Taken { .. }), "{late:?}");
         let new = ask(&fake, &store, "example/widget#7", "2").unwrap();
         assert!(matches!(new, Started::Taken { .. }), "{new:?}");
         let ended = end(&fake, &store, "example/old#3", "1").unwrap();
