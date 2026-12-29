@@ -72,6 +72,8 @@ test("each row says why someone waits", () => {
     [{ answered: true, mine: true }, "Replied after you"],
     [{ answered: true, mine: true, path: "pull" }, "Wrote on your pull request"],
     [{ answered: true, mine: null, path: "pull" }, "Replied after you"],
+    // A person or a repository can have that name.
+    ...["pull/widget", "example/pull"].map((repo) => [{ answered: true, mine: true, repo }, "Replied after you"]),
     [{ answered: true, mine: true, path: "pull", closed: true }, "Wrote after it was closed"],
   ];
   for (const [change, kind] of kinds) {
@@ -154,7 +156,9 @@ test("at most 50 are approved at once, and never one without what is below", () 
   assert.equal(button(many(1)), null);
   assert.match(button(many(50))[2], /^Look at all 50 /);
   const [, link, label] = button([...many(49), pull(200, { below: [[199, false]] }), ...many(60).slice(49)]);
-  assert.match(label, /^Look at the first 50 /);
+  assert.match(label, /^Look at 50 of 62 and approve$/);
+  // Two, as many as are ready, but not the same.
+  assert.match(button([pull(1, { repo: "example/other" }), pull(3, { below: [[2, false]] })])[2], /^Look at these 2 /);
   assert.equal(link.match(/pr=/g).length, 50);
   assert.doesNotMatch(link, /%2F(200|199)(&|$)/);
 });

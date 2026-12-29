@@ -129,7 +129,7 @@ export function stuckHours(setting) {
 /** Why someone waits for the user. */
 function kind({ closed, mine, answered, url }) {
   if (closed) return "Wrote after it was closed";
-  if (mine && url.includes("/pull/")) return "Wrote on your pull request";
+  if (mine && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//.test(url)) return "Wrote on your pull request";
   if (answered === false) return "Never answered";
   return answered ? "Replied after you" : "Had the last word";
 }
@@ -186,18 +186,19 @@ const pullId = (name) => `pr-${escape(name)}`;
 
 /** The large button: approve what can be approved, as far as it fits. */
 function approveAll(ready, approvals) {
-  const links = new Set();
-  let left = false;
+  const [links, wanted] = [new Set(), new Set()];
   for (const pull of ready) {
     if (!approvals.has(pull.url)) continue;
+    const all = unapproved(pull);
+    all.forEach((link) => wanted.add(link));
     // Never one without what is below it.
-    const more = unapproved(pull).filter((link) => !links.has(link));
-    if (links.size + more.length > MOST_APPROVALS) left = true;
-    else more.forEach((link) => links.add(link));
+    const more = all.filter((link) => !links.has(link));
+    if (links.size + more.length <= MOST_APPROVALS) more.forEach((link) => links.add(link));
   }
   if (links.size < 2) return "";
-  const which = links.size === ready.length ? "all" : left ? "the first" : "these";
-  return `<a class="button main all" href="${escape(approvals.confirm([...links]))}">Look at ${which} ${links.size} and approve</a><p class="note">Opens the approval page. It needs your private network and your passkey.</p>`;
+  const isAll = links.size === ready.length && ready.every(({ url }) => links.has(url));
+  const which = links.size < wanted.size ? `${links.size} of ${number(wanted.size)}` : `${isAll ? "all" : "these"} ${links.size}`;
+  return `<a class="button main all" href="${escape(approvals.confirm([...links]))}">Look at ${which} and approve</a><p class="note">Opens the approval page. It needs your private network and your passkey.</p>`;
 }
 
 /** Everything after the first `shown` rows is behind a line that says how many there are. */
