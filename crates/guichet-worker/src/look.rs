@@ -39,7 +39,7 @@ pub async fn run(
     let people = People::new(&me, machines);
     for at in &due {
         let now = clock();
-        if github.is_spent(now) {
+        if github.is_half_spent(now) {
             break;
         }
         match look(github, at, &people, now).await {
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn it_leaves_most_of_the_limit_to_others() {
         let world = World::new();
-        for number in 1..=40 {
+        for number in 1..=60 {
             world.thing(
                 &format!("issues/{number}"),
                 "someone",
@@ -647,7 +647,8 @@ mod tests {
             world.notify("Issue", number, 1000);
         }
         let asked = world.run(1000).unwrap().len();
-        assert!((30..=32).contains(&asked), "{asked}");
+        // The other half is for pull requests.
+        assert!((50..=52).contains(&asked), "{asked}");
         world.fake.left.set(1600);
         assert_eq!(world.run(1060).unwrap().len(), 1);
     }

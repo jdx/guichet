@@ -2,6 +2,9 @@
 .claude/settings.local.json
 .wrangler
 /worker/build/
+/crates/guichet-approve/worker/build/
+/crates/guichet-approve/worker/.dev.vars*
+/crates/guichet-approve/worker/.env*
 node_modules
 /docs/.vitepress/cache/
 /docs/.vitepress/dist/

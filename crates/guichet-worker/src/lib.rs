@@ -11,3 +11,6 @@ pub mod work;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod load;

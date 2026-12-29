@@ -46,6 +46,7 @@ struct ComparisonRow {
     missing: u32,
     late: u32,
     unread: u32,
+    names: String,
 }
 
 pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
@@ -100,7 +101,7 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
              WHERE to_at - from_at > ?1 ORDER BY from_at",
                 GAP.as_secs(),
             ),
-            sql!("SELECT at, missing, late, unread FROM comparison"),
+            sql!("SELECT at, missing, late, unread, names FROM comparison"),
         ])
         .await?;
 
@@ -146,6 +147,7 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
                 missing: row.missing,
                 late: row.late,
                 unread: row.unread,
+                names: serde_json::from_str(&row.names)?,
             })
         }
         None => None,
@@ -191,8 +193,21 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
             gap.from, gap.to, gap.removed
         ));
     }
-    if let Some(Comparison { missing: 1.., .. }) = comparison {
-        doubts.push("The independent check found something that isn't saved.".into());
+    if let Some(Comparison { missing, names, .. }) = &comparison
+        && *missing > 0
+    {
+        let mut what = names.clone();
+        let more = (*missing as usize).saturating_sub(names.len());
+        if more > 0 && !names.is_empty() {
+            what.push(format!("and {more} more"));
+        }
+        let what = match what.is_empty() {
+            true => String::new(),
+            false => format!(": {}", what.join("; ")),
+        };
+        doubts.push(format!(
+            "The independent check found something that isn't saved{what}."
+        ));
     }
     Ok(Status {
         sure: doubts.is_empty(),

@@ -6,7 +6,7 @@ mod work;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-pub use pulls::{Around, Blocker, Facts, PullState, Talk, is_stuck, judge};
+pub use pulls::{Around, Blocker, CHANGE_SETTLES, Facts, PullState, Talk, is_stuck, judge};
 pub use work::{
     Claim, InProgress, Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject,
     Worker,
@@ -76,7 +76,7 @@ pub struct Status {
 }
 
 /// What `scripts/independent-check` found when it compared guichet with GitHub.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Comparison {
     /// When it last read GitHub's list.
     pub at: Timestamp,
@@ -86,6 +86,9 @@ pub struct Comparison {
     pub late: u32,
     /// What it couldn't read on GitHub, so something may be missing there.
     pub unread: u32,
+    /// Some of what is missing, such as `example/widget#7`. An older check sends none.
+    #[serde(default)]
+    pub names: Vec<String>,
 }
 
 impl Comparison {
