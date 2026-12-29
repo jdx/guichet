@@ -96,6 +96,11 @@ impl Post {
         }
     }
 
+    /// When it got the text that it has now.
+    fn written(&self) -> Timestamp {
+        self.edited_at.unwrap_or(self.at).max(self.at)
+    }
+
     fn by_bot(&self, names: &[String]) -> bool {
         (self.author.as_ref()).is_some_and(|by| by.bot && names.contains(&by.login))
     }
@@ -242,7 +247,7 @@ pub fn judge(go: &GoAhead, seen: &Seen, rules: &Rules) -> Verdict {
 fn quiet_since(seen: &Seen) -> Timestamp {
     let threads = seen.threads.iter().flat_map(|thread| &thread.posts);
     let posts = seen.posts.iter().chain(threads);
-    let posts = posts.map(|post| post.edited_at.unwrap_or(post.at).max(post.at));
+    let posts = posts.map(Post::written);
     let checks = seen.checks.iter().filter_map(|check| check.finished_at);
     (posts.chain(checks))
         .chain([seen.commit_since, seen.updated_at])
@@ -467,11 +472,10 @@ fn findings(
             continue;
         }
         let name = post.author.as_ref().map_or("", |by| &by.login);
-        let written = post.edited_at.unwrap_or(post.at);
         let answer = (seen.posts.iter())
-            .filter(|answer| by_owner(answer) && answer.at >= written)
+            .filter(|answer| by_owner(answer) && answer.written() >= post.written())
             .filter(|answer| links_to(&answer.body, &post.anchor))
-            .max_by_key(|answer| answer.at);
+            .max_by_key(|answer| answer.written());
         match answer {
             None => wait.push(format!("{name} wrote findings without a thread")),
             Some(answer) => {
@@ -497,7 +501,9 @@ fn links_to(text: &str, anchor: &str) -> bool {
 
 /// Whether a resolved thread is done without the owner. An agent can resolve any of them.
 fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
-    let (Some(first), Some(last)) = (thread.posts.first(), thread.posts.last()) else {
+    // An edit can say something new, so the last word isn't always the last comment.
+    let last = thread.posts.iter().max_by_key(|post| post.written());
+    let (Some(first), Some(last)) = (thread.posts.first(), last) else {
         return false;
     };
     let Some(author) = &first.author else {

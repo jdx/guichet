@@ -672,3 +672,45 @@ fn a_reason_to_ask_comes_before_waiting() {
         s.posts.push(post(2, person("someone"), 15, "Wait."));
     });
 }
+
+#[test]
+fn an_edit_counts_as_the_last_word() {
+    let fixed = || thread(bot("cursor"), OLD, "Fixed.");
+    let settled = |thread: &Thread| is_settled(thread, &world().1, &rules());
+    assert!(settled(&fixed()));
+    // The bot changes what it found after the answer.
+    let mut later = fixed();
+    later.posts[0].edited_at = Some(at(16));
+    assert!(!settled(&later));
+    later.posts[1].edited_at = Some(at(17));
+    assert!(settled(&later));
+
+    let found = "<!-- coderabbit-ai-generated:v1 -->\nOutside diff";
+    let link = "https://github.com/example/widget/pull/7#pullrequestreview-7";
+    let answers = |seen: &mut Seen| {
+        seen.posts
+            .push(review(7, bot("coderabbitai"), 5, OLD, found));
+        let declined = format!("Not changing this: {link}");
+        seen.posts.push(post(8, person("owner"), 6, &declined));
+        seen.posts
+            .push(post(9, person("owner"), 7, &format!("Fixed: {link}")));
+    };
+    assert_eq!(after(|_, seen| answers(seen)), Verdict::Mark);
+    asks("without a thread weren't fixed", |_, seen| {
+        answers(seen);
+        let declined = seen.posts.iter_mut().find(|p| p.anchor.ends_with("-8"));
+        declined.unwrap().edited_at = Some(at(8));
+    });
+    // An answer from before the finding counts once it is edited.
+    let early = |edited_at| {
+        after(|_, seen| {
+            seen.posts
+                .push(review(7, bot("coderabbitai"), 5, OLD, found));
+            let mut answer = post(9, person("owner"), 4, &format!("Fixed: {link}"));
+            answer.edited_at = edited_at;
+            seen.posts.push(answer);
+        })
+    };
+    assert!(matches!(early(None), Verdict::Wait(_)));
+    assert_eq!(early(Some(at(6))), Verdict::Mark);
+}
