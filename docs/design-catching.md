@@ -66,6 +66,7 @@ database, including notifications from private repositories. See
 | `threads` | Each notification thread |
 | `subjects` | Each issue, pull request, discussion and so on: repository, type and number |
 | `checks` | Each check: when, what kind, how it ended and what it counted |
+| `reports` | The status after the last complete full read, for the status page |
 | `lists` | The last complete full read: every thread it found, in GitHub's order |
 
 Seeing the same state twice adds nothing. Two threads about the same issue
@@ -176,6 +177,27 @@ token.
   refuses a token file that other users can read, an address without HTTPS, and
   redirects.
 - The Worker logs nothing about requests.
+
+### The status page
+
+The Worker shows the page only if Cloudflare Access passes it a signed-in person.
+Its `workers.dev` address has no login in front, so the page is closed there, and
+signing in doesn't open the database.
+
+Whether guichet can be sure is worked out in one place, in `guichet-store`.
+guichet saves the result after every complete full read, and the page shows it. A
+gap always ends with a full read, so no gap is missing from the report. The page
+adds what depends on the time of looking: it says that it isn't sure if the last
+successful check or full read is too old, or if the report isn't from the latest
+full read.
+
+### Deploying
+
+A merge to `main` that changes `worker/` deploys the Worker. The deploy token is
+in a GitHub environment that only `main` can use, and can edit this Worker and
+nothing else. guichet itself isn't deployed this way: it runs next to the GitHub
+login. It adds missing tables when it starts, so the page has to work with a
+database that doesn't have its table yet.
 
 The statements are in `guichet-store`. The tests run them on SQLite in memory.
 `mise run test-worker` runs the same story on both that and a local D1 behind the

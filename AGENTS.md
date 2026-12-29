@@ -17,6 +17,9 @@ how notifications are read or stored.
 - **All access to the database goes through `crates/guichet-store`.** Its
   statements have to work on D1 and are run in batches. Keep the rows they read
   and write few, because D1 counts them.
+- **Never change a released migration.** Add a new one to `MIGRATIONS`. A merge
+  that changes `worker/` goes live at once, so it has to work with the database
+  version before it.
 - **Don't use `since` or `before`** on the notification list. They filter by a
   time that isn't in the response and leave entries out.
 

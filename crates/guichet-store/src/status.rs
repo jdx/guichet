@@ -3,7 +3,7 @@
 use crate::database::sql;
 use crate::{Store, one, parse};
 use eyre::Result;
-use guichet_core::{FULL_EVERY, GAP, Gap, List, Saved, Status, ago};
+use guichet_core::{GAP, Gap, LONGEST_WITHOUT_LIST, List, Saved, Status, ago};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -54,9 +54,11 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                (SELECT count(*) FROM subjects) AS subjects,
                (SELECT count(*) FROM threads WHERE subject_id IS NULL) AS unrecognized,
                (SELECT count(*) FROM threads t JOIN lists l ON l.source = t.source
+                JOIN checks c ON c.id = l.check_id
                 WHERE t.key NOT IN (SELECT e.value ->> 0 FROM lists, json_each(entries) e)
                   AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.source = t.source
-                    AND a.thread_key = t.key AND a.check_id > l.check_id)) AS unlisted"
+                    AND a.thread_key = t.key AND a.check_id <> l.check_id
+                    AND (a.check_id > l.check_id OR a.saved_at >= c.started_at))) AS unlisted"
         ),
         sql!(
             "SELECT (SELECT min(finished_at) FROM checks WHERE result = 'ok') AS first,
@@ -76,7 +78,8 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
                      lag(started_at) OVER (ORDER BY id) AS from_at
                    FROM checks WHERE result = 'ok')
              LEFT JOIN checks f ON f.id = (SELECT min(id) FROM checks
-               WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at)
+               WHERE kind = 'full' AND result = 'ok' AND finished_at >= to_at
+                 AND overlaps IS NOT NULL)
              WHERE to_at - from_at > ?1 ORDER BY from_at",
             GAP.as_secs(),
         ),
@@ -123,7 +126,7 @@ pub fn status(store: &Store, now: Timestamp) -> Result<Status> {
             if now.duration_since(last) > GAP {
                 doubts.push(format!("The last successful check was {}.", ago(last, now)));
             }
-            if now.duration_since(list.at) > FULL_EVERY * 3 {
+            if now.duration_since(list.at) > LONGEST_WITHOUT_LIST {
                 doubts.push(format!(
                     "The last complete read of the list was {}.",
                     ago(list.at, now)

@@ -64,6 +64,20 @@ If guichet was stopped, GitHub or the database was down or something else could
 have made it miss a notification, it says so and exits with 1. [How it can tell](docs/design-catching.md)
 describes the design and its limits.
 
+## Status page
+
+The Worker also shows the status as a page, for whoever signs in. Without a login
+in front of it, the page stays closed:
+
+1. Give the Worker a domain of yours, under **Settings** > **Domains & Routes** in
+   the Cloudflare dashboard.
+2. Protect that domain with a self-hosted application in
+   [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/),
+   and allow only yourself.
+
+guichet itself keeps using the `workers.dev` address and its token. Don't put the
+login in front of that one.
+
 ## Development
 
 ```bash

@@ -8,6 +8,9 @@ pub const FULL_EVERY: SignedDuration = SignedDuration::from_mins(15);
 /// A longer pause between successful checks counts as a gap.
 pub const GAP: SignedDuration = SignedDuration::from_mins(5);
 
+/// Without a complete read of the list for this long, guichet isn't sure.
+pub const LONGEST_WITHOUT_LIST: SignedDuration = SignedDuration::from_mins(45);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Quick,
@@ -90,6 +93,26 @@ pub struct Gap {
     /// example because they were marked done. Others that arrived during the
     /// gap may have disappeared with them.
     pub removed: i64,
+}
+
+/// The status for someone who reads it later, when parts of it may be too old.
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub status: Status,
+    /// Seconds after which guichet isn't sure anymore without a successful check.
+    pub longest_without_check: i64,
+    /// The same without a complete read of the list.
+    pub longest_without_list: i64,
+}
+
+impl Report {
+    pub fn new(status: Status) -> Self {
+        Self {
+            status,
+            longest_without_check: GAP.as_secs(),
+            longest_without_list: LONGEST_WITHOUT_LIST.as_secs(),
+        }
+    }
 }
 
 pub fn ago(then: Timestamp, now: Timestamp) -> String {

@@ -64,6 +64,8 @@ pub struct Report {
     pub outcome: Outcome,
     pub new_arrivals: i64,
     pub totals: Option<Totals>,
+    /// Something that isn't about catching went wrong.
+    pub warning: Option<String>,
 }
 
 impl<G: GitHub> Catcher<G> {
@@ -83,14 +85,16 @@ impl<G: GitHub> Catcher<G> {
     /// Run the check that is due. Trouble with GitHub or the database is part of
     /// the [`Report`].
     pub fn check(&mut self, clock: impl Fn() -> Timestamp) -> Report {
-        let kind = self.due(clock());
+        let started = clock();
+        let kind = self.due(started);
         let mut report = Report {
             kind,
             outcome: Outcome::Ok,
             new_arrivals: 0,
             totals: None,
+            warning: None,
         };
-        let id = match self.store.begin_check(kind, clock()) {
+        let id = match self.store.begin_check(kind, started) {
             Ok(id) => id,
             Err(err) => {
                 self.failed = true;
@@ -127,9 +131,13 @@ impl<G: GitHub> Catcher<G> {
         self.failed = matches!(report.outcome, Outcome::Failed(_));
         self.failures = if self.failed { self.failures + 1 } else { 0 };
         if report.outcome == Outcome::Ok {
-            self.last_ok = Some(now);
+            self.last_ok = Some(started);
             if kind == Kind::Full {
-                self.last_full_ok = Some(now);
+                self.last_full_ok = Some(started);
+                // The page notices that its report is from an older read.
+                if let Err(err) = self.store.save_report(id, now) {
+                    report.warning = Some(format!("could not update the page: {err:#}"));
+                }
             }
         }
         report

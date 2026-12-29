@@ -5,7 +5,7 @@ mod status;
 
 use database::{Database, Row, Statement, Worker, sql};
 use eyre::{OptionExt, Result, WrapErr, bail};
-use guichet_core::{Kind, Outcome, Totals};
+use guichet_core::{Kind, Outcome, Report, Totals};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,8 +17,9 @@ pub use status::status;
 /// The `source` of GitHub notifications.
 const GITHUB: &str = "github";
 
-const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+/// Each brings the database to the next version. They have run on real
+/// databases, so add to the end and never change one.
+const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("reports.sql")];
 
 /// One entry of GitHub's list.
 #[derive(Debug, Deserialize)]
@@ -88,8 +89,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Use the D1 database behind the Worker at `url`, and create its tables if
-    /// it is empty.
+    /// Use the D1 database behind the Worker at `url`, and create the tables that
+    /// it doesn't have yet.
     pub fn open(url: &str, token: &str) -> Result<Self> {
         Self::prepare(Box::new(Worker::new(url, token)?))
     }
@@ -112,30 +113,30 @@ impl Store {
             version: Option<i64>,
         }
         let store = Self { db };
-        let version = || -> Result<Option<i64>> {
+        let version = || -> Result<i64> {
             let results = store.db.batch(&[
                 sql!("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL) STRICT"),
                 sql!("SELECT max(version) AS version FROM schema"),
             ])?;
-            Ok(one::<Version>(&results[1])?.version)
+            Ok(one::<Version>(&results[1])?.version.unwrap_or(0))
         };
-        let mut found = version()?;
-        if found.is_none() {
-            let mut create: Vec<Statement> = SCHEMA.split_inclusive(';').map(|s| sql!(s)).collect();
-            create.retain(|s| s.sql.contains("CREATE"));
-            create.push(sql!("INSERT INTO schema VALUES (?1)", SCHEMA_VERSION));
-            let created = store.db.batch(&create);
-            // It also fails if another guichet was faster.
-            found = version()?;
-            if found.is_none() {
-                created?;
+        loop {
+            let found = version()?;
+            if found == MIGRATIONS.len() as i64 {
+                break;
             }
-        }
-        if found != Some(SCHEMA_VERSION) {
-            bail!(
-                "the database has version {}, which this guichet can't read",
-                found.unwrap_or_default()
-            );
+            let Some(migration) = MIGRATIONS.get(found as usize) else {
+                bail!("the database has version {found}, which this guichet can't read");
+            };
+            let mut statements: Vec<Statement> =
+                migration.split_inclusive(';').map(|s| sql!(s)).collect();
+            statements.retain(|s| s.sql.contains("CREATE"));
+            statements.push(sql!("INSERT INTO schema VALUES (?1)", found + 1));
+            let done = store.db.batch(&statements);
+            // It also fails if another guichet was faster.
+            if version()? == found {
+                done?;
+            }
         }
         Ok(store)
     }
@@ -155,7 +156,11 @@ impl Store {
 
     /// Record how a check ended. `list` is what a complete full read found, in
     /// GitHub's order. It is saved together with the result: the comparison
-    /// with the list before can't be repeated once that list is replaced.
+    /// with the list before can't be repeated once that list is replaced. The list
+    /// of a newer check stays.
+    ///
+    /// A list says something about a gap only if the one before it is older. If a
+    /// newer check was faster, that check's comparison is the one that counts.
     ///
     /// Returns how many threads in `list` aren't saved. That is always 0, unless
     /// something else changed the database.
@@ -179,7 +184,8 @@ impl Store {
         let change = list.map(|list| self.compare(list)).transpose()?;
         let mut statements = vec![sql!(
             "UPDATE checks SET finished_at = ?2, result = ?3, error = ?4, read = ?5, counted = ?6,
-               overlaps = ?7, removed = ?8,
+               overlaps = iif(EXISTS (SELECT 1 FROM lists WHERE check_id > ?1), NULL, ?7),
+               removed = iif(EXISTS (SELECT 1 FROM lists WHERE check_id > ?1), NULL, ?8),
                new_arrivals = (SELECT count(*) FROM arrivals WHERE check_id = ?1)
              WHERE id = ?1",
             check,
@@ -196,7 +202,8 @@ impl Store {
             statements.push(sql!(
                 "INSERT INTO lists (source, check_id, entries) VALUES (?1, ?2, ?3)
                  ON CONFLICT (source)
-                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries",
+                 DO UPDATE SET check_id = excluded.check_id, entries = excluded.entries
+                 WHERE excluded.check_id >= lists.check_id",
                 GITHUB,
                 check,
                 entries,
@@ -213,6 +220,20 @@ impl Store {
             Some(rows) => Ok(one::<Missing>(rows)?.missing),
             None => Ok(0),
         }
+    }
+
+    /// Save the status for the page. `check` is the full read it comes from. If
+    /// another guichet has saved a newer list, its report stays.
+    pub fn save_report(&self, check: i64, now: Timestamp) -> Result<()> {
+        let report = serde_json::to_string(&Report::new(status(self, now)?))?;
+        self.db.batch(&[sql!(
+            "INSERT INTO reports (id, check_id, report)
+             SELECT 1, check_id, ?2 FROM lists WHERE check_id = ?1
+             ON CONFLICT (id) DO UPDATE SET check_id = excluded.check_id, report = excluded.report",
+            check,
+            report,
+        )])?;
+        Ok(())
     }
 
     /// Save a page of the list, all of it or nothing.
@@ -301,12 +322,21 @@ impl Store {
         #[derive(Deserialize)]
         struct Moved {
             thread_key: String,
+            updated_at: i64,
+            late: i64,
         }
         let results = self.db.batch(&[
             sql!("SELECT entries FROM lists WHERE source = ?1", GITHUB),
+            // CROSS JOIN makes SQLite look for the few checks that saved something
+            // since then first, and not go through every arrival.
             sql!(
-                "SELECT DISTINCT thread_key FROM arrivals WHERE source = ?1
-                   AND check_id > (SELECT check_id FROM lists WHERE source = ?1)",
+                "SELECT DISTINCT a.thread_key, a.updated_at, o.id < l.check_id AS late
+                 FROM lists l JOIN checks c ON c.id = l.check_id
+                 CROSS JOIN checks o ON o.id > l.check_id OR o.result = 'running'
+                   OR (o.result IN ('ok', 'uneven', 'failed') AND o.finished_at >= c.started_at)
+                 CROSS JOIN arrivals a ON a.check_id = o.id AND a.source = l.source
+                 WHERE l.source = ?1
+                   AND (o.id > l.check_id OR (o.id < l.check_id AND a.saved_at >= c.started_at))",
                 GITHUB,
             ),
         ])?;
@@ -314,10 +344,16 @@ impl Store {
             Some(row) => serde_json::from_str(&parse::<Before>(row)?.entries)?,
             None => Vec::new(),
         };
-        // Only quick checks read the list since then, and they read the front. So
-        // threads that they found new or changed were ahead of the end.
+        // What was saved since that list was read, also by a check that began before
+        // it. New and changed threads are at the front, so they were ahead of the end.
         let moved: Vec<Moved> = results[1].iter().map(parse).collect::<Result<_>>()?;
-        let moved: HashSet<&str> = moved.iter().map(|m| m.thread_key.as_str()).collect();
+        let listed: HashMap<&str, i64> = before.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+        let moved: HashSet<&str> = moved
+            .iter()
+            // The list may already have what a check that began before it saved.
+            .filter(|m| m.late == 0 || listed.get(m.thread_key.as_str()) < Some(&m.updated_at))
+            .map(|m| m.thread_key.as_str())
+            .collect();
 
         let now: HashMap<&str, i64> = list.iter().map(|(k, at)| (k.as_str(), *at)).collect();
         // A thread with a new time may have moved, so it says nothing about
@@ -397,6 +433,7 @@ fn about(entry: &Entry) -> Option<About<'_>> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_newer_database_is_refused() {
@@ -407,6 +444,204 @@ mod tests {
             .unwrap();
         let error = Store::prepare(store.db).err().unwrap().to_string();
         assert!(error.contains("version 99"), "{error}");
+    }
+
+    #[test]
+    fn an_older_database_gets_the_new_tables_and_keeps_its_data() {
+        let db = database::Memory::new(Default::default()).unwrap();
+        let first = MIGRATIONS[0].split_inclusive(';').map(|s| sql!(s));
+        let mut statements: Vec<Statement> = first.filter(|s| s.sql.contains("CREATE")).collect();
+        statements.push(sql!(
+            "CREATE TABLE schema (version INTEGER NOT NULL) STRICT"
+        ));
+        statements.push(sql!("INSERT INTO schema VALUES (1)"));
+        statements.push(sql!(
+            "INSERT INTO checks (kind, started_at) VALUES ('full', 1)"
+        ));
+        db.batch(&statements).unwrap();
+        let store = Store::prepare(Box::new(db)).unwrap();
+        let rows = store
+            .db
+            .batch(&[
+                sql!("SELECT kind, started_at FROM checks"),
+                sql!("SELECT * FROM reports"),
+            ])
+            .unwrap();
+        assert_eq!(rows[0].len(), 1);
+        assert_eq!(
+            (&rows[0][0]["kind"], &rows[0][0]["started_at"]),
+            (&json!("full"), &json!(1))
+        );
+        assert!(rows[1].is_empty());
+    }
+
+    #[test]
+    fn a_late_list_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let totals = Totals {
+            counted: 1,
+            read: 1,
+            steady: true,
+        };
+        let begin = || store.begin_check(Kind::Full, now).unwrap();
+        let (slow, fast) = (begin(), begin());
+        for (check, thread) in [(fast, "new"), (slow, "old")] {
+            let list = [(thread.to_string(), 1)];
+            store
+                .finish_check(check, now, &Outcome::Ok, Some(totals), Some(&list))
+                .unwrap();
+            store.save_report(check, now).unwrap();
+        }
+        let sql = sql!("SELECT l.entries, r.check_id FROM lists l JOIN reports r");
+        let rows = store.db.batch(&[sql]).unwrap();
+        assert_eq!(rows[0][0]["entries"], r#"[["new",1]]"#);
+        assert_eq!(rows[0][0]["check_id"], fast);
+    }
+
+    #[test]
+    fn what_a_late_check_saved_can_be_removed_too() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let begin = |second| store.begin_check(Kind::Full, at(second)).unwrap();
+        let save = |check, id: &str, second| {
+            let body = format!(r#"[{{"id":"{id}","updated_at":"2027-01-04T09:00:12Z"}}]"#);
+            store.save_page(check, &body, at(second)).unwrap().entries
+        };
+        let finish = |check, list: &[Listed], second| {
+            let totals = Totals {
+                counted: list.len() as i64,
+                read: list.len() as i64,
+                steady: true,
+            };
+            store
+                .finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(list))
+                .unwrap()
+        };
+        let slow = begin(0);
+        // Its computer may have been asleep for a long time.
+        for _ in 0..150 {
+            begin(5);
+        }
+        let fast = begin(10);
+        let list = save(fast, "a", 12);
+        finish(fast, &list, 15);
+        let late = save(slow, "b", 20);
+        finish(slow, &late, 25);
+        // It isn't in the list yet, which isn't the same as gone.
+        assert_eq!(status(&store, at(30)).unwrap().saved.unlisted, 0);
+
+        let next = begin(60);
+        finish(next, &list, 65);
+        let rows = store
+            .db
+            .batch(&[sql!("SELECT removed FROM checks ORDER BY id DESC")])
+            .unwrap();
+        assert_eq!(rows[0][0]["removed"], 1);
+        assert_eq!(status(&store, at(70)).unwrap().saved.unlisted, 1);
+    }
+
+    #[test]
+    fn what_a_late_check_saved_may_be_in_the_list_already() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let begin = |second| store.begin_check(Kind::Full, at(second)).unwrap();
+        let body = r#"[{"id":"c","updated_at":"1970-01-01T00:00:01Z"}]"#;
+        let list = |keys: &[&str]| -> Vec<Listed> {
+            let time = |key: &str| i64::from(b'd' - key.as_bytes()[0]);
+            keys.iter().map(|k| (k.to_string(), time(k))).collect()
+        };
+        let finish = |check, list: &[Listed], second| {
+            let totals = Totals {
+                counted: list.len() as i64,
+                read: list.len() as i64,
+                steady: true,
+            };
+            store
+                .finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(list))
+                .unwrap()
+        };
+        let (slow, fast) = (begin(0), begin(10));
+        let saved = store.save_page(slow, body, at(12)).unwrap().entries;
+        assert_eq!(saved, list(&["c"]));
+        finish(fast, &list(&["a", "b", "c"]), 15);
+
+        // "c" is still where the list ended, so "b" was removed.
+        let next = begin(60);
+        finish(next, &list(&["a", "c"]), 65);
+        let rows = store
+            .db
+            .batch(&[sql!("SELECT removed FROM checks ORDER BY id")])
+            .unwrap();
+        assert_eq!(rows[0][2]["removed"], 1);
+    }
+
+    #[test]
+    fn a_late_list_says_nothing_about_a_gap() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let begin = |second| store.begin_check(Kind::Full, at(second)).unwrap();
+        let finish = |check, keys: &[&str], second| {
+            let list: Vec<Listed> = keys.iter().map(|k| (k.to_string(), 1)).collect();
+            let totals = Totals {
+                counted: list.len() as i64,
+                read: list.len() as i64,
+                steady: true,
+            };
+            store
+                .finish_check(check, at(second), &Outcome::Ok, Some(totals), Some(&list))
+                .unwrap()
+        };
+        let gap = |number: usize| {
+            let status = status(&store, at(100_000)).unwrap();
+            let gap = &status.gaps[number];
+            (gap.covered, gap.removed)
+        };
+        finish(begin(0), &["b", "a"], 5);
+
+        // "new" arrives after the slow one read the list.
+        let (slow, fast) = (begin(10_000), begin(10_010));
+        finish(fast, &["new", "b", "a"], 10_020);
+        finish(slow, &["b", "a"], 10_030);
+        assert_eq!(gap(0), (true, 0));
+
+        // If something was removed, the fast one noticed.
+        let (slow, fast) = (begin(20_000), begin(20_010));
+        finish(fast, &["new", "a"], 20_020);
+        finish(slow, &["new", "a"], 20_030);
+        assert_eq!(gap(1), (true, 1));
+    }
+
+    #[test]
+    fn a_late_report_doesnt_replace_a_newer_one() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let totals = Totals {
+            counted: 0,
+            read: 0,
+            steady: true,
+        };
+        let read = || {
+            let check = store.begin_check(Kind::Full, now).unwrap();
+            store
+                .finish_check(check, now, &Outcome::Ok, Some(totals), Some(&[]))
+                .unwrap();
+            check
+        };
+        let saved = || {
+            let sql = sql!("SELECT check_id FROM reports");
+            let rows = store.db.batch(&[sql]).unwrap().remove(0);
+            rows.iter()
+                .map(|row| row["check_id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (first, second) = (read(), read());
+        store.save_report(first, now).unwrap();
+        assert!(saved().is_empty());
+        for check in [second, second, first] {
+            store.save_report(check, now).unwrap();
+            assert_eq!(saved(), [second]);
+        }
     }
 
     #[test]

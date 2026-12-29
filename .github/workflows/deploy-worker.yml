@@ -1,0 +1,40 @@
+name: deploy-worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - worker/**
+      - mise.toml
+      - .github/workflows/deploy-worker.yml
+
+permissions: {}
+
+# A deploy that has started finishes, and only the newest one waits.
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'jdx/guichet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only main can use this environment and its secrets.
+    environment: cloudflare
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+          install: false
+      - run: mise run deploy-worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # It can edit this one Worker and nothing else.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

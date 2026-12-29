@@ -29,6 +29,8 @@ struct Fake {
     headers: RefCell<Vec<(&'static str, String)>>,
     /// Marked done just before this page is read.
     done_before_page: Cell<Option<(i64, u32)>>,
+    /// How long each answer takes.
+    seconds: Cell<i64>,
     /// Reading this page fails once.
     fail_page: Cell<Option<usize>>,
     requests: RefCell<Vec<(String, u16)>>,
@@ -103,6 +105,7 @@ impl Fake {
 
 impl GitHub for Fake {
     fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+        self.now.set(self.now.get() + self.seconds.get());
         if self.down.get() {
             bail!("no route to host");
         }
@@ -353,6 +356,19 @@ fn an_old_time_on_a_recent_entry_covers_no_gap() {
     w.fake.list.borrow_mut()[4].updated_at = START - 100_000;
     w.check();
     assert!(!w.status().gaps[0].covered);
+}
+
+#[test]
+fn a_slow_read_is_followed_by_a_full_one() {
+    let mut w = World::new(200);
+    w.fake.seconds.set(60);
+    assert_eq!(w.check().kind, Kind::Full);
+    w.fake.seconds.set(0);
+    // Nobody looked at the front of the list since that read began.
+    assert_eq!(w.check_after(MINUTE).kind, Kind::Full);
+    let status = w.status();
+    assert!(status.gaps.iter().all(|gap| gap.covered) && !status.gaps.is_empty());
+    assert!(status.sure, "{:?}", status.doubts);
 }
 
 #[test]
