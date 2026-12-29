@@ -4,7 +4,7 @@
 //! it says so in [`Seen::unread`]. An error means that nothing is known, and is never a
 //! reason to merge.
 
-use crate::github::{GitHub, Pull};
+use crate::github::{GitHub, Host, Pull};
 use guichet_approval::done::{Account, Change, Check, Post, Seen, Thread};
 use jdx_err::{Result, ensure, err};
 use jiff::Timestamp;
