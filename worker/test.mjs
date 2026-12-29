@@ -280,7 +280,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   github.pages["/repos/example/quiet/commits/abc/check-runs"] = {
     total_count: 1,
     check_runs: [
-      { name: "test", head_sha: "abc", conclusion: "success", app: { slug: "ci" }, output: { title: null, summary: null } },
+      { name: "test", head_sha: "abc", started_at: change, conclusion: "success", app: { slug: "ci" }, output: { title: null, summary: null } },
     ],
   };
   github.pages["/repos/example/quiet/commits/abc/status"] = { total_count: 0, statuses: [] };
