@@ -45,7 +45,7 @@ that, and are set the same way:
 | --- | --- | --- |
 | `REVIEWERS` | The review bots: the names of their GitHub Apps, with commas | `coderabbitai, cursor, greptile-apps` |
 | `APPROVAL_CHECK` | The check that says that you have approved a commit | `owner-approval` |
-| `STUCK_HOURS` | After how many hours without a change one that needs work is stuck | `4` |
+| `STUCK_HOURS` | After how many hours without a change one is stuck, if it needs work and nobody has claimed it | `4` |
 
 ## Link to approvals
 
