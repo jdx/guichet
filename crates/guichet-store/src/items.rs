@@ -239,6 +239,25 @@ impl Store {
                 new,
                 now.as_second(),
             ),
+            // What the user has dealt with in one place is done in the others too.
+            sql!(
+                join!(
+                    ", places (subject_id) AS (
+                       SELECT i.subject_id FROM place CROSS JOIN items i ON i.id IN (place.old, place.new)
+                       UNION SELECT i.subject_id FROM place CROSS JOIN items i ON i.moved_to IN (place.old, place.new)),
+                     done (until, at) AS (
+                       SELECT max(done_until), max(done_at) FROM states
+                       WHERE subject_id IN (SELECT subject_id FROM places))
+                     UPDATE states SET done_until = done.until,
+                       waiting = iif(word_at <= done.until, 0, waiting),
+                       done_at = iif(waiting AND word_at <= done.until, done.at, done_at)
+                     FROM place, done
+                     WHERE place.old <> place.new AND done.until IS NOT NULL
+                       AND subject_id IN (SELECT subject_id FROM places)"
+                ),
+                old,
+                new,
+            ),
             sql!(
                 join!(
                     "UPDATE items SET moved_to = place.new FROM place

@@ -270,7 +270,7 @@ async fn look(
     let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
     let below = match &onto {
         Some(branch) => below(github, &at.repo, branch).await?,
-        None => Vec::new(),
+        None => Some(Vec::new()),
     };
     Ok(Some(Facts {
         repo_id: base.repo.id,
@@ -278,7 +278,7 @@ async fn look(
         head: pull.head.sha,
         looked_at: now,
         updated_at: pull.updated_at,
-        below: Some(below),
+        below,
         size: Some(pull.size),
         release: pull.labels.iter().any(|label| label.name == "release"),
         onto,
@@ -291,8 +291,8 @@ async fn look(
 }
 
 /// The open pull requests that want to merge this branch of the repository, also drafts and
-/// those of others.
-async fn below(github: &impl GitHub, repo: &str, branch: &str) -> Result<Vec<u64>> {
+/// those of others. `None` if there are more than guichet reads.
+async fn below(github: &impl GitHub, repo: &str, branch: &str) -> Result<Option<Vec<u64>>> {
     #[derive(Deserialize)]
     struct Lower {
         number: u64,
@@ -300,8 +300,13 @@ async fn below(github: &impl GitHub, repo: &str, branch: &str) -> Result<Vec<u64
     let (owner, _) = repo.split_once('/').unwrap_or_default();
     let head = escape(branch);
     let path = format!("repos/{repo}/pulls?state=open&head={owner}:{head}&per_page=100");
-    let found: Vec<Lower> = read(&follow(github, &path, None).await?)?;
-    Ok(found.into_iter().map(|lower| lower.number).collect())
+    let answer = follow(github, &path, None).await?;
+    let found: Vec<Lower> = read(&answer)?;
+    // Only a list with more than one page has links.
+    if found.len() >= 100 || answer.header("link").is_some() {
+        return Ok(None);
+    }
+    Ok(Some(found.into_iter().map(|lower| lower.number).collect()))
 }
 
 /// The user may push to a repository. An organization's members don't always.
@@ -1071,6 +1076,24 @@ mod tests {
             (facts.onto.as_deref(), facts.below),
             (Some("a/b"), Some(vec![5, 6]))
         );
+    }
+
+    #[test]
+    fn it_isnt_ready_on_top_of_more_than_guichet_reads() {
+        let world = World::new();
+        let onto = json!({ "ref": "a/b", "repo": { "id": 5, "default_branch": "main" } });
+        world.change(PULL, json!({ "base": onto }));
+        let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
+        let many = |n: u64| (100..100 + n).map(|n| json!({ "number": n })).collect();
+        world.answer(below, Value::Array(many(100)));
+        world.run(0).unwrap();
+        world.run(5).unwrap();
+        let why = world.now(5).1;
+        assert!(
+            why.contains("doesn't know everything that it is on top of"),
+            "{why}"
+        );
+        assert!(world.pulls(5).ready.is_empty());
     }
 
     #[test]
