@@ -244,9 +244,8 @@ fn approves_exactly_the_commits_that_were_shown() {
         page.contains(&commit('a')) && page.contains(&commit('b')),
         "{page}"
     );
-    assert!(page.contains("Approve 2 pull requests"), "{page}");
-
     let targets = json!([target(7, &commit('a')), target(8, &commit('b'))]);
+    assert_eq!(ticked(&page), targets);
     let answer = setup.confirm("approve", &targets).json();
     for outcome in answer["outcomes"].as_array().unwrap() {
         assert_eq!(
@@ -275,7 +274,16 @@ fn approves_exactly_the_commits_that_were_shown() {
             .iter()
             .all(|e| e.passkey == "phone" && e.check_run.is_some())
     );
-    assert!(setup.get("/").text.contains("approved"));
+    let list = setup.get("/").text;
+    assert!(list.contains("Approved, not merged yet"), "{list}");
+    assert!(list.contains("Nothing waits for your approval"), "{list}");
+    assert!(
+        offered(&list).is_empty() && boxes(&list).is_empty(),
+        "{list}"
+    );
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert!(page.contains("Already approved"), "{page}");
+    assert!(offered(&page).is_empty(), "{page}");
 }
 
 #[test]
@@ -300,7 +308,7 @@ fn takes_an_approval_back() {
     let withdraw = || setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
     let page = withdraw();
     assert!(
-        page.contains("Withdraw 1 approval") && page.contains("newest"),
+        page.contains("Withdraw this approval?") && page.contains("the newest"),
         "{page}"
     );
 
@@ -311,7 +319,7 @@ fn takes_an_approval_back() {
         setup
             .get("/")
             .text
-            .contains("an earlier commit is still approved")
+            .contains("An earlier commit is still approved")
     );
     let page = withdraw();
     assert!(
@@ -406,6 +414,7 @@ fn a_new_commit_is_refused_and_the_others_go_on() {
         .finish(&start, &targets, setup.passkey.get(&start["options"]))
         .json();
     assert_eq!(answer["outcomes"][0]["done"], false);
+    assert_eq!(answer["outcomes"][0]["unclear"], false);
     let message = answer["outcomes"][0]["message"].as_str().unwrap();
     assert!(message.contains("new commit, cccccccccc"), "{message}");
     assert_eq!(answer["outcomes"][1]["done"], true);
@@ -431,13 +440,43 @@ fn a_change_while_the_page_is_made_is_noticed() {
 }
 
 #[test]
+fn as_many_files_as_github_lists_can_be_approved() {
+    let setup = Setup::new();
+    let names: Vec<_> = (0..3001).map(|n| format!("src/{n}.rs")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    setup.github.files(7, &names[..3000]);
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert_eq!(offered(&page), [seven()]);
+    assert!(page.contains("src/2999.rs"));
+
+    setup.github.files(7, &names);
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert!(page.contains("3001 files changed, but lists 3000"));
+    assert!(offered(&page).is_empty());
+}
+
+#[test]
+fn a_base_that_changes_after_the_list_is_noticed() {
+    // Its files would be compared with the other branch, which can have the rest.
+    let setup = Setup::new();
+    setup.github.world().retarget_after_list = Some((7, "next".into()));
+    let page = setup.get("/").text;
+    assert!(
+        page.contains("doesn't go into the default branch"),
+        "{page}"
+    );
+    assert!(page.contains("This isn't everything"), "{page}");
+    assert!(offered(&page).is_empty(), "{page}");
+}
+
+#[test]
 fn withdraws_several_commits_of_one_pull_request() {
     let setup = Setup::new();
     setup.confirm("approve", &seven());
     setup.github.push(7, &commit('b'));
     setup.confirm("approve", &json!([target(7, &commit('b'))]));
     let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
-    assert!(page.contains("Withdraw 2 approvals"), "{page}");
+    assert!(page.contains("Withdraw 2<"), "{page}");
     let both = json!([target(7, &commit('a')), target(7, &commit('b'))]);
     assert!(setup.start("approve", &both).error().contains("twice"));
     let answer = setup.confirm("withdraw", &both).json();
@@ -454,14 +493,14 @@ fn withdraws_without_knowing_what_ci_says() {
     setup.github.push(7, &commit('b'));
     setup.github.world().broken_checks = true;
     let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
-    assert!(page.contains("Withdraw 2 approvals"), "{page}");
+    assert!(page.contains("Withdraw 2<"), "{page}");
     let position = |digit| page.find(&commit(digit)).unwrap();
     assert!(position('b') < position('a'), "{page}");
     // The list leads there, even if the log doesn't know of any approval.
     std::fs::remove_file(setup.dir.path().join(journal::FILE)).unwrap();
     setup.app.listing.clear();
     let list = setup.get("/").text;
-    assert!(list.contains("it may already be approved"), "{list}");
+    assert!(list.contains("It may already be approved"), "{list}");
     assert!(list.contains("action=withdraw"), "{list}");
     assert_eq!(
         setup.confirm("withdraw", &seven()).json()["outcomes"][0]["done"],
@@ -479,8 +518,8 @@ fn withdraws_more_than_fit_at_once() {
     }
     let page = || setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
     let first = page();
-    assert!(first.contains("Withdraw 50 approvals"), "{first}");
-    assert!(first.contains("10 more didn't fit"), "{first}");
+    assert!(first.contains("Withdraw 50<"), "{first}");
+    assert!(first.contains("data-more>10 more didn't fit"), "{first}");
     let targets: Vec<_> = (std::iter::once(59).chain(0..49))
         .map(|n| target(7, &format!("{n:040x}")))
         .collect();
@@ -491,7 +530,7 @@ fn withdraws_more_than_fit_at_once() {
     );
     setup.confirm("withdraw", &json!(targets));
     let second = page();
-    assert!(second.contains("Withdraw 10 approvals"), "{second}");
+    assert!(second.contains("Withdraw 10<"), "{second}");
     assert!(!second.contains("didn't fit"), "{second}");
 }
 
@@ -516,6 +555,9 @@ fn the_list_of_files_only_counts_if_nothing_changed_meanwhile() {
     setup.github.world().change_and_restore = None;
     setup.github.push(7, &commit('a'));
     setup.github.world().files = vec![other, workflow];
+    setup
+        .github
+        .change(7, |pull| pull["changed_files"] = 2.into());
     assert!(!noticed());
     assert!(
         setup
@@ -523,6 +565,8 @@ fn the_list_of_files_only_counts_if_nothing_changed_meanwhile() {
             .text
             .contains("<strong>workflows</strong>")
     );
+
+    setup.github.push(7, &commit('a'));
 
     // Another commit for a moment. A deleted file doesn't name the commit.
     let url = format!("https://api.github.com/x?ref={}", commit('f'));
@@ -759,18 +803,47 @@ fn points_out_what_needs_a_closer_look() {
             "status": "renamed",
         }),
     ];
-    let page = setup.get(CONFIRM_SEVEN).text;
-    assert!(
-        page.contains("<strong>workflows</strong>, <strong>dependencies</strong>"),
-        "{page}"
-    );
     // GitHub said that one file changed, so this list can't be right.
+    let page = setup.get(CONFIRM_SEVEN).text;
     assert!(
         page.contains("GitHub says that 1 file changed, but lists 3."),
         "{page}"
     );
+    assert!(offered(&page).is_empty(), "{page}");
+
+    setup
+        .github
+        .change(7, |pull| pull["changed_files"] = 3.into());
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert!(
+        page.contains("<strong>workflows, dependencies</strong>"),
+        "{page}"
+    );
     let position = |name| page.find(name).expect(name);
     assert!(position("Cargo.lock") < position("src/lib.rs"), "{page}");
+}
+
+/// What can be ticked on the page, and whether it is.
+fn boxes(page: &str) -> Vec<(Value, bool)> {
+    page.split("<input type=\"checkbox\"")
+        .skip(1)
+        .map(|rest| rest.split_once('>').unwrap().0)
+        .map(|tag| {
+            let json = tag.split("data-target=\"").nth(1).unwrap();
+            let json = json.split_once('"').unwrap().0.replace("&quot;", "\"");
+            (
+                serde_json::from_str(&json).unwrap(),
+                tag.contains(" checked"),
+            )
+        })
+        .collect()
+}
+
+/// What is ticked when the page is opened.
+fn ticked(page: &str) -> Value {
+    (boxes(page).into_iter())
+        .filter_map(|(target, ticked)| ticked.then_some(target))
+        .collect()
 }
 
 /// The lists that the buttons on the page ask to approve.
@@ -785,18 +858,21 @@ fn offered(page: &str) -> Vec<Value> {
 #[test]
 fn the_list_approves_each_pull_request_by_itself() {
     let setup = Setup::new();
-    // With one, there is nothing to select.
     let page = setup.get("/").text;
     assert_eq!(offered(&page), [seven()]);
-    assert!(!page.contains("checkbox"), "{page}");
-    assert!(page.contains("+3 −1 in 1 file, 1 commit"), "{page}");
+    assert_eq!(ticked(&page), seven());
+    assert!(
+        page.contains("1 pull request waits for your approval"),
+        "{page}"
+    );
+    assert!(page.contains("+3 −1"), "{page}");
 
     setup.github.push(8, &commit('b'));
     setup.app.listing.clear();
     let page = setup.get("/").text;
     let eight = json!([target(8, &commit('b'))]);
     assert_eq!(offered(&page), [eight, seven()]);
-    assert_eq!(page.matches("checkbox").count(), 2);
+    assert_eq!(boxes(&page).len(), 2);
 
     // It approves the commit that the list showed, or nothing.
     setup.github.push(7, &commit('c'));
@@ -817,16 +893,18 @@ fn the_list_points_out_what_needs_a_closer_look() {
     let setup = Setup::new();
     let workflow =
         |n| json!({ "filename": format!(".github/workflows/{n}.yml"), "status": "added" });
-    setup.github.world().files = (1..=7).map(workflow).collect();
+    setup.github.world().files = (1..=12).map(workflow).collect();
     setup
         .github
-        .change(7, |pull| pull["changed_files"] = 7.into());
+        .change(7, |pull| pull["changed_files"] = 12.into());
     let page = setup.get("/").text;
     assert_eq!(offered(&page), [seven()]);
     assert!(page.contains("<strong>workflows</strong>"), "{page}");
-    assert!(page.contains(".github/workflows/5.yml"), "{page}");
-    assert!(!page.contains(".github/workflows/6.yml"), "{page}");
-    assert!(page.contains("and 2 more like these"), "{page}");
+    let (before, behind) = page.split_once("and 2 more like these").unwrap();
+    assert!(before.contains(".github/workflows/10.yml"), "{page}");
+    assert!(!before.contains(".github/workflows/11.yml"), "{page}");
+    // Nothing is hidden, only behind a line.
+    assert!(behind.contains(".github/workflows/12.yml"), "{page}");
 }
 
 #[test]
@@ -836,8 +914,13 @@ fn the_list_offers_nothing_that_it_cannot_show() {
         setup.app.listing.clear();
         let page = setup.get("/").text;
         assert!(page.contains(reason), "{page}");
-        assert!(offered(&page).is_empty(), "{page}");
-        assert!(page.contains("Look at it and approve"), "{page}");
+        assert!(
+            offered(&page).is_empty() && boxes(&page).is_empty(),
+            "{page}"
+        );
+        assert!(page.contains("This isn't everything"), "{page}");
+        assert!(page.contains("It isn't certain what waits"), "{page}");
+        assert!(!page.contains("Nothing waits"), "{page}");
     };
     // GitHub doesn't list every file.
     setup
@@ -866,8 +949,23 @@ fn the_list_reads_the_files_of_the_newest_ones_only() {
         .map(|number| json!([target(number, &commit(number))]))
         .collect();
     assert_eq!(offered(&page), newest);
-    assert_eq!(page.matches("weren't read for this list").count(), 6);
-    assert_eq!(page.matches("checkbox").count(), 36);
+    assert_eq!(boxes(&page).len(), 30);
+    assert!(page.contains("At least 30 pull requests wait"), "{page}");
+    assert!(page.contains("6 that this page didn't read"), "{page}");
+    assert_eq!(page.matches("Look at it and approve").count(), 6);
+    let unread = r#"data-why="This page didn't read it""#;
+    assert_eq!(page.matches(unread).count(), 6, "{page}");
+
+    // What is on top of an older one is only complete on its own page.
+    setup.github.stack(&[7, 135]);
+    setup.app.listing.clear();
+    let page = setup.get("/").text;
+    assert_eq!(boxes(&page).len(), 29);
+    assert!(!page.contains("This isn't everything"), "{page}");
+    let own = "/confirm?pr=https://github.com/example/widget/pull/135";
+    assert!(page.contains(&format!("href=\"{own}\"")), "{page}");
+    let both = json!([target(7, &"a".repeat(40)), target(135, &commit(135))]);
+    assert_eq!(offered(&setup.get(own).text), [both]);
 }
 
 #[test]
@@ -900,6 +998,159 @@ fn an_approval_does_not_wait_for_a_slow_list() {
     assert!(offered(&setup.get("/").text).is_empty());
 }
 
+const WORKFLOW: &str = ".github/workflows/ci.yml";
+
+#[test]
+fn what_deserves_a_closer_look_is_not_ticked() {
+    let setup = Setup::new();
+    setup.github.push(8, &commit('b'));
+    setup.github.files(8, &["src/lib.rs", WORKFLOW]);
+    let seven_and_eight = [
+        (target(8, &commit('b')), false),
+        (target(7, &commit('a')), true),
+    ];
+    let both = format!("{CONFIRM_SEVEN}&pr=https://github.com/example/widget/pull/8");
+    for path in ["/", &both] {
+        let page = setup.get(path).text;
+        assert_eq!(boxes(&page), seven_and_eight, "{page}");
+        let place = |text| page.find(text).unwrap();
+        let order = [
+            place("Look closely"),
+            place("example/widget #8"),
+            place("Ordinary files"),
+            place("example/widget #7"),
+        ];
+        assert!(order.is_sorted(), "{page}");
+    }
+
+    // Only what is ticked is marked.
+    let page = setup.get(&both).text;
+    setup.confirm("approve", &ticked(&page));
+    assert_eq!(marked(&setup), [commit('a')]);
+
+    // Someone who comes for just this one has nothing to tick.
+    let page = setup
+        .get("/confirm?pr=https://github.com/example/widget/pull/8")
+        .text;
+    assert!(boxes(&page).is_empty(), "{page}");
+    assert_eq!(offered(&page), [json!([target(8, &commit('b'))])]);
+    assert!(page.contains("<strong>workflows</strong>"), "{page}");
+    assert!(page.contains("<details open>"), "{page}");
+}
+
+#[test]
+fn a_stack_is_only_ticked_if_all_of_it_is_ordinary() {
+    // What is on top of something risky contains it.
+    let setup = stack();
+    setup.github.files(8, &[WORKFLOW]);
+    let expected: Vec<_> = (lowest(3).as_array().unwrap().iter().cloned())
+        .zip([true, false, false])
+        .collect();
+    let mut found = boxes(&setup.get("/").text);
+    found.sort_by_key(|(target, _)| target["number"].as_u64());
+    assert_eq!(found, expected);
+
+    // Once that is approved, only its own files count.
+    setup.confirm("approve", &lowest(2));
+    assert_eq!(
+        boxes(&setup.get("/").text),
+        [(target(9, &commit('c')), true)]
+    );
+}
+
+#[test]
+fn no_more_are_ticked_than_fit() {
+    let setup = Setup::new();
+    let links: Vec<_> = (101..=150)
+        .map(|n| {
+            setup.github.push(n, &format!("{n:040x}"));
+            format!("pr=https://github.com/example/widget/pull/{n}")
+        })
+        .collect();
+    // With what is below, there are 51.
+    setup.github.stack(&[7, 101]);
+    let page = setup.get(&format!("/confirm?{}", links.join("&"))).text;
+    assert_eq!(boxes(&page).len(), 51);
+    let ticked = ticked(&page);
+    assert_eq!(ticked.as_array().unwrap().len(), 50);
+    assert!(page.contains("Only the first 50 are ticked"), "{page}");
+    // What was ticked can be approved, so nothing in it is without what is below.
+    let answer = setup.confirm("approve", &ticked).json();
+    let outcomes = answer["outcomes"].as_array().unwrap();
+    assert!(outcomes.iter().all(|o| o["done"] == true), "{answer}");
+}
+
+#[test]
+fn what_is_not_ready_is_behind_a_line() {
+    let setup = stack();
+    let ci = |conclusion: Value| {
+        json!({
+            "id": 1, "name": "test (windows)", "head_sha": commit('b'),
+            "conclusion": conclusion, "app": { "id": 1 },
+        })
+    };
+    for conclusion in [json!("failure"), Value::Null] {
+        setup.github.world().check_runs = vec![ci(conclusion)];
+        setup.app.listing.clear();
+        let page = setup.get("/").text;
+        // #9 contains #8, so it isn't ready either.
+        assert_eq!(ticked(&page), lowest(1));
+        assert_eq!(boxes(&page).len(), 1);
+        let (_, behind) = page.split_once("2 that aren't ready").unwrap();
+        assert!(page.contains("1 pull request waits"), "{page}");
+        // They can still be approved.
+        assert_eq!(offered(behind), [lowest(2), lowest(3)]);
+        let why = r#"data-why="It isn't ready""#;
+        assert_eq!(behind.matches(why).count(), 2, "{page}");
+        assert!(!page.contains("CI has passed"), "{page}");
+    }
+    // If nothing else is left, the page doesn't say that nothing waits.
+    setup.confirm("approve", &lowest(1));
+    let page = setup.get("/").text;
+    assert!(
+        page.contains("Nothing is ready for your approval"),
+        "{page}"
+    );
+    assert_eq!(offered(&page).len(), 2, "{page}");
+    setup.confirm("withdraw", &lowest(1));
+
+    // Someone who asked for them sees them right away.
+    let link = "https://github.com/example/widget/pull";
+    let page = setup
+        .get(&format!("/confirm?pr={link}/7&pr={link}/8&pr={link}/9"))
+        .text;
+    assert_eq!(boxes(&page).len(), 3);
+    assert!(page.contains("CI is still running, 1 left"), "{page}");
+}
+
+#[test]
+fn says_only_what_is_true_for_all() {
+    let setup = Setup::new();
+    setup.github.push(8, &commit('b'));
+    let both = format!("{CONFIRM_SEVEN}&pr=https://github.com/example/widget/pull/8");
+    let passed = |digit| {
+        json!({
+            "id": 1, "name": "test", "head_sha": commit(digit),
+            "conclusion": "success", "app": { "id": 1 },
+        })
+    };
+    setup.github.world().check_runs = vec![passed('a'), passed('b')];
+    let page = setup.get(&both).text;
+    let all = "CI has passed on all 2, and nobody has asked for changes.";
+    assert!(page.contains(all), "{page}");
+
+    setup.github.world().check_runs = vec![passed('a')];
+    setup.github.world().reviews =
+        vec![json!({ "user": { "login": "octo-reviewer" }, "state": "CHANGES_REQUESTED" })];
+    let page = setup.get(&both).text;
+    assert!(
+        page.contains("CI hasn't passed on 1 of these 2. "),
+        "{page}"
+    );
+    assert!(!page.contains("nobody has asked"), "{page}");
+    assert!(page.contains("Changes requested by"), "{page}");
+}
+
 /// #7 with #8 and #9 on top.
 fn stack() -> Setup {
     let setup = Setup::new();
@@ -925,9 +1176,16 @@ fn a_stack_is_approved_at_once() {
     let page = setup.get("/").text;
     let ten = json!([target(10, &commit('d'))]);
     assert_eq!(offered(&page), [ten, lowest(1), lowest(2), lowest(3)]);
-    assert!(page.contains("Approve #7 and #8 together"), "{page}");
-    assert!(page.contains("Approve #7, #8 and #9 together"), "{page}");
-    assert!(page.contains("On top of #7, #8."), "{page}");
+    assert!(page.contains("Approve just these 2"), "{page}");
+    assert!(page.contains("Approve just these 3"), "{page}");
+    assert!(
+        page.contains("On top of #7, #8, so all 3 go together"),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"data-with="example/widget#7 example/widget#8""#),
+        "{page}"
+    );
 
     let answer = setup.confirm("approve", &lowest(3)).json();
     for outcome in answer["outcomes"].as_array().unwrap() {
@@ -979,10 +1237,14 @@ fn a_stack_stays_together_on_the_list() {
     setup.confirm("approve", &lowest(2));
     setup.confirm("approve", &json!([target(11, &commit('e'))]));
     let page = setup.get("/").text;
-    let place = |n: u64| page.find(&format!("<strong>#{n}</strong>")).unwrap();
-    // Everything that waits is before what is approved, except for a stack.
-    let order = [10, 7, 8, 9, 11].map(place);
+    let place = |n: u64| page.find(&format!("example/widget #{n}<")).unwrap();
+    // Everything that waits is before what is approved, and the lowest one is first.
+    let order = [10, 9, 11, 7, 8].map(place);
     assert!(order.is_sorted(), "{page}");
+    assert!(
+        page.contains("On top of #7, #8, which are approved already"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -991,15 +1253,17 @@ fn the_page_of_one_shows_everything_below() {
     let link = |n| format!("pr=https://github.com/example/widget/pull/{n}");
     let page = setup.get(&format!("/confirm?{}", link(9))).text;
     assert_eq!(offered(&page), [lowest(3)]);
-    assert!(page.contains("Approve 3 pull requests"), "{page}");
+    // One was asked for, so there is nothing to choose.
+    assert!(page.contains(">Approve 3<"), "{page}");
+    assert!(boxes(&page).is_empty(), "{page}");
     // In whichever order they were asked for.
     let page = setup.get(&format!("/confirm?{}&{}", link(8), link(7))).text;
-    assert_eq!(offered(&page), [lowest(2)]);
+    assert_eq!(ticked(&page), lowest(2));
 
     // What is on top of something that can't be read isn't offered.
     setup.github.world().broken_files = Some(8);
     let page = setup.get(&format!("/confirm?{}&{}", link(9), link(7))).text;
-    assert_eq!(offered(&page), [lowest(1)]);
+    assert_eq!(boxes(&page), [(lowest(1)[0].clone(), true)]);
     assert!(
         page.contains("#8, which can't be included")
             || page.contains("#8, which can&#39;t be included"),
@@ -1124,9 +1388,9 @@ fn withdrawing_includes_what_is_on_top() {
             .text
     };
     assert_eq!(offered(&page(7)), [lowest(3)]);
-    assert!(page(7).contains("on top are included"));
+    assert!(page(7).contains("Included because it is on top of #7"));
     assert_eq!(offered(&page(9)), [json!([target(9, &commit('c'))])]);
-    assert!(!page(9).contains("on top are included"));
+    assert!(!page(9).contains("Included because"));
     // An approval from after it was on top isn't part of that.
     setup
         .github
@@ -1300,6 +1564,11 @@ fn nothing_is_approved_while_github_is_down() {
         setup.github.world().broken = Some(503);
         let page = setup.get(CONFIRM_SEVEN);
         assert!(page.text.contains("GitHub answered 503"), "{}", page.text);
+        assert!(
+            page.text.contains("GitHub can't be read now"),
+            "{}",
+            page.text
+        );
         assert!(!page.text.contains("data-targets"));
         setup.app.listing.clear();
         assert!(
@@ -1325,8 +1594,14 @@ fn nothing_is_approved_while_github_is_down() {
 fn an_unclear_answer_is_not_called_approved() {
     let setup = Setup::new();
     setup.github.world().broken_marks = Some(502);
-    let message = setup.refused("approve", &seven());
+    let answer = setup.confirm("approve", &seven()).json();
+    let outcome = &answer["outcomes"][0];
+    let message = outcome["message"].as_str().unwrap();
     assert!(message.contains("may or may not be there"), "{message}");
+    assert_eq!(
+        (&outcome["done"], &outcome["unclear"]),
+        (&json!(false), &json!(true))
+    );
     assert_eq!(setup.events()[1..], [Event::Approving, Event::Unconfirmed]);
 
     setup.github.world().broken_marks = Some(422);

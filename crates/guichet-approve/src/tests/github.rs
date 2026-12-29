@@ -20,6 +20,8 @@ pub const REPOSITORY: &str = "example/widget";
 pub struct World {
     pub pulls: BTreeMap<u64, Value>,
     pub files: Vec<Value>,
+    /// The files of these pull requests, instead of `files`.
+    pub files_of: BTreeMap<u64, Vec<Value>>,
     pub check_runs: Vec<Value>,
     /// What the newest commit of each pull request was made on top of, if that
     /// isn't what it goes into.
@@ -60,6 +62,8 @@ pub struct World {
     pub push_after_files: Option<String>,
     /// Give a pull request this commit once the list was read.
     pub push_after_list: Option<(u64, String)>,
+    /// Point a pull request at this branch once the list was read.
+    pub retarget_after_list: Option<(u64, String)>,
     /// Someone changed the commit or the base of this one and changed it back,
     /// while files were read.
     pub change_and_restore: Option<u64>,
@@ -104,6 +108,13 @@ impl FakeGitHub {
             "commits": 1,
         });
         self.world().pulls.insert(number, pull);
+    }
+
+    /// Say which files a pull request changes.
+    pub fn files(&self, number: u64, names: &[&str]) {
+        let file = |name: &&str| json!({ "filename": name, "status": "modified", "additions": 2, "deletions": 1 });
+        (self.world().files_of).insert(number, names.iter().map(file).collect());
+        self.change(number, |pull| pull["changed_files"] = names.len().into());
     }
 
     /// Put pull requests on top of each other, the lowest one first.
@@ -224,6 +235,9 @@ fn respond(
             if let Some((number, new)) = world.push_after_list.take() {
                 world.pulls.get_mut(&number).unwrap()["head"]["sha"] = new.into();
             }
+            if let Some((number, branch)) = world.retarget_after_list.take() {
+                world.pulls.get_mut(&number).unwrap()["base"]["ref"] = branch.into();
+            }
             json!(open)
         }
         ("GET", ["repos", "example", "widget", "pulls", number]) => {
@@ -262,7 +276,8 @@ fn respond(
                 return (StatusCode::BAD_GATEWAY, "down").into_response();
             }
             let sha = world.pulls[&number]["head"]["sha"].clone();
-            let mut files = world.files.clone();
+            let own = world.files_of.get(&number);
+            let mut files = own.unwrap_or(&world.files).clone();
             if files.is_empty() {
                 files.push(json!({ "filename": "src/lib.rs", "status": "modified" }));
             }

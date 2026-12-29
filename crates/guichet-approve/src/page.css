@@ -1,40 +1,93 @@
 :root {
   color-scheme: light dark;
-  --good: light-dark(#1a7f37, #57d364);
-  --warn: light-dark(#8a5300, #e3b341);
-  --bad: light-dark(#c4262e, #ff7b72);
-  --line: light-dark(#d0d7de, #3d444d);
+  --page: light-dark(#f7f9fa, #121518);
+  --raised: light-dark(#ffffff, #1a1e22);
+  --ink: light-dark(#182026, #e4e9ec);
+  --soft: light-dark(#56636d, #9ba8b1);
+  --line: light-dark(#d6dde2, #2d343a);
+  --act: light-dark(#0b57a4, #8fc1f5);
+  --act-ink: light-dark(#ffffff, #0d1b29);
+  --doubt: light-dark(#7a4b00, #f0c168);
+  --doubt-bg: light-dark(#fff3d6, #30260f);
+  --bad: light-dark(#ae2121, #ff9389);
+  font: 16px/1.45 system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
 }
-body {
-  font: 16px/1.5 system-ui, sans-serif;
-  max-width: 50rem;
-  margin: 0 auto;
-  padding: 1rem;
-  overflow-wrap: anywhere;
-}
-h1 { font-size: 1.5rem; }
-h2 { font-size: 1.15rem; }
-ul { padding-left: 0; list-style: none; }
-.pulls > li, .pull, .refused {
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  margin: 0.75rem 0;
-  padding: 0.75rem;
-}
-label { display: block; }
-input[type="checkbox"] { width: 1.2rem; height: 1.2rem; vertical-align: middle; }
-.facts { display: flex; flex-wrap: wrap; gap: 0 1rem; font-size: 0.9rem; }
-.files { font-size: 0.9rem; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
-dt { opacity: 0.7; }
-dd { margin: 0; }
-.commit { font-weight: 600; }
-.good { color: var(--good); }
-.warn { color: var(--warn); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); overflow-wrap: anywhere; }
+a { color: var(--act); text-underline-offset: 0.18em; }
+:focus-visible { outline: 3px solid var(--act); outline-offset: 2px; border-radius: 4px; }
+h1:focus { outline: none; }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+section { margin-bottom: 2.25rem; }
+summary { cursor: pointer; }
+.wrap { max-width: 46rem; margin: 0 auto; padding: 0 1rem 1rem; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: 0.9rem 0; }
+.top strong { font-size: 1.05rem; flex: none; }
+.top a { color: inherit; text-decoration: none; }
+.top span { color: var(--soft); font-size: 0.875rem; text-align: right; }
+h1 { font-size: 1.6rem; line-height: 1.25; font-weight: 650; letter-spacing: -0.012em; margin: 0.6rem 0; text-wrap: balance; }
+h2 { font-size: 1.1rem; font-weight: 650; padding-bottom: 0.5rem; border-bottom: 2px solid var(--ink); }
+.meta { color: var(--soft); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.under { color: var(--soft); font-size: 0.875rem; margin-bottom: 1.5rem; }
+.why { color: var(--soft); font-size: 0.925rem; padding: 0.6rem 0 0.2rem; }
+.careful { color: var(--doubt); }
+.careful strong { font-weight: 650; }
 .bad { color: var(--bad); }
-.quiet { opacity: 0.7; }
-.pulls p, .pulls .files { margin: 0.4rem 0; }
-.links { display: flex; gap: 0 1.5rem; margin-bottom: 0; }
-.act button { font-weight: 600; min-width: 12rem; }
-.act .status:empty, .act .outcomes:empty { display: none; }
-button { font: inherit; padding: 0.75rem 1.25rem; border-radius: 0.5rem; cursor: pointer; }
+.path, code { font-family: ui-monospace, monospace; font-size: 0.85rem; }
+
+button, .button {
+  font: inherit; font-weight: 600; min-height: 2.75rem; padding: 0.5rem 1rem; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--raised); color: var(--ink); cursor: pointer;
+  text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
+}
+button[disabled] { opacity: 0.55; cursor: default; }
+.main { background: var(--act); border-color: var(--act); color: var(--act-ink); }
+.buttons { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin: 1.25rem 0 2rem; }
+
+.doubt { background: var(--doubt-bg); color: var(--doubt); border-radius: 8px; padding: 0.9rem 1rem; margin: 0.25rem 0 1.25rem; }
+.doubt strong { display: block; font-size: 1.05rem; }
+.doubt a { color: inherit; }
+.doubt p { margin-top: 0.3rem; }
+
+.fold > summary { padding: 0.85rem 0; color: var(--act); font-weight: 500; }
+
+/* One pull request */
+.pull { border-bottom: 1px solid var(--line); padding: 0.85rem 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.pull.pick { grid-template-columns: 2.4rem minmax(0, 1fr); }
+.pull input { width: 1.45rem; height: 1.45rem; margin: 0.1rem 0 0; accent-color: var(--act); }
+.pull label { cursor: pointer; display: block; }
+.pull p, .pull details { margin-top: 0.2rem; }
+.pull p.careful, .pull p.bad { font-size: 0.925rem; }
+.pull summary { color: var(--act); font-size: 0.925rem; padding: 0.35rem 0; }
+.what { font-weight: 650; }
+.files { padding: 0.4rem 0 0.2rem; }
+.files li { padding: 0.2rem 0; display: flex; justify-content: space-between; gap: 1rem; font-size: 0.875rem; }
+.files .meta { flex: none; }
+.links { display: flex; flex-wrap: wrap; gap: 0 1.25rem; font-size: 0.925rem; align-items: baseline; }
+.links > a { padding: 0.35rem 0; }
+.links > details[open] { flex: 1 0 100%; order: 2; }
+.only { background: none; border: 0; padding: 0.35rem 0; min-height: 0; font-size: 0.925rem; color: var(--act); }
+.result { padding: 0.75rem 0; border-bottom: 1px solid var(--line); display: grid; }
+
+/* The bar at the bottom */
+.dock {
+  position: sticky; bottom: 0; background: var(--page); box-shadow: 0 1rem var(--page); border-top: 2px solid var(--ink);
+  padding: 0.8rem 0 calc(0.8rem + env(safe-area-inset-bottom));
+  display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; justify-content: space-between;
+}
+.dock:has(#said:only-child:empty) { visibility: hidden; }
+.dock #said { flex: 1 1 10rem; }
+#said:empty { position: absolute; }
+.dock button { min-width: 11rem; margin-left: auto; }
+
+input[type="text"] {
+  font: inherit; font-size: 1.25rem; letter-spacing: 0.12em; padding: 0.6rem 0.8rem; width: 100%;
+  max-width: 16rem; border: 1px solid var(--soft); border-radius: 6px; background: var(--raised);
+  color: var(--ink); display: block; margin: 0.3rem 0 1rem;
+}
+#add { margin-top: 1.25rem; }
+
+@media (min-width: 60rem) { h1 { font-size: 1.8rem; margin: 0.8rem 0; } }
+@media (max-width: 30rem) { .dock button { flex: 1; } }

@@ -33,6 +33,10 @@ const SETTLED: SignedDuration = SignedDuration::from_secs(5);
 /// Open pull requests that one can be on top of. Each is read from GitHub.
 const MAX_BELOW: usize = 10;
 
+/// The code of errors that say nothing about what was asked for, only that GitHub
+/// has a problem or can't be reached.
+pub const UNAVAILABLE: &str = "guichet_approve::unavailable";
+
 /// What the app may be allowed to do. More is reported as a problem.
 pub const PERMISSIONS: &[(&str, &str)] = &[
     ("checks", "write"),
@@ -275,10 +279,15 @@ impl Answer {
             struct Problem {
                 message: String,
             }
-            match serde_json::from_slice::<Problem>(&self.body) {
-                Ok(p) => bail!("GitHub answered {}: {}", self.status, p.message),
-                Err(_) => bail!("GitHub answered {}", self.status),
-            }
+            let error = match serde_json::from_slice::<Problem>(&self.body) {
+                Ok(p) => err!("GitHub answered {}: {}", self.status, p.message),
+                Err(_) => err!("GitHub answered {}", self.status),
+            };
+            return Err(if self.status >= 500 {
+                error.code(UNAVAILABLE)
+            } else {
+                error
+            });
         }
         serde_json::from_slice(&self.body).wrap_err("GitHub's answer has an unexpected form")
     }
@@ -461,7 +470,9 @@ impl GitHub {
         below: &[Pull],
     ) -> Result<(Vec<ChangedFile>, bool)> {
         let path = format!("/repos/{repository}/pulls/{}/files", pull.number);
-        let (files, complete) = self.pages::<ChangedFile>(repository, &path)?;
+        // Whether there is another page doesn't matter. GitHub's count is right even if
+        // it is more than the list can have.
+        let (files, _) = self.pages::<ChangedFile>(repository, &path)?;
         let commit = format!("ref={}", pull.head.sha);
         let same = |f: &ChangedFile| {
             // A deleted file is only in the commit before.
@@ -478,7 +489,7 @@ impl GitHub {
             unchanged,
             "it changed while it was being read. Load the page again in a few seconds"
         );
-        let complete = complete && files.len() as u64 == pull.changed_files;
+        let complete = files.len() as u64 == pull.changed_files;
         Ok((files, complete))
     }
 
@@ -738,13 +749,15 @@ impl GitHub {
             ),
             None => self.agent.run(request.body(())?),
         };
-        let mut answer = answer.wrap_err("GitHub can't be reached")?;
+        let mut answer =
+            (answer.wrap_err("GitHub can't be reached")).map_err(|e| e.code(UNAVAILABLE))?;
         let body = answer
             .body_mut()
             .with_config()
             .limit(64 << 20)
             .read_to_vec()
-            .wrap_err("GitHub's answer broke off")?;
+            .wrap_err("GitHub's answer broke off")
+            .map_err(|e| e.code(UNAVAILABLE))?;
         let date = (answer.headers().get("date"))
             .and_then(|date| DateTimeParser::new().parse_timestamp(date.as_bytes()).ok());
         Ok(Answer {

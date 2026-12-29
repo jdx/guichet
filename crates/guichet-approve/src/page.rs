@@ -1,18 +1,20 @@
 //! The pages. `maud` escapes everything that is put into them.
 
-use crate::desk::Target;
+use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
 use crate::risk::Risk;
 use crate::text::plain;
-use crate::view::{Approvals, Changes, Details, Files, Listing, Row, Section, State};
+use crate::view::{Approvals, Approved, Asked, Changes, Choice, Details, Listing, Refused, State};
 use maud::{DOCTYPE, Html as Markup, html};
+use std::collections::BTreeSet;
 
 /// Longer titles and names are cut off.
 const MAX: usize = 200;
 /// Paths can be long, and the end of one matters.
 const MAX_PATH: usize = 1000;
-/// Files that the list names for each pull request.
-const MAX_NAMED: usize = 5;
+/// Folders, and files that deserve a closer look, that are named without opening
+/// anything.
+const MAX_NAMED: usize = 10;
 
 fn layout(title: &str, content: Markup) -> Markup {
     html! {
@@ -23,413 +25,679 @@ fn layout(title: &str, content: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · guichet approvals" }
                 link rel="stylesheet" href="/page.css";
-                script src="/page.js" defer {}
+                script src="/page.js" type="module" {}
             }
             body {
-                header { a href="/" { "guichet approvals" } }
-                main { h1 { (title) } (content) }
+                div.wrap {
+                    header.top {
+                        strong { a href="/" { "guichet approvals" } }
+                        span { "On your private network" }
+                    }
+                    main { h1 tabindex="-1" { (title) } (content) }
+                }
             }
         }
     }
 }
 
 pub fn message(title: &str, text: &str) -> Markup {
-    layout(
-        title,
-        html! { p { (text) } p { a href="/" { "Back to the list" } } },
-    )
+    layout(title, html! { p { (text) } (back()) })
 }
 
-fn count(n: u64, what: &str) -> String {
+fn back() -> Markup {
+    html! { p.buttons { a.button href="/" { "Back to the list" } } }
+}
+
+fn try_again() -> Markup {
+    // An empty address is the page itself.
+    html! { a href="" { "Try again" } }
+}
+
+fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-pub fn list(listing: &Listing) -> Markup {
-    let sections = || listing.repositories.iter().map(|(_, s)| s.as_ref());
-    let none = sections().all(|s| s.is_ok_and(|s| s.rows.is_empty() && s.complete));
-    let rows = || sections().flatten().flat_map(|s| &s.rows);
-    let several = rows().filter(|row| row.waiting()).count() > 1;
+/// Everything that is open.
+pub fn list(listing: &Listing, repositories: &[String]) -> Markup {
+    if listing.down {
+        return down(&listing.incomplete);
+    }
+    let (ready, later): (Vec<_>, Vec<_>) = listing.choices.iter().partition(|c| c.ready);
+    let doubts = !listing.incomplete.is_empty() || !listing.refused.is_empty();
+    let sure = !doubts && listing.unread.is_empty();
+    let title = match ready.len() {
+        0 if sure && later.is_empty() => "Nothing waits for your approval".into(),
+        0 if sure => "Nothing is ready for your approval".into(),
+        0 => "It isn't certain what waits for your approval".into(),
+        n => format!(
+            "{}{} {} for your approval",
+            if sure { "" } else { "At least " },
+            count(n, "pull request"),
+            if n == 1 { "waits" } else { "wait" }
+        ),
+    };
+    let nothing = sure
+        && listing.choices.is_empty()
+        && listing.approved.is_empty()
+        && listing.elsewhere.is_empty();
     layout(
-        "Waiting for approval",
+        &title,
         html! {
             @if let Some(problem) = &listing.log_problem {
-                p.bad {
-                    "Earlier commits can have approvals that aren't shown here: "
-                    (plain(problem, MAX_PATH))
+                div.doubt role="status" {
+                    strong { "Some approvals may not be shown" }
+                    p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
                 }
             }
-            @if none { p { "No pull request is open." } }
-            form action="/confirm" method="get" {
-                @for (repository, section) in &listing.repositories {
-                    @match section {
-                        Ok(section) if section.rows.is_empty() => {}
-                        Ok(section) => (self::section(repository, section, several)),
-                        Err(e) => {
-                            h2 { (repository) }
-                            p.bad { "Could not read this repository: " (plain(e, MAX_PATH)) }
-                        }
-                    }
-                }
-                @if several { button type="submit" { "Review the selected ones together" } }
+            @if doubts {
+                (doubt("This isn't everything", listing.incomplete.iter().chain(&listing.refused)))
             }
-            @if rows().any(Row::waiting) { (from_others()) }
+            @if nothing {
+                p { "No pull request is open in the repositories that this page is for." }
+            }
+            (summary(&ready))
+            (sections(&ready, true))
+            @if !listing.approved.is_empty() {
+                section {
+                    h2 { "Approved, not merged yet" }
+                    ul { @for one in &listing.approved { (approved(one)) } }
+                }
+            }
+            @if !later.is_empty() {
+                details.fold open[ready.is_empty()] {
+                    summary { (later.len()) " that " (are(later.len())) "n't ready" }
+                    p.why { "You can approve them already. They merge only if CI passes." }
+                    ul { @for choice in &later { (entry(choice, Pick::No, true, false)) } }
+                }
+            }
+            @if !listing.unread.is_empty() {
+                (fold(
+                    &format!("{} that this page didn't read", listing.unread.len()),
+                    "It reads the files of the newest ones in each repository. Older ones and what is on top of them can be approved on their own page.",
+                    &listing.unread,
+                    true,
+                ))
+            }
+            @if !listing.elsewhere.is_empty() {
+                (fold(
+                    &format!("{} that can't be approved here", listing.elsewhere.len()),
+                    "An approval is only for what goes into the default branch.",
+                    &listing.elsewhere,
+                    false,
+                ))
+            }
+            details.fold {
+                summary { "Which repositories" }
+                ul { @for repository in repositories { li.result { (repository) } } }
+            }
+            @if !listing.choices.is_empty() { (dock(ticked(&ready))) }
         },
     )
 }
 
-/// `several` is whether more than one can be selected.
-fn section(repository: &str, section: &Section, several: bool) -> Markup {
-    // A stack stays together, even if some of it is approved.
-    let stack = |row: &Row| row.pull.stack.as_ref().map(|s| s.number);
-    let waiting: Vec<_> = (section.rows.iter())
-        .filter(|row| row.waiting())
-        .filter_map(stack)
-        .collect();
-    let (first, rest): (Vec<_>, Vec<_>) = (section.rows.iter())
-        .partition(|row| row.waiting() || stack(row).is_some_and(|s| waiting.contains(&s)));
-    html! {
-        h2 { (repository) }
-        @if !section.complete { p.bad { "There are more open pull requests than this list shows." } }
-        ul.pulls {
-            @for row in first.into_iter().chain(rest) {
-                @let link = link(repository, row.pull.number);
-                li {
-                    @if row.approved() {
-                        span.good { "approved" } " "
-                        (withdraw_link(&link))
-                    } @else if row.approved_before {
-                        span.warn { "an earlier commit is still approved" } " "
-                        (withdraw_link(&link))
-                    } @else if row.state.checks.is_err() {
-                        span.warn { "it may already be approved" } " "
-                        (withdraw_link(&link))
-                    }
-                    @if let Some(problem) = row.pull.problem() {
-                        p.quiet { "Can't be approved: " (problem) }
-                    }
-                    label {
-                        @if several && row.waiting() {
-                            input type="checkbox" name="pr" value=(link);
-                        }
-                        strong { "#" (row.pull.number) } " "
-                        code { (short(&row.pull.head.sha)) } " "
-                        bdi { (plain(&row.pull.title, MAX)) }
-                    }
-                    (facts(&row.pull, &row.state))
-                    @if row.waiting() { (approve_here(row, &link)) }
-                }
-            }
-        }
-    }
-}
-
-/// What it changes, and the button that approves it right away, together with
-/// what is below.
-fn approve_here(row: &Row, link: &str) -> Markup {
-    let offered = !row.offer.is_empty();
-    let text = match row.offer.as_slice() {
-        [several @ .., last] if !several.is_empty() => {
-            let several: Vec<_> = several.iter().map(|t| format!("#{}", t.number)).collect();
-            format!(
-                "Approve {} and #{} together",
-                several.join(", "),
-                last.number
-            )
-        }
-        _ => "Approve".into(),
-    };
-    html! {
-        @match &row.files {
-            Files::Read(changes) => {
-                p { (size(&row.pull)) }
-                (on_top(&row.below))
-                (incomplete(&row.pull, changes))
-                (risky(changes, MAX_NAMED))
-            }
-            Files::Failed(e) => p.bad { "Its files aren't known: " (plain(e, MAX_PATH)) },
-            Files::NotRead => p.quiet { "Its files weren't read for this list." },
-        }
-        @if offered { (button("approve", &row.offer, &text)) }
-        p.links {
-            a href=(format!("/confirm?pr={link}")) {
-                @if offered { "All files" } @else { "Look at it and approve" }
-            }
-            " "
-            a href=(link) target="_blank" rel="noreferrer" { "Open on GitHub" }
-        }
-    }
-}
-
-/// Asks for the passkey and shows what happened below.
-fn button(action: &str, targets: &[Target], text: &str) -> Markup {
-    // Can't fail: it is only text and numbers.
-    let json = serde_json::to_string(targets).unwrap_or_default();
-    html! {
-        div.act {
-            button type="button" data-action=(action) data-targets=(json) { (text) }
-            p.status role="status" {}
-            ul.outcomes {}
-        }
-    }
-}
-
-fn from_others() -> Markup {
-    html! {
-        p.quiet {
-            "Everything here was read from GitHub. Titles, branches and file names were "
-            "written by whoever opened the pull request."
-        }
-    }
-}
-
-fn withdraw_link(link: &str) -> Markup {
-    html! { a href=(format!("/confirm?action=withdraw&pr={link}")) { "Withdraw" } }
-}
-
-fn mark(state: &State) -> Option<Conclusion> {
-    state.checks.as_ref().ok()?.mark
-}
-
-/// Who wrote it, CI and reviews.
-fn facts(pull: &Pull, state: &State) -> Markup {
-    html! {
-        div.facts {
-            span { "by " bdi { (plain(pull.author(), MAX)) } }
-            @if let Some(fork) = pull.fork() { span.warn { "from " bdi { (plain(fork, MAX)) } } }
-            @if pull.draft { span.warn { "draft" } }
-            @match &state.checks {
-                Err(e) => span.bad { "CI unknown: " (plain(e, MAX)) },
-                Ok(c) if !c.failed.is_empty() => span.bad {
-                    "CI failed: " bdi { (plain(&c.failed.join(", "), MAX)) }
-                },
-                Ok(c) if c.running > 0 => span.warn { "CI running (" (c.running) " left)" },
-                Ok(c) if c.passed > 0 => span.good { "CI passed (" (c.passed) ")" },
-                Ok(_) => span.warn { "no CI results" },
-            }
-            @if mark(state) == Some(Conclusion::Failure) { span.warn { "approval was withdrawn" } }
-            @match &state.reviews {
-                Err(e) => span.bad { "Reviews unknown: " (plain(e, MAX)) },
-                Ok(r) => {
-                    @if !r.changes_requested.is_empty() {
-                        span.bad { "changes requested by " bdi { (plain(&r.changes_requested.join(", "), MAX)) } }
-                    }
-                    @if !r.approved.is_empty() {
-                        span.good { "review approved by " bdi { (plain(&r.approved.join(", "), MAX)) } }
-                    }
-                    @if !r.commented.is_empty() {
-                        span { "comments by " bdi { (plain(&r.commented.join(", "), MAX)) } }
-                    }
-                }
-            }
-            @if pull.auto_merge() { span { "merges by itself once everything passes" } }
-        }
-    }
-}
-
-pub fn confirm(found: &[Details], refused: &[(String, String)]) -> Markup {
-    let targets: Vec<_> = found.iter().map(|d| d.target.clone()).collect();
-    let content = html! {
-        @for details in found { (self::details(details)) }
-        @if !found.is_empty() { (from_others()) }
-    };
-    let button = format!("Approve {}", count(found.len() as u64, "pull request"));
-    confirmation(
-        "Confirm the approval",
-        "approve",
-        &targets,
-        &button,
-        content,
+/// Only what was asked for, and what that is on top of. `single` is whether that
+/// was exactly one, so that there is nothing to choose.
+pub fn confirm(asked: &Asked, single: bool) -> Markup {
+    let Asked {
+        choices,
+        approved,
         refused,
-    )
-}
-
-/// `left` is how many approvals didn't fit, and `above` whether there are some
-/// that nobody asked for, because they are on top of the others.
-pub fn withdraw(
-    found: &[Approvals],
-    left: usize,
-    above: bool,
-    refused: &[(String, String)],
-) -> Markup {
-    let targets: Vec<_> = (found.iter()).flat_map(|a| a.targets.clone()).collect();
-    let content = html! {
-        @if left > 0 {
-            p.bad { (left) " more didn't fit. Load this page again afterwards to withdraw them too." }
-        }
-        @if above {
-            p {
-                "Approvals of pull requests on top are included, because they cover the "
-                "changes below them too."
-            }
-        }
-        @for Approvals { pull, targets } in found.iter().filter(|a| !a.targets.is_empty()) {
-            section.pull {
-                @for (i, target) in targets.iter().enumerate() {
-                    @if i == 0 { h2 { (target.repository) " #" (target.number) } }
-                    p {
-                        code.commit { (target.commit) }
-                        @if target.commit == pull.head.sha { " the newest commit" }
-                        @else { " an earlier commit, which counts again if it comes back" }
-                    }
-                }
-                p.quiet { bdi { (plain(&pull.title, MAX)) } }
-            }
-        }
+    } = asked;
+    if choices.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
+        return down(refused);
+    }
+    let shown: Vec<_> = choices.iter().collect();
+    let title = match (choices.len(), approved.len(), refused.len()) {
+        (0, 0, 0) => "Nothing is selected",
+        (0, _, 0) => "Already approved",
+        (0, ..) => "Nothing can be approved here",
+        (1, ..) => "Approve this pull request?",
+        _ => "Approve these pull requests?",
     };
-    let button = format!("Withdraw {}", count(targets.len() as u64, "approval"));
-    confirmation(
-        "Withdraw the approval",
-        "withdraw",
-        &targets,
-        &button,
-        content,
-        refused,
-    )
-}
-
-/// What both pages share: what isn't included, and the button for the rest.
-fn confirmation(
-    title: &str,
-    action: &str,
-    targets: &[Target],
-    text: &str,
-    content: Markup,
-    refused: &[(String, String)],
-) -> Markup {
+    let total = choices.len() + approved.len() + refused.len();
+    let left = match (refused.len(), total) {
+        (1, 1) => "It isn't included".to_string(),
+        (n, _) => format!("{n} of these {total} {}n't included", are(n)),
+    };
+    let targets: Vec<_> = choices.iter().map(|c| c.details.target.clone()).collect();
     layout(
         title,
         html! {
-            @if targets.is_empty() && refused.is_empty() { p { "Nothing is selected." } }
-            @if !refused.is_empty() {
-                section.refused {
-                    h2 { "Not included" }
-                    ul { @for (what, reason) in refused {
-                        li { bdi { (plain(what, MAX)) } ": " (plain(reason, MAX_PATH)) }
-                    } }
+            @if !refused.is_empty() { (doubt(&left, refused.iter())) }
+            @if !approved.is_empty() {
+                p.under {
+                    "Already approved, so nothing is left to do: "
+                    (approved.iter().map(name).collect::<Vec<_>>().join(", ")) "."
                 }
             }
-            (content)
-            @if !targets.is_empty() { (button(action, targets, text)) }
-            p { a href="/" { "Back to the list" } }
+            (summary(&shown))
+            @if choices.is_empty() {
+                (back())
+            } @else if single {
+                section {
+                    ul { @for choice in choices { (entry(choice, Pick::No, false, true)) } }
+                    (from_others())
+                }
+                (dock(button("approve", &targets, "Approve")))
+            } @else {
+                (sections(&shown, false))
+                (dock(ticked(&shown)))
+            }
         },
     )
 }
 
-fn details(details: &Details) -> Markup {
+fn down(refused: &[Refused]) -> Markup {
+    layout(
+        "GitHub can't be read now",
+        html! {
+            p {
+                "So this page can't show what you would approve, and nothing can be approved now. "
+                "What you already approved still counts."
+            }
+            p.buttons { a.button.main href="" { "Try again" } }
+            details.fold {
+                summary { "What exactly failed" }
+                ul { @for one in refused { (reason(one)) } }
+            }
+        },
+    )
+}
+
+fn are(n: usize) -> &'static str {
+    if n == 1 { "is" } else { "are" }
+}
+
+fn doubt<'a>(title: &str, refused: impl Iterator<Item = &'a Refused>) -> Markup {
+    html! {
+        div.doubt role="status" {
+            strong { (title) }
+            @for one in refused {
+                p data-left=(plain(&one.what, MAX)) data-why="It couldn't be included" {
+                    (what(one)) ": " (plain(&one.reason, MAX_PATH)) ". " (standing(one))
+                }
+            }
+            p { (try_again()) }
+        }
+    }
+}
+
+fn reason(one: &Refused) -> Markup {
+    html! { li.result { span.what { (what(one)) } span.meta { (plain(&one.reason, MAX_PATH)) } } }
+}
+
+fn what(one: &Refused) -> Markup {
+    html! {
+        @match &one.pull {
+            Some((repository, number)) => a href=(link(repository, *number)) target="_blank" rel="noreferrer" { (one.what) },
+            None => bdi { (plain(&one.what, MAX)) },
+        }
+    }
+}
+
+fn standing(one: &Refused) -> Markup {
+    html! {
+        @if let (Some(standing), Some((repository, number))) = (one.standing, &one.pull) {
+            (standing) ". " (withdraw_link(&link(repository, *number)))
+        }
+    }
+}
+
+/// Others that are behind a line. `alone` is whether each has a page of its own.
+fn fold(title: &str, why: &str, refused: &[Refused], alone: bool) -> Markup {
+    html! {
+        details.fold {
+            summary { (title) }
+            p.why { (why) }
+            ul {
+                @for one in refused {
+                    li.result data-left=[alone.then_some(&one.what)] data-why=[alone.then_some("This page didn't read it")] {
+                        span.what { (what(one)) }
+                        @if !alone { span.meta { (plain(&one.reason, MAX_PATH)) } }
+                        @if one.standing.is_some() { span.careful { (standing(one)) } }
+                        @if let (true, Some((repository, number))) = (alone, &one.pull) {
+                            span { a href=(format!("/confirm?pr={}", link(repository, *number))) { "Look at it and approve" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What is true for all of them. What isn't is said where it matters.
+fn summary(choices: &[&Choice]) -> Markup {
+    let n = choices.len();
+    let states = || choices.iter().map(|c| &c.details.state);
+    let passed = states().filter(|s| passed(s)).count();
+    let quiet =
+        states().all(|s| (s.reviews.as_ref()).is_ok_and(|r| r.changes_requested.is_empty()));
+    let ci = match n {
+        1 => "CI has passed".to_string(),
+        n if n == passed => format!("CI has passed on all {n}"),
+        n => format!("CI hasn't passed on {} of these {n}", n - passed),
+    };
+    html! {
+        @if n > 0 {
+            p.under {
+                @match (n > 1 || passed == 1, quiet) {
+                    (true, true) => { (ci) ", and nobody has asked for changes. " }
+                    (true, false) => { (ci) ". " }
+                    (false, true) => "Nobody has asked for changes. ",
+                    (false, false) => {}
+                }
+                "Read from GitHub just now."
+            }
+        }
+    }
+}
+
+fn passed(state: &State) -> bool {
+    (state.checks.as_ref()).is_ok_and(|c| c.passed > 0 && c.failed.is_empty() && c.running == 0)
+}
+
+/// What deserves a closer look is apart and not ticked. `alone` is whether each
+/// one can also be approved by itself.
+fn sections(choices: &[&Choice], alone: bool) -> Markup {
+    let (careful, ordinary): (Vec<&Choice>, Vec<_>) = choices.iter().partition(|c| c.careful);
+    html! {
+        @if !careful.is_empty() {
+            section {
+                h2 { "Look closely" }
+                p.why { "Not included until you tick them." }
+                ul { @for choice in &careful { (entry(choice, Pick::Yes { ticked: false }, alone, false)) } }
+                @if ordinary.is_empty() { (from_others()) }
+            }
+        }
+        @if !ordinary.is_empty() {
+            section {
+                h2 { "Ordinary files" }
+                @if ordinary.len() > MAX_TARGETS {
+                    p.why { "Only the first " (MAX_TARGETS) " are ticked, because more don't fit in one confirmation." }
+                }
+                ul {
+                    // What is below comes first, so this can't tear a stack apart.
+                    @for (i, choice) in ordinary.iter().enumerate() {
+                        (entry(choice, Pick::Yes { ticked: i < MAX_TARGETS }, alone, false))
+                    }
+                }
+                (from_others())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    No,
+    Yes { ticked: bool },
+}
+
+/// `open` is whether everything is shown at once.
+fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
+    let Choice { details, with, .. } = choice;
     let Details {
         target,
         pull,
         below,
         changes,
         state,
+        approved_before,
     } = details;
-    let other: Vec<_> = (changes.files.iter())
-        .filter(|(_, risks)| risks.is_empty())
-        .collect();
-    let what = if other.len() < changes.files.len() {
-        "other file"
+    let link = link(&target.repository, target.number);
+    let id = id(target);
+    let fixed = matches!(pick, Pick::No);
+    let risks = changes.risks();
+    let careful = changes.files.iter().filter(|(_, r)| !r.is_empty()).count();
+    // The files that deserve a closer look are first.
+    let (named, rest) = (changes.files).split_at(if open {
+        careful
     } else {
+        careful.min(MAX_NAMED)
+    });
+    let what = if named.is_empty() {
         "file"
+    } else {
+        "other file"
+    };
+    let head = html! {
+        span.what { (name(target)) } " "
+        span.meta { "+" (pull.additions) " −" (pull.deletions) }
+        br;
+        span.path { (folders(changes)) }
     };
     html! {
-        section.pull {
-            h2 { (target.repository) " #" (target.number) }
-            p { a href=(link(&target.repository, target.number)) target="_blank" rel="noreferrer" { "Open on GitHub" } }
-            dl {
-                dt { "Commit" } dd { code.commit { (target.commit) } }
-                dt { "Into" } dd { bdi { (plain(&pull.base.branch, MAX)) } }
-                dt { "Size" } dd { (size(pull)) }
-                dt { "Title" } dd { bdi { (plain(&pull.title, MAX)) } }
-                dt { "Branch" } dd { bdi { (plain(&pull.head.branch, MAX)) } }
+        // The page names what wasn't included afterwards. Boxes say that themselves.
+        li.pull.pick[!fixed] data-left=[fixed.then(|| name(target))] data-why=[fixed.then_some("It isn't ready")] {
+            @if let Pick::Yes { ticked } = pick {
+                input type="checkbox" id=(id) autocomplete="off" checked[ticked]
+                    data-target=(json(target))
+                    data-with=(with.iter().map(self::id).collect::<Vec<_>>().join(" "))
+                    data-name=(name(target))
+                    data-risks=(labels(&risks));
             }
-            (facts(pull, state))
-            (on_top(below))
-            (incomplete(pull, changes))
-            (risky(changes, usize::MAX))
-            @if !other.is_empty() {
-                details open[other.len() <= 20] {
-                    summary { (count(other.len() as u64, what)) }
-                    ul.files { @for (file, risks) in other { (self::file(file, risks)) } }
+            div {
+                @match pick {
+                    Pick::Yes { .. } => label for=(id) { (head) },
+                    Pick::No => div { (head) },
+                }
+                @if !risks.is_empty() {
+                    p.careful { "Changes " strong { (labels(&risks)) } }
+                    ul.files { @for (file, _) in named { (self::file(file)) } }
+                    @if careful > named.len() {
+                        p.careful { "and " (careful - named.len()) " more like these" }
+                    }
+                }
+                p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                (on_top(below, with))
+                @if choice.careful && risks.is_empty() {
+                    p.careful { "What it is on top of deserves a closer look too" }
+                }
+                (facts(pull, state))
+                @if let Some(standing) = state.standing(*approved_before) {
+                    p.careful { (standing) ". " (withdraw_link(&link)) }
+                }
+                div.links {
+                    details open[open] {
+                        summary {
+                            @if !rest.is_empty() { (count(rest.len(), what)) ", " }
+                            "commit " (short(&target.commit))
+                        }
+                        (more(details))
+                        ul.files { @for (file, _) in rest { (self::file(file)) } }
+                    }
+                    (changes_on_github(&link))
+                    @if alone {
+                        @let targets = choice.targets();
+                        button.only type="button" data-action="approve" data-targets=(json(&targets)) {
+                            @if targets.len() == 1 { "Approve just this one" }
+                            @else { "Approve just these " (targets.len()) }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-fn size(pull: &Pull) -> Markup {
+/// What is worth knowing, but doesn't have to be seen every time.
+fn more(details: &Details) -> Markup {
+    let Details {
+        target,
+        pull,
+        state,
+        ..
+    } = details;
     html! {
-        "+" (pull.additions) " −" (pull.deletions) " in " (count(pull.changed_files, "file"))
-        ", " (count(pull.commits, "commit"))
-    }
-}
-
-/// The size and the files are without what is below.
-fn on_top(below: &[Pull]) -> Markup {
-    let numbers: Vec<_> = below.iter().map(|p| format!("#{}", p.number)).collect();
-    html! {
-        @if !below.is_empty() { p { "On top of " (numbers.join(", ")) "." } }
-    }
-}
-
-fn incomplete(pull: &Pull, changes: &Changes) -> Markup {
-    html! {
-        @if !changes.complete {
-            p.bad {
-                "GitHub says that " (count(pull.changed_files, "file")) " changed, but lists "
-                (changes.files.len()) ". What is missing can be anything, including workflows."
+        p.meta { "Commit " span.path { (target.commit) } }
+        p.meta {
+            (count(pull.commits as usize, "commit")) " by "
+            bdi { (plain(pull.author(), MAX)) } ", from "
+            bdi.path { (plain(&pull.head.branch, MAX)) } " into "
+            bdi.path { (plain(&pull.base.branch, MAX)) }
+        }
+        @if let Ok(reviews) = &state.reviews {
+            @if !reviews.approved.is_empty() {
+                p.meta { "Approved in a review by " bdi { (plain(&reviews.approved.join(", "), MAX)) } }
+            }
+            @if !reviews.commented.is_empty() {
+                p.meta { "Comments by " bdi { (plain(&reviews.commented.join(", "), MAX)) } }
             }
         }
     }
 }
 
-/// The files that deserve a closer look. At most `max` are named.
-fn risky(changes: &Changes, max: usize) -> Markup {
-    let risks = changes.risks();
-    let files: Vec<_> = (changes.files.iter())
-        .filter(|(_, risks)| !risks.is_empty())
+fn approved(one: &Approved) -> Markup {
+    let Approved {
+        target,
+        pull,
+        state,
+    } = one;
+    let link = link(&target.repository, target.number);
+    html! {
+        li.pull {
+            div {
+                span.what { (name(target)) } " "
+                span.meta { "commit " (short(&target.commit)) }
+                p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                @if passed(state) { p.meta { "CI has passed" } }
+                (facts(pull, state))
+                div.links { (withdraw_link(&link)) (changes_on_github(&link)) }
+            }
+        }
+    }
+}
+
+/// The folders it changes. The files say that, not whoever wrote the title.
+fn folders(changes: &Changes) -> String {
+    let mut folders: Vec<&str> = Vec::new();
+    for (file, _) in &changes.files {
+        for path in [Some(&file.filename), file.previous_filename.as_ref()] {
+            let folder = path.map(|path| match path.rfind('/') {
+                Some(end) => &path[..=end],
+                None => path,
+            });
+            folders.extend(folder.filter(|folder| !folders.contains(folder)));
+        }
+    }
+    let named: Vec<_> = (folders.iter().take(MAX_NAMED))
+        .map(|folder| plain(folder, MAX_PATH))
         .collect();
+    let mut text = named.join(", ");
+    if folders.len() > MAX_NAMED {
+        text += &format!(" and {} more", folders.len() - MAX_NAMED);
+    }
+    text
+}
+
+fn labels(risks: &BTreeSet<Risk>) -> String {
+    let labels: Vec<_> = risks.iter().map(|risk| risk.label()).collect();
+    labels.join(", ")
+}
+
+/// Its size and its files are without what is below.
+fn on_top(below: &[Pull], with: &[Target]) -> Markup {
+    let numbers = |all: &mut dyn Iterator<Item = u64>| {
+        let all: Vec<_> = all.map(|number| format!("#{number}")).collect();
+        all.join(", ")
+    };
+    let together = match with.len() {
+        0 if below.len() == 1 => ", which is approved already".to_string(),
+        0 => ", which are approved already".into(),
+        1 if below.len() == 1 => ", so both go together".into(),
+        n if n == below.len() => format!(", so all {} go together", n + 1),
+        _ => format!(
+            ", so it goes together with {}",
+            numbers(&mut with.iter().map(|t| t.number))
+        ),
+    };
     html! {
-        @if !risks.is_empty() {
-            p.warn {
-                "Changes "
-                @for (i, risk) in risks.iter().enumerate() {
-                    @if i > 0 { ", " } strong { (risk.label()) }
-                }
-            }
-            ul.files {
-                @for (file, risks) in files.iter().take(max) { (self::file(file, risks)) }
-                @if files.len() > max { li { "and " (files.len() - max) " more like these" } }
-            }
+        @if !below.is_empty() {
+            p.meta { "On top of " (numbers(&mut below.iter().map(|p| p.number))) (together) }
         }
     }
 }
 
-fn file(file: &ChangedFile, risks: &[Risk]) -> Markup {
+/// CI, reviews and whatever else is out of the ordinary.
+fn facts(pull: &Pull, state: &State) -> Markup {
+    html! {
+        @match &state.checks {
+            Err(e) => p.bad { "What CI says isn't known: " (plain(e, MAX)) },
+            Ok(c) => {
+                @if !c.failed.is_empty() {
+                    p.bad { "CI failed: " bdi { (plain(&c.failed.join(", "), MAX)) } }
+                } @else if c.running > 0 {
+                    p.careful { "CI is still running, " (c.running) " left" }
+                } @else if c.passed == 0 {
+                    p.careful { "CI has no results" }
+                }
+                @if c.mark == Some(Conclusion::Failure) { p.careful { "Its approval was withdrawn" } }
+            }
+        }
+        @match &state.reviews {
+            Err(e) => p.bad { "Reviews aren't known: " (plain(e, MAX)) },
+            Ok(r) => @if !r.changes_requested.is_empty() {
+                p.bad { "Changes requested by " bdi { (plain(&r.changes_requested.join(", "), MAX)) } }
+            },
+        }
+        @if let Some(fork) = pull.fork() {
+            p.careful { "From another repository, " bdi { (plain(fork, MAX)) } ", by " bdi { (plain(pull.author(), MAX)) } }
+        }
+        @if pull.draft { p.careful { "It is a draft" } }
+        @if !pull.auto_merge() { p.meta { "Auto-merge is off, so someone has to merge it" } }
+    }
+}
+
+fn file(file: &ChangedFile) -> Markup {
     html! {
         li {
-            bdi { code { (plain(&file.filename, MAX_PATH)) } }
-            @if let Some(old) = &file.previous_filename {
-                " (was " bdi { code { (plain(old, MAX_PATH)) } } ")"
+            span {
+                bdi.path { (plain(&file.filename, MAX_PATH)) }
+                @if let Some(old) = &file.previous_filename {
+                    " (was " bdi.path { (plain(old, MAX_PATH)) } ")"
+                }
             }
-            " "
-            span.quiet { (plain(&file.status, MAX)) " +" (file.additions) " −" (file.deletions) }
-            @for risk in risks { " " span.warn { (risk.label()) } }
+            span.meta {
+                @if file.status != "modified" { (plain(&file.status, MAX)) " " }
+                "+" (file.additions) " −" (file.deletions)
+            }
         }
     }
+}
+
+fn from_others() -> Markup {
+    html! {
+        p.why {
+            "Warnings go by file names alone, so other files can still do harm. Titles, branches "
+            "and file names come from whoever opened the pull request."
+        }
+    }
+}
+
+/// The bar at the bottom. It also says what happens after any button.
+fn dock(button: Markup) -> Markup {
+    html! {
+        div.dock { span #said.meta role="status" {} (button) }
+        // What comes after the result.
+        template #after { (back()) }
+    }
+}
+
+/// Approves whatever is ticked. The script counts that and turns the button on.
+fn ticked(choices: &[&Choice]) -> Markup {
+    html! {
+        @if !choices.is_empty() {
+            button.main type="button" data-action="approve" data-max=(MAX_TARGETS) disabled { "Approve" }
+        }
+    }
+}
+
+/// Asks for the passkey for exactly these. More than one is counted.
+fn button(action: &str, targets: &[Target], text: &str) -> Markup {
+    html! {
+        button.main type="button" data-action=(action) data-targets=(json(targets)) {
+            (text) @if targets.len() > 1 { " " (targets.len()) }
+        }
+    }
+}
+
+/// `left` is how many approvals didn't fit.
+pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup {
+    let targets: Vec<_> = (found.iter()).flat_map(|a| a.targets.clone()).collect();
+    if targets.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
+        return down(refused);
+    }
+    let title = match targets.len() {
+        0 => "There is nothing to withdraw",
+        1 => "Withdraw this approval?",
+        _ => "Withdraw these approvals?",
+    };
+    layout(
+        title,
+        html! {
+            @if !refused.is_empty() { (doubt("Not everything is included", refused.iter())) }
+            @if targets.is_empty() {
+                (back())
+            } @else {
+                p.under {
+                    @if targets.len() == 1 { "It can't merge after that until you approve it again." }
+                    @else { "They can't merge after that until you approve them again." }
+                }
+                @if left > 0 {
+                    p.bad data-more {
+                        (left) " more didn't fit. After these, "
+                        a href="" { "load this page again" } " to withdraw them too."
+                    }
+                }
+                section {
+                    h2 { "Approvals" }
+                    @for Approvals { pull, targets, on } in found {
+                        @for target in targets {
+                            div.result {
+                                span.what { (name(target)) }
+                                span.meta {
+                                    "commit " (short(&target.commit))
+                                    @if target.commit == pull.head.sha { ", the newest" }
+                                    @else { ", an earlier one, which counts again if it comes back" }
+                                }
+                                @if !on.is_empty() {
+                                    span.meta {
+                                        "Included because it is on top of "
+                                        (on.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", "))
+                                        " and contains its changes"
+                                    }
+                                }
+                                span.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                            }
+                        }
+                    }
+                }
+                (dock(button("withdraw", &targets, "Withdraw")))
+            }
+        },
+    )
 }
 
 pub fn new_passkey() -> Markup {
     layout(
         "Add a passkey",
         html! {
-            p { "Run " code { "guichet-approve add-passkey NAME" } " on the machine itself. It prints a code." }
+            p {
+                "On the machine that runs this page, run " code { "guichet-approve add-passkey NAME" }
+                ". It prints a code that works once."
+            }
             form #add {
-                label { "Code " input #code name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required; }
-                button type="submit" { "Add a passkey" }
-                p.status role="status" {}
+                label for="code" { "Code" }
+                input #code type="text" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required;
+                div.buttons {
+                    button.main type="submit" { "Add a passkey" }
+                    span #said.meta role="status" {}
+                }
             }
         },
     )
+}
+
+fn withdraw_link(link: &str) -> Markup {
+    html! { a href=(format!("/confirm?action=withdraw&pr={link}")) { "Withdraw" } }
+}
+
+fn changes_on_github(link: &str) -> Markup {
+    html! { a href=(format!("{link}/files")) target="_blank" rel="noreferrer" { "Changes on GitHub" } }
+}
+
+fn json<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    // Can't fail: it is only text and numbers.
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn name(target: &Target) -> String {
+    format!("{} #{}", target.repository, target.number)
+}
+
+/// Repositories are from the configuration, so it has no spaces.
+fn id(target: &Target) -> String {
+    format!("{}#{}", target.repository, target.number)
 }
 
 fn link(repository: &str, number: u64) -> String {

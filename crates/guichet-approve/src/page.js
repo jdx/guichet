@@ -1,4 +1,4 @@
-"use strict";
+import { Refused, bar, chosen, confirm, follow, leftOut, result } from "./choice.js";
 
 function toBytes(text) {
   const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
@@ -16,61 +16,158 @@ async function send(path, body) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (response.ok) return response.json();
   const answer = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(answer.error || `the program answered ${response.status}`);
-  return answer;
+  const message = answer.error || `the program answered ${response.status}`;
+  throw response.status < 500 ? new Refused(message) : new Error(message);
 }
 
 const withBytes = (list) => (list || []).map((c) => ({ ...c, id: toBytes(c.id) }));
 
-async function confirmTargets(button, status) {
-  const { action } = button.dataset;
-  const targets = JSON.parse(button.dataset.targets);
-  const { id, options } = await send("/api/confirm/start", { action, targets });
+/** Make an element. Text is only ever text. */
+function make(name, className, ...content) {
+  const element = document.createElement(name);
+  if (className) element.className = className;
+  element.append(...content);
+  return element;
+}
+
+// The bar at the bottom of the page, or next to the form.
+const said = document.getElementById("said");
+const boxes = [...document.querySelectorAll("input[data-target]")];
+const buttons = [...document.querySelectorAll("button[data-action]")];
+const approveTicked = document.querySelector("button[data-max]");
+
+function count() {
+  if (!approveTicked) return;
+  const { text, button, possible } = bar(boxes, Number(approveTicked.dataset.max));
+  said.textContent = text;
+  approveTicked.textContent = button;
+  approveTicked.disabled = !possible;
+}
+
+/** While a passkey is asked for, nothing else can be changed or started. */
+function freeze(frozen) {
+  for (const element of [...boxes, ...buttons]) element.disabled = frozen;
+}
+
+function say(text, bad = false) {
+  said.className = bad ? "bad" : "meta";
+  said.textContent = text;
+}
+
+async function askForPasskey(options) {
   const publicKey = {
     ...options.publicKey,
     challenge: toBytes(options.publicKey.challenge),
     allowCredentials: withBytes(options.publicKey.allowCredentials),
   };
   const credential = await navigator.credentials.get({ publicKey });
-  status.textContent = "Telling GitHub…";
+  say("Telling GitHub…");
   const { response } = credential;
-  const { outcomes } = await send("/api/confirm/finish", {
-    id,
-    targets,
-    credential: {
-      id: credential.id,
-      rawId: toText(credential.rawId),
-      type: credential.type,
-      response: {
-        authenticatorData: toText(response.authenticatorData),
-        clientDataJSON: toText(response.clientDataJSON),
-        signature: toText(response.signature),
-        userHandle: response.userHandle ? toText(response.userHandle) : null,
-      },
+  return {
+    id: credential.id,
+    rawId: toText(credential.rawId),
+    type: credential.type,
+    response: {
+      authenticatorData: toText(response.authenticatorData),
+      clientDataJSON: toText(response.clientDataJSON),
+      signature: toText(response.signature),
+      userHandle: response.userHandle ? toText(response.userHandle) : null,
     },
-  });
-  const again = document.createElement("a");
-  again.href = "/";
-  again.textContent = "Load the list again";
-  if (outcomes.length === 1) {
-    status.className = outcomes[0].done ? "status good" : "status bad";
-    status.replaceChildren(`${outcomes[0].message}. `, again);
-    return;
-  }
-  const list = button.parentElement.querySelector(".outcomes");
-  for (const outcome of outcomes) {
-    const item = document.createElement("li");
-    item.className = outcome.done ? "good" : "bad";
-    const commit = outcome.commit.slice(0, 10);
-    item.textContent = `${outcome.repository} #${outcome.number} (${commit}): ${outcome.message}`;
-    list.append(item);
-  }
-  const failed = outcomes.filter((outcome) => !outcome.done).length;
-  status.replaceChildren(failed ? `${failed} of ${outcomes.length} didn't work. ` : "Done. ", again);
+  };
 }
 
-async function addPasskey(code, status) {
+/** Why nothing was changed. The program says that itself, but a browser doesn't. */
+function whyNot(error) {
+  // Browsers say this if it was closed, took too long or no passkey fits.
+  const closed = error.name === "NotAllowedError";
+  const why = closed ? "No passkey confirmed it" : `It didn't work: ${error.message}`;
+  return `${why.replace(/\W*nothing was changed$/i, "")}. Nothing was changed.`;
+}
+
+function section(title, rows) {
+  return rows.length ? [make("section", "", make("h2", "", title), ...rows)] : [];
+}
+
+function row(name, ...lines) {
+  return make("div", "result", make("span", "what", name), ...lines);
+}
+
+/** Replace the page with what happened, what didn't, and what was left out. */
+function show(action, outcomes, left) {
+  const { title, done, unclear, failed } = result(action, outcomes);
+  const approving = action === "approve";
+  const again = (outcome, text) => {
+    const link = make("a", "", text);
+    const pull = `https://github.com/${outcome.repository}/pull/${outcome.number}`;
+    link.href = `/confirm?${approving ? "" : "action=withdraw&"}pr=${pull}`;
+    return make("span", "", link);
+  };
+  // One pull request can have several approvals to take back.
+  const outcomeRow = (o, ...lines) =>
+    row(
+      `${o.repository} #${o.number}`,
+      make("span", "meta", `commit ${o.commit.slice(0, 10)}`),
+      ...lines,
+    );
+  const plain = approving ? "Approved" : "Approval withdrawn";
+  const list = {
+    done: done.map((o) =>
+      outcomeRow(o, ...(o.message === plain ? [] : [make("span", "careful", o.message)])),
+    ),
+    unclear: unclear.map((o) =>
+      outcomeRow(o, make("span", "careful", o.message), again(o, "Check again")),
+    ),
+    failed: failed.map((o) =>
+      outcomeRow(o, make("span", "bad", o.message), again(o, "Look at it again")),
+    ),
+  };
+  const next = approving
+    ? "GitHub merges each one when its CI passes, if auto-merge is on. A new commit needs a new approval."
+    : "GitHub doesn't merge what needs these until you approve it again.";
+  const heading = make("h1", "", title);
+  heading.tabIndex = -1;
+  document.querySelector("main").replaceChildren(
+    heading,
+    ...(done.length ? [make("p", "", next)] : []),
+    ...document.querySelectorAll("[data-more]"),
+    document.getElementById("after").content.cloneNode(true),
+    ...section(approving ? "Not approved" : "Not withdrawn", list.failed),
+    ...section("Not known", list.unclear),
+    ...section(approving ? "Approved" : "Withdrawn", list.done),
+    ...left.flatMap(([title, rows]) =>
+      section(title, rows.map(([what, why]) => row(what, make("span", "meta", why)))),
+    ),
+  );
+  document.title = `${title} · guichet approvals`;
+  scrollTo(0, 0);
+  heading.focus();
+}
+
+/** Approve or withdraw what a button is for: its own list, or whatever is ticked. */
+async function run(button) {
+  const { action } = button.dataset;
+  const own = button.dataset.targets;
+  const targets = own ? JSON.parse(own) : chosen(boxes);
+  const others = [...document.querySelectorAll("[data-left]")].map((one) => [
+    one.dataset.left,
+    one.dataset.why,
+  ]);
+  const left = leftOut(boxes, others, targets, Boolean(own));
+  freeze(true);
+  say("Waiting for your passkey…");
+  try {
+    const outcomes = await confirm(action, targets, send, askForPasskey);
+    show(action, outcomes, left);
+  } catch (error) {
+    freeze(false);
+    count();
+    say(whyNot(error), true);
+  }
+}
+
+async function addPasskey(code) {
   const { id, options } = await send("/api/passkeys/start", { code });
   const publicKey = {
     ...options.publicKey,
@@ -92,40 +189,32 @@ async function addPasskey(code, status) {
       },
     },
   });
-  status.textContent = `Added "${name}".`;
+  return name;
 }
 
-// A browser asks for one passkey at a time.
-let busy = false;
-
-// Each confirmation works once, so the button comes back only after a failure.
-async function run(button, action) {
-  if (busy) return;
-  busy = true;
-  button.disabled = true;
-  const status = button.parentElement.querySelector(".status");
-  status.className = "status";
-  status.textContent = "Waiting for your passkey…";
-  try {
-    await action(status);
-  } catch (error) {
-    status.className = "status bad";
-    status.textContent = `It didn't work: ${error.message}`;
-    button.disabled = false;
-  } finally {
-    busy = false;
-  }
-}
-
-for (const button of document.querySelectorAll("button[data-targets]")) {
-  button.addEventListener("click", () => run(button, (status) => confirmTargets(button, status)));
-}
-
-const form = document.getElementById("add");
-if (form) {
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const code = document.getElementById("code").value;
-    run(form.querySelector("button"), (status) => addPasskey(code, status));
+for (const box of boxes) {
+  box.addEventListener("change", () => {
+    follow(boxes, box);
+    say("");
+    count();
   });
 }
+for (const button of buttons) button.addEventListener("click", () => run(button));
+count();
+
+const form = document.getElementById("add");
+form?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = form.querySelector("button");
+  button.disabled = true;
+  say("Waiting for your passkey…");
+  try {
+    say(`Added “${await addPasskey(document.getElementById("code").value)}”. `);
+    const list = make("a", "", "Go to the list");
+    list.href = "/";
+    said.append(list);
+  } catch (error) {
+    say(`It didn't work: ${error.message}`, true);
+    button.disabled = false;
+  }
+});

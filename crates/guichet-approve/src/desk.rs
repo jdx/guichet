@@ -57,6 +57,8 @@ pub struct Outcome {
     #[serde(flatten)]
     pub target: Target,
     pub done: bool,
+    /// Whether GitHub gave no clear answer, so that it may be done.
+    pub unclear: bool,
     pub message: String,
 }
 
@@ -213,6 +215,7 @@ impl Desk {
             outcomes[place.expect("it is from there")] = Some(Outcome {
                 target: target.clone(),
                 done: false,
+                unclear: false,
                 message: "Not sent to GitHub: its stack changed meanwhile".into(),
             });
         }
@@ -287,6 +290,7 @@ impl Desk {
             Err(e) => (false, format!("{reason}. The log failed too: {e:#}")),
         };
 
+        let mut unclear = false;
         let (done, message) = if let Err(e) = log(intent, None, None) {
             (false, format!("Not sent to GitHub: {e:#}"))
         } else if let Err(reason) = &valid {
@@ -299,6 +303,7 @@ impl Desk {
                 },
                 Err(MarkError::Refused(e)) => refused(format!("GitHub didn't take it: {e:#}")),
                 Err(MarkError::Unconfirmed(e)) => {
+                    unclear = true;
                     let reason = format!(
                         "GitHub didn't confirm it, so it may or may not be there. \
                          Look at the pull request: {e:#}"
@@ -314,6 +319,7 @@ impl Desk {
         Ok(Outcome {
             target: target.clone(),
             done,
+            unclear,
             message,
         })
     }
@@ -370,10 +376,7 @@ impl Desk {
             return Err(problem);
         }
         if pull.head.sha != target.commit {
-            return Err(format!(
-                "it has a new commit, {}. Look at it again",
-                &pull.head.sha[..10]
-            ));
+            return Err(format!("it has a new commit, {}", &pull.head.sha[..10]));
         }
         (self.github.below(&target.repository, &pull)).map_err(|e| format!("{e:#}"))
     }
