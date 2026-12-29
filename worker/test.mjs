@@ -101,19 +101,29 @@ test("the page links to where pull requests are approved", () => {
   const person = { ...item("Example/Widget", "pull/5"), by: "someone" };
   const items = [person, { ...person, url: "https://github.com/example/widget/pull/6", closed: true }];
   const html = (setting) => render(row({ work, waiting: { items } }), NOW, undefined, "n", setting);
-  const links = (page) => [...page.matchAll(/href="(https:\/\/approve[^"]*)"/g)].map(([, link]) => link);
+  // Every link, wherever it goes, so that an unexpected one is noticed.
+  const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => link);
+  const github = "https://github.com/";
+  const confirm = "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2F";
 
   assert.deepEqual(links(html("https://approve.example/ example/widget, example/gadget")), [
     "https://approve.example/",
-    "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2FExample%2FWidget%2Fpull%2F5",
-    "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F7",
+    `${github}Example/Widget/pull/5`,
+    `${confirm}Example%2FWidget%2Fpull%2F5`,
+    `${github}example/widget/pull/6`,
+    `${github}example/widget/pull/7`,
+    `${confirm}example%2Fwidget%2Fpull%2F7`,
+    `${github}example/widget/issues/8`,
+    `${github}example/other/pull/9`,
   ]);
+  const without = [...items, ...work].map(({ url }) => url);
+  assert.deepEqual(links(html(undefined)), without);
   // Without the setting, the page is as before.
   for (const none of [undefined, "", " "]) assert.doesNotMatch(html(none), /pprove|APPROVALS/);
   // A wrong one is said, and never becomes a link.
   for (const wrong of ["example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
     assert.match(html(wrong), /APPROVALS doesn&#39;t start with an https address/);
-    assert.deepEqual(links(html(wrong)), []);
+    assert.deepEqual(links(html(wrong)), without);
     assert.ok(!html(wrong).includes("javascript:"));
   }
   assert.equal(approvalPage("https://approve.example").link("https://github.com/example/widget/pull/7"), undefined);
