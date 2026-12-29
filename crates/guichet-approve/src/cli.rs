@@ -256,20 +256,69 @@ fn enroll_worker(origin: &str) -> Result<()> {
         .finish();
     eprintln!("Open this private link on your device within two minutes:");
     eprintln!("{origin}/enroll#{fragment}");
-    eprintln!("Paste the response from that page here and press Enter.");
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    if start.elapsed().as_secs() >= guichet_approval::CHALLENGE_SECONDS {
+    let stdin = std::io::stdin();
+    let clipboard = cfg!(target_os = "macos") && std::io::IsTerminal::is_terminal(&stdin);
+    if clipboard {
+        eprintln!(
+            "Click Copy response on this Mac, then press Enter here to read the clipboard. Do not paste."
+        );
+    } else {
+        eprintln!("Paste the response from that page here and press Enter.");
+    }
+    let expired = || start.elapsed().as_secs() >= guichet_approval::CHALLENGE_SECONDS;
+    let line = enrollment_response(stdin.lock(), clipboard, || {
+        if expired() {
+            bail!("enrollment expired");
+        }
+        let output = std::process::Command::new("/usr/bin/pbpaste").output()?;
+        if !output.status.success() || output.stdout.is_empty() {
+            bail!("could not read the response from the clipboard");
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    })?;
+    if expired() {
         bail!("enrollment expired");
     }
-    let key = register(&party, &serde_json::from_str(&line)?, &state)?;
+    // A parse error can quote arbitrary clipboard contents.
+    let credential = serde_json::from_str(&line)
+        .map_err(|_| jdx_err::err!("expected the response from Create passkey. Start again"))?;
+    let key = register(&party, &credential, &state)?;
     println!("{}", serde_json::to_string(&key)?);
     Ok(())
+}
+
+// A macOS terminal can discard the newline of a paste over 1023 bytes.
+// Only an explicit blank line at the interactive prompt requests clipboard
+// access. Never consult it on EOF or when reading from a pipe.
+fn enrollment_response(
+    mut input: impl std::io::BufRead,
+    clipboard: bool,
+    read_clipboard: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    if clipboard && matches!(line.as_str(), "\n" | "\r\n") {
+        return read_clipboard();
+    }
+    Ok(line)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_long_clipboard_response_only_on_interactive_enter() {
+        let long = "x".repeat(4096);
+        let read = |s: &str, interactive| {
+            enrollment_response(s.as_bytes(), interactive, || Ok(long.clone())).unwrap()
+        };
+        assert_eq!(read("\n", true), long);
+        assert_eq!(read("", true), "");
+        assert_eq!(read("\n", false), "\n");
+        assert_eq!(read("response\n", true), "response\n");
+        assert_eq!(read(&long, false), long);
+    }
 
     #[test]
     fn reports_every_difference_in_permissions() {

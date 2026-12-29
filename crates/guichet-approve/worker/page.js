@@ -35,7 +35,7 @@ export const page = `<!doctype html>
     </li>
     <li id="finish">
       <h2>Return to your terminal</h2>
-      <p>Paste the response into the waiting command and press Enter. The command verifies it locally and prints the value for the Worker’s <code>PASSKEY</code> secret.</p>
+      <p>Choose Copy response, then follow the terminal prompt. If it offers to read the clipboard, press Enter without pasting. The command verifies it locally and prints the value for the Worker’s <code>PASSKEY</code> secret.</p>
       <div id="result" hidden>
         <div class="row"><button id="copy-response" class="primary">Copy response</button>
           <a href="/enroll">Start over</a></div>
