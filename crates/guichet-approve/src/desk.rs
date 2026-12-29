@@ -193,9 +193,49 @@ impl Desk {
         let passkey = (self.passkeys)
             .used(&result)
             .wrap_err("nothing was changed")?;
-        Ok(parallel(&targets, |target| {
-            self.settle(action, target, &targets, id, &passkey)
-        }))
+        Ok(self.settle_all(action, &targets, id, &passkey))
+    }
+
+    /// Mark everything in one confirmation. Something that is on top of another one
+    /// waits until that is marked.
+    fn settle_all(&self, action: Action, targets: &[Target], id: &str, by: &Named) -> Vec<Outcome> {
+        let mut outcomes: Vec<Option<Outcome>> = targets.iter().map(|_| None).collect();
+        // What each one still waits for. Nothing at first, because only GitHub knows.
+        let mut waiting: Vec<_> = targets.iter().map(|t| (t, Vec::new())).collect();
+        loop {
+            let settled: Vec<_> = outcomes.iter().flatten().collect();
+            let (next, mut later): (Vec<_>, Vec<_>) =
+                (waiting.into_iter()).partition(|(_, lower): &(_, Vec<Target>)| {
+                    lower.iter().all(|t| settled.iter().any(|o| o.target == *t))
+                });
+            if next.is_empty() {
+                waiting = later;
+                break;
+            }
+            let results = parallel(&next, |(target, _)| {
+                self.settle(action, target, targets, &settled, id, by)
+            });
+            for ((target, _), result) in next.into_iter().zip(results) {
+                match result {
+                    Ok(outcome) => {
+                        let place = targets.iter().position(|t| t == target);
+                        outcomes[place.expect("it is from there")] = Some(outcome);
+                    }
+                    Err(lower) => later.push((target, lower)),
+                }
+            }
+            waiting = later;
+        }
+        // Only if a stack changes all the time.
+        for (target, _) in waiting {
+            let place = targets.iter().position(|t| t == target);
+            outcomes[place.expect("it is from there")] = Some(Outcome {
+                target: target.clone(),
+                done: false,
+                message: "Not sent to GitHub: its stack changed meanwhile".into(),
+            });
+        }
+        outcomes.into_iter().flatten().collect()
     }
 
     fn turn(&self) -> MutexGuard<'_, ()> {
@@ -207,16 +247,22 @@ impl Desk {
     /// Mark one commit after its confirmation. It never fails as a whole, so
     /// that the page can show what happened to each pull request.
     ///
-    /// `all` is everything in the same confirmation.
+    /// `all` is everything in the same confirmation, and `settled` what happened to
+    /// some of it already. An `Err` means that nothing happened yet, because these
+    /// have to be settled first.
     fn settle(
         &self,
         action: Action,
         target: &Target,
         all: &[Target],
+        settled: &[&Outcome],
         id: &str,
         by: &Named,
-    ) -> Outcome {
-        let valid = self.still_valid(action, target, all);
+    ) -> Result<Outcome, Vec<Target>> {
+        let valid = match action {
+            Action::Approve => self.can_approve(target, all, settled)?,
+            Action::Withdraw => self.can_withdraw(target),
+        };
         let log = |event, check_run, detail: Option<&str>| {
             let _lock = files::lock(&self.config.dir)?;
             let entry = Entry {
@@ -260,6 +306,9 @@ impl Desk {
         } else {
             match (self.github).mark(&target.repository, &target.commit, conclusion, id) {
                 Ok(run) => match log(event, Some(run), None) {
+                    Ok(()) if action == Action::Withdraw => {
+                        (true, format!("{done}{}", self.still_covered(target, all)))
+                    }
                     Ok(()) => (true, done.to_string()),
                     Err(e) => (true, format!("{done}, but the log failed: {e:#}")),
                 },
@@ -277,57 +326,117 @@ impl Desk {
                 }
             }
         };
-        Outcome {
+        Ok(Outcome {
             target: target.clone(),
             done,
             message,
-        }
+        })
     }
 
     /// Ask GitHub again right before marking. Returns the open pull requests below,
-    /// which an approval covers too.
-    fn still_valid(
+    /// which an approval covers too. See [`Desk::settle`] for the outer `Err`.
+    fn can_approve(
         &self,
-        action: Action,
         target: &Target,
         all: &[Target],
-    ) -> Result<Vec<u64>, String> {
+        settled: &[&Outcome],
+    ) -> Result<Result<Vec<u64>, String>, Vec<Target>> {
+        let below = match self.newest(target) {
+            Ok(below) => below,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let (confirmed, others): (Vec<_>, Vec<_>) = (below.iter())
+            .map(|lower| Target::of(&target.repository, lower))
+            .partition(|lower| all.contains(lower));
+        for lower in others {
+            match self.is_approved(&lower) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Ok(Err(format!(
+                        "it is on top of #{}, which isn't approved. Approve them together",
+                        lower.number
+                    )));
+                }
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        for lower in &confirmed {
+            match settled.iter().find(|outcome| outcome.target == *lower) {
+                None => return Err(confirmed),
+                Some(outcome) if outcome.done => {}
+                Some(_) => {
+                    return Ok(Err(format!(
+                        "it is on top of #{}, whose approval didn't work",
+                        lower.number
+                    )));
+                }
+            }
+        }
+        Ok(Ok(below.iter().map(|lower| lower.number).collect()))
+    }
+
+    /// Whether this is the newest commit of a pull request that can be approved.
+    /// Returns those below it.
+    fn newest(&self, target: &Target) -> Result<Vec<Pull>, String> {
         let pull = (self.github)
             .pull(&target.repository, target.number)
             .map_err(|e| format!("{e:#}"))?;
-        match action {
-            Action::Approve => {
-                if let Some(problem) = pull.problem() {
-                    return Err(problem);
-                }
-                if pull.head.sha != target.commit {
-                    return Err(format!(
-                        "it has a new commit, {}. Look at it again",
-                        &pull.head.sha[..10]
-                    ));
-                }
-                let below =
-                    (self.github.below(&target.repository, &pull)).map_err(|e| format!("{e:#}"))?;
-                for lower in &below {
-                    let lower = Target::of(&target.repository, lower);
-                    if !all.contains(&lower) && !self.is_approved(&lower)? {
-                        return Err(format!(
-                            "it is on top of #{}, which isn't approved. Approve them together",
-                            lower.number
-                        ));
-                    }
-                }
-                Ok(below.iter().map(|lower| lower.number).collect())
-            }
-            // Taking an approval back can only block a merge. An older commit
-            // can become the newest one again, so that doesn't matter here.
-            Action::Withdraw => {
-                if pull.merged_at.is_some() || pull.state != "open" {
-                    return Err("it is already merged or closed".into());
-                }
-                Ok(Vec::new())
-            }
+        if let Some(problem) = pull.problem() {
+            return Err(problem);
         }
+        if pull.head.sha != target.commit {
+            return Err(format!(
+                "it has a new commit, {}. Look at it again",
+                &pull.head.sha[..10]
+            ));
+        }
+        (self.github.below(&target.repository, &pull)).map_err(|e| format!("{e:#}"))
+    }
+
+    /// Taking an approval back can only block a merge. An older commit can become
+    /// the newest one again, so the commit doesn't matter here.
+    fn can_withdraw(&self, target: &Target) -> Result<Vec<u64>, String> {
+        let pull = (self.github)
+            .pull(&target.repository, target.number)
+            .map_err(|e| format!("{e:#}"))?;
+        if pull.merged_at.is_some() || pull.state != "open" {
+            return Err("it is already merged or closed".into());
+        }
+        Ok(Vec::new())
+    }
+
+    /// What to say about other approvals that count for the changes of `target` too.
+    /// Someone can have given them after the page was made. That is no reason to
+    /// refuse, because it is still better to take this one back.
+    fn still_covered(&self, target: &Target, all: &[Target]) -> String {
+        let above = match journal::on_top(&self.config.dir, &target.repository, target.number) {
+            Ok(above) => above,
+            Err(e) => return format!(", but approvals on top of it aren't known: {e:#}"),
+        };
+        let left: Vec<_> = (above.into_iter())
+            .filter(|(number, commits)| {
+                let included = |commit: &String| {
+                    let has = |t: &Target| {
+                        t.repository == target.repository
+                            && t.number == *number
+                            && t.commit == *commit
+                    };
+                    all.iter().any(has)
+                };
+                // Of a closed one, it can't be taken back here.
+                !commits.iter().all(included)
+                    && (self.github.pull(&target.repository, *number))
+                        .map_or(true, |pull| pull.state == "open")
+            })
+            .map(|(number, _)| format!("#{number}"))
+            .collect();
+        if left.is_empty() {
+            return String::new();
+        }
+        format!(
+            ", but approvals on top of it still cover its changes. Withdraw these too: {}",
+            left.join(", ")
+        )
     }
 
     fn is_approved(&self, target: &Target) -> Result<bool, String> {

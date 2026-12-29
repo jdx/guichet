@@ -187,8 +187,11 @@ async fn confirm(
                         }
                     }
                 }
-                let more = read(&more, &mut refused, ask);
-                found.extend(more.into_iter().filter(|d| !d.state.approved()));
+                let (approved, more): (Vec<_>, Vec<_>) = read(&more, &mut refused, ask)
+                    .into_iter()
+                    .partition(|d| d.state.approved());
+                found.extend(more);
+                let found = without_gaps(found, &approved, &mut refused);
                 if found.len() > MAX_TARGETS {
                     let text = format!(
                         "At most {MAX_TARGETS} pull requests fit in one confirmation, and with \
@@ -239,6 +242,33 @@ async fn confirm(
         }
     });
     Ok(html(page.await?))
+}
+
+/// Leave out what is on top of something that isn't in `found` or `approved`.
+fn without_gaps(
+    found: Vec<Details>,
+    approved: &[Details],
+    refused: &mut Vec<(String, String)>,
+) -> Vec<Details> {
+    let known: Vec<_> = (found.iter().chain(approved))
+        .map(|d| d.target.clone())
+        .collect();
+    let missing = |upper: &Details| {
+        (upper.below.iter())
+            .map(|lower| Target::of(&upper.target.repository, lower))
+            .find(|lower| !known.contains(lower))
+    };
+    let mut complete = Vec::new();
+    for upper in found {
+        match missing(&upper) {
+            None => complete.push(upper),
+            Some(lower) => refused.push((
+                format!("{}#{}", upper.target.repository, upper.target.number),
+                format!("it is on top of #{}, which can't be included", lower.number),
+            )),
+        }
+    }
+    complete
 }
 
 /// Put each one after those that it is on top of. Otherwise, the order stays.

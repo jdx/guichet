@@ -66,7 +66,8 @@ it. `gh stack link NUMBER NUMBER`, the lowest one first, turns them into one.
 - **In a stack, nothing is approved without what is below.** A commit contains
   everything it was made on top of. So each pull request below has to be in the same
   confirmation or be approved already, and each one has to be made on top of the newest
-  commit of the one below. If it isn't, the stack has to be rebased first.
+  commit of the one below. If it isn't, the stack has to be rebased first. The lowest one
+  is marked first, and if that doesn't work, nothing on top of it is approved.
 - **Other sites can't use the page.** It answers only to its own host name, takes
   changes only from its own origin, and can't be put in a frame.
 - **If anything is unclear beforehand, nothing is sent.** That includes GitHub being down,

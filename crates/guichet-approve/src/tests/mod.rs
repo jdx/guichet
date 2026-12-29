@@ -14,7 +14,6 @@ use github::{APP, FakeGitHub, REPOSITORY, commit};
 use jiff::Timestamp;
 use passkey::SoftPasskey;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -934,10 +933,56 @@ fn a_stack_is_approved_at_once() {
     for outcome in answer["outcomes"].as_array().unwrap() {
         assert_eq!(outcome["message"], "Approved", "{answer}");
     }
-    let marks = setup.github.marks();
-    let marked: BTreeSet<_> = (marks.iter()).map(|m| m["head_sha"].to_string()).collect();
-    assert_eq!(marks.len(), 3);
-    assert_eq!(marked.len(), 3);
+    assert_eq!(marked(&setup), [commit('a'), commit('b'), commit('c')]);
+}
+
+/// The commits that were marked, in this order.
+fn marked(setup: &Setup) -> Vec<String> {
+    (setup.github.marks().iter())
+        .map(|mark| mark["head_sha"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn what_is_on_top_waits_for_what_is_below() {
+    let mut upside_down = lowest(3);
+    upside_down.as_array_mut().unwrap().reverse();
+    let setup = stack();
+    let answer = setup.confirm("approve", &upside_down).json();
+    assert_eq!(marked(&setup), [commit('a'), commit('b'), commit('c')]);
+    // The page gets the answers in the order it asked in.
+    assert_eq!(answer["outcomes"][0]["number"], 9, "{answer}");
+
+    // If one doesn't work, nothing on top of it is approved either.
+    let setup = stack();
+    setup.github.world().broken_marks = Some(422);
+    let answer = setup.confirm("approve", &lowest(3)).json();
+    assert_eq!(marked(&setup), [commit('a')]);
+    for (i, reason) in ["GitHub didn't take it", "on top of #7", "on top of #7"]
+        .iter()
+        .enumerate()
+    {
+        let outcome = &answer["outcomes"][i];
+        assert_eq!(outcome["done"], false, "{answer}");
+        assert!(
+            outcome["message"].as_str().unwrap().contains(reason),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn a_stack_stays_together_on_the_list() {
+    let setup = stack();
+    setup.github.push(10, &commit('d'));
+    setup.github.push(11, &commit('e'));
+    setup.confirm("approve", &lowest(2));
+    setup.confirm("approve", &json!([target(11, &commit('e'))]));
+    let page = setup.get("/").text;
+    let place = |n: u64| page.find(&format!("<strong>#{n}</strong>")).unwrap();
+    // Everything that waits is before what is approved, except for a stack.
+    let order = [10, 7, 8, 9, 11].map(place);
+    assert!(order.is_sorted(), "{page}");
 }
 
 #[test]
@@ -951,7 +996,18 @@ fn the_page_of_one_shows_everything_below() {
     let page = setup.get(&format!("/confirm?{}&{}", link(8), link(7))).text;
     assert_eq!(offered(&page), [lowest(2)]);
 
-    // If one of them can't be read, it says so, and the rest isn't approved.
+    // What is on top of something that can't be read isn't offered.
+    setup.github.world().broken_files = Some(8);
+    let page = setup.get(&format!("/confirm?{}&{}", link(9), link(7))).text;
+    assert_eq!(offered(&page), [lowest(1)]);
+    assert!(
+        page.contains("#8, which can't be included")
+            || page.contains("#8, which can&#39;t be included"),
+        "{page}"
+    );
+    setup.github.world().broken_files = None;
+
+    // If not every file of one is known, the list doesn't offer it either.
     setup.github.change(8, |p| p["changed_files"] = 2.into());
     let page = setup.get("/").text;
     assert_eq!(offered(&page), [lowest(1)]);
@@ -988,7 +1044,11 @@ fn nothing_is_approved_without_what_is_below() {
 fn a_stack_has_to_show_everything_it_contains() {
     let nine = || json!([target(9, &commit('c'))]);
     type Change = fn(&FakeGitHub);
-    let cases: [(&str, Change); 7] = [
+    let cases: [(&str, Change); 8] = [
+        ("lists only 2 of the 300 commits", |github| {
+            github.change(9, |p| p["commits"] = 300.into());
+            github.world().parents.insert(9, commit('d'));
+        }),
         // #8 has a commit that #9 wasn't made on top of.
         ("isn't up to date with #8", |github| {
             github.change(8, |p| p["head"]["sha"] = commit('d').into());
@@ -1078,6 +1138,21 @@ fn withdrawing_includes_what_is_on_top() {
     // Once it is withdrawn, it isn't offered again.
     setup.confirm("withdraw", &json!([target(9, &commit('c'))]));
     assert_eq!(offered(&page(7)), [lowest(2)]);
+}
+
+#[test]
+fn withdrawing_says_what_still_covers_it() {
+    let setup = stack();
+    setup.confirm("approve", &lowest(1));
+    // Someone approves what is on top while the page is open.
+    let start = setup.start("withdraw", &lowest(1)).json();
+    setup.confirm("approve", &lowest(3));
+    let credential = setup.passkey.get(&start["options"]);
+    let answer = setup.finish(&start, &lowest(1), credential).json();
+    let outcome = &answer["outcomes"][0];
+    assert_eq!(outcome["done"], true, "{answer}");
+    let message = outcome["message"].as_str().unwrap();
+    assert!(message.contains("Withdraw these too: #8, #9"), "{answer}");
 }
 
 #[test]

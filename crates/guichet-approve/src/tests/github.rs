@@ -44,6 +44,8 @@ pub struct World {
     pub most_marking: usize,
     /// Seconds that GitHub's clock is ahead.
     pub ahead: i64,
+    /// Don't answer which files this one changes.
+    pub broken_files: Option<u64>,
     /// Listing files takes ten seconds.
     pub slow_files: bool,
     /// Don't answer which files there are while this is set.
@@ -254,6 +256,9 @@ fn respond(
         }
         ("GET", ["repos", "example", "widget", "pulls", number, "files"]) => {
             let number = number.parse().unwrap();
+            if world.broken_files == Some(number) {
+                return (StatusCode::BAD_GATEWAY, "down").into_response();
+            }
             let sha = world.pulls[&number]["head"]["sha"].clone();
             let mut files = world.files.clone();
             if files.is_empty() {

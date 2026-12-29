@@ -79,7 +79,14 @@ pub fn list(listing: &Listing) -> Markup {
 
 /// `several` is whether more than one can be selected.
 fn section(repository: &str, section: &Section, several: bool) -> Markup {
-    let (first, rest): (Vec<_>, Vec<_>) = section.rows.iter().partition(|row| row.waiting());
+    // A stack stays together, even if some of it is approved.
+    let stack = |row: &Row| row.pull.stack.as_ref().map(|s| s.number);
+    let waiting: Vec<_> = (section.rows.iter())
+        .filter(|row| row.waiting())
+        .filter_map(stack)
+        .collect();
+    let (first, rest): (Vec<_>, Vec<_>) = (section.rows.iter())
+        .partition(|row| row.waiting() || stack(row).is_some_and(|s| waiting.contains(&s)));
     html! {
         h2 { (repository) }
         @if !section.complete { p.bad { "There are more open pull requests than this list shows." } }

@@ -408,6 +408,7 @@ impl GitHub {
         }
         let path = format!("/repos/{repository}/pulls/{}/commits", pull.number);
         let (commits, _) = self.pages::<Commit>(repository, &path)?;
+        let listed = commits.len() as u64;
         let mut parents: HashMap<_, _> = (commits.into_iter())
             .map(|commit| (commit.sha, commit.parents))
             .collect();
@@ -419,6 +420,14 @@ impl GitHub {
             }
             next.extend((parents.remove(&sha).into_iter().flatten()).map(|id| id.sha));
         }
+        // GitHub lists at most 250. A rebase wouldn't help then.
+        ensure!(
+            listed >= pull.commits,
+            "GitHub lists only {listed} of the {} commits of #{}, so what it is on top of isn't \
+             certain",
+            pull.commits,
+            pull.number
+        );
         Ok(false)
     }
 
