@@ -47,7 +47,7 @@ impl Due {
 pub enum Look {
     /// The same as last time.
     Unchanged,
-    /// GitHub doesn't show it to guichet, or it is gone.
+    /// GitHub doesn't show it to guichet, it is gone, or it has too much from machines.
     Hidden,
     Seen(State),
     Failed(String),

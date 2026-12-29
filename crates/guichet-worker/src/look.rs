@@ -194,13 +194,17 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
     };
     let mut words = Vec::from_iter(people.word(post));
     let last = (thing.comments + PER_PAGE - 1) / PER_PAGE;
-    let comments = newest(github, people, &format!("{path}/comments"), last).await?;
+    let Some(comments) = newest(github, people, &format!("{path}/comments"), last).await? else {
+        return Ok(Look::Hidden);
+    };
     words.extend(comments.words);
     let mut all = comments.all;
     if at.kind == "PullRequest" {
         // GitHub lists each comment on the code as a review too, also replies.
         let path = format!("repos/{}/pulls/{}/reviews", at.repo, at.number);
-        let reviews = newest(github, people, &path, 1).await?;
+        let Some(reviews) = newest(github, people, &path, 1).await? else {
+            return Ok(Look::Hidden);
+        };
         words.extend(reviews.words);
         all &= reviews.all;
     }
@@ -224,12 +228,9 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>) -> Result<Loo
 /// GitHub doesn't say when a discussion was closed, so this compares with the last
 /// look. If that doesn't tell, it is better to show too much.
 fn is_after_closing(at: &Due, word: Timestamp, opening: Timestamp) -> bool {
-    if at.word_at() == Some(word) {
-        // Nobody has written since. If it was open then, it was closed after that.
-        at.was_closed() && at.was_waiting()
-    } else {
-        word > opening
-    }
+    let is_new = at.word_at() < Some(word);
+    // If nobody has written since and it was open then, it was closed after that.
+    word > opening && (is_new || (at.was_closed() && at.was_waiting()))
 }
 
 struct Newest {
@@ -239,22 +240,19 @@ struct Newest {
 }
 
 /// What people wrote on the last page that has anything from them. The oldest entries
-/// are on the first page.
+/// are on the first page. `None` if there are too many pages with only machines.
 async fn newest(
     github: &impl GitHub,
     people: &People<'_>,
     path: &str,
     last: i64,
-) -> Result<Newest> {
+) -> Result<Option<Newest>> {
     let mut number = last;
     let mut knows_last = false;
     let mut pages = 0;
     while number > 0 {
         if pages == MOST_PAGES {
-            bail!(
-                "only machines wrote the last {} entries",
-                MOST_PAGES * PER_PAGE
-            );
+            return Ok(None);
         }
         let page = format!("{path}?per_page={PER_PAGE}&page={number}");
         let res = follow(github, &page, None).await?;
@@ -270,14 +268,14 @@ async fn newest(
         let words: Vec<Word> = posts.into_iter().filter_map(|p| people.word(p)).collect();
         if !words.is_empty() {
             let all = number == 1;
-            return Ok(Newest { words, all });
+            return Ok(Some(Newest { words, all }));
         }
         number -= 1;
     }
-    Ok(Newest {
+    Ok(Some(Newest {
         words: Vec::new(),
         all: true,
-    })
+    }))
 }
 
 fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
@@ -482,9 +480,10 @@ mod tests {
         let world = World::new();
         world.thing("issues/7", "someone", None, &machines);
         world.notify("Issue", 7, 1000);
-        assert!(world.run(1000).is_err());
-        assert_eq!(world.fake.requests.borrow().len(), 12);
+        assert_eq!(world.run(1000).unwrap().len(), 12);
+        assert_eq!(world.waiting(), []);
         assert_eq!(ready(world.store.waiting(time(0))).unwrap().unknown, 1);
+        assert_eq!(world.run(99_999).unwrap().len(), 0);
     }
 
     #[test]
@@ -523,6 +522,23 @@ mod tests {
             1
         );
         assert_eq!(see(6000, Some(1500), &[late[0], late[1], ("me", 5500)]), 0);
+    }
+
+    #[test]
+    fn a_new_machine_name_doesnt_bring_back_what_was_closed() {
+        let world = World::new();
+        world.machines.set("");
+        let comments = [("someone", 200), ("robot", 300)];
+        for (second, closed, waits) in [(1000, None, 1), (2000, Some(1500), 0)] {
+            world.thing("discussions/8", "someone", closed, &comments);
+            world.notify("Discussion", 8, second);
+            world.run(second).unwrap();
+            assert_eq!(world.waiting().len(), waits);
+        }
+        world.machines.set("robot");
+        world.notify("Discussion", 8, 3000);
+        world.run(3000).unwrap();
+        assert_eq!(world.waiting(), []);
     }
 
     #[test]

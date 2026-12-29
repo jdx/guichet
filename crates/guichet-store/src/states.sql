@@ -6,7 +6,7 @@ CREATE TABLE states (
   etag          TEXT,
   -- Why the last look failed.
   error         TEXT,
-  -- GitHub doesn't show it to guichet, or it is gone.
+  -- GitHub doesn't show it to guichet, it is gone, or it has too much from machines.
   hidden        INTEGER NOT NULL DEFAULT 0,
   closed        INTEGER NOT NULL DEFAULT 0,
   -- The user has written something there. NULL if guichet can't tell.
