@@ -3,9 +3,9 @@
 use crate::config::Config;
 use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
-use crate::risk::Risk;
 use crate::text::plain;
 use crate::view::{Approvals, Approved, Asked, Changes, Choice, Details, Listing, Refused, State};
+use guichet_approval::risk::Risk;
 use maud::{DOCTYPE, Html as Markup, html};
 use std::collections::BTreeSet;
 use url::Url;
