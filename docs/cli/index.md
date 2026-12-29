@@ -11,6 +11,5 @@
 
 ## Subcommands
 
-- [`guichet catch [--once]`](/docs/cli/catch.md)
 - [`guichet status [--json]`](/docs/cli/status.md)
 - [`guichet completion [--install] [--force] <SHELL>`](/docs/cli/completion.md)

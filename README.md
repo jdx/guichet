@@ -9,41 +9,50 @@ releases yet.
 
 ## Catching notifications
 
-You need [mise](https://mise.jdx.dev), a [`gh`](https://cli.github.com) login
-that may read notifications, and a Cloudflare account. Notifications are saved in
-a D1 database there, behind a small Worker that only answers to a token.
+guichet runs on Cloudflare. A Worker checks your notification list every minute
+and saves what it finds in a D1 database. It only reads. It never marks a
+notification as read or done, unsubscribes, comments or changes anything on
+GitHub.
 
-Make the token, and deploy the Worker with its SHA-256:
+You need [mise](https://mise.jdx.dev), [Rust](https://rustup.rs) and a
+Cloudflare account with the Workers Paid plan. The free plan doesn't allow enough
+requests per check to read a long list.
 
-```bash
-mkdir -p ~/.config/guichet
-(umask 077 && openssl rand -hex 32 > ~/.config/guichet/token)
-mise run deploy-worker
-```
+### Setting it up
 
-Put the address it prints in `~/.config/guichet/config.toml`. A new address can take
-two minutes to work everywhere.
+1. Make a [classic token](https://github.com/settings/tokens/new?scopes=notifications&description=guichet)
+   on GitHub with only the `notifications` scope. Other kinds of token can't read
+   notifications.
+2. Give it to the Worker. This asks for the token, and offers to create the Worker:
 
-```toml
-url = "https://guichet.example.workers.dev"
-```
+   ```bash
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put GITHUB_TOKEN --name guichet
+   ```
 
-Then start guichet:
+3. Make a second token, for asking the Worker about the status, and deploy the
+   Worker with its SHA-256:
 
-```bash
-mise run build
-target/debug/guichet catch
-```
+   ```bash
+   mkdir -p ~/.config/guichet
+   (umask 077 && openssl rand -hex 32 > ~/.config/guichet/token)
+   mise run deploy-worker
+   ```
 
-`guichet catch` keeps running and reads the notification list about once a
-minute. It only reads. It never marks a notification as read or done,
-unsubscribes, comments or changes anything on GitHub.
+4. Put the address it prints in `~/.config/guichet/config.toml`. A new address can
+   take two minutes to work everywhere, and the first check up to 15 minutes.
 
-Notifications can come from private repositories, and the token opens all of
-them. guichet refuses to start if other users of the computer can read it. Set
+   ```toml
+   url = "https://guichet.example.workers.dev"
+   ```
+
+Notifications can come from private repositories, and the second token opens all
+of them. guichet refuses to use it if other users of the computer can read it. Set
 `GUICHET_CONFIG_DIR` to keep both files somewhere else.
 
-In another terminal, `guichet status` shows the totals:
+### Is anything missing?
+
+`mise run build` builds the command, and `target/debug/guichet status` shows the
+totals:
 
 ```
 GitHub lists    214 threads (3 minutes ago)
@@ -60,8 +69,8 @@ Since 2027-01-04T09:00:12Z
 Sure: yes
 ```
 
-If guichet was stopped, GitHub or the database was down or something else could
-have made it miss a notification, it says so and exits with 1. [How it can tell](docs/design-catching.md)
+If the Worker was stopped, GitHub or the database was down or something else
+could have made it miss a notification, it says so and exits with 1. [How it can tell](docs/design-catching.md)
 describes the design and its limits.
 
 ## Status page

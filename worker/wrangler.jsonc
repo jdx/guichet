@@ -7,8 +7,10 @@
   // The first deploy creates the database, and later ones keep it. With a name
   // here, each deploy would look it up, and need a token that can read databases.
   "d1_databases": [{ "binding": "DB" }],
-  // Set by `mise run deploy-worker`.
-  "secrets": { "required": ["TOKEN_SHA256"] },
+  // How often GitHub is checked.
+  "triggers": { "crons": ["* * * * *"] },
+  // See "Setting it up" in the README.
+  "secrets": { "required": ["GITHUB_TOKEN", "TOKEN_SHA256"] },
   // Requests carry notifications, so nothing about them is logged.
   "observability": { "enabled": false }
 }

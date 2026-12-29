@@ -8,9 +8,9 @@ how notifications are read or stored.
 
 - **Nothing private in this repository.** It is public. Use made-up repositories,
   people and notifications in code, tests, docs, commits and pull requests.
-- **Never change anything on GitHub.** `crates/guichet-github` is the only code
-  that talks to GitHub, and it only sends `GET` requests. It is also the only place
-  with access to the login. Never print or store a token.
+- **Never change anything on GitHub.** `crates/guichet-github` is the only way to
+  GitHub. `worker/src/host.js` sends its requests, with the method fixed to `GET`. It
+  is also the only code that may use the GitHub token. Never print or store a token.
 - **Never drop anything silently.** Save first, interpret later. Something
   guichet doesn't understand is kept and counted. If it can't be sure that it
   caught everything, `guichet status` has to say so.
@@ -18,7 +18,7 @@ how notifications are read or stored.
   statements have to work on D1 and are run in batches. Keep the rows they read
   and write few, because D1 counts them.
 - **Never change a released migration.** Add a new one to `MIGRATIONS`. A merge
-  that changes `worker/` goes live at once, so it has to work with the database
+  that changes the Worker goes live at once, so it has to work with the database
   version before it.
 - **Don't use `since` or `before`** on the notification list. They filter by a
   time that isn't in the response and leave entries out.

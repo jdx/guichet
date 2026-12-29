@@ -1,11 +1,11 @@
 //! The catcher against a stand-in for GitHub that behaves like the real list:
 //! ordered by a time that isn't in the entries, and moving while it is read.
 
-use crate::catch::{Catcher, Report};
+use crate::catch::{Catcher, Memory, Report, run};
 use eyre::{Result, bail};
 use guichet_core::{FULL_EVERY, Kind, Outcome, Status};
 use guichet_github::{GitHub, Response};
-use guichet_store::{Store, status};
+use guichet_store::{Store, ready, status};
 use jiff::{SignedDuration, Timestamp};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -104,7 +104,7 @@ impl Fake {
 }
 
 impl GitHub for Fake {
-    fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+    async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
         self.now.set(self.now.get() + self.seconds.get());
         if self.down.get() {
             bail!("no route to host");
@@ -169,7 +169,9 @@ fn hash(s: &str) -> u64 {
 
 struct World {
     fake: Rc<Fake>,
-    catcher: Catcher<Rc<Fake>>,
+    store: Store,
+    memory: Memory,
+    started: Timestamp,
 }
 
 impl World {
@@ -178,14 +180,30 @@ impl World {
     }
 
     fn with_store(threads: u32, store: Store) -> Self {
-        let fake = Fake::new(threads);
-        let catcher = Catcher::new(fake.clone(), store);
-        Self { fake, catcher }
+        Self {
+            fake: Fake::new(threads),
+            store,
+            memory: Memory::default(),
+            started: Timestamp::UNIX_EPOCH,
+        }
+    }
+
+    fn catcher(&self) -> Catcher<'_, Rc<Fake>> {
+        // It is saved between checks.
+        let memory = serde_json::to_string(&self.memory).unwrap();
+        Catcher {
+            github: self.fake.clone(),
+            store: &self.store,
+            memory: serde_json::from_str(&memory).unwrap(),
+        }
     }
 
     fn check(&mut self) -> Report {
-        let fake = self.fake.clone();
-        self.catcher.check(|| fake.clock())
+        self.started = self.fake.clock();
+        let mut catcher = self.catcher();
+        let report = ready(catcher.check(&|| self.fake.clock()));
+        self.memory = catcher.memory;
+        report
     }
 
     fn check_after(&mut self, wait: SignedDuration) -> Report {
@@ -202,18 +220,28 @@ impl World {
         }
     }
 
-    fn restart(self) -> Self {
-        let Self { fake, catcher } = self;
-        let catcher = Catcher::new(fake.clone(), catcher.store);
-        Self { fake, catcher }
+    /// What Cloudflare does every minute.
+    fn tick(&self) -> Option<Report> {
+        ready(run(self.fake.clone(), &self.store, || self.fake.clock())).unwrap()
     }
 
+    fn restart(self) -> Self {
+        Self {
+            memory: Memory::default(),
+            ..self
+        }
+    }
+
+    /// Until Cloudflare starts a check that is due.
     fn pause(&self) -> SignedDuration {
-        self.catcher.pause(self.fake.clock())
+        let now = self.fake.clock();
+        let next = self.catcher().next(self.started, now);
+        let secs = next.duration_since(now).as_secs().max(1) as u64;
+        MINUTE * secs.div_ceil(60) as i32
     }
 
     fn status(&self) -> Status {
-        status(&self.catcher.store, self.fake.clock()).unwrap()
+        ready(status(&self.store, self.fake.clock())).unwrap()
     }
 }
 
@@ -361,11 +389,12 @@ fn an_old_time_on_a_recent_entry_covers_no_gap() {
 #[test]
 fn a_slow_read_is_followed_by_a_full_one() {
     let mut w = World::new(200);
-    w.fake.seconds.set(60);
-    assert_eq!(w.check().kind, Kind::Full);
+    w.fake.seconds.set(20);
+    let report = w.check();
+    assert_eq!((report.kind, report.outcome), (Kind::Full, Outcome::Ok));
     w.fake.seconds.set(0);
     // Nobody looked at the front of the list since that read began.
-    assert_eq!(w.check_after(MINUTE).kind, Kind::Full);
+    assert_eq!(w.check_after(MINUTE * 4).kind, Kind::Full);
     let status = w.status();
     assert!(status.gaps.iter().all(|gap| gap.covered) && !status.gaps.is_empty());
     assert!(status.sure, "{:?}", status.doubts);
@@ -428,8 +457,8 @@ fn a_shared_rate_limit_is_left_for_others() {
     left(&w, 100);
     w.fake.notify(1);
     w.check_after(MINUTE);
-    let reset = START + 7200 - w.fake.now.get() + 1;
-    assert_eq!(w.pause().as_secs(), reset);
+    let reset = START + 7200 - w.fake.now.get();
+    assert!((reset + 1..=reset + 60).contains(&w.pause().as_secs()));
 }
 
 #[test]
@@ -555,34 +584,131 @@ fn without_the_database_nothing_is_read_and_a_gap_remains() {
     assert!(status.sure, "{:?}", status.doubts);
 }
 
-/// Run with `mise run test-worker`, which starts the Worker with a local D1.
 #[test]
-#[ignore = "needs a running Worker"]
-fn d1_gives_the_same_answers_as_the_database_in_the_other_tests() {
-    let var = |name| std::env::var(name).unwrap();
-    let (url, token) = (var("GUICHET_TEST_URL"), var("GUICHET_TEST_TOKEN"));
-    let error = Store::open(&url, "wrong").err().unwrap().to_string();
-    assert!(error.contains("refused the token"), "{error}");
+fn cloudflare_starts_checks_that_remember_the_last_one() {
+    let w = World::new(120);
+    assert_eq!(w.tick().unwrap().kind, Kind::Full);
+    // It isn't on time to the second.
+    for (wait, id) in [(59, 500), (61, 501), (60, 502)] {
+        w.fake.wait(SignedDuration::from_secs(wait));
+        w.fake.notify(id);
+        let report = w.tick().unwrap();
+        assert_eq!((report.kind, report.new_arrivals), (Kind::Quick, 1));
+        assert!(w.tick().is_none());
+    }
+    w.fake.requests.borrow_mut().clear();
+    w.fake.wait(MINUTE);
+    w.tick().unwrap();
+    assert_eq!((w.fake.count(200), w.fake.count(304)), (0, 1));
+    assert!(w.status().sure);
+}
 
-    let story = |store: Store| {
-        let mut w = World::with_store(120, store);
-        let mut seen = vec![format!("{:?} {:?}", w.check(), w.status())];
-        w.fake.notify(500);
-        w.fake.notify(80);
-        w.fake.list.borrow_mut()[9].kind = "SomethingNew";
-        seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
-        w.fake.down.set(true);
-        seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
-        w.fake.down.set(false);
-        w.fake.wait(HOUR);
-        w.fake.remove(3);
-        seen.push(format!("{:?} {:?}", w.check(), w.status()));
-        let mut w = w.restart();
-        seen.push(format!("{:?} {:?}", w.check_after(MINUTE), w.status()));
-        seen
-    };
-    let d1 = story(Store::open(&url, &token).unwrap());
-    assert_eq!(d1, story(Store::in_memory().unwrap()));
-    // Its tables exist now.
-    Store::open(&url, &token).unwrap();
+#[test]
+fn a_check_waits_as_long_as_github_asks() {
+    let w = World::new(5);
+    let refusal = Response::new(429, &[("Retry-After", "600".into())], "{}".into());
+    *w.fake.refuse.borrow_mut() = Some(refusal);
+    assert!(matches!(w.tick().unwrap().outcome, Outcome::Failed(_)));
+    *w.fake.refuse.borrow_mut() = None;
+    for _ in 0..9 {
+        w.fake.wait(MINUTE);
+        assert!(w.tick().is_none());
+    }
+    w.fake.wait(MINUTE);
+    assert_eq!(w.tick().unwrap().kind, Kind::Full);
+}
+
+#[test]
+fn a_minute_that_github_asks_for_isnt_shortened() {
+    let w = World::new(5);
+    let refusal = Response::new(429, &[("Retry-After", "60".into())], "{}".into());
+    *w.fake.refuse.borrow_mut() = Some(refusal);
+    w.fake.seconds.set(20);
+    assert!(matches!(w.tick().unwrap().outcome, Outcome::Failed(_)));
+    w.fake.wait(SignedDuration::from_secs(59));
+    assert!(w.tick().is_none());
+    w.fake.wait(SignedDuration::from_secs(1));
+    assert!(w.tick().is_some());
+}
+
+#[test]
+fn a_slow_failure_is_followed_by_a_pause() {
+    let w = World::new(5);
+    w.fake.down.set(true);
+    w.fake.seconds.set(100);
+    assert!(matches!(w.tick().unwrap().outcome, Outcome::Failed(_)));
+    w.fake.wait(SignedDuration::from_secs(20));
+    assert!(w.tick().is_none());
+    w.fake.wait(MINUTE);
+    assert!(w.tick().is_some());
+}
+
+#[test]
+fn a_full_read_doesnt_cost_the_next_minute() {
+    let w = World::new(200);
+    w.fake.seconds.set(5);
+    w.tick().unwrap();
+    let took = w.fake.now.get() - START;
+    assert!((31..60).contains(&took), "{took}");
+    w.fake.wait(SignedDuration::from_secs(59 - took));
+    assert_eq!(w.tick().unwrap().kind, Kind::Quick);
+}
+
+#[test]
+fn a_check_that_takes_too_long_gives_up() {
+    let w = World::new(500);
+    w.fake.seconds.set(30);
+    let report = w.tick().unwrap();
+    assert!(matches!(report.outcome, Outcome::Failed(e) if e.contains("too long")));
+    // It stops in time for the next one.
+    assert!(w.fake.now.get() - START < 180);
+    assert!(w.status().list.is_none());
+    w.fake.seconds.set(0);
+    w.fake.wait(MINUTE);
+    assert_eq!(w.tick().unwrap().outcome, Outcome::Ok);
+}
+
+#[test]
+fn the_last_request_ends_in_time() {
+    for threads in [200, 250, 300] {
+        for seconds in 10..=30 {
+            let w = World::new(threads);
+            w.fake.seconds.set(seconds);
+            w.tick().unwrap();
+            let took = w.fake.now.get() - START;
+            assert!(took <= 180, "{took}: {threads} threads, {seconds} seconds");
+        }
+    }
+}
+
+#[test]
+fn a_check_that_was_cut_off_is_followed_by_a_full_one() {
+    let w = World::new(200);
+    w.tick().unwrap();
+    w.fake.wait(MINUTE);
+    (1000..1060).for_each(|id| w.fake.notify(id));
+    // Cloudflare stops the check after it saved the first page.
+    let time = w.fake.clock();
+    ready(w.store.take_turn(time, MINUTE)).unwrap().unwrap();
+    let check = ready(w.store.begin_check(Kind::Quick, time)).unwrap();
+    let page = ready(
+        w.fake
+            .get("notifications?all=true&per_page=50&page=1", None),
+    )
+    .unwrap();
+    ready(w.store.save_page(check, &page.body, time)).unwrap();
+
+    w.fake.wait(MINUTE);
+    let report = w.tick().unwrap();
+    assert_eq!((report.kind, report.new_arrivals), (Kind::Full, 10));
+}
+
+#[test]
+fn memory_that_cant_be_read_only_costs_a_full_check() {
+    let w = World::new(5);
+    let turn = ready(w.store.take_turn(w.fake.clock(), MINUTE))
+        .unwrap()
+        .unwrap();
+    ready(w.store.end_turn(&turn, "{\"other\":1}", w.fake.clock())).unwrap();
+    assert_eq!(w.tick().unwrap().kind, Kind::Full);
 }

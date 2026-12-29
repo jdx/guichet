@@ -1,7 +1,13 @@
-// Tests of the status page. `worker/test` runs them.
+// Tests of the Worker. `mise run test-worker` runs them.
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { GitHub } from "./github.mjs";
 import { doubts, render } from "./src/page.js";
 
 const NOW = 1_800_000_000;
@@ -53,18 +59,91 @@ test("text from outside stays text", () => {
 });
 
 const url = process.env.GUICHET_TEST_URL;
-test("only someone who signed in sees the page", { skip: !url }, async () => {
-  const get = (base, init) => fetch(`${base}/`, init);
-  const token = { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` };
-  for (const headers of [{}, token, { "cf-access-jwt-assertion": "x.y.z" }]) {
-    assert.equal((await get(url, { headers })).status, 401);
+const signedIn = process.env.GUICHET_TEST_SIGNED_IN_URL;
+const token = process.env.GUICHET_TEST_TOKEN;
+const authorization = `Bearer ${token}`;
+
+test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
+  const github = new GitHub(120);
+  const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
+  t.after(() => server.close());
+
+  const sql = async (sql, ...params) => {
+    const body = JSON.stringify([{ sql, params }]);
+    const res = await fetch(`${url}/batch`, { method: "POST", headers: { authorization }, body });
+    assert.equal(res.status, 200, await res.clone().text());
+    return (await res.json())[0];
+  };
+  // Cloudflare starts it every minute, and it isn't always time for a check.
+  const check = async () => {
+    await sql("UPDATE catcher SET next_at = 0");
+    github.requests = [];
+    return (await fetch(`${url}/__scheduled`)).status;
+  };
+  const status = async () => (await fetch(`${url}/status`, { headers: { authorization } })).json();
+
+  assert.equal((await status()).sure, false);
+  assert.equal(await check(), 200);
+  for (const request of github.requests) {
+    assert.equal(request.method, "GET");
+    assert.equal(request.path, "/notifications");
+    assert.equal(request.authorization, "Bearer made-up-github-token");
   }
-  const res = await get(process.env.GUICHET_TEST_SIGNED_IN_URL);
-  assert.equal(res.status, 200);
-  assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
-  // The Rust test before this one left a report in the database.
-  assert.match(await res.text(), /<dt>GitHub lists<\/dt><dd>\d+</);
-  // Signing in doesn't open the database.
-  const batch = await fetch(`${process.env.GUICHET_TEST_SIGNED_IN_URL}/batch`, { method: "POST", body: "[]" });
-  assert.equal(batch.status, 401);
+  let now = await status();
+  assert.deepEqual([now.sure, now.list.counted, now.list.saved], [true, 120, 120], now.doubts);
+  const [{ payload }] = await sql("SELECT payload FROM arrivals WHERE thread_key = '7'");
+  assert.equal(payload, JSON.stringify(github.list[7]));
+
+  // It remembers the list, so a quiet minute costs nothing.
+  assert.equal(await check(), 200);
+  assert.deepEqual(github.requests.map((r) => r.unchanged), [true]);
+
+  github.notify(500);
+  github.notify(80);
+  github.notify(501, { type: "SomethingNew" });
+  assert.equal(await check(), 200);
+  now = await status();
+  assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
+
+  // It isn't time yet.
+  github.requests = [];
+  await fetch(`${url}/__scheduled`);
+  assert.deepEqual(github.requests, []);
+
+  github.down = true;
+  assert.notEqual(await check(), 200);
+  assert.match((await status()).error, /503/);
+  github.down = false;
+  assert.equal(await check(), 200);
+  assert.ok(github.requests.length > 2, "a full check follows");
+  now = await status();
+  assert.deepEqual([now.sure, now.error, now.list.saved], [true, null, 122]);
+
+  const dir = await mkdtemp(join(tmpdir(), "guichet-"));
+  await writeFile(join(dir, "config.toml"), `url = "${url}"`);
+  await writeFile(join(dir, "token"), token, { mode: 0o600 });
+  const env = { ...process.env, GUICHET_CONFIG_DIR: dir };
+  const cli = join(env.CARGO_TARGET_DIR || "target", "debug/guichet");
+  const { stdout } = await promisify(execFile)(cli, ["status"], { env });
+  assert.match(stdout, /Saved +122 of them/);
+  assert.match(stdout, /Sure: yes/);
+});
+
+test("nobody gets in without a token or a login", { skip: !url }, async () => {
+  const get = async (base, path, headers) => (await fetch(base + path, { headers })).status;
+  for (const headers of [{}, { authorization }, { "cf-access-jwt-assertion": "x.y.z" }]) {
+    assert.equal(await get(url, "/", headers), 401);
+  }
+  for (const base of [url, signedIn]) {
+    for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
+      assert.equal(await get(base, "/status", headers), 401);
+      const batch = await fetch(`${base}/batch`, { method: "POST", body: "[]", headers });
+      assert.equal(batch.status, 401);
+    }
+  }
+  const page = await fetch(`${signedIn}/`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+  // The test before this one left a report in the database.
+  assert.match(await page.text(), /<dt>GitHub lists<\/dt><dd>122</);
 });

@@ -24,14 +24,20 @@ description = "Run the tests"
 run = "cargo test --workspace"
 
 [tasks.test-worker]
-description = "Test guichet against its Worker with a local D1 database"
-tools = { node = "24", "npm:wrangler" = "4.177.0" }
-run = "worker/test"
+description = "Test the Worker with a local D1 database and a stand-in for GitHub"
+tools = { node = "24", "github:wasm-bindgen/wasm-bindgen" = "0.2.131", "npm:wrangler" = "4.177.0" }
+run = "worker/test.sh"
+
+[tasks.build-worker]
+description = "Compile the Rust code of the Worker"
+tools = { "github:wasm-bindgen/wasm-bindgen" = "0.2.131" }
+run = "worker/build.sh"
 
 [tasks.deploy-worker]
 description = "Deploy the Worker and its database to Cloudflare"
+depends = ["build-worker"]
 tools = { node = "24", "npm:wrangler" = "4.177.0" }
-run = "worker/deploy"
+run = "worker/deploy.sh"
 
 [tasks.lint]
 description = "Check formatting and lints"

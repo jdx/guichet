@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Start the Worker with an empty local D1 database and test guichet against it.
+# Start the Worker with an empty local D1 database and a stand-in for GitHub,
+# and test it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -7,8 +8,11 @@ dir=$(mktemp -d)
 port=${GUICHET_TEST_PORT:-8799}
 export GUICHET_TEST_URL=http://127.0.0.1:$port GUICHET_TEST_TOKEN=made-up-token
 export GUICHET_TEST_SIGNED_IN_URL=http://127.0.0.1:$((port + 1))
-hash=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
-echo "TOKEN_SHA256=$hash" >"$dir/env"
+export GUICHET_TEST_GITHUB_PORT=$((port + 2))
+cat >"$dir/env" <<ENV
+TOKEN_SHA256=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+GITHUB_TOKEN=made-up-github-token
+ENV
 
 workers=()
 stop() {
@@ -20,8 +24,9 @@ trap stop EXIT
 
 # start CONFIG PORT
 start() {
-  wrangler dev worker/src/index.js --config "$1" --port "$2" --persist-to "$dir/state" --env-file "$dir/env" \
-    >"$dir/log-$2" 2>&1 </dev/null &
+  wrangler dev worker/src/index.js --config "$1" --port "$2" --persist-to "$dir/state" \
+    --env-file "$dir/env" --var "GITHUB_API:http://127.0.0.1:$GUICHET_TEST_GITHUB_PORT" \
+    --test-scheduled >"$dir/log-$2" 2>&1 </dev/null &
   local worker=$!
   workers+=("$worker")
   for _ in {1..60}; do
@@ -33,15 +38,14 @@ start() {
   exit 1
 }
 
-cargo test --package guichet --no-run
+worker/build.sh
+cargo build --package guichet
 start worker/wrangler.jsonc "$port"
-cargo test --package guichet -- --ignored d1_ || {
-  cat "$dir/log-$port"
-  exit 1
-}
-
 # The same Worker, with someone signed in.
 access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@example.com" } } },'
 sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1))
-node --test worker/test.mjs
+node --test worker/test.mjs || {
+  cat "$dir/log-$port"
+  exit 1
+}
