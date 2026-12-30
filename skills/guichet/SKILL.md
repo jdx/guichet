@@ -67,8 +67,9 @@ Only do either if the user says so. That you finished your work on an item, or a
 there, isn't a reason. `--undo` takes back both.
 
 TIME is the item's `since` from the `guichet inbox --json` that the user's answer is about. If
-someone wrote after that, the item stays on the list and `done` exits with 1. Without `--seen`,
-a reply that the user hasn't seen is taken off too. Always pass on what `done` prints.
+guichet knows of anything newer, the item stays on the list and `done` exits with 1. A reply
+that it only hears of later puts the item back. Without `--seen`, a reply that the user hasn't
+seen is taken off too. Always pass on what `done` prints.
 
 Both only change who is waiting. The user's own pull requests stay in the ready and stuck lists.
 
