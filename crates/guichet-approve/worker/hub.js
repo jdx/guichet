@@ -27,6 +27,8 @@ export function fresh() {
     marks: [],
     // What GraphQL says about every pull request, besides what is in `pulls`.
     talk: { comments: [], reviews: [], threads: [], checks: [] },
+    // How many milliseconds GraphQL takes.
+    slow: 0,
     // Whether open review threads block a merge.
     blocks: true,
     // Whether the app may read issues.
@@ -91,7 +93,8 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
       throw Error("not allowed");
     }
     if (hub.down) throw Error("down");
-    return Response.json({ data: { repository: { pullRequest: graph(hub, JSON.parse(body).variables) } } });
+    const found = Response.json({ data: { repository: { pullRequest: graph(hub, JSON.parse(body).variables) } } });
+    return hub.slow ? new Promise((resolve) => setTimeout(resolve, hub.slow, found)) : found;
   }
   const path = pathname.replace("/repos/example/widget/", "").split("/");
   if (method === "POST") {

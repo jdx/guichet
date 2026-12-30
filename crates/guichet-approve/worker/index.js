@@ -378,8 +378,11 @@ export class ApprovalDesk {
     const [found] = this.sql.exec("SELECT page FROM pages WHERE id = ? AND at >= ?", page, Date.now() - DAY);
     asked(found, "this page is too old. Load it again");
     const checked = program.check(String(action), JSON.stringify(targets), found.page);
+    const mine = this.starting = Symbol("start");
     // Only what is there now is covered, also if something comes before the passkey.
     const { go, covers } = action === "when-done" ? JSON.parse(await program.when_done(checked, found.page)) : {};
+    // Reading that takes a while. It must not replace a confirmation that began later.
+    asked(this.starting === mine, "another confirmation was started after this one");
     const challenge = new Challenge(this.env.ORIGIN, this.env.PASSKEY);
     const lifetime = challenge.lifetime() * 1000;
     const id = crypto.randomUUID();

@@ -1056,6 +1056,19 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.match(late.message, /something else was decided/);
   });
 
+  await t.test("a slow start doesn't replace a newer one", async () => {
+    await given();
+    const shown = await open([7]);
+    await hub((now) => { now.slow = 500; });
+    const slow = start(shown.page, shown.targets, "when-done");
+    await delay(150);
+    const body = await confirm(await open([8]));
+    const late = await slow;
+    assert.equal(late.status, 422);
+    assert.match((await late.json()).error, /another confirmation was started/);
+    assert.deepEqual(done((await post("/api/confirm/finish", body)).outcomes), { 8: true });
+  });
+
   await t.test("a comment before the passkey isn't covered, and earlier ones are shown", async () => {
     await given();
     await happen(talk({ comments: [comment("a-person")] }));
