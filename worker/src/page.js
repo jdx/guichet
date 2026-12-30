@@ -150,9 +150,10 @@ function kind({ closed, mine, answered, url }) {
 }
 
 function waitingView(item, now) {
-  const { id, done, name, url, by, since, closed } = item;
-  const meta = `${name} · ${by}, ${ago(seconds(since), now)}`;
-  return { id, done, why: kind(item), title: item.title ?? name, name, url, by, since, closed, meta };
+  const { id, done, name, url, by, since, closed, claim } = item;
+  const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
+  const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
+  return { id, done, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
 }
 
 function waitingRow({ id, done, why, title, url, since, meta }) {

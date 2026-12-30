@@ -19,10 +19,13 @@ your own claim. None of this changes anything on GitHub.
 Sessions of Claude Code and Codex are recognized. Anyone else uses `--agent NAME`,
 and `stop --force`, because guichet can't tell two of the same name apart.
 
+Closing the issue, pull request or discussion ends the claim too. guichet sees that within
+about 30 minutes.
+
 ## If the other work has stopped
 
 Take it over with `start --take`, or end the claim with `stop --force`.
-[A claim doesn't expire](design-work-items.md#claims), because guichet can't see whether
+While the item is open, [a claim doesn't expire](design-work-items.md#claims), because guichet can't see whether
 a session still runs.
 
 ## Let agents do it

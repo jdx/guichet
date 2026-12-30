@@ -248,7 +248,7 @@ mod tests {
             waiting: true,
             ..State::default()
         });
-        ready(store.looked(&due, &look, None)).unwrap();
+        ready(store.looked(&due, &look, None, since)).unwrap();
     }
 
     #[test]
