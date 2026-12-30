@@ -5,23 +5,21 @@
 
 use crate::config::Config;
 use crate::github::{Api, GitHub, wait};
-use crate::journal::{self, Entry, Event};
-use crate::later::Progress;
-use crate::passkeys::{Invitation, Named, Passkeys};
-use crate::pending::{self, Pending};
+use crate::journal::{self, Entry};
+use crate::passkeys::{Invitation, Passkeys};
 use crate::{Clock, files};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 pub use guichet_approval::desk::*;
-use guichet_approval::done::{GoAhead, Verdict, excused, judge};
-use guichet_approval::look::look;
+use guichet_approval::done::GoAhead;
+use guichet_approval::pending::{self, Progress};
 use guichet_approval::*;
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CHALLENGE_TIME: SignedDuration = SignedDuration::from_secs(CHALLENGE_SECONDS as i64);
 /// Challenges waiting at the same time.
@@ -33,8 +31,9 @@ pub struct Desk {
     pub passkeys: Passkeys,
     webauthn: Webauthn,
     pub clock: Clock,
-    /// When the program started.
+    /// When the program started, by each clock.
     pub started: Timestamp,
+    pub since: Instant,
     /// What is known about the go-aheads.
     pub progress: Progress,
     /// Between two looks at a pull request that was just marked.
@@ -46,9 +45,6 @@ pub struct Desk {
     /// Held while a confirmation is carried out, so that the log has the same
     /// order as the check runs on GitHub.
     one_at_a_time: Mutex<()>,
-    /// How often the go-ahead of a pull request was ended here, also if the log couldn't
-    /// be written. A restart forgets the open confirmations too.
-    ended: Mutex<HashMap<(String, u64), usize>>,
     /// Confirmations that asked for their turn so far.
     #[cfg(test)]
     pub asked_for_turn: std::sync::atomic::AtomicUsize,
@@ -86,6 +82,7 @@ impl Desk {
             passkeys: Passkeys::new(&config.dir, clock.clone()),
             webauthn,
             started: clock(),
+            since: Instant::now(),
             clock,
             progress: Progress::default(),
             pace: Duration::from_secs(1),
@@ -93,7 +90,6 @@ impl Desk {
             confirmations: Waiting::default(),
             registrations: Waiting::default(),
             one_at_a_time: Mutex::default(),
-            ended: Mutex::default(),
             #[cfg(test)]
             asked_for_turn: Default::default(),
             config,
@@ -110,8 +106,9 @@ impl Desk {
         let passkeys: Vec<_> = passkeys.into_iter().map(|p| p.passkey).collect();
         let (go, covers) = match (action, targets.as_slice()) {
             (Action::WhenDone, [target]) => {
-                let decided = self.decided(target)?;
-                let (go, covers) = self.go_ahead(target)?;
+                let decided = pending::decided(self, target)?;
+                let go = pending::go_ahead(Api(&self.github), self, target);
+                let (go, covers) = wait(go)?;
                 (Some((go, decided)), covers)
             }
             (Action::WhenDone, _) => bail!("a go-ahead is for one pull request at a time"),
@@ -130,51 +127,6 @@ impl Desk {
             options,
             covers,
         })
-    }
-
-    /// How much was decided about a pull request. An approval, a withdrawal or another
-    /// go-ahead adds to it.
-    fn decided(&self, target: &Target) -> Result<usize> {
-        let entries = journal::read(&self.config.dir)?;
-        let ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (target.repository.clone(), target.number);
-        let ended = ended.get(&key).copied().unwrap_or_default();
-        Ok(ended
-            + (entries.iter().flatten())
-                .filter(|entry| {
-                    entry.repository.as_ref() == Some(&target.repository)
-                        && entry.number == Some(target.number)
-                })
-                .count())
-    }
-
-    /// What a go-ahead for `target` would be, and what it excuses.
-    fn go_ahead(&self, target: &Target) -> Result<(GoAhead, Vec<String>)> {
-        let Target {
-            repository, number, ..
-        } = target;
-        let rules = (self.config.rules(repository))
-            .ok_or_else(|| err!("\"merge when it's done\" isn't on for {repository}"))?;
-        let now = (self.clock)();
-        let look = look(
-            Api(&self.github),
-            repository,
-            *number,
-            &rules.owner,
-            None,
-            now,
-        );
-        let seen = wait(look)?.seen;
-        ensure!(
-            seen.commit == target.commit,
-            "it has a new commit. Load the page again"
-        );
-        let go = GoAhead::new(&seen);
-        // Nothing has changed since, so these are about the pull request itself.
-        if let Verdict::Ask(reasons) = judge(&go, &seen, &rules) {
-            bail!("it can't be merged later: {}", reasons.join(", "));
-        }
-        Ok((go, excused(&seen, &rules)))
     }
 
     /// Check the passkey and mark every commit that is still the newest one.
@@ -209,11 +161,13 @@ impl Desk {
         match (go, targets.as_slice()) {
             (Some((go, decided)), [target]) => {
                 ensure!(
-                    self.decided(target)? == decided,
+                    pending::decided(self, target)? == decided,
                     "something else was decided about it meanwhile. Load the page again. \
                      Nothing was changed"
                 );
-                Ok(vec![self.keep(target, go, id, &passkey)])
+                let by = passkey.id();
+                let given = pending::give(self, target, go, id, &passkey.name, &by);
+                Ok(vec![wait(given)])
             }
             _ => {
                 let confirmed = Confirmed {
@@ -228,63 +182,6 @@ impl Desk {
                 };
                 Ok(wait(confirmed.settle_all()))
             }
-        }
-    }
-
-    /// Remember a go-ahead. This marks nothing on GitHub.
-    fn keep(&self, target: &Target, go: GoAhead, id: &str, by: &Named) -> Outcome {
-        let mut pending = Pending {
-            repository: target.repository.clone(),
-            number: target.number,
-            go,
-            passkey: by.name.clone(),
-            passkey_id: by.id(),
-            confirmation: id.to_string(),
-            asks: Vec::new(),
-            marked: None,
-            taken_back: false,
-            over: false,
-        };
-        let entry = Entry {
-            at: (self.clock)(),
-            event: Event::GoAhead,
-            passkey: by.name.clone(),
-            passkey_id: by.id(),
-            confirmation: Some(id.to_string()),
-            repository: Some(target.repository.clone()),
-            number: Some(target.number),
-            commit: Some(target.commit.clone()),
-            on: Vec::new(),
-            check_run: None,
-            detail: None,
-        };
-        let mut keep = || {
-            let _lock = files::lock(&self.config.dir)?;
-            // An earlier one can still have a mark to take back.
-            let earlier = pending::get(&self.config.dir, &target.repository, target.number)?;
-            pending.marked = earlier.and_then(|earlier| earlier.marked);
-            // Without the log, it doesn't count.
-            journal::append(&self.config.dir, &entry)?;
-            pending::save(&self.config.dir, &pending)
-        };
-        let (done, message) = match keep() {
-            Ok(()) => (true, "Go-ahead given".to_string()),
-            Err(e) => (false, format!("The go-ahead wasn't saved: {e:#}")),
-        };
-        // It can fail after the file is in place.
-        let saved = pending::get(&self.config.dir, &target.repository, target.number);
-        let unclear = !done && !saved.is_ok_and(|saved| saved.is_none_or(|p| p.confirmation != id));
-        let message = if unclear {
-            format!("{message}. It may count all the same. Withdraw it to be sure")
-        } else {
-            message
-        };
-        Outcome {
-            target: target.clone(),
-            done,
-            unclear,
-            marked: false,
-            message,
         }
     }
 
@@ -349,44 +246,8 @@ impl Keeper for Desk {
         journal::entries(&self.config.dir)
     }
 
-    /// A mark that it left is taken back by the next look.
     fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>, all: &[Target]) -> Result<bool> {
-        let key = (target.repository.clone(), target.number);
-        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
-        *ended.entry(key.clone()).or_default() += 1;
-        drop(ended);
-        let dir = &self.config.dir;
-        let _lock = files::lock(dir)?;
-        let pending = pending::get(dir, &target.repository, target.number);
-        // One that can't be read is one too.
-        let had = !matches!(pending, Ok(None));
-        let pending = match pending {
-            Ok(pending) => pending,
-            // It can't be carried out, but only it knows about a mark that it left. So it
-            // stays if the log has an approval that isn't dealt with here.
-            Err(e) => {
-                let approved = journal::approved(dir)?.remove(&key).unwrap_or_default();
-                let here = |commit: &String| {
-                    (all.iter()).any(|t| {
-                        (&t.repository, t.number) == (&key.0, key.1) && t.commit == *commit
-                    })
-                };
-                if !approved.iter().all(here) {
-                    return Err(e.wrap_err(
-                        "another commit still has an approval. Load the page again and withdraw all of them",
-                    ));
-                }
-                None
-            }
-        };
-        match pending {
-            Some(mut pending) if pending.marked.as_deref().is_some_and(|c| Some(c) != keeps) => {
-                pending.over = true;
-                pending::save(dir, &pending)?;
-            }
-            _ => pending::remove(dir, &target.repository, target.number)?,
-        }
-        Ok(had)
+        pending::drop_go_ahead(self, target, keeps, all)
     }
 }
 

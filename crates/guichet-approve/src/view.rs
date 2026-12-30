@@ -5,6 +5,7 @@ use crate::github::{Api, Pull, wait};
 use crate::journal::{self, Event};
 use crate::parallel;
 use crate::pending::{self, Pending};
+use guichet_approval::pending::Memory;
 use guichet_approval::view;
 pub use guichet_approval::view::*;
 use jdx_err::{Report, Result, ensure, err};
@@ -61,7 +62,7 @@ fn go_ahead(desk: &Desk, repository: &str, number: u64) -> Result<Option<Pending
 /// Whether nothing has looked at a go-ahead for a while.
 fn stuck(desk: &Desk, pending: &Pending) -> bool {
     // A restart forgets the looks, and the first one may still be on its way.
-    let since = (desk.progress.of(pending).looked_at).unwrap_or(pending.go.at.max(desk.started));
+    let since = (desk.known(pending).looked_at).unwrap_or(pending.go.at.max(desk.started));
     (desk.clock)().duration_since(since) > SignedDuration::from_mins(10)
 }
 
@@ -281,7 +282,7 @@ fn row(
     }
     let asks = match go_ahead(desk, repository, pull.number) {
         Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
-            let known = desk.progress.of(&pending);
+            let known = desk.known(&pending);
             let stuck = stuck(desk, &pending);
             let standing = state.standing(approved_before);
             return Row::Going(Box::new(Going {

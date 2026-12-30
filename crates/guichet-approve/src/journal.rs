@@ -59,45 +59,6 @@ pub fn read(dir: &Path) -> Result<Vec<Result<Entry, String>>> {
         .collect())
 }
 
-/// Why the go-ahead that was given with `confirmation` is over, even if its file couldn't
-/// be changed: the owner approved or withdrew anything of this pull request after it, or
-/// has to look at it. One that isn't in the log doesn't count either.
-pub fn over(
-    dir: &Path,
-    repository: &str,
-    number: u64,
-    confirmation: &str,
-) -> Result<Option<String>> {
-    let mut given = false;
-    let mut reasons: Vec<String> = Vec::new();
-    for entry in read(dir)?.into_iter().flatten() {
-        if entry.repository.as_deref() != Some(repository) || entry.number != Some(number) {
-            continue;
-        }
-        let own = entry.confirmation.as_deref() == Some(confirmation);
-        let reason = match entry.event {
-            Event::GoAhead if own => {
-                given = true;
-                // What came before it doesn't matter.
-                reasons.clear();
-                continue;
-            }
-            Event::Asked if own => entry.detail.unwrap_or("you had to look at it".into()),
-            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => {
-                "you approved or withdrew it after the go-ahead".into()
-            }
-            _ => continue,
-        };
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
-        }
-    }
-    if !given {
-        return Ok(Some("the log doesn't have it".into()));
-    }
-    Ok((!reasons.is_empty()).then(|| reasons.join(", ")))
-}
-
 /// See [`guichet_approval::journal::approved`]. A line that can't be read is left out.
 pub fn approved(dir: &Path) -> Result<Approved> {
     Ok(guichet_approval::journal::approved(&entries(dir)?))

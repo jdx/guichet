@@ -7,11 +7,14 @@ pub mod desk;
 pub mod done;
 pub mod github;
 pub mod journal;
+pub mod later;
 pub mod link;
 pub mod list;
 pub mod look;
 pub mod page;
+pub mod pending;
 pub mod risk;
+pub mod settings;
 pub mod text;
 pub mod view;
 
