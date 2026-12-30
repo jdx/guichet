@@ -423,7 +423,9 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
       now.pulls[8].base.sha = other;
       now.pulls[2].base.sha = other;
     });
-    assert.deepEqual(done(await approve(shown)), { 1: true, 2: false, 3: false, 7: false, 8: false, 9: true });
+    // The log keeps every approval, and a test below needs one that never had any.
+    const some = { ...shown, targets: shown.targets.filter((t) => t.number !== 9) };
+    assert.deepEqual(done(await approve(some)), { 1: true, 2: false, 3: false, 7: false, 8: false });
     assert.equal((await start(shown.page, [{ ...shown.targets[0], commit: other }])).status, 422);
     // After a push below, those above wait.
     const { html, targets } = await fromList((now) => { now.pulls[1].head.sha = other; });
