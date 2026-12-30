@@ -1,7 +1,7 @@
 //! The border to JavaScript. Everything crosses it as JSON.
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
-use crate::budget::Careful;
+use crate::budget::Lookups;
 use crate::pulls::Settings;
 use crate::{catch, look, pulls, work};
 use guichet_core::Outcome;
@@ -23,14 +23,50 @@ extern "C" {
     async fn batch(this: &Host, statements: String) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
-    async fn get(this: &Host, path: String, etag: Option<String>) -> Result<JsValue, JsValue>;
+    async fn get(
+        this: &Host,
+        path: String,
+        etag: Option<String>,
+        as_app: bool,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, js_name = hasApp)]
+    fn has_app(this: &Host) -> bool;
+
+    #[wasm_bindgen(method, catch, js_name = logIn)]
+    async fn log_in(this: &Host) -> Result<JsValue, JsValue>;
+}
+
+/// Who asks GitHub.
+#[derive(Clone)]
+struct Login {
+    host: Host,
+    as_app: bool,
+}
+
+impl Login {
+    fn user(host: &Host) -> Self {
+        let host = host.clone();
+        Self {
+            host,
+            as_app: false,
+        }
+    }
+
+    /// The app, if there is one.
+    fn app(host: &Host) -> Option<Self> {
+        let host = host.clone();
+        host.has_app().then_some(Self { host, as_app: true })
+    }
+}
+
+fn reason(err: &JsValue) -> String {
+    let message = err.dyn_ref::<js_sys::Error>().map(|e| e.message().into());
+    message.unwrap_or_else(|| format!("{err:?}"))
 }
 
 fn answer<T: DeserializeOwned>(result: Result<JsValue, JsValue>) -> Result<T> {
-    let text = result.map_err(|err| {
-        let message = err.dyn_ref::<js_sys::Error>().map(|e| e.message().into());
-        err!("{}", message.unwrap_or_else(|| format!("{err:?}")))
-    })?;
+    let text = result.map_err(|err| err!("{}", reason(&err)))?;
     serde_json::from_str(&text.as_string().unwrap_or_default()).wrap_err("the answer is unreadable")
 }
 
@@ -47,9 +83,11 @@ impl Database for Host {
     }
 }
 
-impl GitHub for Host {
+impl GitHub for Login {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
-        answer(self.get(path.into(), etag.map(Into::into)).await).wrap_err("no answer from GitHub")
+        let etag = etag.map(Into::into);
+        answer(self.host.get(path.into(), etag, self.as_app).await)
+            .wrap_err("no answer from GitHub")
     }
 }
 
@@ -90,14 +128,25 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         };
         let store = store(&host).await?;
         // Another check is running, or GitHub asked for a pause.
-        let Some(report) = catch::run(host.clone(), &store, clock).await? else {
+        let Some(report) = catch::run(Login::user(&host), &store, clock).await? else {
             return Ok(true);
         };
         // Catching comes first, so whatever goes wrong in here can't get in its way.
         if matches!(report.outcome, Outcome::Failed(_)) {
             return Ok(false);
         }
-        let github = Careful::new(host.clone(), clock());
+        // If the app can't log in, nothing is looked at, and the page says why. The user's own
+        // limit isn't used instead.
+        let app = Login::app(&host);
+        let failed = match &app {
+            Some(app) => app.host.log_in().await.err().map(|err| reason(&err)),
+            None => None,
+        };
+        store.app_login(failed.as_deref(), clock()).await?;
+        if failed.is_some() {
+            return Ok(false);
+        }
+        let github = Lookups::new(Login::user(&host), app, clock());
         let looked = look::run(&github, &store, settings.machines, clock).await;
         // One thing that can't be read must not hold up everything else.
         pulls::run(&github, &store, &settings, clock).await?;
@@ -170,15 +219,16 @@ struct SavedRequest {
 pub async fn api(host: Host, path: String, body: String) -> Result<String, JsError> {
     let run = async {
         let store = store(&host).await?;
+        let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/saved" => json(&store.saved(request::<SavedRequest>(&body)?.after).await?),
             "/compared" => json(&store.compared(request(&body)?, clock()).await?),
-            "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
-            "/stop" => json(&work::stop(&host, &store, &request(&body)?, clock()).await?),
-            "/done" => json(&work::done(&host, &store, &request(&body)?, clock()).await?),
-            "/ignore" => json(&work::ignore(&host, &store, &request(&body)?, clock()).await?),
+            "/start" => json(&work::start(&github, &store, &request(&body)?, clock()).await?),
+            "/stop" => json(&work::stop(&github, &store, &request(&body)?, clock()).await?),
+            "/done" => json(&work::done(&github, &store, &request(&body)?, clock()).await?),
+            "/ignore" => json(&work::ignore(&github, &store, &request(&body)?, clock()).await?),
             _ => bail!("there is no {path}"),
         }
     };

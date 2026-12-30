@@ -52,6 +52,35 @@ The second token opens [what is on the page](page.md), which can come from priva
 repositories. guichet refuses to use it if other users of the computer can read it. Set
 `GUICHET_CONFIG_DIR` to keep both files somewhere else.
 
+## A limit of its own
+
+GitHub allows you 5,000 requests an hour, for all your programs together, and guichet can need
+more than a thousand. With a GitHub App of your own, it uses the app's limit instead for
+[everything but the notification list](design-catching.md#the-app-for-lookups). This is optional.
+
+1. [Create the app](https://github.com/settings/apps/new?url=https://guichet.jdx.dev&public=false&webhook_active=false).
+   Give it a name that nobody else has. Under **Repository permissions**, set **Metadata** to
+   **Read-only**. Leave everything else as it is, with **Webhook** off.
+2. On the app's page, note the **App ID**. Then choose **Generate a private key**, which
+   downloads a file.
+3. Choose **Install App**, and install it on your own account with **Only select repositories**
+   and any one public repository. That is enough to read all public ones.
+4. Give both to the Worker. The first command asks for the App ID. The second converts the key
+   and sends it. Put the name of the downloaded file in it.
+
+   ```bash
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put GITHUB_APP_ID --name guichet
+   ```
+
+   ```bash
+   openssl pkcs8 -topk8 -nocrypt -in ~/Downloads/NAME.private-key.pem | mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put GITHUB_APP_KEY --name guichet
+   ```
+
+5. Open [the page](page.md) two minutes later. If the app can't log in, it says why. Between the
+   two commands, that is normal. Then delete the downloaded file. You can always make another key.
+
+To stop using the app, delete both secrets with `wrangler secret delete`.
+
 ## The command
 
 This builds `guichet` and puts it where Cargo keeps its programs:

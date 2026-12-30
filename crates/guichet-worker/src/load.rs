@@ -1,6 +1,6 @@
 //! A hundred open pull requests for some hours, to see that the looks keep up.
 
-use crate::budget::Careful;
+use crate::budget::Lookups;
 use crate::pulls::{APPROVAL_CHECK, REVIEWERS, Settings, run};
 use guichet_core::CHANGE_SETTLES;
 use guichet_github::{GitHub, Response};
@@ -177,7 +177,7 @@ impl World {
             approval_check: APPROVAL_CHECK,
         };
         let clock = || time(self.now.get());
-        let github = Careful::new(self, clock());
+        let github = Lookups::new(self, None, clock());
         ready(run(&github, &self.store, &settings, clock)).unwrap();
         assert!(
             self.now.get() < minute * 60_000 + 57_000,

@@ -4,7 +4,7 @@
 //! a review thread is resolved, and guichet can't use the other one, which only takes
 //! `POST`. `talk` describes what counts instead.
 
-use crate::budget::{Careful, MOST_REQUESTS};
+use crate::budget::{Lookups, MOST_REQUESTS};
 use crate::look::{People, Post, User, Word, read};
 use crate::work::follow;
 use guichet_core::{
@@ -71,7 +71,7 @@ impl Settings<'_> {
 /// Search if it is time to, and look at what is due. An `Err` is about the run, or about
 /// the last pull request, which is tried again later.
 pub async fn run(
-    github: &Careful<impl GitHub>,
+    github: &Lookups<impl GitHub>,
     store: &Store,
     settings: &Settings<'_>,
     clock: impl Fn() -> Timestamp,
@@ -82,7 +82,7 @@ pub async fn run(
     }
     if store.should_search(clock()).await? {
         let now = clock();
-        match search(github).await {
+        match search(github, &github.me(store, now).await?).await {
             Ok((found, partial)) => {
                 let next = now + SEARCH_EVERY;
                 store.searched(&found, partial, now, next).await?;
@@ -98,7 +98,7 @@ pub async fn run(
     if due.is_empty() {
         return Ok(());
     }
-    let me = github.me().await?;
+    let me = github.me(store, clock()).await?;
     let people = People::new(&me, settings.machines);
     for at in &due {
         let now = clock();
@@ -150,7 +150,7 @@ fn again(facts: &Facts, now: Timestamp) -> SignedDuration {
 
 /// All the open pull requests of the user that GitHub shows to guichet, except drafts,
 /// and whether some may be missing.
-async fn search(github: &Careful<impl GitHub>) -> Result<(Vec<Found>, bool)> {
+async fn search(github: &impl GitHub, me: &str) -> Result<(Vec<Found>, bool)> {
     #[derive(Deserialize)]
     struct Page {
         total_count: usize,
@@ -164,7 +164,6 @@ async fn search(github: &Careful<impl GitHub>) -> Result<(Vec<Found>, bool)> {
         title: String,
         updated_at: Timestamp,
     }
-    let me = github.me().await?;
     let query = format!("is:pr+is:open+draft:false+archived:false+author:{me}");
     let mut found: BTreeMap<(String, u64), Found> = BTreeMap::new();
     let mut partial = false;
@@ -238,7 +237,7 @@ struct Repository {
 
 /// See how far along a pull request is. `None` if it is closed or a draft.
 async fn look(
-    github: &impl GitHub,
+    github: &Lookups<impl GitHub>,
     at: &DuePull,
     people: &People<'_>,
     settings: &Settings<'_>,
@@ -275,9 +274,21 @@ async fn look(
         blockers.extend(why);
     }
     if ready {
-        if pull.author_association != "OWNER" && !can_merge(github, &at.repo).await? {
-            let why = "only others can merge it in this project";
-            blockers.push(Blocker::Blocked(why.into()));
+        if pull.author_association != "OWNER" {
+            let repo = &pull.base.repo.full_name;
+            blockers.extend(match can_merge(github, repo).await {
+                Ok(true) => None,
+                Ok(false) => {
+                    let why = "only others can merge it in this project";
+                    Some(Blocker::Blocked(why.into()))
+                }
+                // The user's own limit can be used up while the app's isn't.
+                Err(_) if github.has_app() => {
+                    let why = "guichet couldn't read whether you may merge it";
+                    Some(Blocker::Unknown(why.into()))
+                }
+                Err(err) => return Err(err),
+            });
         }
         // There may be a new commit, comment or conflict since the first request.
         let still = follow(github, &path, answer.header("etag")).await?;
@@ -374,7 +385,9 @@ async fn below(
 }
 
 /// The user may push to a repository. An organization's members don't always.
-async fn can_merge(github: &impl GitHub, repo: &str) -> Result<bool> {
+///
+/// An app only hears about its own permissions, so this takes the user's login.
+async fn can_merge(github: &Lookups<impl GitHub>, repo: &str) -> Result<bool> {
     #[derive(Deserialize)]
     struct Answer {
         #[serde(default)]
@@ -384,7 +397,7 @@ async fn can_merge(github: &impl GitHub, repo: &str) -> Result<bool> {
     struct Permissions {
         push: bool,
     }
-    let answer: Answer = read(&follow(github, &format!("repos/{repo}"), None).await?)?;
+    let answer: Answer = read(&github.get_as_user(&format!("repos/{repo}")).await?)?;
     Ok(answer.permissions.push)
 }
 
@@ -1105,7 +1118,7 @@ mod tests {
                 approval_check: APPROVAL_CHECK,
             };
             let clock = || time(minute);
-            let github = Careful::new(self, clock());
+            let github = Lookups::new(self, None, clock());
             ready(super::run(&github, &self.store, &settings, clock))?;
             Ok(self.requests.borrow().clone())
         }
@@ -1671,6 +1684,58 @@ mod tests {
         }
         // The rules can't be read, so guichet can't know why it is blocked.
         assert_eq!(with(Some(true), "blocked").0, Working);
+    }
+
+    /// Notes whose login asks. The user's own limit can be used up.
+    struct Login<'a>(&'a World, &'static str, bool);
+
+    impl GitHub for Login<'_> {
+        async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+            let Self(world, who, used_up) = self;
+            let res = world.get(path, etag).await?;
+            let last = world.requests.borrow_mut().pop().unwrap();
+            world.requests.borrow_mut().push(format!("{who} {last}"));
+            Ok(match used_up {
+                true => Response::new(403, &[], "{}".into()),
+                false => res,
+            })
+        }
+    }
+
+    #[test]
+    fn an_app_asks_for_all_but_what_only_the_user_can_see() {
+        const REPO: &str = "repos/example/widget";
+        let world = World::new();
+        world.change(PULL, json!({ "author_association": "MEMBER" }));
+        world.answer(REPO, json!({ "permissions": { "push": true } }));
+        let run = |minute, used_up| {
+            world.requests.borrow_mut().clear();
+            let settings = Settings {
+                machines: "",
+                reviewers: REVIEWERS,
+                approval_check: APPROVAL_CHECK,
+            };
+            let user = Login(&world, "user", used_up);
+            let app = Some(Login(&world, "app", false));
+            let github = Lookups::new(user, app, time(minute));
+            let clock = || time(minute);
+            ready(super::run(&github, &world.store, &settings, clock)).unwrap();
+            let mut asked = world.requests.borrow().clone();
+            asked.retain(|request| !request.starts_with("app "));
+            (asked, world.requests.borrow().len())
+        };
+        let own = ["user user".to_string(), format!("user {REPO}")];
+        assert_eq!(run(0, false), (own.to_vec(), 10));
+        assert_eq!(world.now(0).0, Ready);
+        // The user's own limit is used up. All else goes on.
+        let (asked, all) = run(65, true);
+        assert_eq!(asked, own);
+        assert!(all > 6, "{all}");
+        let why = "guichet couldn't read whether you may merge it";
+        assert_eq!(world.now(65).1, why);
+        let (asked, _) = run(95, false);
+        assert_eq!(asked, own, "the name is an hour old");
+        assert_eq!(world.now(95).0, Ready);
     }
 
     #[test]

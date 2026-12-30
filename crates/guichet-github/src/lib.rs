@@ -1,15 +1,16 @@
 //! How guichet reads from GitHub.
 //!
 //! guichet must never change anything on GitHub. [`GitHub::get`] is the only
-//! operation there is. `worker/src/host.js` sends the requests. It is the only
-//! place with access to the token, and only sends `GET`.
+//! operation there is. `worker/src/host.js` sends the requests, and only sends `GET`.
+//! It has the user's token, and gets the one of guichet's own app from `worker/src/app.js`.
 
 use jdx_err::Result;
 use serde::Deserialize;
 
 #[allow(async_fn_in_trait)] // nothing here moves between threads
 pub trait GitHub {
-    /// Read `path`. With an `etag`, GitHub may answer 304 and no body.
+    /// Read `path`. With an `etag`, GitHub may answer 304 and no body. It can also be a
+    /// `Last-Modified` from an earlier answer.
     ///
     /// An `Err` means no answer arrived. A refusal is a [`Response`].
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response>;
