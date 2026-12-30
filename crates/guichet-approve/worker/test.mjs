@@ -113,7 +113,7 @@ test("a long paste over a terminal verifies without echoing the response", {
 async function serve(t, settings = {}) {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["index.js", "page.js", "browser.js", "page.css", "github.js", "hub.js", "build"]) {
+  for (const file of ["index.js", "page.js", "browser.js", "preview.js", "page.css", "github.js", "hub.js", "build"]) {
     cpSync(join(import.meta.dirname, file), join(dir, file), { recursive: true });
   }
   const config = JSON.parse(readFileSync(join(import.meta.dirname, "wrangler.jsonc")));
@@ -351,6 +351,99 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     await request("/settings", {});
     return look("/");
   };
+
+  await t.test("only a verified first attempt of the pinned preview can proceed", async () => {
+    const path = "/api/preview/";
+    const start = target => request(path + "start", { target });
+    const finish = body => request(path + "finish", body);
+    assert.equal((await request(path + "list", {})).status, 403);
+    assert.equal((await request("/previews")).status, 403);
+    const repository = { id: 9, full_name: "example/widget" };
+    const run = { repository, head_repository: repository, id: 123, run_attempt: 1,
+      path: ".github/workflows/release-preview.yml", event: "workflow_dispatch",
+      created_at: new Date().toISOString(), head_branch: "main", head_sha: "a".repeat(40), status: "waiting" };
+    const blob = "b".repeat(40);
+    await request("/settings", { PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
+    await anew(h => Object.assign(h, { preview: run, callbacks: [], blob }));
+    const { waiting: [target] } = await post(path + "list", {});
+    assert.deepEqual(target, { repository: repository.full_name, run: 123, commit: run.head_sha, workflow: blob });
+    const sign = async (flags = 5) => {
+      const { id, options } = await (await start(target)).json();
+      return { id, target, credential: credential(options, false, flags) };
+    };
+    const qualified = run.path + "@refs/heads/main";
+    for (const path of [qualified, repository.full_name + "/" + qualified]) {
+      await hub(h => { h.preview = { ...run, path }; });
+      assert.equal((await start(target)).status, 200);
+    }
+    for (const change of [{ status: "completed" }, { run_attempt: 2 }, { event: "pull_request" },
+      { path: run.path + "@refs/tags/main" }, { path: "example/other/" + qualified },
+      { path: run.path + "@refs/heads/dev" },
+      { head_branch: "dev" }, { head_repository: { ...repository, id: 8 } }, { path: "publish.yml" },
+      { created_at: "2020-01-01T00:00:00Z" }, { id: 124 }]) {
+      await hub(h => { h.preview = { ...run, ...change }; });
+      assert.equal((await start(target)).status, 422);
+    }
+    await hub(h => { h.preview = run; });
+    assert.equal((await finish(await sign(1))).status, 422);
+    const altered = await sign();
+    altered.target = { ...target, run: 124 };
+    assert.equal((await finish(altered)).status, 422);
+    const changed = await sign();
+    await hub(h => { h.blob = "c".repeat(40); });
+    assert.equal((await finish(changed)).status, 422);
+    await hub(h => { h.blob = blob; });
+    const retried = await sign();
+    await hub(h => { h.preview.run_attempt++; });
+    assert.equal((await finish(retried)).status, 422);
+    await hub(h => { h.preview = run; });
+    const signed = await sign();
+    assert.equal((await request("/api/confirm/finish", signed)).status, 422);
+    assert.deepEqual((await hub()).callbacks, []);
+    assert.deepEqual(await (await finish(signed)).json(), { approved: true });
+    assert.deepEqual(await (await finish(signed)).json(), { approved: true });
+    assert.equal((await finish({ ...signed, target: { ...target, run: 124 } })).status, 422);
+    assert.deepEqual((await hub()).callbacks, [{ environment_name: "release-preview",
+      state: "approved", comment: "Preview only. Confirmed with a passkey in Guichet." }]);
+    // Exercise the served script through the same endpoints as the owner.
+    const controls = [];
+    const status = {};
+    const element = () => ({ append(child) { controls.push(child); }, replaceChildren() {} });
+    const document = {
+      querySelector: name => name === "form" ? {} : status,
+      getElementById: name => name === "previews" ? element() : null,
+      createElement: element,
+    };
+    assert.match(await (await request("/")).text(), /href="\/previews"/);
+    assert.match(await (await request("/previews")).text(), /src="\/preview.js"/);
+    let simulate;
+    runInNewContext(await (await request("/preview.js")).text(), {
+      document, location: new URL(origin),
+      fetch: (path, init) => simulate && path.endsWith("/finish")
+        ? Response.json({ error: "Expired" }, { status: simulate }) : request(path, JSON.parse(init.body)),
+      PublicKeyCredential: { parseRequestOptionsFromJSON: options => options },
+      navigator: { credentials: { get: async options => ({ toJSON: () => credential(options) }) } },
+    });
+    await controls.find(c => c.textContent === "Check waiting runs").onclick();
+    assert.ok(controls.some(c => c.href === "https://github.com/example/widget/actions/runs/123"));
+    const confirmPreview = controls.find(c => c.textContent === "Confirm preview with a passkey");
+    simulate = 422;
+    await confirmPreview.onclick();
+    assert.equal(status.textContent, "Expired");
+    simulate = 500;
+    await confirmPreview.onclick();
+    assert.match(status.textContent, /Confirmation uncertain/);
+    simulate = undefined;
+    await confirmPreview.onclick();
+    assert.match(status.textContent, /Confirmed preview run 123/);
+    assert.equal((await hub()).callbacks.length, 2);
+    await hub(h => { h.callbackStatus = 403; });
+    const unclear = await sign();
+    assert.equal((await finish(unclear)).status, 500);
+    assert.equal((await finish(unclear)).status, 500);
+    await request("/settings", {});
+    await anew();
+  });
 
   await t.test("only the signed-in owner gets anywhere", async () => {
     assert.equal((await request("/unsigned")).status, 403);
@@ -1067,6 +1160,37 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.equal(late.status, 422);
     assert.match((await late.json()).error, /another confirmation was started/);
     assert.deepEqual(done((await post("/api/confirm/finish", body)).outcomes), { 8: true });
+
+    // The same with a release preview, whichever comes first.
+    const repository = { id: 9, full_name: "example/widget" };
+    const blob = "b".repeat(40);
+    await request("/settings", { PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
+    const preview = {
+      repository, head_repository: repository, id: 123, run_attempt: 1, event: "workflow_dispatch", status: "waiting",
+      path: ".github/workflows/release-preview.yml", created_at: new Date().toISOString(),
+      head_branch: "main", head_sha: "a".repeat(40),
+    };
+    const speed = (slow) => hub((now) => { Object.assign(now, { preview, blob, callbacks: [], slow }); });
+    const target = { repository: repository.full_name, run: 123, commit: preview.head_sha, workflow: blob };
+    const startPreview = () => request("/api/preview/start", { target });
+
+    const again = await open([7]);
+    await speed(500);
+    const slowGoAhead = start(again.page, again.targets, "when-done");
+    await delay(150);
+    await speed(0);
+    const { id, options } = await (await startPreview()).json();
+    assert.equal((await slowGoAhead).status, 422);
+    const finished = await post("/api/preview/finish", { id, target, credential: credential(options) });
+    assert.deepEqual(finished, { approved: true });
+
+    const nine = await open([9]);
+    await speed(500);
+    const slowPreview = startPreview();
+    await delay(150);
+    const newer = await confirm(nine);
+    assert.equal((await slowPreview).status, 422);
+    assert.deepEqual(done((await post("/api/confirm/finish", newer)).outcomes), { 9: true });
   });
 
   await t.test("a comment before the passkey isn't covered, and earlier ones are shown", async () => {

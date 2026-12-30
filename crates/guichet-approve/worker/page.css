@@ -51,3 +51,5 @@ textarea, code { font: .875rem/1.5 ui-monospace, monospace; }
   li h2 { margin-left: 2.35rem; min-height: 1.75rem; }
   button { width: 100%; }
 }
+#previews, #previews article { margin-top: 1.5rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }
+#previews p a { font-family: ui-monospace, monospace; font-size: .875rem; }

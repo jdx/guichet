@@ -48,7 +48,8 @@ If guichet knows of a reason why it could have missed something, `guichet status
   saw them. That stays too.
 - **The independent check found something that isn't saved.** guichet names it, so look at it
   on GitHub. It can also be something that GitHub never sent a notification about, such as a
-  review request to a team. This goes away once the item is saved and the check has run
+  review request to a team. In a repository that you ignore on GitHub, only what is in
+  GitHub's own list counts. This goes away once the item is saved and the check has run
   again. If it never is, it stays until the check's records of it are removed, and the check
   has run again.
 
