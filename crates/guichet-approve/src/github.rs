@@ -10,7 +10,7 @@ use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 pub use guichet_approval::github::*;
-use jdx_err::{Result, WrapErr, bail, err};
+use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
@@ -19,9 +19,13 @@ use rustls_pki_types::pem::PemObject;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a request may take.
+const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the app may be allowed to do. More is reported as a problem.
 pub const PERMISSIONS: &[(&str, &str)] = &[
@@ -54,6 +58,24 @@ struct Token {
     expires_at: Timestamp,
 }
 
+thread_local! {
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Do something whose requests all have to end by then. What is left of them fails.
+pub fn until<T>(deadline: Instant, work: impl FnOnce() -> T) -> T {
+    /// Also if `work` panics.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEADLINE.set(None);
+        }
+    }
+    DEADLINE.set(Some(deadline));
+    let _reset = Reset;
+    work()
+}
+
 #[derive(Debug, Deserialize)]
 pub struct App {
     pub id: u64,
@@ -84,7 +106,7 @@ impl GitHub {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .https_only(config.api.starts_with("https://"))
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(TIMEOUT))
             .user_agent("guichet-approve")
             .build()
             .into();
@@ -271,6 +293,11 @@ impl Connection {
 
     /// Send a request. An `Err` means that no whole answer arrived.
     fn send(&self, method: &str, path: &str, login: &str, body: Option<&Value>) -> Result<Answer> {
+        let left = DEADLINE.get().map_or(TIMEOUT, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        ensure!(!left.is_zero(), "there is no time left to ask GitHub");
+        let limit = Some(left.min(TIMEOUT));
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.api))
@@ -278,12 +305,17 @@ impl Connection {
             .header("authorization", format!("Bearer {login}"))
             .header("x-github-api-version", "2022-11-28");
         let answer = match body {
-            Some(body) => self.agent.run(
-                request
+            Some(body) => {
+                let request = request
                     .header("content-type", "application/json")
-                    .body(serde_json::to_vec(body)?)?,
-            ),
-            None => self.agent.run(request.body(())?),
+                    .body(serde_json::to_vec(body)?)?;
+                let request = self.agent.configure_request(request);
+                self.agent.run(request.timeout_global(limit).build())
+            }
+            None => {
+                let request = self.agent.configure_request(request.body(())?);
+                self.agent.run(request.timeout_global(limit).build())
+            }
         };
         let mut answer =
             (answer.wrap_err("GitHub can't be reached")).map_err(|e| e.code(UNAVAILABLE))?;
@@ -333,7 +365,11 @@ impl Host for GitHub {
 async fn on_a_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     // Without a thread, the sender is gone, and so is the answer.
-    let _ = std::thread::Builder::new().spawn(move || sender.send(f()));
+    let deadline = DEADLINE.get();
+    let _ = std::thread::Builder::new().spawn(move || {
+        DEADLINE.set(deadline);
+        sender.send(f())
+    });
     receiver.await.ok()
 }
 

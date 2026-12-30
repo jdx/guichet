@@ -109,8 +109,8 @@ pub struct Going {
     pub since: String,
     /// What it still waits for.
     pub waits: Vec<String>,
-    /// Whether nobody has looked at it for a while.
-    pub stuck: bool,
+    /// Whether it may still count as approved because of an earlier look.
+    pub marked: bool,
     /// Why it may have an approval to take back.
     pub standing: Option<&'static str>,
 }
@@ -132,6 +132,8 @@ pub struct Approved {
     pub state: State,
     /// Why its go-ahead ended, although its mark is still there.
     pub ended: Option<String>,
+    /// Whether nothing looks at its go-ahead anymore.
+    pub stuck: bool,
 }
 
 /// A go-ahead that is over, as far as that is known without GitHub.
@@ -139,6 +141,8 @@ pub struct Stopped {
     pub repository: String,
     pub number: u64,
     pub why: String,
+    /// Whether it may still count as approved.
+    pub marked: bool,
 }
 
 /// Something that can't be approved, and why.
