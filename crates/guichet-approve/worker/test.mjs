@@ -369,7 +369,8 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     assert.equal((await request("/api/confirm/finish", signed)).status, 422);
     assert.deepEqual((await hub()).callbacks, []);
     assert.deepEqual(await (await finish(signed)).json(), { approved: true });
-    assert.equal((await finish(signed)).status, 422);
+    assert.deepEqual(await (await finish(signed)).json(), { approved: true });
+    assert.equal((await finish({ ...signed, target: { ...target, run: 124 } })).status, 422);
     assert.deepEqual((await hub()).callbacks, [{ environment_name: "release-preview",
       state: "approved", comment: "Preview only. Confirmed with a passkey in Guichet." }]);
     // Exercise the served script through the same endpoints as the owner.
@@ -405,7 +406,9 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     assert.match(status.textContent, /Confirmed preview run 123/);
     assert.equal((await hub()).callbacks.length, 2);
     await hub(h => { h.callbackStatus = 403; });
-    assert.equal((await finish(await sign())).status, 500);
+    const unclear = await sign();
+    assert.equal((await finish(unclear)).status, 500);
+    assert.equal((await finish(unclear)).status, 500);
     await request("/settings", {});
     await anew();
   });

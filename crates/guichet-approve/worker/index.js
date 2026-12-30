@@ -295,8 +295,16 @@ export class ApprovalDesk {
       asked(same(preview, target), "The preview changed. Refresh the list.");
       return this.begin({ preview });
     }
-    asked(path === "/api/preview/finish" && this.pending?.preview && id === this.pending.id,
-      "Start a new preview confirmation.");
+    const restart = "Start a new preview confirmation.";
+    asked(path === "/api/preview/finish" && typeof id === "string", restart);
+    if (!this.pending?.preview || id !== this.pending.id) {
+      // A duplicate can arrive while the first request is still checking GitHub.
+      await this.turn;
+      const [earlier] = this.sql.exec("SELECT target, result FROM previews WHERE id = ?", id);
+      asked(earlier && target && same(JSON.parse(earlier.target), target), restart);
+      if (earlier.result === "approved") return { approved: true };
+      throw new Unclear("Check the run on GitHub before retrying.");
+    }
     const { preview, challenge, expires } = this.take();
     if (Date.now() >= expires || !target || !same(preview, target)) {
       challenge.free();
