@@ -75,6 +75,8 @@ pub(crate) struct Memory {
     failures: u32,
     last_ok: Option<Timestamp>,
     last_full_ok: Option<Timestamp>,
+    /// GitHub asked for a pause until then with `Retry-After`.
+    paused_until: Option<Timestamp>,
 }
 
 pub(crate) struct Catcher<'a, G> {
@@ -131,8 +133,11 @@ pub async fn run<G: GitHub>(
     };
     catcher.memory.failed |= turn.cut_off;
     let report = catcher.check(&clock).await;
+    let now = clock();
+    let next = catcher.next(started, now);
+    let pause = catcher.memory.limits.retry_after;
+    catcher.memory.paused_until = pause.map(|wait| now + SignedDuration::from_secs(wait.max(0)));
     let memory = serde_json::to_string(&catcher.memory)?;
-    let next = catcher.next(started, clock());
     store.end_turn(&turn, &memory, next).await?;
     Ok(Some(report))
 }
@@ -144,8 +149,8 @@ pub async fn is_limit_used_up(store: &Store, now: Timestamp) -> Result<bool> {
     let memory = store.memory_between_turns(now).await?;
     let memory = memory.and_then(|memory| serde_json::from_str::<Memory>(&memory).ok());
     // GitHub sends `Retry-After` if something went too fast, whatever is left.
-    Ok(memory.is_some_and(|Memory { limits, .. }| {
-        limits.are_used_up(now) && limits.retry_after.is_none()
+    Ok(memory.is_some_and(|memory| {
+        memory.limits.are_used_up(now) && memory.paused_until.is_none_or(|until| now >= until)
     }))
 }
 

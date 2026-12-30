@@ -727,13 +727,13 @@ fn it_knows_if_only_the_limit_makes_it_wait() {
         *fake.refuse.borrow_mut() = Some(Response::new(403, &headers, String::new()));
         ready(run(fake.clone(), &store, || fake.clock())).unwrap();
         let after = |seconds| fake.clock() + SignedDuration::from_secs(seconds);
-        [60, 1800].map(|seconds| ready(is_limit_used_up(&store, after(seconds))).unwrap())
+        [60, 180, 1800].map(|seconds| ready(is_limit_used_up(&store, after(seconds))).unwrap())
     };
     assert_eq!(
         waits(0, None),
-        [true, false],
+        [true, true, false],
         "until the limit starts again"
     );
-    assert_eq!(waits(0, Some(120)), [false, false]);
-    assert_eq!(waits(4000, None), [false, false]);
+    assert_eq!(waits(0, Some(120)), [false, true, false]);
+    assert_eq!(waits(4000, None), [false, false, false]);
 }
