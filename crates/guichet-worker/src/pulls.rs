@@ -1714,7 +1714,7 @@ mod tests {
         assert!(world.run(0).is_err());
         assert!(world.run(4).unwrap().is_empty(), "it waits for the next");
         world.answer("user", user("me"));
-        assert!(world.run(5).unwrap().contains(&SEARCH.to_string()));
+        assert!(world.run(5).unwrap().iter().any(|path| path == SEARCH));
     }
 
     #[test]
