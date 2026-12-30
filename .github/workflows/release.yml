@@ -96,7 +96,6 @@ jobs:
     permissions:
       contents: write
       id-token: write
-      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -149,6 +148,9 @@ jobs:
         with:
           tag: ${{ needs.plan.outputs.tag }}
           commit: ${{ needs.plan.outputs.commit }}
+          # GitHub's provenance would name the commit of this run, which is on
+          # main, not the one that was built. The packslip names the right one.
+          attest: false
           artifacts: dist/guichet-*.tar.gz
           bin: guichet
           resources: |
