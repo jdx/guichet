@@ -209,7 +209,8 @@ The token shows the status, who works on what, and [what is on the page](page.md
 titles and names, also those from private repositories. For the independent check, it shows
 when each update was saved and which repository, type and number it is about. It doesn't open
 the database or GitHub's JSON. All it can change is who works on what, and the result of the
-independent check. It can't take anything off the list of who is waiting.
+independent check. A claim takes an item off the list of who is waiting until it ends, so the
+token can do that. It can't use "Nothing to do", which only the page has.
 
 ### The status page
 
