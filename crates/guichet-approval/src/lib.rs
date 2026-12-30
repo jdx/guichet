@@ -1,5 +1,11 @@
 //! Shared passkey policy. Callers keep challenges private, single-use and bound
 //! to the exact operation and credential being confirmed.
+//!
+//! [`done`] decides what an earlier confirmation covers.
+
+pub mod done;
+pub mod risk;
+
 use jdx_err::{Result, WrapErr, ensure, err};
 use serde::Deserialize;
 pub use webauthn_rs::prelude::*;

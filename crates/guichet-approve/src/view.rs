@@ -2,8 +2,8 @@
 
 use crate::desk::{Desk, Target};
 use crate::github::{ChangedFile, Checks, Conclusion, Pull, Reviews, UNAVAILABLE};
-use crate::risk::{Risk, risks};
 use crate::{journal, parallel};
+use guichet_approval::risk::{Risk, risks};
 use jdx_err::{Report, Result, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::{BTreeSet, HashMap};

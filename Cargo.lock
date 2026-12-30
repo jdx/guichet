@@ -848,8 +848,10 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "jdx-err",
+ "jiff 1.1.1",
  "serde",
  "serde_json",
+ "sha2",
  "uuid",
  "wasm-bindgen",
  "webauthn-rs",

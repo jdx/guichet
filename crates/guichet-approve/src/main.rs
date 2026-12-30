@@ -13,7 +13,6 @@ mod github;
 mod journal;
 mod page;
 mod passkeys;
-mod risk;
 mod text;
 mod view;
 mod web;
