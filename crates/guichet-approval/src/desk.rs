@@ -74,6 +74,9 @@ pub struct Outcome {
     pub done: bool,
     /// Whether GitHub gave no clear answer, so that it may be done.
     pub unclear: bool,
+    /// Whether GitHub has the mark, also if something else is left to do.
+    #[serde(skip)]
+    pub marked: bool,
     pub message: String,
 }
 
@@ -175,13 +178,14 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
                 target: target.clone(),
                 done: false,
                 unclear: false,
+                marked: false,
                 message: "Not sent to GitHub: its stack changed meanwhile".into(),
             });
         }
         let mut outcomes: Vec<_> = outcomes.into_iter().flatten().collect();
         if self.action == Action::Withdraw {
             // Now the log knows which ones on top were taken back too.
-            for outcome in outcomes.iter_mut().filter(|outcome| outcome.done) {
+            for outcome in outcomes.iter_mut().filter(|outcome| outcome.marked) {
                 outcome.message += &self.still_covered(&outcome.target).await;
             }
         }
@@ -195,16 +199,18 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
     /// that nothing happened yet, because these have to be settled first.
     async fn settle(&self, target: &Target, settled: &[&Outcome]) -> Result<Outcome, Vec<Target>> {
         let mut ended = false;
+        let mut not_ended = None;
         let valid = match self.action {
             Action::Approve => self.can_approve(target, settled).await?,
-            Action::Withdraw => match self.keeper.drop_go_ahead(target, None, self.targets) {
-                // Whether GitHub can be asked doesn't matter for that.
-                Ok(had) => {
-                    ended = had;
-                    self.can_withdraw(target).await
+            Action::Withdraw => {
+                // Neither waits for the other: the mark goes even if this fails, and this
+                // is done even if GitHub can't be asked.
+                match self.keeper.drop_go_ahead(target, None, self.targets) {
+                    Ok(had) => ended = had,
+                    Err(e) => not_ended = Some(format!("its go-ahead couldn't be ended: {e:#}")),
                 }
-                Err(e) => Err(format!("its go-ahead couldn't be ended: {e:#}")),
-            },
+                self.can_withdraw(target).await
+            }
             Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
         };
         let log = async |event, check_run, detail: Option<&str>| {
@@ -243,7 +249,7 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
         };
 
         let mut unclear = false;
-        let (done, mut message) = if let Err(e) = log(intent, None, None).await {
+        let (mut done, mut message) = if let Err(e) = log(intent, None, None).await {
             (false, format!("Not sent to GitHub: {e:#}"))
         } else if let Err(reason) = &valid {
             refused(format!("Not sent to GitHub: {reason}")).await
@@ -276,6 +282,11 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
                 }
             }
         };
+        let marked = done;
+        if let Some(problem) = not_ended {
+            message += &format!(", but {problem}");
+            done = false;
+        }
         if ended && !done {
             message += ". Its go-ahead is over all the same";
         }
@@ -290,6 +301,7 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
             target: target.clone(),
             done,
             unclear,
+            marked,
             message,
         })
     }
