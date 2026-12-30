@@ -496,6 +496,25 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_ends_on_what_github_didnt_show_before() {
+        let world = World::new();
+        world.notify("Issue", 7, 1000);
+        world.run(1000).unwrap();
+        world.run(1120).unwrap();
+        assert!(world.run(5000).unwrap().is_empty());
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap();
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        ready(world.store.start(item.id, &who, false, time(5000))).unwrap();
+        world.thing("issues/7", "someone", Some(6000), &[]);
+        world.run(6800).unwrap();
+        assert!(ready(world.store.in_progress()).unwrap().is_empty());
+    }
+
+    #[test]
     fn an_open_item_stays_claimed_and_is_looked_at_again() {
         let world = World::new();
         world.thing("issues/7", "me", None, &[]);
