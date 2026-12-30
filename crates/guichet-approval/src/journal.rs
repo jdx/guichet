@@ -131,3 +131,35 @@ pub fn on_top(entries: &[Entry], repository: &str, number: u64) -> BTreeMap<u64,
     }
     found
 }
+
+/// Why the go-ahead that was given with `confirmation` is over, even if it couldn't be
+/// changed itself: the owner approved or withdrew anything of this pull request after it,
+/// or has to look at it. One that isn't in the log doesn't count either. `entries` are
+/// those of the pull request.
+pub fn over(entries: &[Entry], confirmation: &str) -> Vec<String> {
+    let mut given = false;
+    let mut reasons: Vec<String> = Vec::new();
+    for entry in entries {
+        let own = entry.confirmation.as_deref() == Some(confirmation);
+        let reason = match entry.event {
+            Event::GoAhead if own => {
+                given = true;
+                // What came before it doesn't matter.
+                reasons.clear();
+                continue;
+            }
+            Event::Asked if own => (entry.detail.clone()).unwrap_or("you had to look at it".into()),
+            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => {
+                "you approved or withdrew it after the go-ahead".into()
+            }
+            _ => continue,
+        };
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    if !given {
+        return vec!["the log doesn't have it".into()];
+    }
+    reasons
+}

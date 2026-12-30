@@ -1,7 +1,7 @@
 //! How the program talks to GitHub, as a GitHub App.
 //!
-//! There is one operation that changes anything: [`GitHub::mark`] adds a check
-//! run to a commit. `query` uses `POST` too, but its token can only read.
+//! There is one operation that changes anything: `send_mark` adds a check run
+//! to a commit. `query` uses `POST` too, but its token can only read.
 //! Every token is limited to one repository and to what it is for, and only `mark` asks
 //! for one that can write. What the answers mean is in [`guichet_approval::github`].
 
@@ -61,8 +61,9 @@ thread_local! {
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Do something whose requests all have to end by then. What is left of them fails.
-pub fn until<T>(deadline: Instant, work: impl FnOnce() -> T) -> T {
+/// Do something whose requests all have to end by then. What is left of them fails. It has
+/// to be the only thing that its thread does.
+pub async fn until<T>(deadline: Instant, work: impl Future<Output = T>) -> T {
     /// Also if `work` panics.
     struct Reset;
     impl Drop for Reset {
@@ -72,7 +73,7 @@ pub fn until<T>(deadline: Instant, work: impl FnOnce() -> T) -> T {
     }
     DEADLINE.set(Some(deadline));
     let _reset = Reset;
-    work()
+    work.await
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,18 +132,6 @@ impl GitHub {
     #[cfg(test)]
     pub fn checks(&self, repository: &str, commit: &str) -> Result<Checks> {
         wait(Api(self).checks(repository, commit))
-    }
-
-    /// Add the check run to a commit. Returns its id.
-    pub fn mark(
-        &self,
-        repository: &str,
-        commit: &str,
-        conclusion: Conclusion,
-        why: Why,
-        confirmation: &str,
-    ) -> Result<u64, MarkError> {
-        wait(Api(self).mark(repository, commit, conclusion, why, confirmation))
     }
 }
 
