@@ -69,7 +69,7 @@ struct ShowInbox {
 struct MarkDone {
     /// A link to it, or `owner/repository#7`
     link: String,
-    /// Only if nobody has written since: the `since` of it in `guichet inbox --json`
+    /// Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`
     #[usage(long, value_name = "TIME")]
     seen: Option<String>,
     /// Put it back on the list

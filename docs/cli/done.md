@@ -11,6 +11,6 @@ It comes back when someone writes there again. Agents: only do this when the use
 - **`<LINK>`** — A link to it, or `owner/repository#7`
 
 ## Flags
-- **`--seen <TIME>`** — Only if nobody has written since: the `since` of it in `guichet inbox --json`
+- **`--seen <TIME>`** — Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`
 - **`--undo`** — Put it back on the list
 - **`-h --help`** — Print help
