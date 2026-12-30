@@ -177,7 +177,7 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
             "/compared" => json(&store.compared(request(&body)?, clock()).await?),
             "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
             "/stop" => json(&work::stop(&host, &store, &request(&body)?, clock()).await?),
-            "/done" => json(&work::done(&store, &request(&body)?, clock()).await?),
+            "/done" => json(&work::done(&host, &store, &request(&body)?, clock()).await?),
             "/ignore" => json(&work::ignore(&host, &store, &request(&body)?, clock()).await?),
             _ => bail!("there is no {path}"),
         }

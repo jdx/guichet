@@ -40,10 +40,19 @@ pub async fn stop(
     }
 }
 
-/// Do what "Done" and "Undo" on the page do. What waits for the user is in the
-/// database, so GitHub isn't asked.
-pub async fn done(store: &Store, request: &DoneRequest, now: Timestamp) -> Result<Done> {
-    let item = store.find(&link(&request.link)?).await?;
+/// Do what "Done" and "Undo" on the page do.
+pub async fn done(
+    github: &impl GitHub,
+    store: &Store,
+    request: &DoneRequest,
+    now: Timestamp,
+) -> Result<Done> {
+    let link = link(&request.link)?;
+    // What waits is in the database. Only a new name of a repository may not be there yet.
+    let item = match store.find(&link).await? {
+        Some(item) => Some(item),
+        None => item(github, store, &link, now).await?,
+    };
     if request.undo {
         return Ok(match item {
             Some(item) if store.undo(item.id, now).await? => Done::Undone,
@@ -56,14 +65,15 @@ pub async fn done(store: &Store, request: &DoneRequest, now: Timestamp) -> Resul
     let Some((by, since)) = store.last_word(item.id).await? else {
         return Ok(Done::NotWaiting);
     };
-    // Someone can also write between the two requests to the database.
-    let seen = request.seen.is_none_or(|seen| since <= seen);
-    Ok(
-        match seen && store.nothing_to_do(item.id, since, now).await? {
-            true => Done::Done { by, since },
-            false => Done::Newer { by, since },
-        },
-    )
+    if request.seen.is_some_and(|seen| since > seen) {
+        return Ok(Done::Newer { by, since });
+    }
+    store.nothing_to_do(item.id, since, now).await?;
+    // Someone can have written since the first question to the database.
+    Ok(match store.last_word(item.id).await? {
+        Some((by, since)) => Done::Newer { by, since },
+        None => Done::Done { by, since },
+    })
 }
 
 /// Do what "Ignore" on the page does, also for what isn't on the page now.
@@ -264,13 +274,23 @@ mod tests {
     fn done_covers_only_what_the_user_has_seen() {
         let at = |second| Timestamp::from_second(second).unwrap();
         let store = Store::in_memory().unwrap();
+        // The repository has a new name now.
+        let renamed = (
+            "repos/example/renamed/issues/7",
+            r#"{"html_url":"https://github.com/example/renamed/issues/7"}"#,
+        );
+        let repo = (
+            "repos/example/renamed",
+            r#"{"id":5,"full_name":"example/renamed","private":false}"#,
+        );
+        let github = Fake(vec![renamed, repo], Default::default());
         let ask = |link: &str, seen: Option<i64>, undo| {
             let request = DoneRequest {
                 link: link.into(),
                 seen: seen.map(at),
                 undo,
             };
-            ready(done(&store, &request, at(900))).unwrap()
+            ready(done(&github, &store, &request, at(900))).unwrap()
         };
         let widget = "example/widget#7";
         assert_eq!(ask(widget, None, false), Done::NotWaiting);
@@ -293,6 +313,8 @@ mod tests {
             assert_eq!(ask(widget, seen, false), Done::NotWaiting);
             assert_eq!(ask(widget, None, true), Done::Undone);
         }
+        let asked = |link| matches!(ask(link, None, false), Done::Done { .. });
+        assert!(asked("example/renamed#7"));
     }
 
     #[test]
