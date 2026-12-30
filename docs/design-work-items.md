@@ -212,8 +212,9 @@ changes, and checks that this keeps up.
 ## Text from strangers
 
 Titles are written by anyone, and could be written to mislead an agent. The commands
-that agents run print only the repository, number and link, never a title. Only the
-status page shows titles.
+that agents run for their work print only the repository, number and link, never a title. Only
+the page and `guichet inbox`, which prints what is on it, show titles. The command replaces
+characters that could control the terminal or turn text around.
 
 ## Not there yet
 
