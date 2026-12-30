@@ -216,21 +216,10 @@ fn add(listing: &mut Listing, repository: &str, rows: impl Iterator<Item = Row>)
     let (above, found): (Vec<_>, Vec<_>) = (found.into_iter())
         .partition(|d| d.below.iter().any(|lower| unread.contains(&lower.number)));
     for details in above {
-        let on_top = "it is on top of one that wasn't read for this page";
-        let (to, reason) = match &details.asks {
-            // This needs the owner, so it isn't among those that the page only counts.
-            Some(asks) => (
-                &mut listing.refused,
-                err!(
-                    "your go-ahead for {} doesn't cover it anymore: {}. Also, {on_top}",
-                    crate::page::short(&asks.commit),
-                    asks.why.join(", ")
-                ),
-            ),
-            None => (&mut listing.unread, err!(on_top)),
-        };
-        to.push(Refused {
+        let reason = err!("it is on top of one that wasn't read for this page");
+        listing.unread.push(Refused {
             standing: details.state.standing(details.approved_before),
+            asks: details.asks.map(|asks| (details.target.clone(), asks)),
             ..Refused::new(repository, details.target.number, &reason)
         });
     }

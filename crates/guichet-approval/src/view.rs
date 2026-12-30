@@ -203,6 +203,8 @@ pub struct Refused {
     pub unavailable: bool,
     /// Set if it only has to be updated after a push below. Nothing is wrong then.
     pub behind: Option<Behind>,
+    /// Why an earlier go-ahead is over, with the commit that is the newest now.
+    pub asks: Option<(Target, Asks)>,
 }
 
 impl Refused {
@@ -214,6 +216,7 @@ impl Refused {
             standing: None,
             unavailable: reason.has_code(UNAVAILABLE),
             behind: reason.downcast_ref().cloned(),
+            asks: None,
         }
     }
 }

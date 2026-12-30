@@ -1090,7 +1090,11 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
       }
     });
     const top = await look("/");
-    assert.match(top.html, /#7<.{0,400}your go-ahead for ddddddd[^<]* doesn't cover it anymore: a-person wrote something/s);
+    const [, needed] = top.html.match(/<h2>These need you<\/h2>(.*?)<\/section>/s);
+    assert.match(needed, /#7<.*doesn't cover it anymore: <\/strong><bdi>a-person wrote something/s);
+    // Its own page has the whole stack.
+    const [, own] = needed.match(/href="(\/confirm\?pr=[^"]*\/pull\/7)"/);
+    assert.deepEqual((await look(own)).targets.map((target) => target.number).sort(), [6, 7]);
     assert.ok(!top.targets.some((target) => target.number === 7));
     // It isn't kept once the pull request is closed.
     await hub((now) => { now.pulls = structuredClone(pulls); now.stack = [1, 2, 3]; now.pulls[7].state = "closed"; });
