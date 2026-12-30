@@ -859,7 +859,7 @@ fn a_merge_is_reported_once_with_the_reason_to_stop() {
 fn slow_answers_do_not_keep_a_mark_longer() {
     let setup = setup();
     setup.pass();
-    setup.github.world().slow_queries = true;
+    setup.github.world().hold_queries = true;
     let config = setup.app.desk.config.clone();
     let mut desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
     desk.pace = Duration::from_millis(1);
@@ -867,11 +867,10 @@ fn slow_answers_do_not_keep_a_mark_longer() {
     desk.round();
     assert!(setup.github.marks().is_empty());
     setup.later(SignedDuration::from_mins(3));
-    let start = Instant::now();
     desk.round();
-    let took = start.elapsed();
     assert_eq!(setup.conclusions(), ["success", "failure"]);
-    assert!(took < Duration::from_millis(2500), "{took:?}");
+    // It didn't wait for the answer.
+    assert!(!setup.github.world().held_too_long);
 }
 
 #[test]
