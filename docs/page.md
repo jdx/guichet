@@ -51,7 +51,8 @@ and no agent has claimed it. If they wrote after an agent claimed it, it is list
 soon as the claim is 4 hours old, and says who has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
 
 Some last words need no answer. **Done** takes them off the list until someone else
-writes again. You can undo it for 10 minutes. It changes nothing on GitHub.
+writes again. The page offers Undo for 10 minutes, and `guichet done --undo` works after that
+too. It changes nothing on GitHub.
 
 In a terminal, or when you go through the list with an agent:
 
