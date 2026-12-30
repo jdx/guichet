@@ -31,7 +31,9 @@ out of reach of agents. Use a browser they don't control.
 1. Register a private GitHub App with **Checks** read and write, **Pull
    requests** read only and **Commit statuses** read only, webhooks disabled.
    Some CI services report as commit statuses. Without that permission, the
-   page can't tell whether CI has passed, and says so. Install the app only on
+   page can't tell whether CI has passed, and says so. For private
+   repositories, add **Actions** read only. Otherwise a cancelled CI run
+   counts as failed, even if a newer one passed. Install the app only on
    the repositories you want to approve. Generate a private key. Keep it
    outside this checkout.
 2. Review the source and build on the trusted computer. Use the repository's

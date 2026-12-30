@@ -235,7 +235,7 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
   const server = await serve(t);
   const { request, enrollmentLink, enrollmentOptions } = server;
   const { hub, open } = owner(server);
-  await hub((now) => { now.statuses = true; });
+  await hub((now) => { now.statuses = now.actions = true; });
   const { html: allowed } = await open([7]);
   assert.match(allowed, /CI has passed/);
   assert.doesNotMatch(allowed, /can't tell whether CI has passed/);

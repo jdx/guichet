@@ -43,6 +43,8 @@ impl WorkflowRun {
             && self.head_sha == old.head_sha
             && self.head_branch == old.head_branch
             && self.pull_requests == old.pull_requests
+            // Two of forks can share all of this, and still be merged into other branches.
+            && (!self.event.starts_with("pull_request") || !self.pull_requests.is_empty())
     }
 }
 
@@ -148,6 +150,25 @@ mod tests {
         assert_eq!(replaced(&[old, new], &runs[1..]), [false, false]);
         let unknown = RunCheck { suite: None, ..old };
         assert_eq!(replaced(&[unknown, new], &runs), [false, false]);
+    }
+
+    #[test]
+    fn a_run_for_a_fork_does_not_say_which_pull_request_it_is_for() {
+        let checks = [check("test", 1, true), check("test", 2, false)];
+        let runs = |event: &str| {
+            [(1, 10), (2, 11)].map(|(suite, number)| WorkflowRun {
+                event: event.into(),
+                pull_requests: vec![],
+                ..run(suite, 5, number)
+            })
+        };
+        assert_eq!(replaced(&checks, &runs("pull_request")), [false, false]);
+        assert_eq!(
+            replaced(&checks, &runs("pull_request_target")),
+            [false, false]
+        );
+        // Without a pull request, the branch says enough.
+        assert_eq!(replaced(&checks, &runs("push")), [true, false]);
     }
 
     #[test]
