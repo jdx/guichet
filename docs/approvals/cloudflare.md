@@ -31,7 +31,9 @@ out of reach of agents. Use a browser they don't control.
 1. Register a private GitHub App with **Checks** read and write, **Pull
    requests** read only and **Commit statuses** read only, webhooks disabled.
    Some CI services report as commit statuses. Without that permission, the
-   page can't tell whether CI has passed, and says so. Install the app only on
+   page can't tell whether CI has passed, and says so. For private
+   repositories, add **Actions** read only. Otherwise a cancelled CI run
+   counts as failed, even if a newer one passed. Install the app only on
    the repositories you want to approve. Generate a private key. Keep it
    outside this checkout.
 2. Review the source and build on the trusted computer. Use the repository's
@@ -78,11 +80,10 @@ out of reach of agents. Use a browser they don't control.
 4. Check that a signed-out browser cannot view the page. Sign in on your device
    and open `https://approve.example.org/enroll`. Run the following command,
    substituting your origin. Open the private link it prints on your device,
-   choose **Create passkey**, then **Copy response**. Follow the terminal
-   prompt within two minutes. On a Mac, copy the response on the same
-   computer and press Enter without pasting. The CLI reads the clipboard
-   once to avoid the terminal’s line length limit. For a paste prompt,
-   paste the response and press Enter. The command below saves the
+   choose **Create passkey**, then **Copy response**. Paste into the
+   waiting terminal and press Enter within two minutes. The paste is
+   hidden. This also works in an interactive SSH session. The CLI never
+   reads the remote clipboard. The command below saves the
    verified credential as the Worker’s `PASSKEY` secret.
 
    ```sh
@@ -98,6 +99,12 @@ out of reach of agents. Use a browser they don't control.
    verification. In the approval Worker’s **Settings → Variables and Secrets**,
    save that line as a **Secret** named `PASSKEY` and choose **Deploy**.
    The browser’s **Copy response** value is only for the CLI.
+
+   Your password manager chooses the item title. You can rename the item
+   or choose an existing login for this site when saving. New enrollments
+   use the same account ID for the same origin. Password managers may
+   replace the previous passkey immediately, even before you update
+   `PASSKEY`. Older registrations used a different ID on each attempt.
 
    Keep the link private. Its fragment carries the registration options and
    stays out of the Worker request. If your terminal wraps the link or you

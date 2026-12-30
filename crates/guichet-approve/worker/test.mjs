@@ -44,9 +44,10 @@ function credential(options, registration = false, flags = 5) {
   return { id: text(id), rawId: text(id), type: "public-key", response };
 }
 
+const program = resolve(process.env.CARGO_TARGET_DIR || "target", "debug/guichet-approve");
+
 async function enroll() {
   let enrollmentLink, enrollmentOptions;
-  const program = resolve(process.env.CARGO_TARGET_DIR || "target", "debug/guichet-approve");
   const child = spawn(program, ["enroll-worker", origin]);
   const done = once(child, "close");
   let result = "";
@@ -71,6 +72,42 @@ async function enroll() {
   assert.ok(JSON.parse(result).cred.cred_id);
   return { passkey: result.trim(), enrollmentLink, enrollmentOptions };
 }
+
+test("a long paste over a terminal verifies without echoing the response", {
+  skip: !["darwin", "linux"].includes(process.platform), timeout: 15000,
+}, async (t) => {
+  // script allocates a real pseudo-terminal, as an interactive SSH session does.
+  // macOS script needs a pipe instead of Node's socket for standard input.
+  const command = process.platform === "darwin"
+    ? 'cat | script -q /dev/null "$PROGRAM" enroll-worker "$ORIGIN"'
+    : `exec script -qec 'exec "$PROGRAM" enroll-worker "$ORIGIN"' /dev/null`;
+  const child = spawn("/bin/sh", ["-c", command], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, SHELL: "/bin/sh", PROGRAM: program, ORIGIN: origin },
+  });
+  t.after(() => child.kill());
+  const done = once(child, "close");
+  let options;
+  const lines = [];
+  for await (const line of createInterface({ input: child.stdout })) {
+    lines.push(line);
+    if (line.startsWith(origin + "/enroll#")) {
+      options = JSON.parse(new URLSearchParams(new URL(line).hash.slice(1)).get("options"));
+    }
+    if (line.includes("input hidden")) {
+      const response = credential(options, true);
+      // Exceed both the macOS and Linux canonical line limits.
+      child.stdin.end(" ".repeat(8192) + JSON.stringify(response) + "\r");
+    }
+  }
+  assert.equal((await done)[0], 0);
+  assert.ok(lines.some(line => line.includes("Passkey verified locally")));
+  assert.ok(!lines.some(line => line.includes("attestationObject")));
+  assert.equal(JSON.parse(lines.find(line => line.startsWith('{"cred":'))).cred.cred_id, text(id));
+  const retry = (await enroll()).enrollmentOptions;
+  assert.equal(retry.publicKey.user.id, options.publicKey.user.id);
+  assert.notEqual(retry.publicKey.challenge, options.publicKey.challenge);
+});
 
 /** Run the Worker with a passkey, and with `hub.js` as GitHub. */
 async function serve(t) {
@@ -198,7 +235,7 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
   const server = await serve(t);
   const { request, enrollmentLink, enrollmentOptions } = server;
   const { hub, open } = owner(server);
-  await hub((now) => { now.statuses = true; });
+  await hub((now) => { now.statuses = now.actions = true; });
   const { html: allowed } = await open([7]);
   assert.match(allowed, /CI has passed/);
   assert.doesNotMatch(allowed, /can't tell whether CI has passed/);
