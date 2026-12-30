@@ -1,0 +1,55 @@
+# Builds the files of a release and publishes nothing. release.yml calls it. It
+# also runs in pull requests that change how a release is built.
+name: release-build
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/release-build.yml
+      - scripts/check-release
+
+permissions: {}
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  MBX_DISABLE: "1"
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          # Not the newest Ubuntu, so that it also runs with an older glibc.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --locked --package guichet --target "$TARGET"
+          mkdir dist
+          tar -czf "dist/guichet-$TARGET.tar.gz" -C "target/$TARGET/release" guichet
+      - name: Write the completions and check them
+        if: runner.os == 'Linux'
+        run: scripts/check-release "target/$TARGET/release/guichet" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3

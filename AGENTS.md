@@ -29,6 +29,8 @@ how notifications are read or stored, and
   time that isn't in the response and leave entries out.
 - **`skills/guichet` tells agents how to use the commands.** Change it in the same pull
   request as a command. It is for everyone, so nothing about one user's setup belongs there.
+- **Nothing is released yet.** `start-release.yml` and `release.yml` are prepared, but don't
+  start a release or push a `release/` branch until the maintainer says so.
 
 ## Commands
 

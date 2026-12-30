@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Sets the next version for `communique release start`, which runs this on the
+# commit that the release is made from and commits what it changed.
+set -euo pipefail
+
+current=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+if git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
+	# The commits that a release and its merge into main made aren't changes.
+	changes=$(git log --format=%s "v$current..HEAD" | grep -Ev '^chore: (release|merge) v[0-9]' || true)
+	[ -n "$changes" ] || exit 0
+	next=$(git cliff --bumped-version)
+	next=${next#v}
+else
+	# The version in Cargo.toml was never released, so release it as it is.
+	next=$current
+fi
+
+# The workspace's version, and the requirements on its own crates.
+sed -i.bak "s/version = \"\(=\{0,1\}\)${current//./\\.}\"/version = \"\1$next\"/" Cargo.toml
+rm Cargo.toml.bak
+cargo update --workspace --quiet
+git cliff --tag "v$next" --output CHANGELOG.md
+mise run render
+
+echo "$next" >"$COMMUNIQUE_VERSION_FILE"
+git cliff --tag "v$next" --unreleased --strip all >"$COMMUNIQUE_NOTES_FILE"
