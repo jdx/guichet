@@ -30,6 +30,7 @@ ureq.workspace = true
 url = { version = "2", features = ["serde"] }
 usage-rs.workspace = true
 guichet-approval = { path = "../guichet-approval" }
+guichet-core.workspace = true
 
 [dev-dependencies]
 maud = "0.28"

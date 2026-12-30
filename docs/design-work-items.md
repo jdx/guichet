@@ -131,6 +131,11 @@ can see, so pull requests in private repositories are missing.
 Every check and commit status of the newest commit has to have passed, whether GitHub
 requires it or not. Without any, a pull request can't be ready.
 
+GitHub sometimes starts a workflow twice for a commit and cancels the first run, whose checks
+stay. guichet leaves out a cancelled check if a newer run of the same workflow, for the same
+event and commit, has a check with that name. The newer one then counts, whatever it says.
+If it isn't known which workflow a check is from, it counts.
+
 If GitHub says that merging is blocked, guichet reads the rules of the branch. That is fine
 if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
 adds, and nothing else in them could be the reason. A rule that guichet doesn't know could

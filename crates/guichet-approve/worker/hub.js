@@ -31,6 +31,8 @@ export function fresh() {
     down: false,
     // Whether the app may read commit statuses.
     statuses: false,
+    // The same for the runs of workflows. Then a cancelled run comes before the last one.
+    actions: false,
     asked: [],
     // Whether the app isn't installed, or gets no token.
     uninstalled: false,
@@ -46,6 +48,7 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   if (hub.refused && pathname.endsWith("/access_tokens")) return new Response("{}", { status: 422 });
   if (pathname.endsWith("/installation")) return Response.json({ id: 10, permissions: {
     checks: "write", pull_requests: "read", ...(hub.statuses && { statuses: "read" }),
+    ...(hub.actions && { actions: "read" }),
   } });
   if (pathname.endsWith("/access_tokens")) {
     const { repository_ids, permissions } = JSON.parse(body);
@@ -70,12 +73,19 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   if (kind === "stacks") {
     return Response.json({ pull_requests: hub.stack.map((number) => ({ number, state: hub.pulls[number].state })) });
   }
+  if (kind === "actions") {
+    if (!token.actions) return new Response("{}", { status: 403 });
+    const run = { workflow_id: 5, event: "pull_request", head_sha: new URL(url).searchParams.get("head_sha"),
+      head_branch: "part", pull_requests: [{ number: 7 }] };
+    return Response.json({ workflow_runs: [1, 2].map((n) => ({ ...run, check_suite_id: n, run_number: n })) });
+  }
   if (kind === "commits") {
     if (part === "status" && token.statuses) return Response.json({ state: "success", total_count: 1 });
     if (part === "status") return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
     const last = hub.marks.findLast(([commit]) => sha(commit) === name);
     const ci = { id: 80, name: "test", head_sha: name, conclusion: "success", app: { id: 1 } };
-    const runs = [ci, ...(last ? [{ id: 90, name: "owner-approval", head_sha: name, conclusion: last[1], app: { id: 8 } }] : [])];
+    const early = { ...ci, id: 79, conclusion: "cancelled", check_suite: { id: 1 } };
+    const runs = [...(hub.actions ? [early] : []), { ...ci, check_suite: { id: 2 } }, ...(last ? [{ id: 90, name: "owner-approval", head_sha: name, conclusion: last[1], app: { id: 8 } }] : [])];
     return Response.json({ total_count: runs.length, check_runs: runs });
   }
   const one = hub.pulls[name];

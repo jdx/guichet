@@ -107,6 +107,8 @@ export class GitHub {
       checks: "read", pull_requests: "read",
       // Asking for more than the app has would fail.
       ...(allowed.statuses && { statuses: "read" }),
+      // Only private repositories need it, for cancelled checks that a newer run replaced.
+      ...(allowed.actions && { actions: "read" }),
     }));
     const entry = { token, until: Date.now() + 45 * 60_000 };
     this.tokens.set(repository, entry);

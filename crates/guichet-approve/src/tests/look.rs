@@ -424,3 +424,33 @@ fn a_file_without_an_id_is_not_compared() {
     let again = setup.look(Some(&first), Timestamp::now()).unwrap();
     assert_eq!(again.seen.unread, ["what is in a file"]);
 }
+
+#[test]
+fn a_go_ahead_does_not_wait_for_a_cancelled_check_with_a_newer_one() {
+    let setup = setup();
+    let first = setup.look(None, Timestamp::now()).unwrap();
+    let last = |suite: u64, conclusion: Option<&str>| {
+        let mut check = check_run(Some("github-actions"), "final", conclusion);
+        check["checkSuite"]["databaseId"] = suite.into();
+        check
+    };
+    let verdict = |new: Option<&str>, workflows: Option<Vec<Value>>| {
+        let rabbit = check_run(Some("coderabbitai"), "CodeRabbit", Some("SUCCESS"));
+        let checks = json!([last(1, Some("CANCELLED")), last(2, new), rabbit]);
+        setup.talk("checks", checks);
+        setup.github.world().workflow_runs = workflows;
+        setup.verdict(&first)
+    };
+    let both = || Some(vec![workflow_run(1, 5, 10), workflow_run(2, 5, 11)]);
+    assert_eq!(verdict(Some("SUCCESS"), both()), Verdict::Mark);
+    let waits = |verdict| matches!(verdict, Verdict::Wait(_));
+    assert!(waits(verdict(Some("FAILURE"), both())));
+    assert!(waits(verdict(None, both())));
+    let others = vec![workflow_run(1, 5, 10), workflow_run(2, 6, 11)];
+    assert!(waits(verdict(Some("SUCCESS"), Some(others))));
+    assert!(waits(verdict(Some("SUCCESS"), None)));
+    let rabbit = check_run(Some("coderabbitai"), "CodeRabbit", Some("SUCCESS"));
+    setup.talk("checks", json!([last(1, Some("CANCELLED")), rabbit]));
+    setup.github.world().workflow_runs = both();
+    assert!(waits(setup.verdict(&first)));
+}

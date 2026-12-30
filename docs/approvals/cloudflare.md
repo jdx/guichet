@@ -31,7 +31,9 @@ out of reach of agents. Use a browser they don't control.
 1. Register a private GitHub App with **Checks** read and write, **Pull
    requests** read only and **Commit statuses** read only, webhooks disabled.
    Some CI services report as commit statuses. Without that permission, the
-   page can't tell whether CI has passed, and says so. Install the app only on
+   page can't tell whether CI has passed, and says so. For private
+   repositories, add **Actions** read only. Otherwise a cancelled CI run
+   counts as failed, even if a newer one passed. Install the app only on
    the repositories you want to approve. Generate a private key. Keep it
    outside this checkout.
 2. Review the source and build on the trusted computer. Use the repository's
@@ -134,7 +136,7 @@ and what is below in a stack.
   them first.
 - A PR in a stack needs those below it, in the same confirmation or approved
   before. The lowest one can be approved by itself. If a PR isn't up to date
-  with the one below, rebase the stack first.
+  with the one below, rebase it or merge the lower branch into it.
 - The passkey confirms exactly what the page showed. The Worker looks at each
   PR again right before it marks it. If there is a new commit, another base or
   another order in the stack, that one isn't approved, and the page says why.
