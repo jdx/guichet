@@ -74,12 +74,16 @@ export class ApprovalDesk {
         !crypto.subtle.timingSafeEqual(new TextEncoder().encode(key), new TextEncoder().encode(env.INTERNAL_KEY))) {
       return denied();
     }
+    // Only expose fixed stage names after both access checks.
+    let stage;
     try {
       const body = await request.json();
       const path = new URL(request.url).pathname;
       if (path === "/start") {
-        const target = await pull(env, body.pr);
+        const target = await pull(env, body.pr, (name) => { stage = name; });
+        stage = "passkey";
         const challenge = new Challenge(env.ORIGIN, env.PASSKEY);
+        stage = "challenge";
         const id = crypto.randomUUID();
         this.take()?.challenge.free();
         const lifetime = challenge.lifetime() * 1000;
@@ -121,6 +125,7 @@ export class ApprovalDesk {
         return new Response("Check the pull request on GitHub", { status: 502 });
       }
     } catch {
+      if (stage) return Response.json({ stage }, { status: 403, headers });
       return denied();
     }
   }

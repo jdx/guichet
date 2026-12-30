@@ -26,7 +26,8 @@ async function api(path, token, body) {
   return response.json();
 }
 
-async function token(env, repository, permissions) {
+async function token(env, repository, permissions, stage = () => {}) {
+  stage("key");
   const key = await crypto.subtle.importKey("pkcs8",
     Uint8Array.from(atob(env.APP_KEY), (c) => c.charCodeAt(0)),
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
@@ -35,8 +36,10 @@ async function token(env, repository, permissions) {
     encode({ iss: env.APP_ID, iat: now - 60, exp: now + 300 });
   const signature = await crypto.subtle.sign(key.algorithm.name, key, new TextEncoder().encode(input));
   const jwt = input + "." + base64(new Uint8Array(signature));
+  stage("installation");
   const installation = await api("/repos/" + repository + "/installation", jwt);
   requireValid(Number.isSafeInteger(installation.id));
+  stage("token");
   const result = await api("/app/installations/" + installation.id + "/access_tokens", jwt, {
     repository_ids: [JSON.parse(env.REPOSITORIES)[repository]], permissions,
   });
@@ -44,14 +47,18 @@ async function token(env, repository, permissions) {
   return result.token;
 }
 
-export async function pull(env, link) {
+export async function pull(env, link, stage = () => {}) {
+  stage("link");
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/.exec(link);
   requireValid(match);
   const [, repository, number] = match;
+  stage("repository");
   const repoId = JSON.parse(env.REPOSITORIES)[repository];
   requireValid(Number.isSafeInteger(repoId) && repoId > 0 && Number.isSafeInteger(Number(number)));
-  const read = await token(env, repository, { pull_requests: "read" });
+  const read = await token(env, repository, { pull_requests: "read" }, stage);
+  stage("read");
   const pr = await api("/repos/" + repository + "/pulls/" + number, read);
+  stage("eligibility");
   requireValid(pr.number === Number(number) && pr.state === "open" && pr.merged_at === null &&
     pr.base.repo.id === repoId && pr.base.repo.full_name === repository &&
     pr.base.ref === pr.base.repo.default_branch && !pr.stack &&
