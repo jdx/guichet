@@ -185,7 +185,7 @@ impl Keeper for Log {
         Ok(self.entries.borrow().clone())
     }
 
-    fn drop_go_ahead(&self, _: &Target, _: Option<&str>) -> Result<bool> {
+    fn drop_go_ahead(&self, _: &Target, _: Option<&str>, _: &[Target]) -> Result<bool> {
         Ok(false)
     }
 }

@@ -88,8 +88,9 @@ pub trait Keeper {
     fn entries(&self) -> Result<Vec<Entry>>;
 
     /// End the go-ahead of a pull request, if it has one. A mark on the commit in
-    /// `keeps` stays. Returns whether it had one.
-    fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>) -> Result<bool>;
+    /// `keeps` stays. `all` is everything that is confirmed together with it. Returns
+    /// whether it had one.
+    fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>, all: &[Target]) -> Result<bool>;
 }
 
 /// Refuse a list that can't be confirmed. `is_known` is whether a repository is one of
@@ -196,7 +197,7 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
         let mut ended = false;
         let valid = match self.action {
             Action::Approve => self.can_approve(target, settled).await?,
-            Action::Withdraw => match self.keeper.drop_go_ahead(target, None) {
+            Action::Withdraw => match self.keeper.drop_go_ahead(target, None, self.targets) {
                 // Whether GitHub can be asked doesn't matter for that.
                 Ok(had) => {
                     ended = had;
@@ -280,7 +281,8 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
         }
         if (done || unclear) && self.action == Action::Approve {
             // The approval takes its place. If it may be there, nothing else may take it back.
-            if let Err(e) = (self.keeper).drop_go_ahead(target, Some(&target.commit)) {
+            if let Err(e) = (self.keeper).drop_go_ahead(target, Some(&target.commit), self.targets)
+            {
                 message += &format!(", but its go-ahead couldn't be ended: {e:#}");
             }
         }

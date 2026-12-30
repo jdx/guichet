@@ -268,6 +268,42 @@ fn a_late_passkey_does_not_undo_a_later_decision() {
 }
 
 #[test]
+fn a_withdrawal_that_is_not_in_the_log_counts_too() {
+    let setup = setup();
+    setup.confirm("when-done", &seven());
+    let late = setup.start("when-done", &seven()).json();
+    let log = setup.dir.path().join(journal::FILE);
+    let kept = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    setup.confirm("withdraw", &seven());
+    assert_eq!(setup.pending(), None);
+    // The log works again, but knows nothing about that.
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::write(&log, kept).unwrap();
+    let credential = setup.passkey.get(&late["options"]);
+    let e = setup.finish(&late, &seven(), credential).error();
+    assert!(e.contains("decided about it meanwhile"), "{e}");
+    assert_eq!(setup.pending(), None);
+}
+
+#[test]
+fn it_is_only_over_if_that_survives_a_crash() {
+    let setup = setup();
+    setup.confirm("when-done", &seven());
+    let dir = setup.dir.path().join("when-done");
+    let mode = |mode| std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode)).unwrap();
+    // The file can be removed, but the directory can't be opened to make that last.
+    mode(0o300);
+    let failed = setup.confirm("withdraw", &seven()).json();
+    mode(0o700);
+    let outcome = &failed["outcomes"][0];
+    assert_eq!(outcome["done"], false, "{outcome}");
+    let message = outcome["message"].to_string();
+    assert!(message.contains("couldn't be ended"), "{message}");
+}
+
+#[test]
 fn it_can_be_withdrawn_without_the_log() {
     let setup = setup();
     setup.confirm("when-done", &seven());
