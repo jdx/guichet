@@ -59,6 +59,14 @@ export class ApprovalDesk {
     this.sql.exec("CREATE TABLE IF NOT EXISTS journal (id TEXT, at INTEGER, target TEXT, result TEXT)");
   }
 
+  /** The waiting confirmation, which is gone from here on. */
+  take() {
+    const { pending } = this;
+    clearTimeout(pending?.timer);
+    this.pending = null;
+    return pending;
+  }
+
   async fetch(request) {
     const { env } = this;
     const key = request.headers.get("authorization");
@@ -66,21 +74,28 @@ export class ApprovalDesk {
         !crypto.subtle.timingSafeEqual(new TextEncoder().encode(key), new TextEncoder().encode(env.INTERNAL_KEY))) {
       return denied();
     }
+    // Only expose fixed stage names after both access checks.
+    let stage;
     try {
       const body = await request.json();
       const path = new URL(request.url).pathname;
       if (path === "/start") {
-        const target = await pull(env, body.pr);
+        const target = await pull(env, body.pr, (name) => { stage = name; });
+        stage = "passkey";
         const challenge = new Challenge(env.ORIGIN, env.PASSKEY);
+        stage = "challenge";
         const id = crypto.randomUUID();
-        this.pending?.challenge.free();
-        this.pending = { id, target, challenge, expires: Date.now() + challenge.lifetime() * 1000 };
+        this.take()?.challenge.free();
+        const lifetime = challenge.lifetime() * 1000;
+        // Cloudflare clears the memory of an idle object within seconds. A waiting timer
+        // keeps it, for as long as a confirmation is valid.
+        const timer = setTimeout(() => this.take()?.challenge.free(), lifetime);
+        this.pending = { id, target, challenge, timer, expires: Date.now() + lifetime };
         return Response.json({ id, target, options: JSON.parse(challenge.options()) }, { headers });
       }
       if (path !== "/finish" || !this.pending || body.id !== this.pending.id) return denied();
       // Consume before verification or any await. Eviction also cancels it.
-      const { id, target, challenge, expires } = this.pending;
-      this.pending = null;
+      const { id, target, challenge, expires } = this.take();
       if (Date.now() >= expires || JSON.stringify(body.target) !== JSON.stringify(target)) {
         challenge.free();
         return denied();
@@ -110,6 +125,7 @@ export class ApprovalDesk {
         return new Response("Check the pull request on GitHub", { status: 502 });
       }
     } catch {
+      if (stage) return Response.json({ stage }, { status: 403, headers });
       return denied();
     }
   }
