@@ -20,10 +20,12 @@ guichet stop https://github.com/example/widget/issues/7
 
 Run `start` before you begin, also before you only investigate. `example/widget#7`
 works too. The session is recognized in Claude Code and Codex. Elsewhere, use
-`start --agent NAME`, and `stop --force` for your own claim.
+`start --agent NAME`, and `stop --force` for your own claim. guichet can't tell two agents
+of the same name apart, so a second `start` says `is taken` even if the claim is yours. If
+you claimed the item earlier in this conversation, go on.
 
-- **If `start` says `is taken`,** don't work on the item. Tell the user who has it and
-  since when.
+- **If `start` says `is taken`** and you didn't claim it yourself, don't work on the item.
+  Tell the user who has it and since when.
 - **If it fails with anything else,** that says nothing about the item. Tell the user, and
   go on. Both exit with 1, so read the message.
 - **`start --take` and `stop --force`** can end the claim of someone else. Only do that
@@ -50,7 +52,9 @@ Showing the list isn't a request to work through it. Ask which item the user mea
 and claim it first.
 
 If the first lines say that something may be missing, pass that on. The list isn't
-complete then.
+complete then. Even without such a warning, it never has the user's pull requests in
+private repositories, and it leaves out their release pull requests. Say so when you report
+which pull requests are ready or stuck. `--all` shows these limits at the end.
 
 ## Is anything missing?
 
