@@ -6,12 +6,12 @@ use crate::desk::{Action, Confirmed, Keeper, MAX_TARGETS, Outcome, Shown, Target
 use crate::done::{GoAhead, Rules};
 use crate::github::{Answer, Api, Host, MarkError, UNAVAILABLE};
 use crate::journal::Entry;
-use crate::later::{Later, with_reasons};
+use crate::later::{Later, can_wait, go_ahead};
 use crate::link::Wanted;
 use crate::page::{Setup, Site};
 use crate::pending::{self, Known, Memory, Pending, Progress};
 use crate::settings::WhenDone;
-use crate::view::{Asks, Own, asked, withdrawable};
+use crate::view::{Own, asked, asks, withdrawable};
 use futures_util::future::{Either, select};
 use jdx_err::Report;
 use jiff::Timestamp;
@@ -106,6 +106,10 @@ extern "C" {
     /// The go-aheads, each as text. `table` is "pending" or "known".
     #[wasm_bindgen(method, catch)]
     fn all(this: &Outside, table: &str) -> Result<Vec<String>, JsValue>;
+    /// The pull request of each go-ahead, as `[repository, number]` in JSON. This works even
+    /// if a go-ahead itself can't be read.
+    #[wasm_bindgen(method, catch)]
+    fn keys(this: &Outside, table: &str) -> Result<Vec<String>, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn get(
         this: &Outside,
@@ -366,30 +370,44 @@ impl Program {
         Ok(all.iter().map(|text| read_pending(text)).collect())
     }
 
-    /// The go-ahead of a pull request, with everything that is known about why it is over.
-    fn go_ahead(&self, repository: &str, number: u64) -> Result<Option<Pending>> {
-        Ok(self
-            .get(repository, number)?
-            .map(|found| with_reasons(self, found)))
+    /// The pull requests that have a go-ahead, also those whose go-ahead can't be read.
+    fn with_go_ahead(&self) -> Result<Vec<(String, u64)>> {
+        let keys = self.outside.keys(PENDING).map_err(|e| problem(e).0)?;
+        keys.iter()
+            .map(|key| serde_json::from_str(key).wrap_err("a go-ahead has no pull request"))
+            .collect()
     }
 
-    /// Whether a go-ahead can be given. GitHub has no auto-merge for a stack.
-    fn can_wait(&self, repository: &str, pull: &github::Pull) -> bool {
-        self.rules(repository).is_some() && pull.stack.is_none()
+    /// Remove the go-aheads that needed the owner and whose pull request isn't open
+    /// anymore. Nothing looks at them.
+    async fn tidy(&self, opened: &list::Opened) {
+        let closed =
+            |one: &Pending| !needs_a_look(one) && opened.is_closed(&one.repository, one.number);
+        let found: Vec<_> = (self.all_pending().into_iter().flatten().flatten())
+            .filter(closed)
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let _turn = self.turn().await;
+        for one in found {
+            // It can have been replaced meanwhile.
+            if self
+                .get(&one.repository, one.number)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&one)
+            {
+                let _ = self.remove(&one.repository, one.number);
+            }
+        }
     }
 }
 
 /// Whether there is anything left to look at.
 fn needs_a_look(pending: &Pending) -> bool {
     pending.marked.is_some() || pending.asks.is_empty()
-}
-
-/// Why it needs the owner again, unless it is over altogether.
-fn asks(pending: Pending) -> Option<Asks> {
-    (!pending.asks.is_empty() && !pending.over).then_some(Asks {
-        why: pending.asks,
-        commit: pending.go.commit,
-    })
 }
 
 /// What a page showed, which is all that can be confirmed from it.
@@ -467,8 +485,8 @@ impl Program {
         } else {
             let own = |repository: &str, pull: &github::Pull| {
                 Ok(Own {
-                    can_wait: self.can_wait(repository, pull),
-                    asks: self.go_ahead(repository, pull.number)?.and_then(asks),
+                    can_wait: can_wait(self, repository, pull),
+                    asks: go_ahead(self, repository, pull.number)?.and_then(asks),
                 })
             };
             let asked = asked(Api(self), &pulls, refused, own).await;
@@ -505,7 +523,8 @@ impl Program {
         let content = if setup.app.is_some() || setup.installed.is_some() {
             page::setup(&setup)
         } else {
-            let listing = list::list(Api(self), &opened.0, self.entries()).await;
+            self.tidy(&opened.0).await;
+            let listing = list::list(Api(self), self, &opened.0, self.with_go_ahead()).await;
             shown.extend((listing.choices.iter()).map(|choice| Shown::from(&choice.details)));
             maud::html! {
                 (page::list(&listing, &self.site))

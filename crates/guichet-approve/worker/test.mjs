@@ -1207,6 +1207,87 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     await asks("a-person wrote something");
   });
 
+  await t.test("the list shows what waits, what needs the owner and what was merged", async () => {
+    await given();
+    const { html, targets } = await look("/");
+    assert.match(html, /Merge when they're done.*Waits for: <bdi>final is still running/s);
+    assert.ok(!targets.some((target) => target.number === 7));
+    assert.doesNotMatch(html, /Nothing has looked at it/);
+    await post("/set", { ahead: 20 * 60_000 });
+    assert.match((await look("/")).html, /Nothing has looked at it for more than 10 minutes/);
+
+    // Something comes up.
+    await happen(talk({ comments: [comment("a-person")] }));
+    await round();
+    const stopped = await look("/");
+    assert.match(stopped.html, /doesn't cover it anymore: <\/strong><bdi>a-person wrote something/);
+    assert.ok(stopped.targets.some((target) => target.number === 7));
+    assert.match((await open([7])).html, /doesn't cover it anymore/);
+    await hub((now) => { now.down = true; });
+    assert.match((await look("/")).html, /These need you.*a-person wrote something/s);
+    // The reason also stays if its files can't be read, it goes elsewhere now, or there are
+    // too many others.
+    const { pulls: before } = await hub();
+    const others = Object.fromEntries(Array.from({ length: 3000 }, (_, i) =>
+      [1000 + i, { ...before[8], number: 1000 + i, head: { ...before[8].head, sha: (1000 + i).toString(16).padStart(40, "0") } }]));
+    const hidden = {
+      "Not everything|isn't everything": (now) => { now.pulls[7].changed_files = 2; },
+      "can't be approved here": (now) => { now.pulls[7].base.ref = "release"; },
+      "more open pull requests than this page shows": (now) => { Object.assign(now.pulls, others); },
+    };
+    for (const [why, change] of Object.entries(hidden)) {
+      await hub((now) => { now.down = false; now.pulls = structuredClone(before); change(now); });
+      const { html } = await look("/");
+      assert.match(html, new RegExp(why), why);
+      const [, needed] = html.match(/<h2>These need you<\/h2>(.*?)<\/section>/s) ?? [];
+      assert.match(needed ?? "nothing", /#7<.*a-person wrote something/s, why);
+      assert.equal(html.split("a-person wrote something").length, 2, why);
+    }
+    await hub((now) => { now.pulls = before; });
+
+    // The reason stays if it is now on top of one that is too old to be read.
+    const { pulls } = await hub();
+    await hub((now) => {
+      now.down = false;
+      now.stack = [6, 7];
+      for (const number of [1, 2, 3]) delete now.pulls[number];
+      const stack = (position) => ({ number: 5, position, base: { ref: "main" } });
+      now.pulls[6] = { ...now.pulls[8], number: 6, stack: stack(1), head: { ...now.pulls[8].head, ref: "part-6", sha: "6".repeat(40) } };
+      Object.assign(now.pulls[7], { stack: stack(2), base: { ...now.pulls[7].base, ref: "part-6", sha: "6".repeat(40) } });
+      for (let number = 100; number < 140; number++) {
+        now.pulls[number] = { ...now.pulls[8], number, head: { ...now.pulls[8].head, sha: number.toString(16).padStart(40, "0") } };
+      }
+    });
+    const top = await look("/");
+    const [, needed] = top.html.match(/<h2>These need you<\/h2>(.*?)<\/section>/s);
+    assert.match(needed, /#7<.*doesn't cover it anymore: <\/strong><bdi>a-person wrote something/s);
+    // Its own page has the whole stack.
+    const [, own] = needed.match(/href="(\/confirm\?pr=[^"]*\/pull\/7)"/);
+    assert.deepEqual((await look(own)).targets.map((target) => target.number).sort(), [6, 7]);
+    assert.ok(!top.targets.some((target) => target.number === 7));
+    // It isn't kept once the pull request is closed.
+    await hub((now) => { now.pulls = structuredClone(pulls); now.stack = [1, 2, 3]; now.pulls[7].state = "closed"; });
+    await look("/");
+    assert.equal(await row(), undefined);
+
+    // One that was merged, and one where something came too late.
+    for (const [comments, title] of [[[], /1 merged when done, in the last week/], [[comment("a-person")], /Look at these again.*a-person wrote/s]]) {
+      await given();
+      await happen(talk());
+      await hub((now) => { now.then = { ...talk({ comments }), merges: 0 }; });
+      await round();
+      assert.match((await look("/")).html, title);
+    }
+
+    // One that can't be read has a way to remove it.
+    await given();
+    await post("/sql", ["UPDATE pending SET text = '{'"]);
+    assert.match((await look("/")).html, /its go-ahead can't be read.*action=withdraw&amp;pr=[^"]*\/pull\/7"/s);
+    // Without GitHub, it is still named, and may have left a mark.
+    await hub((now) => { now.down = true; });
+    assert.match((await look("/")).html, /These need you.*#7.*its go-ahead can't be read.*may still count as approved/s);
+  });
+
   await t.test("without an alarm, there is no go-ahead", async () => {
     await given();
     await approve(await open([7], "withdraw"), "withdraw");

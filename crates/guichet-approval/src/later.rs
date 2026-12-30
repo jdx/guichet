@@ -586,3 +586,14 @@ pub fn with_reasons(memory: &impl Memory, mut pending: Pending) -> Pending {
     }
     pending
 }
+
+/// The go-ahead of a pull request, with everything that is known about why it is over.
+pub fn go_ahead(memory: &impl Memory, repository: &str, number: u64) -> Result<Option<Pending>> {
+    let found = memory.get(repository, number)?;
+    Ok(found.map(|pending| with_reasons(memory, pending)))
+}
+
+/// Whether a go-ahead can be given. GitHub has no auto-merge for a stack.
+pub fn can_wait(memory: &impl Memory, repository: &str, pull: &Pull) -> bool {
+    memory.rules(repository).is_some() && pull.stack.is_none()
+}
