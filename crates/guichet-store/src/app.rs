@@ -21,7 +21,7 @@ impl Store {
         Ok(())
     }
 
-    /// The user's name on GitHub, and when GitHub said so.
+    /// The user's name on GitHub, and when guichet last asked for it.
     pub async fn me(&self) -> Result<Option<(String, Timestamp)>> {
         #[derive(Deserialize)]
         struct Me {

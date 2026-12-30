@@ -176,7 +176,11 @@ impl<G: GitHub> Lookups<G> {
                     }
                     me
                 }
-                (Err(_), Some((me, _))) => me,
+                // Asking again every minute wouldn't help while the limit is used up.
+                (Err(_), Some((me, _))) => {
+                    store.save_me(&me, now).await?;
+                    me
+                }
                 (Err(err), None) => return Err(err),
             },
         };
@@ -377,6 +381,7 @@ mod tests {
         assert_eq!(me(5000, true, 0), (name.clone(), ask.clone()));
         assert_eq!(me(5000, true, 3599), (name.clone(), None));
         assert_eq!(me(0, true, 3600), (name.clone(), ask.clone()));
-        assert_eq!(me(5000, true, 3601), (name, ask));
+        assert_eq!(me(0, true, 3601), (name.clone(), None));
+        assert_eq!(me(5000, true, 7200), (name, ask));
     }
 }

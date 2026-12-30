@@ -1749,7 +1749,7 @@ mod tests {
         let why = "guichet couldn't read whether you may merge it";
         assert_eq!(world.now(65).1, why);
         let (asked, _) = run(95, false);
-        assert_eq!(asked, own, "the name is an hour old");
+        assert_eq!(asked, own[1..], "the last try was half an hour ago");
         assert_eq!(world.now(95).0, Ready);
     }
 

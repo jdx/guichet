@@ -85,7 +85,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.deepEqual([seen.ok, [...seen.user].toSorted()], [false, ["/notifications", "/user"]]);
   assert.ok(seen.app.includes("/search/issues"));
   seen = await check("id = 1");
-  assert.deepEqual([seen.ok, [...seen.user]], [true, ["/user"]]);
+  assert.deepEqual([seen.ok, [...seen.user]], [true, []]);
   assert.ok(seen.app.length > 1);
   // Not while another check is running, or if catching waits for another reason.
   seen = await check(`busy_until = ${Math.floor(Date.now() / 1000) + 60}`);
