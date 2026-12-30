@@ -111,6 +111,11 @@ impl Memory for Desk {
         self.to_merge
     }
 
+    fn report(&self, pending: &Pending, problem: &str) {
+        let (repository, number) = (&pending.repository, pending.number);
+        eprintln!("{repository}#{number}: {}", plain(problem, 1000));
+    }
+
     fn elapsed(&self) -> Duration {
         self.since.elapsed()
     }
