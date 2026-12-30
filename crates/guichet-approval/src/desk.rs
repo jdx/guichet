@@ -44,5 +44,8 @@ pub struct Outcome {
     pub done: bool,
     /// Whether GitHub gave no clear answer, so that it may be done.
     pub unclear: bool,
+    /// Whether GitHub has the mark, also if something else is left to do.
+    #[serde(skip)]
+    pub marked: bool,
     pub message: String,
 }
