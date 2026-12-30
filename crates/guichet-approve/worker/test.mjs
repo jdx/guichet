@@ -1145,7 +1145,7 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.equal((await marks()).length, 2);
   });
 
-  await t.test("a mark is taken back after the program was cut off", async () => {
+  const interrupted = async (offline) => {
     await given({ REPOSITORIES: null });
     await post("/set", { toMerge: 60_000, pace: 100 });
     await request("/settings", { REPOSITORIES: null });
@@ -1160,13 +1160,18 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.notEqual(await post("/alarm", null), null);
     await hub((now) => { now.marks = [["d", "success"]]; Object.assign(now, { statuses: true }, talk()); });
     await post("/sql", ["UPDATE repository_pins SET name = 'Example/Widget' WHERE name = 'example/widget'"]);
-    // Cold start with no in-memory client and discovery now unavailable.
+    // Cold start with no in-memory client.
     await request("/settings", { REPOSITORIES: null });
-    await hub(h => { h.installs = []; });
+    await hub(h => {
+      if (offline) h.installs = [];
+      else h.selected = [{ id: 9, full_name: "Example/Widget" }];
+    });
     await round(6);
     assert.equal((await marks()).at(-1), "failure");
     assert.equal((await row()).marked, null);
-  });
+  };
+  await t.test("a mark is taken back after a restart and a change of case", () => interrupted(false));
+  await t.test("a mark is taken back after a restart without discovery", () => interrupted(true));
 
   await t.test("a merge that nobody could stop is reported", async () => {
     await given();

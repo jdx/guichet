@@ -67,7 +67,9 @@ export class GitHub {
 
   /** The id of a repository. A new one with an old name has another. */
   id(repository) {
-    const id = Object.hasOwn(this.repositories, repository) && this.repositories[repository];
+    // Pending work retains the spelling that was current at confirmation.
+    const id = this.discoveredIds ? this.discoveredIds.get(repository.toLowerCase())
+      : Object.hasOwn(this.repositories, repository) && this.repositories[repository];
     if (!Number.isSafeInteger(id) || id <= 0) {
       throw problem("the repository has no valid id. Check the setting REPOSITORIES");
     }
@@ -107,6 +109,7 @@ export class GitHub {
     if (typeof token !== "string" || !token) throw problem("Missing metadata token");
     const found = Object.create(null);
     const ids = new Set();
+    const names = new Map();
     let total;
     for (let page = 1; ; page++) {
       const { total_count, repositories } = accepted(await send(
@@ -118,15 +121,17 @@ export class GitHub {
       }
       for (const { id, full_name: name } of repositories) {
         if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id) || typeof name !== "string" ||
-            !/^[\w-]+\/[\w.-]+$/.test(name) || name.endsWith("/.") || name.endsWith("/..") || name in found) {
+            !/^[\w-]+\/[\w.-]+$/.test(name) || name.endsWith("/.") || name.endsWith("/..") || names.has(name.toLowerCase())) {
           throw problem("Unexpected repository");
         }
         ids.add(id);
+        names.set(name.toLowerCase(), id);
         found[name] = id;
       }
       if (ids.size === total) break;
     }
     this.repositories = found;
+    this.discoveredIds = names;
     this.installationId = app.id;
   }
 
