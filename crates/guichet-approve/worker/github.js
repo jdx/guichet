@@ -39,12 +39,13 @@ async function send(path, token, body) {
 
 const parse = ({ body }) => JSON.parse(new TextDecoder().decode(body));
 
-async function ask(path, token, body) {
+/** `what` is what the app wanted, and `check` which settings could be wrong. */
+async function ask(what, check, path, token, body) {
   const answer = await send(path, token, body && JSON.stringify(body));
   if (answer.status < 200 || answer.status >= 300) {
-    throw problem("GitHub gave the app no token, but answered " + answer.status, {
-      unavailable: answer.status >= 500,
-    });
+    const unavailable = answer.status >= 500;
+    throw problem("GitHub gave the app no " + what + ", but answered " + answer.status +
+      (unavailable ? "" : ". Check " + check), { unavailable });
   }
   return parse(answer);
 }
@@ -59,14 +60,22 @@ export class GitHub {
   /** The id of a repository. A new one with an old name has another. */
   id(repository) {
     const id = Object.hasOwn(this.repositories, repository) && this.repositories[repository];
-    if (!Number.isSafeInteger(id) || id <= 0) throw problem("the repository isn't configured");
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw problem("the repository has no valid id. Check the setting REPOSITORIES");
+    }
     return id;
   }
 
   async login() {
-    const key = await crypto.subtle.importKey("pkcs8",
-      Uint8Array.from(atob(this.env.APP_KEY), (c) => c.charCodeAt(0)),
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    let key;
+    try {
+      key = await crypto.subtle.importKey("pkcs8",
+        Uint8Array.from(atob(this.env.APP_KEY), (c) => c.charCodeAt(0)),
+        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    } catch {
+      // Its own message could be about the key.
+      throw problem("the app's key can't be read. Check that APP_KEY is a PKCS#8 key in base64");
+    }
     const now = Math.floor(Date.now() / 1000);
     const input = encode({ alg: "RS256", typ: "JWT" }) + "." +
       encode({ iss: this.env.APP_ID, iat: now - 60, exp: now + 300 });
@@ -77,9 +86,13 @@ export class GitHub {
   async token(repository, choose) {
     const id = this.id(repository);
     const login = await this.login();
-    const installation = await ask("/repos/" + repository + "/installation", login);
+    const installation = await ask("installation",
+      "APP_ID, APP_KEY and whether the app is installed in the repository",
+      "/repos/" + repository + "/installation", login);
     if (!Number.isSafeInteger(installation.id)) throw problem("GitHub's answer has an unexpected form");
-    const { token } = await ask("/app/installations/" + installation.id + "/access_tokens", login, {
+    const { token } = await ask("token",
+      "the repository's id in REPOSITORIES and the permissions of the app",
+      "/app/installations/" + installation.id + "/access_tokens", login, {
       repository_ids: [id], permissions: choose(installation.permissions ?? {}),
     });
     if (typeof token !== "string" || !token) throw problem("GitHub's answer has an unexpected form");
@@ -107,7 +120,7 @@ export class GitHub {
     const id = this.id(repository);
     const answer = await send(path, await this.readToken(repository));
     if (answer.status === 200 && /\/pulls\/\d+$/.test(path) && parse(answer).base?.repo?.id !== id) {
-      throw problem("GitHub answered with another repository");
+      throw problem("GitHub answered with another repository. Check its id in REPOSITORIES");
     }
     return answer;
   }
