@@ -628,10 +628,14 @@ impl Program {
 
     /// Look at every go-ahead once. A problem with one doesn't stop the others. Only one
     /// round may run at a time.
-    pub async fn round(&self) -> Result<(), JsError> {
+    pub async fn round(&self, recovery_only: bool) -> Result<(), JsError> {
         let all = self.all_pending().map_err(told)?;
         self.progress.keep_only(&all);
         let mut all: Vec<_> = all.into_iter().flatten().filter(needs_a_look).collect();
+        // Discovery failed. Only attend to marks that may need withdrawal.
+        if recovery_only {
+            all.retain(|one| one.marked.is_some());
+        }
         // A mark that may be left comes first, and then what nobody has looked at for the
         // longest time.
         all.sort_by_key(|one| (one.marked.is_none(), self.known(one).looked_at));

@@ -111,6 +111,7 @@ export class ApprovalDesk {
     this.pace = 1000;
     this.toMerge = MINUTE;
     this.running = new Set();
+    this.sql.exec("CREATE TABLE IF NOT EXISTS repository_pins (name TEXT PRIMARY KEY COLLATE NOCASE, id INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS counters (credential TEXT PRIMARY KEY, value INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, at INTEGER, target TEXT, result TEXT)");
     // From before several could be approved at once. Nothing is added to it anymore.
@@ -128,6 +129,53 @@ export class ApprovalDesk {
       "(json_extract(entry, '$.repository'), json_extract(entry, '$.number'))");
   }
 
+  // Refresh on each page and before starting a confirmation. Do not
+  // keep a removed repository alive via a cached read token.
+  async refresh(alarm = false) {
+    if (this.env.REPOSITORIES !== undefined) return;
+    let lookup = this.lookup = {};
+    lookup.done = this.discover(lookup);
+    // An alarm can use a newer validated selection. A stale interactive
+    // request must stop before starting a confirmation.
+    for (;;) {
+      try {
+        await lookup.done;
+      } catch (error) {
+        if (!alarm || lookup === this.lookup) throw error;
+      }
+      if (lookup === this.lookup) return;
+      asked(alarm, "Another repository lookup started. Reload the page.");
+      lookup = this.lookup;
+    }
+  }
+
+  async discover(lookup) {
+    const github = new GitHub(this.env);
+    try {
+      await github.discover();
+    } catch {
+      throw new Refused("Cannot list repositories. Check the App key and install the App once with selected repositories.");
+    }
+    asked(this.lookup === lookup, "Another repository lookup started. Reload the page.");
+    this.ctx.storage.transactionSync(() => {
+      const pin = (name, id) => {
+        this.sql.exec("INSERT OR IGNORE INTO repository_pins VALUES (?, ?)", name, id);
+        const [saved] = this.sql.exec("SELECT id FROM repository_pins WHERE name = ?", name);
+        asked(saved.id === id, "An installation or repository ID changed. Check GitHub before setting REPOSITORIES manually.");
+      };
+      // Pages saved before discovery did not record numeric IDs.
+      if (!this.sql.exec("SELECT 1 FROM repository_pins LIMIT 1").toArray().length) {
+        this.sql.exec("DELETE FROM pages");
+      }
+      pin("installation", github.installationId);
+      for (const [name, id] of Object.entries(github.repositories)) pin(name, id);
+    });
+    if (this.github?.installationId === github.installationId &&
+        JSON.stringify(this.github.repositories) === JSON.stringify(github.repositories)) return;
+    this.github = github;
+    this.rules = this.keyless = this.ready = null;
+  }
+
   /** The rules, which are in Rust. What they need from here is below. */
   program() {
     if (!this.rules) {
@@ -143,13 +191,17 @@ export class ApprovalDesk {
   }
 
   /** `passkey` can be empty. Then no go-ahead counts anymore, but a mark can be taken back. */
-  build(passkey) {
+  build(passkey, recovery) {
     const { env } = this;
-    const github = this.github = setting("REPOSITORIES", () => new GitHub(env));
+    if (env.REPOSITORIES !== undefined) this.github = setting("REPOSITORIES", () => new GitHub(env));
+    const github = recovery ?? this.github;
     return setting("APP_ID and GUICHET", () => new Program({
       read: (repository, path) => github.read(repository, path),
       query: (repository, body) => github.query(repository, body),
-      mark: (repository, body) => github.mark(repository, body),
+      mark: (repository, body) => {
+        if (recovery) asked(JSON.parse(body).conclusion === "failure", "Only withdrawal is available");
+        return github.mark(repository, body);
+      },
       log: (entry) => this.log(entry),
       entries: () => this.entries(),
       entriesOf: (repository, number) => this.entriesOf(repository, number),
@@ -175,7 +227,7 @@ export class ApprovalDesk {
         }
       },
     }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, passkey,
-    env.WHEN_DONE || undefined));
+    recovery ? undefined : env.WHEN_DONE || undefined));
   }
 
   now() {
@@ -202,7 +254,23 @@ export class ApprovalDesk {
       // Set before the work begins, so that the looking goes on whatever happens to it.
       await this.ctx.storage.setAlarm(Date.now() + this.every);
       await this.ctx.storage.sync();
-      await this.looker().round();
+      try {
+        await this.refresh(true);
+      } catch {
+        // The previous object may have stopped after sending a success check.
+        // Use the saved IDs for withdrawal only. Keep the retry alarm above.
+        const github = new GitHub(this.env);
+        const [app] = this.sql.exec("SELECT id FROM repository_pins WHERE name = 'installation'");
+        if (!app) return;
+        github.installationId = app.id;
+        // Match the pin case-insensitively but use each pending PR's spelling.
+        for (const { repository, id } of this.sql.exec(
+          "SELECT DISTINCT p.repository, r.id FROM pending p JOIN repository_pins r ON r.name = p.repository"
+        )) github.repositories[repository] = id;
+        if (Object.keys(github.repositories).length) await this.build("", github).round(true);
+        return;
+      }
+      await this.looker().round(false);
     } catch {
       // The next one tries again.
     } finally {
@@ -241,7 +309,11 @@ export class ApprovalDesk {
   /** A page that says what is left to set up, if anything is. */
   async unready() {
     // It has worked, and a changed setting starts the object again.
-    if (this.ready) return null;
+    const refreshed = this.ready;
+    if (refreshed) {
+      await this.refresh();
+      if (this.ready) return null;
+    }
     const { env } = this;
     const missing = (...names) => {
       const list = names.filter((name) => !env[name]).join(" and ");
@@ -255,9 +327,9 @@ export class ApprovalDesk {
         return wrong;
       }
     };
-    let github;
+    let github = this.github;
     const problems = {
-      repositories: missing("REPOSITORIES") || await works(() => {
+      repositories: env.REPOSITORIES === undefined ? undefined : missing("REPOSITORIES") || await works(() => {
         github = new GitHub(env);
         const names = Object.keys(github.repositories);
         return names.length && names.every((name) => github.id(name));
@@ -268,7 +340,11 @@ export class ApprovalDesk {
       passkey: missing("PASSKEY") || await works(() => typeof JSON.parse(env.PASSKEY).cred.cred_id === "string",
         "PASSKEY can't be read. Enroll again and save the whole line that the command prints."),
     };
-    if (env.WHEN_DONE && !problems.repositories) {
+    if (!problems.app && env.REPOSITORIES === undefined && !refreshed) {
+      await this.refresh();
+      github = this.github;
+    }
+    if (env.WHEN_DONE && github && !problems.repositories) {
       const names = JSON.stringify(Object.keys(github.repositories));
       const problem = when_done_problem(env.WHEN_DONE, names);
       if (problem) problems.when_done = "WHEN_DONE can't be used: " + problem + ".";
@@ -277,7 +353,7 @@ export class ApprovalDesk {
       this.ready = true;
       return null;
     }
-    problems.installed = problems.app || problems.repositories
+    problems.installed = problems.app || problems.repositories || !github
       ? "This can be checked once the steps above are done." : await this.uninstalled(github);
     return html(setup(JSON.stringify(problems)));
   }
@@ -352,6 +428,7 @@ export class ApprovalDesk {
 
   /** A page whose middle takes a while. `read` can send something until it is there. */
   stream({ before, after }, read) {
+    const rules = this.rules;
     this.github.renew();
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
@@ -368,7 +445,7 @@ export class ApprovalDesk {
         main = content;
       } catch {
         // It is too late for another status.
-        main = this.rules.failed();
+        main = rules.failed();
       }
       await send(main + after);
       await writer.close();
@@ -384,11 +461,14 @@ export class ApprovalDesk {
     const [found] = this.sql.exec("SELECT page FROM pages WHERE id = ? AND at >= ?", page, Date.now() - DAY);
     asked(found, "this page is too old. Load it again");
     const checked = program.check(String(action), JSON.stringify(targets), found.page);
+    for (const target of JSON.parse(checked)) {
+      asked(Object.hasOwn(this.github.repositories, target.repository), "Repository access changed. Reload the page.");
+    }
     const newest = this.newest();
     // Only what is there now is covered, also if something comes before the passkey.
     const { go, covers } = action === "when-done" ? JSON.parse(await program.when_done(checked, found.page)) : {};
     newest();
-    return { ...this.begin({ targets: checked, page: found.page, go }), covers };
+    return { ...this.begin({ targets: checked, page: found.page, go, program }), covers };
   }
 
   /**
@@ -413,17 +493,18 @@ export class ApprovalDesk {
 
   verify(challenge, credential) {
     const counter = challenge.finish(JSON.stringify(credential));
-    const program = this.program();
+    const id = setting("PASSKEY", () => this.passkey());
     // Synced passkeys may always return zero. Once a hardware key reports a
     // counter, require it to advance even after the object restarts.
-    const [last] = this.sql.exec("SELECT value FROM counters WHERE credential = ?", this.credential);
+    const [last] = this.sql.exec("SELECT value FROM counters WHERE credential = ?", id);
     asked(!last || counter > last.value, "the passkey's counter didn't advance. Nothing was changed");
-    if (counter) this.sql.exec("INSERT OR REPLACE INTO counters VALUES (?, ?)", this.credential, counter);
-    return program;
+    if (counter) this.sql.exec("INSERT OR REPLACE INTO counters VALUES (?, ?)", id, counter);
   }
 
   async preview(path, body) {
-    const app = new Preview(this.env);
+    if (path !== "/api/preview/finish") await this.refresh();
+    const app = path === "/api/preview/finish" ? this.pending?.app
+      : new Preview(this.env, this.env.REPOSITORIES === undefined ? this.github : new GitHub(this.env));
     if (path === "/api/preview/list") return { waiting: await app.waiting() };
     const { target, id, credential } = body;
     const same = (a, b) => a.repository === b.repository && a.run === b.run &&
@@ -433,7 +514,7 @@ export class ApprovalDesk {
       const preview = await app.verify(target.run);
       newest();
       asked(same(preview, target), "The preview changed. Refresh the list.");
-      return this.begin({ preview });
+      return this.begin({ preview, app });
     }
     const restart = "Start a new preview confirmation.";
     asked(path === "/api/preview/finish" && typeof id === "string", restart);
@@ -482,13 +563,13 @@ export class ApprovalDesk {
     if (earlier) throw new Unclear("this was already confirmed, and the result isn't known");
     asked(this.pending && !this.pending.preview && id === this.pending.id, over);
     // Consume before verification or any await. Eviction also cancels it.
-    const { targets: started, page, go, challenge, expires } = this.take();
+    const { targets: started, page, go, challenge, expires, program } = this.take();
     const plain = (list) => JSON.stringify(list.map((t) => [t.repository, t.number, t.commit]));
     if (Date.now() >= expires || !Array.isArray(targets) || plain(targets) !== plain(JSON.parse(started))) {
       challenge.free();
       throw new Refused(over);
     }
-    const program = this.verify(challenge, credential);
+    this.verify(challenge, credential);
     this.sql.exec("DELETE FROM results WHERE at < ?", Date.now() - DAY);
     this.sql.exec("INSERT INTO results VALUES (?, ?, NULL)", id, Date.now());
     this.running.add(id);
@@ -539,9 +620,10 @@ export class ApprovalDesk {
       const text = await request.text();
       if (path === "/previews") return env.PREVIEW ? html(previewPage) : denied();
       if (path === "/confirm" || path === "/list") {
+        const setupPage = await this.unready();
         // It should be set already. Without it, nothing would look at the go-aheads.
         this.ctx.waitUntil(this.wake(this.every).catch(() => {}));
-        return await this.unready() ?? (path === "/list" ? this.list() : this.confirm(text));
+        return setupPage ?? (path === "/list" ? this.list() : this.confirm(text));
       }
       const body = JSON.parse(text);
       if (previews.includes(path)) {
@@ -555,7 +637,9 @@ export class ApprovalDesk {
         }
       }
       switch (path) {
-        case "/api/confirm/start": return Response.json(await this.start(body), { headers });
+        case "/api/confirm/start":
+          await this.refresh();
+          return Response.json(await this.start(body), { headers });
         case "/api/confirm/result": return Response.json(this.result(body), { headers });
         case "/api/confirm/finish": return Response.json(await this.finish(body), { headers });
         default: return denied();

@@ -124,11 +124,21 @@ async function serve(t, settings = {}) {
     import worker, { ApprovalDesk as Desk } from "./index.js";
     import { answer, fresh } from "./hub.js";
     let hub = fresh();
+    let resume;
     const real = globalThis.fetch;
     // With \`hub.real\`, the request goes over the network to a server of the test.
     globalThis.fetch = async (url, options) => hub.real
       ? real(url.replace("https://api.github.com", hub.real), options)
-      : answer(hub, url, options);
+      : fake(url, options);
+    async function fake(url, options) {
+      const response = answer(hub, url, options);
+      if (hub.pauseList && new URL(url).pathname === "/installation/repositories") {
+        hub.pauseList = false;
+        hub.paused = true;
+        await new Promise(resolve => { resume = resolve; });
+      }
+      return response;
+    }
     // Whatever the Worker isolate shares with the object, the test only changes it here.
     export class ApprovalDesk extends Desk {
       constructor(ctx, env) {
@@ -147,13 +157,18 @@ async function serve(t, settings = {}) {
         if (pathname === "/hub") {
           const change = await request.json();
           if (change) hub = change;
+          if (hub.resumeList) {
+            resume();
+            delete hub.resumeList;
+          }
           return Response.json(hub);
         }
         if (pathname === "/abort") this.ctx.abort();
         if (pathname === "/settings") {
           this.original ??= this.env;
           this.env = { ...this.original, ...await request.json() };
-          this.rules = this.keyless = this.ready = null;
+          if (this.env.REPOSITORIES === null) delete this.env.REPOSITORIES;
+          this.rules = this.keyless = this.ready = this.github = null;
           return new Response();
         }
         if (pathname === "/round") {
@@ -352,6 +367,49 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     return look("/");
   };
 
+  await t.test("only the selected installation supplies repository IDs", async () => {
+    await anew();
+    for (const name of ["APP_ID", "APP_KEY"]) {
+      await request("/settings", { REPOSITORIES: null, [name]: "invalid" });
+      assert.match((await look("/")).html, new RegExp(name));
+    }
+    await request("/settings", { REPOSITORIES: null });
+    const shown = await open([7]);
+    assert.equal(shown.targets.length, 1);
+    // GitHub replies to the older request last, after removal.
+    await hub(h => { h.pauseList = true; });
+    const older = start(shown.page, shown.targets);
+    try {
+      for (let i = 0; i < 100 && !(await hub()).paused; i++) await delay(10);
+      assert.ok((await hub()).paused);
+      await hub(h => { h.selected = []; });
+      assert.equal((await start(shown.page, shown.targets)).status, 422);
+    } finally {
+      await hub(h => { h.resumeList = true; delete h.selected; });
+    }
+    assert.equal((await older).status, 422);
+    const selected = { id: 10, app_id: 8, repository_selection: "selected" };
+    for (const installs of [[], [selected, selected], [{ ...selected, repository_selection: "all" }],
+      [{ ...selected, suspended_at: "2026-01-01" }], [{ ...selected, id: 11 }]]) {
+      await hub(h => { h.installs = installs; });
+      assert.equal((await start(shown.page, shown.targets)).status, 422);
+    }
+    await hub(h => { delete h.installs; });
+    for (const selected of [[], [{ id: 12, full_name: "example/widget" }],
+      [{ id: 9, full_name: "example/other" }], [{ id: 9, full_name: "example/.." }]]) {
+      await hub(h => { h.selected = selected; });
+      const response = await request("/confirm?pr=" + pr(7));
+      assert.doesNotMatch(await response.text(), /data-targets?=/);
+      assert.equal((await start(shown.page, shown.targets)).status, 422);
+    }
+    await anew();
+    assert.ok((await look("/")).targets.length);
+    await approve(await open([7]));
+    assert.equal((await marks()).length, 1);
+    await request("/settings", {});
+    await anew();
+  });
+
   await t.test("only a verified first attempt of the pinned preview can proceed", async () => {
     const path = "/api/preview/";
     const start = target => request(path + "start", { target });
@@ -363,9 +421,14 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
       path: ".github/workflows/release-preview.yml", event: "workflow_dispatch",
       created_at: new Date().toISOString(), head_branch: "main", head_sha: "a".repeat(40), status: "waiting" };
     const blob = "b".repeat(40);
-    await request("/settings", { PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
+    await request("/settings", { REPOSITORIES: null, PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
     await anew(h => Object.assign(h, { preview: run, callbacks: [], blob }));
+    await hub(h => {
+      h.selected = Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, full_name: "example/lib-" + i }));
+      h.selected.push(repository);
+    });
     const { waiting: [target] } = await post(path + "list", {});
+    await hub(h => { delete h.selected; });
     assert.deepEqual(target, { repository: repository.full_name, run: 123, commit: run.head_sha, workflow: blob });
     const sign = async (flags = 5) => {
       const { id, options } = await (await start(target)).json();
@@ -832,9 +895,9 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
   const round = (minutes = 3) => post("/round", minutes);
   const events = async () => (await post("/log", null)).map((entry) => entry.event);
   /** Only #7 with a go-ahead, whose CI still runs. */
-  const given = async () => {
+  const given = async (settings = {}) => {
     for (const table of ["pending", "known", "log"]) await post("/sql", ["DELETE FROM " + table]);
-    await request("/settings", {});
+    await request("/settings", settings);
     await post("/set", { ahead: 0 });
     await post("/hub", { ...fresh(), statuses: true, ...talk({ checks: checks(null) }) });
     assert.deepEqual(done(await approve(await open([7]), "when-done")), { 7: true });
@@ -864,6 +927,26 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     }
     await request("/settings", {});
     assert.equal((await post("/alarm", null)), null);
+  });
+
+  await t.test("the alarm refreshes the installation before using a go-ahead", async () => {
+    await given({ REPOSITORIES: null });
+    await happen(talk());
+    await hub(h => { h.selected = []; });
+    await round();
+    assert.deepEqual(await marks(), []);
+    assert.ok(await row());
+    await hub(h => { delete h.selected; h.merges = 1; h.pauseList = true; });
+    const alarm = round();
+    try {
+      for (let i = 0; i < 100 && !(await hub()).paused; i++) await delay(10);
+      assert.ok((await hub()).paused);
+      await open([7]);
+    } finally {
+      await hub(h => { h.resumeList = true; });
+    }
+    await alarm;
+    assert.deepEqual(await marks(), ["success"]);
   });
 
   await t.test("it is marked at the end, and merged", async () => {
@@ -1062,10 +1145,10 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.equal((await marks()).length, 2);
   });
 
-  await t.test("a mark is taken back after the program was cut off", async () => {
-    await given();
+  const interrupted = async (offline) => {
+    await given({ REPOSITORIES: null });
     await post("/set", { toMerge: 60_000, pace: 100 });
-    await request("/settings", {});
+    await request("/settings", { REPOSITORIES: null });
     await happen(talk());
     await post("/alarm", "delete");
     const cut = round().catch(() => {});
@@ -1076,10 +1159,19 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     // The alarm was set before the work began.
     assert.notEqual(await post("/alarm", null), null);
     await hub((now) => { now.marks = [["d", "success"]]; Object.assign(now, { statuses: true }, talk()); });
+    await post("/sql", ["UPDATE repository_pins SET name = 'Example/Widget' WHERE name = 'example/widget'"]);
+    // Cold start with no in-memory client.
+    await request("/settings", { REPOSITORIES: null });
+    await hub(h => {
+      if (offline) h.installs = [];
+      else h.selected = [{ id: 9, full_name: "Example/Widget" }];
+    });
     await round(6);
     assert.equal((await marks()).at(-1), "failure");
     assert.equal((await row()).marked, null);
-  });
+  };
+  await t.test("a mark is taken back after a restart and a change of case", () => interrupted(false));
+  await t.test("a mark is taken back after a restart without discovery", () => interrupted(true));
 
   await t.test("a merge that nobody could stop is reported", async () => {
     await given();
