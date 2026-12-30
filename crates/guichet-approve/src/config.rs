@@ -176,7 +176,6 @@ impl Config {
     pub fn site(&self) -> Site {
         Site {
             reach: "On your private network",
-            first: "Back to the list",
             guichet: self.guichet.clone(),
             repositories: self.repositories.clone(),
         }

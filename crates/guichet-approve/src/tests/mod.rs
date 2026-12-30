@@ -1042,7 +1042,6 @@ fn leads_back_to_guichet_only_if_it_knows_where_that_is() {
     assert!(setup.get(CONFIRM_SEVEN).text.contains(button));
     let site = guichet_approval::page::Site {
         reach: "",
-        first: "Back to the list",
         guichet: None,
         repositories: Vec::new(),
     };

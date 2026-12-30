@@ -150,7 +150,7 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   }
 });
 
-test("the approval page on Cloudflare gets several too, but has no list", () => {
+test("the approval page on Cloudflare works the same, but needs a sign-in", () => {
   const ready = [
     pull(1),
     pull(2, { below: [[1, false]], onto: "one" }),
@@ -170,9 +170,9 @@ test("the approval page on Cloudflare gets several too, but has no list", () => 
     assert.deepEqual(button(3), [confirm(3), "Approve"]);
     assert.deepEqual(button(4), [github(4), "Merge on GitHub"]);
     assert.deepEqual(button(6, "other"), [github(6, "other"), "Merge on GitHub"]);
-    assert.deepEqual(button(200), [github(200), "Open on GitHub"]);
+    assert.deepEqual(button(200), ["https://approve.example/", "Approval page"]);
     const approvals = links(page).filter((link) => link.startsWith("https://approve.example"));
-    assert.deepEqual(approvals, [confirm(1), confirm(1, 2), confirm(3), confirm(1, 2, 3)]);
+    assert.deepEqual(approvals, [confirm(1), confirm(1, 2), confirm(3), "https://approve.example/", confirm(1, 2, 3), "https://approve.example/"]);
     assert.match(page, /It needs your sign-in and your passkey/);
     assert.ok(!page.includes("The setting"));
   }

@@ -33,10 +33,13 @@ export function fresh() {
     statuses: false,
     // The same for the runs of workflows. Then a cancelled run comes before the last one.
     actions: false,
-    asked: [],
+    // How many reads there were, without tokens.
+    reads: 0,
     // Whether the app isn't installed, or gets no token.
     uninstalled: false,
     refused: false,
+    // Whether the key belongs to another app.
+    stranger: false,
   };
 }
 
@@ -44,6 +47,7 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   if (!(signal instanceof AbortSignal) || redirect !== "manual") throw Error("not a careful request");
   const { pathname } = new URL(url);
   const date = { headers: { date: "Fri, 02 Jan 2026 04:00:00 GMT" } };
+  if (hub.stranger) return new Response("{}", { status: 401 });
   if (hub.uninstalled && pathname.endsWith("/installation")) return new Response("{}", { status: 404 });
   if (hub.refused && pathname.endsWith("/access_tokens")) return new Response("{}", { status: 422 });
   if (pathname.endsWith("/installation")) return Response.json({ id: 10, permissions: {
@@ -83,6 +87,7 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   }
   if (Object.values(token).includes("write")) throw Error("a read with a token that can write");
   if (hub.down) throw Error("down");
+  hub.reads++;
   const [kind, name, part] = path;
   if (kind === "stacks") {
     return Response.json({ pull_requests: hub.stack.map((number) => ({ number, state: hub.pulls[number].state })) });
@@ -101,6 +106,11 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
     const early = { ...ci, id: 79, conclusion: "cancelled", check_suite: { id: 1 } };
     const runs = [...(hub.actions ? [early] : []), { ...ci, check_suite: { id: 2 } }, ...(last ? [{ id: 90, name: "owner-approval", head_sha: name, conclusion: last[1], app: { id: 8 } }] : [])];
     return Response.json({ total_count: runs.length, check_runs: runs });
+  }
+  if (!name) {
+    const open = Object.values(hub.pulls).filter((one) => one.state === "open").sort((a, b) => b.number - a.number);
+    const page = Number(new URL(url).searchParams.get("page")) - 1;
+    return Response.json(open.slice(page * 100, (page + 1) * 100));
   }
   const one = hub.pulls[name];
   if (!one) return Response.json({ message: "Not Found" }, { status: 404 });
