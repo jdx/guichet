@@ -1,5 +1,5 @@
 import wasm from "./build/guichet_approval_bg.wasm";
-import { Challenge, Program, asset, initSync, setup } from "./build/guichet_approval.js";
+import { Challenge, Program, asset, initSync, setup, when_done_problem } from "./build/guichet_approval.js";
 import { GitHub, Preview } from "./github.js";
 import { page, script, style, previewPage, previewScript } from "./page.js";
 
@@ -18,6 +18,13 @@ const previews = ["/api/preview/list", "/api/preview/start", "/api/preview/finis
 const actions = [...previews, "/api/confirm/start", "/api/confirm/finish", "/api/confirm/result"];
 /** How long a page can be confirmed, and a result be asked for. */
 const DAY = 24 * 60 * 60 * 1000;
+/** Between two looks at the go-aheads. */
+const MINUTE = 60 * 1000;
+/** Cloudflare ends an alarm after 15 minutes. */
+const TOO_LONG = 14 * MINUTE;
+
+/** Tables that are the same except for what `text` is. See `Memory` in `pending.rs`. */
+const TABLES = ["pending", "known"];
 
 /** Something that the page can show. Nothing was changed. */
 class Refused extends Error {}
@@ -94,9 +101,15 @@ export class ApprovalDesk {
     this.ctx = ctx;
     this.env = env;
     this.sql = ctx.storage.sql;
-    // The last confirmation that was carried out. Only one is at a time, so that the log
-    // has the same order as the check runs on GitHub.
+    // Whoever marks, withdraws or gives something waits for this. Only one does at a time,
+    // so that the log has the same order as the check runs on GitHub.
     this.turn = Promise.resolve();
+    // Until the next look, until the first one after a confirmation, between two looks after
+    // a mark, and how long GitHub gets to merge.
+    this.every = MINUTE;
+    this.soon = 0;
+    this.pace = 1000;
+    this.toMerge = MINUTE;
     this.running = new Set();
     this.sql.exec("CREATE TABLE IF NOT EXISTS counters (credential TEXT PRIMARY KEY, value INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, at INTEGER, target TEXT, result TEXT)");
@@ -105,33 +118,128 @@ export class ApprovalDesk {
     this.sql.exec("CREATE TABLE IF NOT EXISTS log (number INTEGER PRIMARY KEY AUTOINCREMENT, entry TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS pages (id TEXT PRIMARY KEY, at INTEGER NOT NULL, page TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, at INTEGER NOT NULL, outcomes TEXT)");
+    // The go-aheads for "merge it when it's done", and what the last look at each found.
+    for (const table of TABLES) {
+      this.sql.exec("CREATE TABLE IF NOT EXISTS " + table +
+        " (repository TEXT, number INTEGER, text TEXT NOT NULL, PRIMARY KEY (repository, number))");
+    }
+    // Each look asks the log about one pull request.
+    this.sql.exec("CREATE INDEX IF NOT EXISTS log_pull ON log " +
+      "(json_extract(entry, '$.repository'), json_extract(entry, '$.number'))");
   }
 
   /** The rules, which are in Rust. What they need from here is below. */
   program() {
     if (!this.rules) {
-      const { env } = this;
-      const cred_id = setting("PASSKEY", () => {
-        const id = JSON.parse(env.PASSKEY).cred.cred_id;
-        return typeof id === "string" && id;
-      });
-      setting("PASSKEY", () => typeof cred_id === "string" || null);
-      this.credential = cred_id;
-      const github = this.github = setting("REPOSITORIES", () => new GitHub(env));
-      this.rules = setting("APP_ID and GUICHET", () => new Program({
-        read: (repository, path) => github.read(repository, path),
-        mark: (repository, body) => github.mark(repository, body),
-        log: (entry) => this.log(entry),
-        entries: () => this.entries(),
-      }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, cred_id));
+      this.credential = setting("PASSKEY", () => this.passkey());
+      this.rules = this.build(this.credential);
     }
     return this.rules;
+  }
+
+  passkey() {
+    const id = JSON.parse(this.env.PASSKEY).cred.cred_id;
+    return typeof id === "string" && id;
+  }
+
+  /** `passkey` can be empty. Then no go-ahead counts anymore, but a mark can be taken back. */
+  build(passkey) {
+    const { env } = this;
+    const github = this.github = setting("REPOSITORIES", () => new GitHub(env));
+    return setting("APP_ID and GUICHET", () => new Program({
+      read: (repository, path) => github.read(repository, path),
+      query: (repository, body) => github.query(repository, body),
+      mark: (repository, body) => github.mark(repository, body),
+      log: (entry) => this.log(entry),
+      entries: () => this.entries(),
+      entriesOf: (repository, number) => this.entriesOf(repository, number),
+      now: () => this.now(),
+      takeTurn: () => this.takeTurn(),
+      pause: (time) => new Promise((resolve) => setTimeout(resolve, time)),
+      pace: this.pace,
+      toMerge: this.toMerge,
+      all: (table) => this.sql.exec("SELECT text FROM " + table).toArray().map(({ text }) => text),
+      get: (table, repository, number) => {
+        const [found] = this.sql.exec(
+          "SELECT text FROM " + table + " WHERE repository = ? AND number = ?", repository, number);
+        return found?.text;
+      },
+      save: (table, repository, number, text) => {
+        this.sql.exec("INSERT OR REPLACE INTO " + table + " VALUES (?, ?, ?)", repository, number, text);
+      },
+      remove: (repository, number) => {
+        for (const table of TABLES) {
+          this.sql.exec("DELETE FROM " + table + " WHERE repository = ? AND number = ?", repository, number);
+        }
+      },
+    }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, passkey,
+    env.WHEN_DONE || undefined));
+  }
+
+  now() {
+    return Date.now();
+  }
+
+  /** Wait until nobody else marks, withdraws or gives anything. */
+  async takeTurn() {
+    const before = this.turn;
+    let release;
+    this.turn = new Promise((resolve) => { release = resolve; });
+    await before;
+    return { release };
+  }
+
+  /** Look at the go-aheads for "merge it when it's done". */
+  async alarm() {
+    // Cloudflare can start one twice.
+    if (this.looking) return;
+    this.looking = true;
+    // Something that never ends would keep the turn. The next alarm begins with a new object.
+    const cut = setTimeout(() => this.ctx.abort("the look took too long"), TOO_LONG);
+    try {
+      // Set before the work begins, so that the looking goes on whatever happens to it.
+      await this.ctx.storage.setAlarm(Date.now() + this.every);
+      await this.ctx.storage.sync();
+      await this.looker().round();
+    } catch {
+      // The next one tries again.
+    } finally {
+      clearTimeout(cut);
+      this.looking = false;
+    }
+    await this.wake(this.every);
+  }
+
+  /** Without a passkey, marks still have to be taken back. */
+  looker() {
+    let passkey;
+    try {
+      passkey = this.passkey();
+    } catch {}
+    const program = passkey ? this.program() : this.keyless ??= this.build("");
+    // Only a new token has a new permission.
+    this.github.renew();
+    return program;
+  }
+
+  /** Look again after `time`, if there is anything to look at. */
+  async wake(time) {
+    let needed = true;
+    try {
+      needed = (this.rules ?? this.looker()).needs_a_look();
+    } catch {
+      // A setting can be broken. It may be repaired by then.
+    }
+    if (!needed) return await this.ctx.storage.deleteAlarm();
+    const known = await this.ctx.storage.getAlarm();
+    const at = Date.now() + time;
+    if (known === null || known > at) await this.ctx.storage.setAlarm(at);
   }
 
   /** A page that says what is left to set up, if anything is. */
   async unready() {
     // It has worked, and a changed setting starts the object again.
-    if (this.rules) return null;
+    if (this.ready) return null;
     const { env } = this;
     const missing = (...names) => {
       const list = names.filter((name) => !env[name]).join(" and ");
@@ -158,7 +266,15 @@ export class ApprovalDesk {
       passkey: missing("PASSKEY") || await works(() => typeof JSON.parse(env.PASSKEY).cred.cred_id === "string",
         "PASSKEY can't be read. Enroll again and save the whole line that the command prints."),
     };
-    if (!Object.values(problems).some(Boolean)) return null;
+    if (env.WHEN_DONE && !problems.repositories) {
+      const names = JSON.stringify(Object.keys(github.repositories));
+      const problem = when_done_problem(env.WHEN_DONE, names);
+      if (problem) problems.when_done = "WHEN_DONE can't be used: " + problem + ".";
+    }
+    if (!Object.values(problems).some(Boolean)) {
+      this.ready = true;
+      return null;
+    }
     problems.installed = problems.app || problems.repositories
       ? "This can be checked once the steps above are done." : await this.uninstalled(github);
     return html(setup(JSON.stringify(problems)));
@@ -193,6 +309,13 @@ export class ApprovalDesk {
       }),
       ...this.sql.exec("SELECT entry FROM log ORDER BY number").toArray().map(({ entry }) => entry),
     ];
+  }
+
+  /** What the log has about one pull request. No go-ahead is older than this table. */
+  entriesOf(repository, number) {
+    return this.sql.exec("SELECT entry FROM log WHERE json_extract(entry, '$.repository') = ? " +
+      "AND json_extract(entry, '$.number') = ? ORDER BY number", repository, number)
+      .toArray().map(({ entry }) => entry);
   }
 
   /** Delete the state of the open confirmation, and return it. */
@@ -253,13 +376,26 @@ export class ApprovalDesk {
     return html(readable);
   }
 
-  start({ action, targets, page }) {
+  async start({ action, targets, page }) {
     const program = this.program();
     asked(typeof page === "string", "this page is too old. Load it again");
     const [found] = this.sql.exec("SELECT page FROM pages WHERE id = ? AND at >= ?", page, Date.now() - DAY);
     asked(found, "this page is too old. Load it again");
     const checked = program.check(String(action), JSON.stringify(targets), found.page);
-    return this.begin({ targets: checked, page: found.page });
+    const newest = this.newest();
+    // Only what is there now is covered, also if something comes before the passkey.
+    const { go, covers } = action === "when-done" ? JSON.parse(await program.when_done(checked, found.page)) : {};
+    newest();
+    return { ...this.begin({ targets: checked, page: found.page, go }), covers };
+  }
+
+  /**
+   * Reading what a confirmation is about can take a while. What this returns has to be
+   * called after that, so that a slow start doesn't replace a confirmation that began later.
+   */
+  newest() {
+    const mine = this.starting = Symbol("start");
+    return () => asked(this.starting === mine, "another confirmation was started after this one");
   }
 
   begin(details) {
@@ -291,7 +427,9 @@ export class ApprovalDesk {
     const same = (a, b) => a.repository === b.repository && a.run === b.run &&
       a.commit === b.commit && a.workflow === b.workflow;
     if (path === "/api/preview/start") {
+      const newest = this.newest();
       const preview = await app.verify(target.run);
+      newest();
       asked(same(preview, target), "The preview changed. Refresh the list.");
       return this.begin({ preview });
     }
@@ -342,7 +480,7 @@ export class ApprovalDesk {
     if (earlier) throw new Unclear("this was already confirmed, and the result isn't known");
     asked(this.pending && !this.pending.preview && id === this.pending.id, over);
     // Consume before verification or any await. Eviction also cancels it.
-    const { targets: started, page, challenge, expires } = this.take();
+    const { targets: started, page, go, challenge, expires } = this.take();
     const plain = (list) => JSON.stringify(list.map((t) => [t.repository, t.number, t.commit]));
     if (Date.now() >= expires || !Array.isArray(targets) || plain(targets) !== plain(JSON.parse(started))) {
       challenge.free();
@@ -352,17 +490,25 @@ export class ApprovalDesk {
     this.sql.exec("DELETE FROM results WHERE at < ?", Date.now() - DAY);
     this.sql.exec("INSERT INTO results VALUES (?, ?, NULL)", id, Date.now());
     this.running.add(id);
-    const work = this.turn.then(async () => {
+    const carryOut = async () => {
+      const { release } = await this.takeTurn();
       try {
-        const outcomes = await program.carry_out(started, page, id);
+        // Without an alarm, nothing would look at a go-ahead, so there is none then.
+        if (go && await this.ctx.storage.getAlarm() === null) {
+          await this.ctx.storage.setAlarm(Date.now() + this.every);
+        }
+        const outcomes = go ? await program.give(started, go, id) : await program.carry_out(started, page, id);
         this.sql.exec("UPDATE results SET outcomes = ? WHERE id = ?", outcomes, id);
         return { outcomes: JSON.parse(outcomes) };
       } finally {
         this.running.delete(id);
+        release();
+        // There may be something to look at, or a mark to take back.
+        await this.wake(this.soon).catch(() => {});
       }
-    });
-    this.turn = work.catch(() => {});
-    this.ctx.waitUntil(this.turn);
+    };
+    const work = carryOut();
+    this.ctx.waitUntil(work.catch(() => {}));
     try {
       return await work;
     } catch {
@@ -391,6 +537,8 @@ export class ApprovalDesk {
       const text = await request.text();
       if (path === "/previews") return env.PREVIEW ? html(previewPage) : denied();
       if (path === "/confirm" || path === "/list") {
+        // It should be set already. Without it, nothing would look at the go-aheads.
+        this.ctx.waitUntil(this.wake(this.every).catch(() => {}));
         return await this.unready() ?? (path === "/list" ? this.list() : this.confirm(text));
       }
       const body = JSON.parse(text);
@@ -405,7 +553,7 @@ export class ApprovalDesk {
         }
       }
       switch (path) {
-        case "/api/confirm/start": return Response.json(this.start(body), { headers });
+        case "/api/confirm/start": return Response.json(await this.start(body), { headers });
         case "/api/confirm/result": return Response.json(this.result(body), { headers });
         case "/api/confirm/finish": return Response.json(await this.finish(body), { headers });
         default: return denied();

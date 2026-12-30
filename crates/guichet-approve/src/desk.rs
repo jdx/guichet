@@ -107,7 +107,7 @@ impl Desk {
         let (go, covers) = match (action, targets.as_slice()) {
             (Action::WhenDone, [target]) => {
                 let decided = pending::decided(self, target)?;
-                let go = pending::go_ahead(Api(&self.github), self, target);
+                let go = pending::go_ahead(Api(&self.github), self, target, None);
                 let (go, covers) = wait(go)?;
                 (Some((go, decided)), covers)
             }

@@ -375,6 +375,16 @@ pub async fn look_at<H: Host>(
     Ok(Look { pull, seen })
 }
 
+impl Before {
+    /// The same in less space. The next look reads the files again.
+    pub fn without_files(self) -> Self {
+        Self {
+            files: None,
+            ..self
+        }
+    }
+}
+
 const FILES: &str = "the list of files";
 const CONTENT: &str = "what is in a file";
 

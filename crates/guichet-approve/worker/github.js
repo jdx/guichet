@@ -115,27 +115,45 @@ export class GitHub {
 
   /** Reads of one repository share a token. GitHub's last for an hour. */
   readToken(repository) {
-    const known = this.tokens.get(repository);
-    if (known && Date.now() < known.until) return known.token;
-    const token = this.token(repository, (allowed) => ({
+    return this.shared(repository, () => this.token(repository, (allowed) => ({
       checks: "read", pull_requests: "read",
       // Asking for more than the app has would fail.
       ...(allowed.statuses && { statuses: "read" }),
       // Only private repositories need it, for cancelled checks that a newer run replaced.
       ...(allowed.actions && { actions: "read" }),
-    }));
+    })));
+  }
+
+  shared(name, make) {
+    const known = this.tokens.get(name);
+    if (known && Date.now() < known.until) return known.token;
+    const token = make();
     const entry = { token, until: Date.now() + 45 * 60_000 };
-    this.tokens.set(repository, entry);
+    this.tokens.set(name, entry);
     token.catch(() => {
-      if (this.tokens.get(repository) === entry) this.tokens.delete(repository);
+      if (this.tokens.get(name) === entry) this.tokens.delete(name);
     });
     return token;
   }
 
   /** The app may have got more permissions since the last page. Only a new token has them. */
   renew() {
-    for (const repository of this.refused) this.tokens.delete(repository);
+    for (const repository of this.refused) {
+      this.tokens.delete(repository);
+      this.tokens.delete("issues " + repository);
+    }
     this.refused.clear();
+  }
+
+  /** A token for GraphQL. Without the permission, the list of issues could be empty and look complete. */
+  issuesToken(repository) {
+    return this.shared("issues " + repository, () => this.token(repository, (allowed) => {
+      const missing = ["issues", "statuses"].filter((name) => !allowed[name]);
+      if (missing.length) {
+        throw problem("the app needs the permission to read " + missing.join(" and ") + " for \"merge when it's done\"");
+      }
+      return { checks: "read", pull_requests: "read", statuses: "read", issues: "read" };
+    }));
   }
 
   async read(repository, path) {
@@ -145,6 +163,13 @@ export class GitHub {
     if (answer.status === 200 && /\/pulls\/\d+$/.test(path) && parse(answer).base?.repo?.id !== id) {
       throw problem("GitHub answered with another repository. Check its id in REPOSITORIES");
     }
+    return answer;
+  }
+
+  /** A query to GraphQL. Its token can't change anything. */
+  async query(repository, body) {
+    const answer = await send("/graphql", await this.issuesToken(repository), body);
+    if (answer.status === 401 || answer.status === 403) this.refused.add(repository);
     return answer;
   }
 

@@ -1,7 +1,7 @@
 //! The go-aheads for "merge it when it's done" that aren't over yet: giving one, ending
 //! one, and what a program has to remember about it.
 
-use crate::desk::{Keeper, Outcome, Target};
+use crate::desk::{Keeper, Outcome, Shown, Target};
 use crate::done::{GoAhead, Rules, Verdict, excused, judge};
 use crate::github::{Api, Host};
 use crate::journal::{Entry, Event, approved};
@@ -138,7 +138,7 @@ impl Progress {
             .cloned()
     }
 
-    fn set(&self, pending: &Pending, known: Known) {
+    pub fn set(&self, pending: &Pending, known: Known) {
         let mut all = self.known.lock().unwrap_or_else(|e| e.into_inner());
         all.insert(key(pending), known);
     }
@@ -165,11 +165,13 @@ pub fn decided(memory: &impl Memory, target: &Target) -> Result<usize> {
 }
 
 /// What a go-ahead for `target` would be, and what it excuses. The owner has to know that
-/// before the passkey. Whatever comes later isn't covered.
+/// before the passkey. Whatever comes later isn't covered. `shown` is what the page showed, if
+/// the program knows.
 pub async fn go_ahead<H: Host>(
     api: Api<'_, H>,
     memory: &impl Memory,
     target: &Target,
+    shown: Option<&Shown>,
 ) -> Result<(GoAhead, Vec<String>)> {
     let Target {
         repository, number, ..
@@ -182,6 +184,10 @@ pub async fn go_ahead<H: Host>(
     ensure!(
         seen.commit == target.commit,
         "it has a new commit. Load the page again"
+    );
+    ensure!(
+        shown.is_none_or(|shown| *shown == Shown::of(repository, &look.pull, &[])),
+        "what it goes into has changed, and its files with it. Load the page again"
     );
     let go = GoAhead::new(&seen);
     // Nothing has changed since, so these are about the pull request itself.
