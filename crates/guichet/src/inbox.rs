@@ -116,7 +116,9 @@ pub fn json(answer: &Value) -> Result<String> {
     let mut json = String::with_capacity(text.len());
     for c in text.chars() {
         if c != '\n' && is_hidden(c) {
-            json.push_str(&format!("\\u{:04x}", u32::from(c)));
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json.push_str(&format!("\\u{unit:04x}"));
+            }
         } else {
             json.push(c);
         }
@@ -290,10 +292,11 @@ impl Lines {
     }
 }
 
-/// It controls the terminal, or changes the direction of the text around it.
+/// It controls the terminal, changes the direction of the text around it, or is invisible and
+/// could hide something from people that an agent reads.
 fn is_hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 #[cfg(test)]
@@ -337,10 +340,12 @@ mod tests {
     #[test]
     fn a_title_cant_change_the_terminal() {
         let mut answer = answer();
-        let title = "a\u{1b}[2Jb\nStuck\u{9b}1m\u{202e}c";
+        let title = "a\u{1b}[2Jb\nStuck\u{9b}1m\u{202e}c\u{61c}\u{e0041}d";
         answer["waiting"]["rows"][0]["title"] = title.into();
         let shown = text(answer.clone(), true).unwrap();
-        assert!(shown.contains("Never answered: a\u{fffd}[2Jb\u{fffd}Stuck\u{fffd}1m\u{fffd}c\n"));
+        assert!(shown.contains(
+            "Never answered: a\u{fffd}[2Jb\u{fffd}Stuck\u{fffd}1m\u{fffd}c\u{fffd}\u{fffd}d\n"
+        ));
         let json = json(&answer).unwrap();
         assert!(!json.chars().any(|c| c != '\n' && is_hidden(c)), "{json}");
         // It is still the same.
