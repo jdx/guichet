@@ -321,9 +321,9 @@ impl<H: Host, M: Memory> Later<'_, H, M> {
         };
         // It may be there, so it has to be watched in any case.
         if let Err(e) = logged {
-            self.remember(pending, |known| {
-                known.waits = vec![format!("the log failed: {e:#}")];
-            });
+            let problem = format!("the log failed: {e:#}");
+            self.memory.report(pending, &problem);
+            self.remember(pending, |known| known.waits = vec![problem]);
         }
         Ok(Some(Pending {
             marked: Some(commit.clone()),

@@ -96,6 +96,10 @@ pub trait Memory: Keeper {
         self.progress().set(pending, known);
     }
 
+    /// Tell whoever runs the program about a problem that nothing waits for. It is already
+    /// remembered, so a program that can't print anything has nothing to do.
+    fn report(&self, _pending: &Pending, _problem: &str) {}
+
     /// Wait between two looks at a pull request that was just marked.
     fn pause(&self) -> impl Future<Output = ()>;
 
