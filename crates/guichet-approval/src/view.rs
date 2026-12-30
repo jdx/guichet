@@ -205,7 +205,8 @@ impl State {
 
     /// Whether CI is known to have nothing against it.
     fn ready(&self) -> bool {
-        (self.checks.as_ref()).is_ok_and(|c| c.failed.is_empty() && c.running == 0)
+        (self.checks.as_ref())
+            .is_ok_and(|c| c.failed.is_empty() && c.running == 0 && c.unread.is_none())
     }
 
     /// Why it may have an approval to take back.

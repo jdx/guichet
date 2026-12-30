@@ -9,12 +9,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { createServer } from "node:http";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 const port = Number(process.env.APPROVAL_TEST_PORT || 8894);
 const origin = "http://localhost:" + port;
-const pr = "https://github.com/example/widget/pull/7";
+const pr = (number) => "https://github.com/example/widget/pull/" + number;
 const hash = (data) => createHash("sha256").update(data).digest();
 const text = (data) => data.toString("base64url");
 const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -108,10 +109,11 @@ test("a long paste over a terminal verifies without echoing the response", {
   assert.notEqual(retry.publicKey.challenge, options.publicKey.challenge);
 });
 
-test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 120000 }, async (t) => {
+/** Run the Worker with a passkey, and with `hub.js` as GitHub. */
+async function serve(t) {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["index.js", "page.js", "browser.js", "page.css", "github.js", "build"]) {
+  for (const file of ["index.js", "page.js", "browser.js", "page.css", "github.js", "hub.js", "build"]) {
     cpSync(join(import.meta.dirname, file), join(dir, file), { recursive: true });
   }
   const config = JSON.parse(readFileSync(join(import.meta.dirname, "wrangler.jsonc")));
@@ -119,63 +121,68 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   config.main = "test.js";
   writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(config));
   writeFileSync(join(dir, "test.js"), `
-    import worker, { ApprovalDesk } from "./index.js";
-    export { ApprovalDesk };
+    import worker, { ApprovalDesk as Desk } from "./index.js";
+    import { answer, fresh } from "./hub.js";
+    let hub = fresh();
+    const real = globalThis.fetch;
+    // With \`hub.real\`, the request goes over the network to a server of the test.
+    globalThis.fetch = async (url, options) => hub.real
+      ? real(url.replace("https://api.github.com", hub.real), options)
+      : answer(hub, url, options);
+    // Whatever the Worker isolate shares with the object, the test only changes it here.
+    export class ApprovalDesk extends Desk {
+      async fetch(request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/hub") {
+          const change = await request.json();
+          if (change) hub = change;
+          return Response.json(hub);
+        }
+        if (pathname === "/abort") this.ctx.abort();
+        if (pathname === "/settings") {
+          this.original ??= this.env;
+          this.env = { ...this.original, ...await request.json() };
+          this.rules = null;
+          return new Response();
+        }
+        if (pathname === "/log") return Response.json(this.entries().map((entry) => JSON.parse(entry)));
+        if (pathname === "/earlier") {
+          this.sql.exec("INSERT INTO journal VALUES (?, ?, ?, ?)", ...await request.json());
+          return new Response();
+        }
+        return super.fetch(request);
+      }
+    }
     export default {
-      fetch(req, env, ctx) {
-        switch (new URL(req.url).pathname) {
+      async fetch(req, env, ctx) {
+        const { pathname } = new URL(req.url);
+        const desk = env.DESK.getByName("owner");
+        switch (pathname) {
           case "/unsigned": return worker.fetch(new Request(new URL("/", req.url)), env, {});
-          case "/direct": return env.DESK.getByName("owner").fetch("https://desk/start", { method: "POST", body: "{}" });
+          case "/direct": return desk.fetch("https://desk/api/confirm/start", { method: "POST", body: "{}" });
+          case "/hub": case "/log": case "/earlier": case "/abort": case "/settings":
+            return desk.fetch("https://desk" + pathname, { method: "POST", body: await req.text() });
           default: return worker.fetch(req, env, ctx);
         }
       },
-    };
-    let reads = 0;
-    globalThis.fetch = async (url, init) => {
-      // Exercise workerd's request validation before simulating GitHub.
-      const request = new Request(url, init);
-      if (request.redirect === "follow") throw Error("must not forward credentials");
-      const { body, headers, signal } = init;
-      if (!(signal instanceof AbortSignal)) throw Error("missing GitHub deadline");
-      if (url.endsWith("/redirect/installation")) {
-        return Response.json({ id: 10 }, { status: 302, headers: { Location: "https://example.org/" } });
-      }
-      if (url.endsWith("/installation")) return Response.json({ id: 10 });
-      if (url.endsWith("/access_tokens")) {
-        const {repository_ids, permissions} = JSON.parse(body);
-        if (String(repository_ids) !== "9") throw Error();
-        return Response.json({ token: JSON.stringify(permissions) });
-      }
-      if (url.endsWith("/pulls/7") && headers.Authorization === 'Bearer {"pull_requests":"read"}') {
-        reads++;
-        return Response.json({number:7, state:"open", merged_at:null,
-          base:{ref:"main",repo:{id:9, full_name:"example/widget",default_branch:"main"},sha:"b".repeat(40)},
-          head:{sha:(reads === 2 ? "c" : "a").repeat(40)}});
-      }
-      if (url.endsWith("/check-runs") && headers.Authorization === 'Bearer {"checks":"write"}') {
-        const check = JSON.parse(body);
-        if (check.head_sha !== "a".repeat(40) || check.name !== "owner-approval") throw Error();
-        return Response.json({...check, id:99, app:{id:8}});
-      }
-      throw Error("unknown request");
     };
   `);
   const app = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const { passkey, enrollmentLink, enrollmentOptions } = await enroll();
   const vars = {
     ORIGIN: origin, OWNER: "owner@example.org", APP_ID: "8",
-    REPOSITORIES: JSON.stringify({ "example/widget": 9, "example/redirect": 10 }),
+    REPOSITORIES: JSON.stringify({ "example/widget": 9 }),
     APP_KEY: app.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
-    INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey,
+    INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey, GUICHET: "https://guichet.example.org/",
   };
   writeFileSync(join(dir, ".dev.vars"), Object.entries(vars).map(([k,v]) => k+"='"+v+"'").join("\n"));
   const child = spawn("wrangler", ["dev", "--local", "--port", String(port)], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => child.kill());
   let log = "";
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { log += chunk; });
-  async function request(path, body, from = origin) {
+  async function request(path, body, from = origin, signal) {
     const headers = { host: "localhost:" + port, origin: from, "sec-fetch-site": "same-origin", "content-type": "application/json" };
-    return fetch(origin + path, body ? { method: "POST", headers, body: JSON.stringify(body) } : {});
+    return fetch(origin + path, body !== undefined ? { method: "POST", headers, body: JSON.stringify(body), signal } : {});
   }
   for (let i=0; i<60; i++) {
     if (await request("/").catch(() => null)) break;
@@ -184,11 +191,60 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   }
   t.after(() => { if (!t.passed) console.log(log.slice(-1800)); });
   assert.equal((await request("/")).status, 200);
-  const css = await request("/page.css");
+  return { request, enrollmentLink, enrollmentOptions };
+}
+
+/** What a browser does with the pages. */
+function owner({ request }) {
+  const post = async (path, body, signal) => (await request(path, body, origin, signal)).json();
+  const hub = async (change) => {
+    const now = await post("/hub", null);
+    if (!change) return now;
+    change(now);
+    return post("/hub", now);
+  };
+  async function open(numbers, action) {
+    const query = numbers.map((number) => "pr=" + pr(number)).join("&");
+    const response = await request("/confirm?" + (action ? "action=" + action + "&" : "") + query);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    const page = /data-page="([^"]+)"/.exec(html)?.[1];
+    const unescape = (value) => JSON.parse(value.replaceAll("&quot;", '"'));
+    const boxes = [...html.matchAll(/data-target="([^"]+)"/g)].map((match) => unescape(match[1]));
+    const button = [...html.matchAll(/data-targets="([^"]+)"/g)].flatMap((match) => unescape(match[1]));
+    return { html, page, targets: boxes.length ? boxes : button };
+  }
+  const start = (page, targets, action = "approve") => request("/api/confirm/start", { action, targets, page });
+  async function confirm({ page, targets }, action, flags) {
+    const response = await start(page, targets, action);
+    const answer = await response.json();
+    assert.equal(response.status, 200, answer.error);
+    return { id: answer.id, targets, credential: credential(answer.options, false, flags) };
+  }
+  async function approve(shown, action) {
+    const { outcomes, error } = await post("/api/confirm/finish", await confirm(shown, action));
+    assert.ok(outcomes, error);
+    return outcomes;
+  }
+  return { post, hub, open, start, confirm, approve };
+}
+
+const done = (outcomes) => Object.fromEntries(outcomes.map((o) => [o.number, o.done]));
+
+test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000 }, async (t) => {
+  const server = await serve(t);
+  const { request, enrollmentLink, enrollmentOptions } = server;
+  const { hub, open } = owner(server);
+  await hub((now) => { now.statuses = true; });
+  const { html: allowed } = await open([7]);
+  assert.match(allowed, /CI has passed/);
+  assert.doesNotMatch(allowed, /can't tell whether CI has passed/);
+  for (const path of ["/page.css", "/page.js", "/choice.js"]) assert.equal((await request(path)).status, 200);
+  const css = await request("/enroll.css");
   assert.equal(css.headers.get("content-type"), "text/css");
   assert.match(await css.text(), /color-scheme: light dark/);
   // Use the served script without any Worker globals.
-  const script = await (await request("/page.js")).text();
+  const script = await (await request("/enroll.js")).text();
   const html = await (await request("/enroll")).text();
   assert.match(html, /href="\/enroll">Start over<\/a>/);
   const selectors = new Set([...html.matchAll(/ id="([^"]+)"/g)].map(match => "#" + match[1]));
@@ -241,44 +297,254 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   input.value = JSON.stringify(enrollmentOptions);
   input.oninput();
   assert.equal(manual.disabled, false);
-  assert.equal((await request("/unsigned")).status, 403);
-  assert.equal((await request("/direct")).status, 403);
-  assert.equal((await request("/start", { pr }, "https://other.example")).status, 403);
-  assert.equal((await request("/start", { pr: pr.replace("widget", "other") })).status, 403);
-  for (const [url, stage, message] of [
-    [pr + "/files", "link", /URL/],
-    [pr.replace("widget", "other"), "repository", /REPOSITORIES/],
-    [pr.replace("widget", "redirect"), "installation", /installation/],
-    [pr.replace("/7", "/8"), "read", /Cannot read/],
-  ]) {
-    elements = {};
-    const response = await request("/start", { pr: url });
-    assert.equal(response.status, 403);
-    assert.deepEqual(await response.clone().json(), { stage });
-    await runInNewContext(script, {
-      document, URL, location: new URL(origin + "/confirm?pr=" + encodeURIComponent(url)),
-      fetch: async () => response,
+});
+
+test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (t) => {
+  const server = await serve(t);
+  const { request } = server;
+  const { post, hub, open, start, confirm, approve } = owner(server);
+  const marks = async () => (await hub()).marks;
+  const finish = (body) => request("/api/confirm/finish", body);
+  const anew = async (change = () => {}) => {
+    const { fresh } = await import("./hub.js");
+    await post("/hub", fresh());
+    await hub(change);
+  };
+
+  await t.test("only the signed-in owner gets anywhere", async () => {
+    assert.equal((await request("/unsigned")).status, 403);
+    assert.equal((await request("/direct")).status, 403);
+    const { page, targets } = await open([7]);
+    const body = { action: "approve", targets, page };
+    assert.equal((await request("/api/confirm/start", body, "https://other.example")).status, 403);
+    assert.equal((await request("/confirm?other=1")).status, 400);
+  });
+
+  await t.test("a page shows what it is about", async () => {
+    await anew((now) => { now.files[8] = ".github/workflows/ci.yml"; });
+    const { html, targets } = await open([7, 8]);
+    assert.match(html, /Reading 2 pull requests from GitHub/);
+    assert.match(html, /Approve these pull requests\?/);
+    assert.match(html, /\.github\/workflows\/ci\.yml/);
+    assert.match(html, /href="https:\/\/guichet\.example\.org\/"/);
+    // Its check runs passed, but the app may not read commit statuses here.
+    assert.match(html, /CI isn't known to have passed on 2 of these 2/);
+    assert.match(html, /can't tell whether CI has passed/);
+    assert.deepEqual(targets.map((t) => t.number).sort(), [7, 8]);
+    assert.match((await open(Array.from({ length: 51 }, (_, i) => i + 1))).html, /At most 50/);
+    const { html: other } = await open([99]);
+    assert.match(other, /Nothing can be approved here/);
+    const elsewhere = await (await request("/confirm?pr=https://github.com/example/other/pull/7")).text();
+    assert.match(elsewhere, /isn't a pull request in a configured repository/);
+  });
+
+  await t.test("a page says which part of the setup is wrong", async () => {
+    const page = async () => (await request("/confirm?pr=" + pr(7))).text();
+    await anew();
+    const settings = {
+      APP_KEY: ["not a key", /Check that APP_KEY is/],
+      PASSKEY: ["not a passkey", /Check PASSKEY/],
+      REPOSITORIES: ["not a list", /Check REPOSITORIES/],
+      APP_ID: ["not a number", /Check APP_ID/],
+    };
+    for (const [name, [value, expected]] of Object.entries(settings)) {
+      await request("/settings", { [name]: value });
+      const text = await page();
+      assert.match(text, expected);
+      // A setting can be secret.
+      assert.ok(!text.includes(value), text);
+    }
+    await request("/settings", {});
+    await hub((now) => { now.uninstalled = true; });
+    assert.match(await page(), /no installation, but answered 404\. Check APP_ID/);
+    await hub((now) => { now.uninstalled = false; now.refused = true; });
+    assert.match(await page(), /no token, but answered 422\. Check the repository.{1,6}s id/);
+    await hub((now) => { now.refused = false; });
+    assert.match((await open([7])).html, /Approve this pull request\?/);
+    assert.match((await open([98])).html, /GitHub answered 404/);
+    assert.deepEqual(await marks(), []);
+  });
+
+  await t.test("several and a whole stack go together", async () => {
+    await anew();
+    // What #3 is on top of comes along.
+    const shown = await open([7, 3]);
+    assert.deepEqual(shown.targets.map((t) => t.number).sort(), [1, 2, 3, 7]);
+    const outcomes = await approve(shown);
+    assert.deepEqual(done(outcomes), { 1: true, 2: true, 3: true, 7: true });
+    const stack = (await marks()).map(([commit]) => commit).filter((commit) => commit !== "d");
+    assert.deepEqual(stack, ["a", "b", "c"]);
+    assert.match((await open([7, 3])).html, /Already approved/);
+  });
+
+  await t.test("the lowest of a stack goes alone, and an upper one doesn't", async () => {
+    await anew();
+    const shown = await open([3]);
+    const only = (number) => ({ ...shown, targets: shown.targets.filter((t) => t.number === number) });
+    const [refused] = await approve(only(2));
+    assert.match(refused.message, /on top of #1, which isn't approved/);
+    assert.deepEqual(done(await approve(only(1))), { 1: true });
+    assert.deepEqual(await marks(), [["a", "success"]]);
+    // Now it is approved already, so this is enough.
+    assert.deepEqual(done(await approve(only(2))), { 2: true });
+  });
+
+  await t.test("what changed after the page isn't approved", async () => {
+    const other = "9".repeat(40);
+    const cases = {
+      "a new commit": [(p) => { p[7].head.sha = other; }, { 7: false, 8: true }],
+      "another base commit": [(p) => { p[7].base.sha = other; }, { 7: false, 8: true }],
+      "another branch": [(p) => { p[7].base.ref = "release"; }, { 7: false, 8: true }],
+      closed: [(p) => { p[7].state = "closed"; }, { 7: false, 8: true }],
+      merged: [(p) => { p[7].merged_at = "2026-01-02T03:04:05Z"; }, { 7: false, 8: true }],
+      "another repository": [(p) => { p[7].base.repo.id = 4; }, { 7: false, 8: true }],
+      "a new commit below": [(p) => { p[1].head.sha = other; }, { 1: false, 2: false, 3: false }],
+      "the middle of a stack": [(p) => { p[2].base.sha = other; }, { 1: true, 2: false, 3: false }],
+      "one put in between": [(p, now) => {
+        p[4] = { ...p[8], number: 4, head: { ...p[8].head, ref: "part-4" }, base: p[2].base, stack: p[2].stack };
+        p[2] = { ...p[2], base: { ...p[2].base, ref: "part-4", sha: p[8].head.sha } };
+        now.stack = [1, 4, 2, 3];
+      }, { 1: true, 2: false, 3: false }],
+      "GitHub is down": [(_, now) => { now.down = true; }, { 7: false, 8: false }],
+    };
+    for (const [what, [change, expected]] of Object.entries(cases)) {
+      await anew();
+      const shown = await open(Object.keys(expected));
+      const body = await confirm(shown);
+      await hub((now) => change(now.pulls, now));
+      const { outcomes } = await post("/api/confirm/finish", body);
+      assert.deepEqual(done(outcomes), expected, what);
+      assert.equal((await marks()).length, Object.values(expected).filter(Boolean).length, what);
+    }
+  });
+
+  await t.test("only what this page showed can be confirmed", async () => {
+    await anew();
+    const seven = await open([7]);
+    const eight = await open([8]);
+    const refused = async (page, targets, action) => {
+      const response = await start(page, targets, action);
+      assert.equal(response.status, 422);
+      return (await response.json()).error;
+    };
+    assert.match(await refused(seven.page, eight.targets), /isn't what the page showed/);
+    assert.match(await refused(seven.page, seven.targets, "withdraw"), /isn't what the page showed/);
+    assert.match(await refused(undefined, seven.targets), /too old/);
+    assert.match(await refused("unknown", seven.targets), /too old/);
+    assert.match(await refused(seven.page, []), /nothing is selected/);
+    assert.match(await refused(seven.page, [...seven.targets, ...seven.targets]), /twice/);
+    // Another tab showed the same commit with another base. This one didn't.
+    await hub((now) => { now.pulls[7].base.sha = "9".repeat(40); });
+    await open([7]);
+    assert.deepEqual(done(await approve(seven)), { 7: false });
+    // The list has to be the same at the end too.
+    const both = await open([7, 8]);
+    const body = await confirm(both);
+    const fewer = { ...body, targets: body.targets.slice(1) };
+    assert.equal((await finish(fewer)).status, 422);
+    assert.equal((await finish(body)).status, 422); // it was used up
+    assert.deepEqual(await marks(), []);
+  });
+
+  await t.test("the passkey has to be fresh and check who it is", async () => {
+    await anew();
+    const shown = await open([7]);
+    assert.equal((await finish(await confirm(shown, "approve", 1))).status, 422);
+    const first = await confirm(shown);
+    const second = await confirm(shown);
+    assert.equal((await finish(first)).status, 422); // only the latest one counts
+    assert.equal((await finish({ ...second, credential: first.credential })).status, 422);
+    assert.deepEqual(await marks(), []);
+    const body = await confirm(shown);
+    // Looking at the changes takes a while. Without the timer, the object would be
+    // evicted meanwhile, and its state with it.
+    await delay(40_000);
+    const answer = await (await finish(body)).json();
+    assert.deepEqual(done(answer.outcomes), { 7: true });
+    // Sent again, it only says what happened.
+    assert.deepEqual(await (await finish(body)).json(), answer);
+    assert.deepEqual(await marks(), [["d", "success"]]);
+  });
+
+  await t.test("it says what worked and what didn't", async () => {
+    await anew((now) => { now.broken = { b: "refuse", d: "lose" }; });
+    const outcomes = await approve(await open([1, 2, 3, 7, 8]));
+    assert.deepEqual(done(outcomes), { 1: true, 2: false, 3: false, 7: false, 8: true });
+    const of = (number) => outcomes.find((o) => o.number === number);
+    assert.match(of(2).message, /GitHub didn't take it/);
+    assert.match(of(3).message, /on top of #2, whose approval didn't work/);
+    assert.deepEqual([of(2).unclear, of(7).unclear], [false, true]);
+    // The log says the same, all with one confirmation.
+    const log = (await post("/log", null)).slice(-10);
+    assert.equal(new Set(log.map((entry) => entry.confirmation)).size, 1);
+    const last = (number) => log.findLast((entry) => entry.number === number).event;
+    assert.deepEqual([1, 2, 3, 7, 8].map(last), ["approved", "refused", "refused", "unconfirmed", "approved"]);
+  });
+
+  await t.test("it goes on when the connection breaks", async () => {
+    await anew((now) => { now.broken = { d: "hold" }; });
+    const body = await confirm(await open([7]));
+    await assert.rejects(post("/api/confirm/finish", body, AbortSignal.timeout(700)));
+    assert.deepEqual(await post("/api/confirm/result", { id: body.id }), { outcomes: null });
+    await delay(3500);
+    const { outcomes } = await post("/api/confirm/result", { id: body.id });
+    assert.deepEqual(done(outcomes), { 7: true });
+    assert.equal((await request("/api/confirm/result", { id: "unknown" })).status, 422);
+  });
+
+  await t.test("it isn't a refusal when the program is cut off", async () => {
+    await anew((now) => { now.broken = { d: "hold" }; });
+    const body = await confirm(await open([7]));
+    const cut = finish(body);
+    await delay(700);
+    await request("/abort", null).catch(() => {});
+    assert.equal((await cut).status, 502);
+    // It was marked, and only the intent is known. So nothing claims a result.
+    assert.deepEqual(await marks(), [["d", "success"]]);
+    assert.equal((await request("/api/confirm/result", { id: body.id })).status, 422);
+    assert.equal((await finish(body)).status, 500);
+    assert.equal((await marks()).length, 1);
+    assert.equal((await post("/log", null)).at(-1).event, "approving");
+  });
+
+  await t.test("requests really reach GitHub, and no redirect is followed", async (t) => {
+    const paths = [];
+    const github = createServer((incoming, response) => {
+      paths.push(incoming.url);
+      const answers = {
+        "/repos/example/widget/installation": { id: 10, permissions: {} },
+        "/app/installations/10/access_tokens": { token: "a token" },
+      };
+      const found = answers[incoming.url];
+      response.writeHead(found ? 200 : 302, { location: "/elsewhere", "content-type": "application/json" });
+      response.end(JSON.stringify(found ?? {}));
     });
-    assert.equal(elements["#url"].value, url);
-    assert.match(elements["[role=status]"].textContent, message);
-  }
-  async function start(flags) {
-    const response = await request("/start", { pr });
-    assert.equal(response.status, 200);
-    const { id, options, target } = await response.json();
-    return { id, target, credential: credential(options, false, flags) };
-  }
-  assert.equal((await request("/finish", await start())).status, 403); // head moved
-  assert.equal((await request("/finish", await start(1))).status, 403); // no user verification
-  const changed = await start();
-  changed.target.number++;
-  assert.equal((await request("/finish", changed)).status, 403);
-  const body = await start();
-  // An idle object forgets everything after about ten seconds, and the deadline of the last
-  // request to GitHub keeps it for twenty. The owner may take longer.
-  await delay(40_000);
-  const result = await request("/finish", body);
-  assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), { check: 99 });
-  assert.equal((await request("/finish", body)).status, 403);
+    github.listen(0, "127.0.0.1");
+    await once(github, "listening");
+    t.after(() => github.close());
+    await anew((now) => { now.real = "http://127.0.0.1:" + github.address().port; });
+    // The object forgets the token that it has.
+    await request("/abort", null).catch(() => {});
+    const { html } = await open([7]);
+    assert.ok(paths.includes("/repos/example/widget/pulls/7"), String(paths));
+    assert.ok(!paths.includes("/elsewhere"));
+    assert.match(html, /GitHub answered 302/);
+    await anew();
+    await request("/abort", null).catch(() => {});
+  });
+
+  await t.test("an approval can be withdrawn, with those on top", async () => {
+    await anew();
+    await approve(await open([3]));
+    const shown = await open([1], "withdraw");
+    assert.deepEqual(shown.targets.map((t) => t.number), [1, 2, 3]);
+    assert.deepEqual(done(await approve(shown, "withdraw")), { 1: true, 2: true, 3: true });
+    assert.deepEqual((await marks()).slice(3).map(([, conclusion]) => conclusion), Array(3).fill("failure"));
+    assert.match((await open([9], "withdraw")).html, /it has no approval/);
+    // One from before this version, of a commit that isn't the newest anymore.
+    const target = { repository: "example/widget", number: 9, base: "0".repeat(40), commit: "9".repeat(40) };
+    await request("/earlier", ["old", Date.now(), JSON.stringify(target), "confirmed 99"]);
+    const old = await open([9], "withdraw");
+    assert.deepEqual(old.targets.map((t) => t.commit), [target.commit]);
+  });
 });

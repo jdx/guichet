@@ -18,8 +18,9 @@ async function send(path, body) {
   });
   if (response.ok) return response.json();
   const answer = await response.json().catch(() => ({}));
-  const message = answer.error || `the program answered ${response.status}`;
-  throw response.status < 500 ? new Refused(message) : new Error(message);
+  // Only the program itself can say that nothing was changed.
+  if (answer.error && response.status < 500) throw new Refused(answer.error);
+  throw new Error(answer.error || `the answer was ${response.status}`);
 }
 
 const withBytes = (list) => (list || []).map((c) => ({ ...c, id: toBytes(c.id) }));
@@ -173,11 +174,12 @@ async function run(button) {
     one.dataset.left,
     one.dataset.why,
   ]);
+  const page = document.querySelector("[data-page]")?.dataset.page;
   const left = leftOut(boxes, others, targets, Boolean(own));
   freeze(true);
   say("Waiting for your passkey…");
   try {
-    const outcomes = await confirm(action, targets, send, askForPasskey, agree);
+    const outcomes = await confirm(action, targets, send, askForPasskey, agree, page);
     show(action, outcomes, left);
   } catch (error) {
     freeze(false);

@@ -1040,7 +1040,13 @@ fn leads_back_to_guichet_only_if_it_knows_where_that_is() {
     let setup = Setup::new();
     let button = r#"href="https://guichet.example/">Back to guichet<"#;
     assert!(setup.get(CONFIRM_SEVEN).text.contains(button));
-    let (_, after) = guichet_approval::page::around("nothing", None);
+    let site = guichet_approval::page::Site {
+        reach: "",
+        first: "Back to the list",
+        guichet: None,
+        repositories: Vec::new(),
+    };
+    let (_, after) = guichet_approval::page::around("nothing", &site);
     assert!(after.contains("Back to the list") && !after.contains("guichet.example"));
 }
 
