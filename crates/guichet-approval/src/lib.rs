@@ -4,6 +4,7 @@
 //! [`done`] decides what an earlier confirmation covers.
 
 pub mod done;
+pub mod github;
 pub mod risk;
 
 use jdx_err::{Result, WrapErr, ensure, err};
