@@ -2,15 +2,15 @@
 
 use crate::desk::{Desk, Target};
 use crate::github::{Api, Pull, wait};
-use crate::journal::{self, Event};
+use crate::journal;
 use crate::parallel;
 use crate::pending::{self, Pending};
+use guichet_approval::pending::Memory;
 use guichet_approval::view;
 pub use guichet_approval::view::*;
 use jdx_err::{Report, Result, ensure, err};
 use jiff::{SignedDuration, Timestamp};
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Loading the page again within this time doesn't ask GitHub again.
@@ -18,39 +18,6 @@ const FRESH: SignedDuration = SignedDuration::from_secs(15);
 /// The list reads the files of this many pull requests of each repository, the
 /// newest ones. The others can be approved on a page of their own.
 pub const MAX_READ: usize = 30;
-
-/// What was merged in the last week. The log knows that.
-fn merged(dir: &Path, now: Timestamp) -> Result<Vec<Merged>> {
-    let mut given = HashMap::new();
-    let mut found = Vec::new();
-    for entry in journal::read(dir)?.into_iter().flatten() {
-        let (Some(repository), Some(number), Some(commit)) =
-            (entry.repository, entry.number, entry.commit)
-        else {
-            continue;
-        };
-        match entry.event {
-            Event::GoAhead => {
-                given.insert(entry.confirmation, commit);
-            }
-            Event::Merged if now.duration_since(entry.at) < SignedDuration::from_hours(7 * 24) => {
-                found.push(Merged {
-                    target: Target {
-                        repository,
-                        number,
-                        commit,
-                    },
-                    at: entry.at,
-                    since: given.get(&entry.confirmation).cloned(),
-                    slipped: entry.detail,
-                });
-            }
-            _ => {}
-        }
-    }
-    found.reverse();
-    Ok(found)
-}
 
 /// The go-ahead of a pull request, with everything that is known about why it is over.
 fn go_ahead(desk: &Desk, repository: &str, number: u64) -> Result<Option<Pending>> {
@@ -61,7 +28,7 @@ fn go_ahead(desk: &Desk, repository: &str, number: u64) -> Result<Option<Pending
 /// Whether nothing has looked at a go-ahead for a while.
 fn stuck(desk: &Desk, pending: &Pending) -> bool {
     // A restart forgets the looks, and the first one may still be on its way.
-    let since = (desk.progress.of(pending).looked_at).unwrap_or(pending.go.at.max(desk.started));
+    let since = (desk.known(pending).looked_at).unwrap_or(pending.go.at.max(desk.started));
     (desk.clock)().duration_since(since) > SignedDuration::from_mins(10)
 }
 
@@ -71,22 +38,7 @@ fn stopped(desk: &Desk, repository: &str) -> Result<Vec<Stopped>> {
     Ok(all
         .map(|one| desk.with_reasons(one))
         .filter(|one| one.repository == repository)
-        .filter(|one| {
-            if one.over {
-                one.marked.is_some()
-            } else {
-                !one.asks.is_empty()
-            }
-        })
-        .map(|one| Stopped {
-            repository: one.repository,
-            number: one.number,
-            why: match one.over {
-                true => "it was withdrawn or replaced".into(),
-                false => one.asks.join(", "),
-            },
-            marked: one.marked.is_some(),
-        })
+        .filter_map(Stopped::of)
         .collect())
 }
 
@@ -161,14 +113,6 @@ pub fn asked(desk: &Desk, pulls: &[(String, u64)], refused: Vec<Refused>) -> Ask
     wait(view::asked(Api(&desk.github), pulls, refused, own))
 }
 
-/// Why it needs the owner again, unless it is over altogether.
-fn asks(pending: Pending) -> Option<Asks> {
-    (!pending.asks.is_empty() && !pending.over).then_some(Asks {
-        why: pending.asks,
-        commit: pending.go.commit,
-    })
-}
-
 fn list(desk: &Desk) -> Listing {
     // The list is still useful without it.
     let (approved, log_problem) = match journal::approved(&desk.config.dir) {
@@ -187,7 +131,8 @@ fn list(desk: &Desk) -> Listing {
     let mut listing = Listing {
         log_problem,
         // If the log can't be read, that is said already.
-        merged: merged(&desk.config.dir, (desk.clock)()).unwrap_or_default(),
+        merged: (journal::entries(&desk.config.dir))
+            .map_or(Vec::new(), |entries| merged(entries, (desk.clock)())),
         down: repositories.iter().all(Result::is_err),
         ..Default::default()
     };
@@ -281,7 +226,7 @@ fn row(
     }
     let asks = match go_ahead(desk, repository, pull.number) {
         Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
-            let known = desk.progress.of(&pending);
+            let known = desk.known(&pending);
             let stuck = stuck(desk, &pending);
             let standing = state.standing(approved_before);
             return Row::Going(Box::new(Going {

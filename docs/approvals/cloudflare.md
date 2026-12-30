@@ -2,9 +2,9 @@
 
 This optional Worker serves one owner with one passkey and their own GitHub
 App. Its first page lists the open PRs. One confirmation approves up to 50 of
-them, also whole stacks, or withdraws their approvals. For several passkeys or
-"merge it when it's done", use the [standalone server](README.md). The two
-share their rules and their pages. The list and large confirmations need the
+them, also whole stacks, or withdraws their approvals. It can also
+[merge a PR when it's done](#merge-when-its-done). For several passkeys, use the
+[standalone server](README.md). The two share their rules and their pages. The list and large confirmations need the
 Workers Paid plan. On the Free plan, only a few PRs fit, because the Worker can send
 [50 requests](https://developers.cloudflare.com/workers/platform/limits/#subrequests) at a time to GitHub.
 Neither the notification Worker nor a central Guichet service needs your key.
@@ -177,6 +177,52 @@ Only one confirmation is open at a time. It ends after two minutes, or when you
 start another one. A page can be confirmed for a day after you load it. Once the
 passkey is accepted, the Worker finishes even if your device loses its
 connection, and the page asks for the result when it is back.
+
+## Merge when it's done
+
+This is off until you turn it on for a repository. You then give your go-ahead once,
+before the reviews and fixes are finished, and the PR merges after them. The
+[standalone server's guide](README.md#what-happens-then) says what it waits for, what
+brings it back to you, what agents have to do and what can still slip through. All of
+that is the same here.
+
+1. Require in the default branch ruleset that conversations are resolved. The Worker
+   doesn't mark anything without that rule.
+2. Give the GitHub App the permission **Issues** read only, and accept it for the
+   installation. It needs **Commit statuses** read only too.
+3. Save the setting `WHEN_DONE` as a secret, like the others. This is an example:
+
+   ```json
+   {
+     "owner": "example",
+     "repositories": {
+       "example/widget": {
+         "ci": ["github-actions:final"],
+         "reviewers": ["coderabbitai", "cursor"]
+       }
+     }
+   }
+   ```
+
+   The names mean the same as in the
+   [standalone server's file](README.md#merge-when-its-done), and the optional ones work
+   too: `lasts_hours`, `patience_hours`, `quiet_bots` and `careful`.
+
+**Merge when it's done** is then next to **Approve**, except for stacks. The first page
+lists what is waiting and for what, what needs you again, and what was merged this way in
+the last week.
+
+- The Worker looks once a minute, and only as long as something waits. At most 15 PRs can
+  wait at a time. Each takes about 180 of the 5000 requests that GitHub allows the app in
+  an hour.
+- If Cloudflare stops the Worker right after it marked a commit, it takes the mark back a
+  minute later, unless GitHub has merged by then.
+- To turn it off, remove `WHEN_DONE`, or take a repository out of it. What still waits
+  there then comes back to you. Another passkey ends every go-ahead too.
+- Leave the repository out that this Worker is deployed from. Otherwise a later change to
+  the Worker could go live without you seeing it.
+
+## The log
 
 The Durable Object's log has the intent before each check is sent, then the
 outcome. An administrator can change the Worker or its storage. Treat this as

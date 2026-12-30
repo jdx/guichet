@@ -3,10 +3,9 @@
 use crate::files::require_private;
 use guichet_approval::done::Rules;
 use guichet_approval::page::Site;
+pub use guichet_approval::settings::WhenDone;
 use jdx_err::{Result, WrapErr, bail, ensure};
-use jiff::SignedDuration;
 use serde::Deserialize;
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use url::{Host, Url};
@@ -37,39 +36,6 @@ pub struct Config {
     /// Only tests use another one.
     #[serde(skip, default = "default_api")]
     pub api: String,
-}
-
-/// The rules of [`guichet_approval::done`].
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WhenDone {
-    /// The login of the owner, which their agents use too.
-    pub owner: String,
-    #[serde(default = "default_lasts")]
-    lasts_hours: u16,
-    #[serde(default = "default_patience")]
-    patience_hours: u16,
-    repositories: BTreeMap<String, Done>,
-}
-
-/// `ci` and `reviewers` can be empty, but not left out: nothing would be waited for.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Done {
-    ci: Vec<String>,
-    reviewers: Vec<String>,
-    #[serde(default)]
-    quiet_bots: Vec<String>,
-    #[serde(default)]
-    careful: Vec<String>,
-}
-
-fn default_lasts() -> u16 {
-    72
-}
-
-fn default_patience() -> u16 {
-    2
 }
 
 fn default_listen() -> SocketAddr {
@@ -143,26 +109,7 @@ impl Config {
             "check_name can't be empty"
         );
         if let Some(when_done) = &self.when_done {
-            ensure!(!when_done.owner.is_empty(), "when_done.owner is empty");
-            ensure!(
-                (1..=24 * 30).contains(&when_done.lasts_hours)
-                    && (1..=when_done.lasts_hours).contains(&when_done.patience_hours),
-                "lasts_hours can be up to 720, and patience_hours can't be longer than that"
-            );
-            for (name, done) in &when_done.repositories {
-                ensure!(
-                    self.repositories.contains(name),
-                    "when_done has {name:?}, which isn't in repositories"
-                );
-                for check in &done.ci {
-                    ensure!(
-                        check
-                            .split_once(':')
-                            .is_some_and(|(app, name)| !app.is_empty() && !name.is_empty()),
-                        "{check:?} isn't a check like github-actions:final"
-                    );
-                }
-            }
+            when_done.check(&self.repositories)?;
         }
         Ok(())
     }
@@ -188,17 +135,7 @@ impl Config {
 
     /// The rules for "merge it when it's done", if it is on for this repository.
     pub fn rules(&self, repository: &str) -> Option<Rules> {
-        let when_done = self.when_done.as_ref()?;
-        let done = when_done.repositories.get(repository)?.clone();
-        Some(Rules {
-            owner: when_done.owner.clone(),
-            ci: done.ci,
-            reviewers: done.reviewers,
-            quiet_bots: done.quiet_bots,
-            careful: done.careful,
-            lasts: SignedDuration::from_hours(when_done.lasts_hours.into()),
-            patience: SignedDuration::from_hours(when_done.patience_hours.into()),
-        })
+        self.when_done.as_ref()?.rules(repository)
     }
 
     /// The pull request that a link is about.
@@ -222,6 +159,7 @@ fn is_repository(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::SignedDuration;
 
     fn config(change: impl Fn(&str) -> String) -> Result<Config> {
         use std::os::unix::fs::PermissionsExt;

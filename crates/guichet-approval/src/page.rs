@@ -165,6 +165,8 @@ pub struct Setup {
     pub repositories: Option<String>,
     pub installed: Option<String>,
     pub passkey: Option<String>,
+    /// This is optional, so it is only a step if something is wrong.
+    pub when_done: Option<String>,
 }
 
 const GUIDE: &str = "https://guichet.jdx.dev/approvals/cloudflare#install";
@@ -193,6 +195,13 @@ pub fn setup(setup: &Setup) -> Markup {
             html! { a href="/enroll" { "The enrollment page" } " shows how to create one. Save what the command prints as " code { "PASSKEY" } "." },
         ),
     ];
+    let when_done = (
+        "Merge when it's done",
+        &setup.when_done,
+        html! { (settings) " Correct " code { "WHEN_DONE" } ", or remove it." },
+    );
+    let optional = setup.when_done.is_some().then_some(when_done);
+    let steps: Vec<_> = steps.into_iter().chain(optional).collect();
     let open = steps.iter().filter(|(_, problem, _)| problem.is_some());
     let title = match open.count() {
         1 => "One step is left before you can approve",
@@ -265,7 +274,7 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
         @if !listing.stopped.is_empty() {
             section {
                 h2 { "These need you" }
-                p.why { "Your go-ahead for them ended. More is shown once GitHub can be read." }
+                p.why { "Your go-ahead for them ended. This page couldn't read everything about them." }
                 ul { @for one in &listing.stopped { (stopped(one)) } }
             }
         }
@@ -297,6 +306,8 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
             if n == 1 { "waits" } else { "wait" }
         ),
     };
+    let (asking, unread): (Vec<_>, Vec<_>) =
+        (listing.unread.iter()).partition(|one| one.asks.is_some());
     let nothing = sure
         && listing.choices.is_empty()
         && behind.is_empty()
@@ -315,6 +326,13 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
                 p { "No pull request is open in the repositories that this page is for." }
                 @if let Some(guichet) = &site.guichet {
                     p.buttons { a.button href=(guichet) { "Back to guichet" } }
+                }
+            }
+            @if !asking.is_empty() {
+                section {
+                    h2 { "These need you" }
+                    p.why { "They are on top of others that this page didn't read. Their own page has all of them." }
+                    ul { @for one in asking { (unread_row(one)) } }
                 }
             }
             (summary(&ready))
@@ -351,20 +369,26 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
                     (waiting(&behind))
                 }
             }
-            @if !listing.unread.is_empty() {
+            @if !unread.is_empty() {
                 (fold(
-                    &format!("{} that this page didn't read", listing.unread.len()),
+                    &format!("{} that this page didn't read", unread.len()),
                     "It reads the files of the newest ones in each repository. Older ones and what is on top of them can be approved on their own page.",
-                    &listing.unread,
-                    true,
+                    html! { @for one in unread { (unread_row(one)) } },
                 ))
             }
             @if !listing.elsewhere.is_empty() {
                 (fold(
                     &format!("{} that can't be approved here", listing.elsewhere.len()),
                     "An approval is only for what goes into the default branch.",
-                    &listing.elsewhere,
-                    false,
+                    html! {
+                        @for one in &listing.elsewhere {
+                            li.result {
+                                span.what { (what(one)) }
+                                span.meta { (plain(&one.reason, MAX_PATH)) }
+                                @if one.standing.is_some() { span.careful { (standing(one)) } }
+                            }
+                        }
+                    },
                 ))
             }
             details.fold {
@@ -538,23 +562,26 @@ fn standing(one: &Refused) -> Markup {
     }
 }
 
-/// Others that are behind a line. `alone` is whether each has a page of its own.
-fn fold(title: &str, why: &str, refused: &[Refused], alone: bool) -> Markup {
+/// Others that are behind a line.
+fn fold(title: &str, why: &str, rows: Markup) -> Markup {
     html! {
         details.fold {
             summary { (title) }
             p.why { (why) }
-            ul {
-                @for one in refused {
-                    li.result data-left=[alone.then_some(&one.what)] data-why=[alone.then_some("This page didn't read it")] {
-                        span.what { (what(one)) }
-                        @if !alone { span.meta { (plain(&one.reason, MAX_PATH)) } }
-                        @if one.standing.is_some() { span.careful { (standing(one)) } }
-                        @if let (true, Some((repository, number))) = (alone, &one.pull) {
-                            span { a href=(format!("/confirm?pr={}", link(repository, *number))) { "Look at it and approve" } }
-                        }
-                    }
-                }
+            ul { (rows) }
+        }
+    }
+}
+
+/// One that has to be approved on its own page.
+fn unread_row(one: &Refused) -> Markup {
+    html! {
+        li.result data-left=(one.what) data-why="This page didn't read it" {
+            span.what { (what(one)) }
+            @if let Some((target, asks)) = &one.asks { (needs_you(asks, target)) }
+            @if one.standing.is_some() { span.careful { (standing(one)) } }
+            @if let Some((repository, number)) = &one.pull {
+                span { a href=(format!("/confirm?pr={}", link(repository, *number))) { "Look at it and approve" } }
             }
         }
     }
@@ -814,7 +841,10 @@ fn stopped(one: &Stopped) -> Markup {
                         "Turn off auto-merge on GitHub to stop that"
                     }
                 }
-                div.links { (changes_on_github(&link)) }
+                div.links {
+                    a href=(format!("/confirm?pr={link}")) { "Look at it" }
+                    (changes_on_github(&link))
+                }
             }
         }
     }

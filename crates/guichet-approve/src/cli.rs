@@ -1,13 +1,13 @@
 use crate::config::{Config, KEY_FILE};
 use crate::desk::Desk;
-use crate::github::{ISSUES, PERMISSIONS};
+use crate::github::{Api, ISSUES, PERMISSIONS, wait};
 use crate::journal;
-use crate::look::look;
 use crate::passkeys::{INVITATION_TIME, Passkeys, grouped};
 use crate::view::Cache;
 use crate::web::{self, App};
 use crate::{Clock, files};
 use guichet_approval::done::{GoAhead, Verdict, judge};
+use guichet_approval::look::look;
 use guichet_approval::text::plain;
 use jdx_err::{Result, WrapErr, bail, bail_exit, err};
 use jiff::Timestamp;
@@ -204,7 +204,15 @@ fn look_at(desk: &Desk, link: &str, now: Timestamp) -> Result<()> {
         .ok_or_else(|| err!("this isn't a link to a pull request of a configured repository"))?;
     let rules = (desk.config.rules(&repository))
         .ok_or_else(|| err!("when_done isn't set for {repository}"))?;
-    let mut look = look(&desk.github, &repository, number, &rules.owner, None, now)?;
+    let look = look(
+        Api(&desk.github),
+        &repository,
+        number,
+        &rules.owner,
+        None,
+        now,
+    );
+    let mut look = wait(look)?;
     // Nobody looked before, but the commit can't be newer than the last change.
     look.seen.commit_since = look.seen.updated_at;
     let seen = &look.seen;

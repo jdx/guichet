@@ -1,8 +1,9 @@
 //! What one look at a pull request finds, from GitHub's answers to the verdict.
 
 use super::*;
-use crate::look::{Look, look};
+use crate::github::{Api, wait};
 use guichet_approval::done::{GoAhead, Rules, Verdict, judge};
+use guichet_approval::look::{Look, look};
 use jdx_err::Result;
 use jiff::SignedDuration;
 
@@ -59,14 +60,15 @@ fn setup() -> Setup {
 
 impl Setup {
     fn look(&self, before: Option<&Look>, now: Timestamp) -> Result<Look> {
-        look(
-            &self.app.desk.github,
+        let before = before.map(Look::before);
+        wait(look(
+            Api(&self.app.desk.github),
             REPOSITORY,
             7,
             "octo-agent",
-            before,
+            before.as_ref(),
             now,
-        )
+        ))
     }
 
     pub fn talk(&self, name: &'static str, value: Value) {
@@ -296,8 +298,8 @@ fn capital_letters_in_a_login_do_not_matter() {
     let setup = setup();
     let github = &setup.app.desk.github;
     let seen = |owner| {
-        let look = look(github, REPOSITORY, 7, owner, None, Timestamp::now());
-        look.unwrap().seen
+        let look = look(Api(github), REPOSITORY, 7, owner, None, Timestamp::now());
+        wait(look).unwrap().seen
     };
     assert!(!seen("octo-agent").for_others);
     assert!(!seen("Octo-Agent").for_others);

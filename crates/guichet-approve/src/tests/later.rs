@@ -3,7 +3,9 @@
 use super::look::{check_run, comment};
 use super::when_done::setup as empty;
 use super::*;
+use crate::github::{Api, until, wait};
 use crate::pending;
+use guichet_approval::pending::Memory;
 use jiff::SignedDuration;
 
 /// A pull request that has a go-ahead, with everything done except its CI.
@@ -44,7 +46,7 @@ impl Setup {
         let Some(pending) = self.pending() else {
             return false;
         };
-        let waits = self.app.desk.progress.of(&pending).waits;
+        let waits = self.app.desk.known(&pending).waits;
         pending.asks.is_empty() && waits.iter().any(|w| w.contains(why))
     }
 
@@ -372,7 +374,7 @@ fn between_looks(setup: &Setup, change: impl FnOnce()) {
         let looking = scope.spawn(|| desk.round());
         let known = || {
             let pending = setup.pending().unwrap();
-            desk.progress.of(&pending).waits.is_empty()
+            desk.known(&pending).waits.is_empty()
         };
         let until = Instant::now() + Duration::from_secs(30);
         while setup.github.world().queries == before || !known() {
@@ -657,7 +659,7 @@ fn a_merge_with_another_commit_is_reported() {
 fn what_is_over_is_forgotten() {
     let setup = setup();
     let pending = setup.pending().unwrap();
-    let known = || setup.app.desk.progress.of(&pending).looked_at.is_some();
+    let known = || setup.app.desk.known(&pending).looked_at.is_some();
     setup.round();
     assert!(known());
     setup.confirm("withdraw", &seven());
@@ -790,7 +792,7 @@ fn a_reason_that_could_not_be_kept_is_kept_later_and_shown() {
     std::fs::create_dir(&log).unwrap();
     // The log is read before the comment, so this is what a look would do then.
     let pending = setup.pending().unwrap();
-    assert!(setup.app.desk.ask(&pending, vec![why.into()]).is_err());
+    assert!(wait(setup.app.desk.later().ask(&pending, vec![why.into()])).is_err());
     setup.talk("comments", json!([]));
     assert!(setup.pending().unwrap().asks.is_empty());
     // The pages know it, and the list also without GitHub.
@@ -871,11 +873,14 @@ fn a_late_merge_names_the_commit_that_was_merged() {
             pull["state"] = "closed".into();
             pull["merged_at"] = Timestamp::now().to_string().into();
         });
+        setup.talk("comments", json!([comment(1, "User", "someone")]));
     });
     let entry = setup.last_entry();
     assert_eq!(entry.event, Event::Merged);
     assert_eq!(entry.commit, Some(commit('b')));
     let detail = entry.detail.unwrap();
+    // It is looked at like any other merge.
+    assert!(detail.contains("someone wrote something"), "{detail}");
     assert!(
         detail.contains("another commit than the marked one"),
         "{detail}"
@@ -904,6 +909,23 @@ fn a_merge_is_reported_with_a_reason_that_only_the_log_has() {
 }
 
 #[test]
+fn reasons_from_everywhere_are_put_together() {
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    let mut entry = setup.last_entry();
+    entry.event = Event::Asked;
+    entry.detail = Some("the first, the second".into());
+    journal::append(setup.dir.path(), &entry).unwrap();
+    let reasons = |pending: &pending::Pending| setup.app.desk.with_reasons(pending.clone()).asks;
+    assert_eq!(reasons(&pending), ["the first, the second"]);
+    // The same ones aren't there twice.
+    pending.asks = vec!["the first".into(), "the second".into()];
+    assert_eq!(reasons(&pending), ["the first", "the second"]);
+    pending.asks = vec!["another".into()];
+    assert_eq!(reasons(&pending), ["another", "the first, the second"]);
+}
+
+#[test]
 fn a_withdrawal_does_not_hide_an_earlier_reason() {
     // Only the log or only this process has the reason, and then the owner withdraws, but
     // GitHub merges all the same.
@@ -925,7 +947,7 @@ fn a_withdrawal_does_not_hide_an_earlier_reason() {
             std::fs::create_dir(&new).unwrap();
             std::fs::remove_file(&log).unwrap();
             std::fs::create_dir(&log).unwrap();
-            assert!(setup.app.desk.ask(&pending, vec![why.into()]).is_err());
+            assert!(wait(setup.app.desk.later().ask(&pending, vec![why.into()])).is_err());
             std::fs::remove_dir(&new).unwrap();
             std::fs::remove_dir(&log).unwrap();
             std::fs::write(&log, text).unwrap();
@@ -972,7 +994,7 @@ fn no_request_starts_after_the_deadline() {
     let github = &setup.app.desk.github;
     let pull = || github.pull("example/widget", 7);
     assert!(pull().is_ok());
-    let late = crate::github::until(Instant::now(), pull).unwrap_err();
+    let late = wait(until(Instant::now(), Api(github).pull("example/widget", 7))).unwrap_err();
     assert!(format!("{late:#}").contains("no time left"), "{late:#}");
     assert!(pull().is_ok());
 }
