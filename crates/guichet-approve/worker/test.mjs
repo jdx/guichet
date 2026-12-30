@@ -43,9 +43,10 @@ function credential(options, registration = false, flags = 5) {
   return { id: text(id), rawId: text(id), type: "public-key", response };
 }
 
+const program = resolve(process.env.CARGO_TARGET_DIR || "target", "debug/guichet-approve");
+
 async function enroll() {
   let enrollmentLink, enrollmentOptions;
-  const program = resolve(process.env.CARGO_TARGET_DIR || "target", "debug/guichet-approve");
   const child = spawn(program, ["enroll-worker", origin]);
   const done = once(child, "close");
   let result = "";
@@ -71,6 +72,42 @@ async function enroll() {
   return { passkey: result.trim(), enrollmentLink, enrollmentOptions };
 }
 
+test("a long paste over a terminal verifies without echoing the response", {
+  skip: !["darwin", "linux"].includes(process.platform), timeout: 15000,
+}, async (t) => {
+  // script allocates a real pseudo-terminal, as an interactive SSH session does.
+  // macOS script needs a pipe instead of Node's socket for standard input.
+  const command = process.platform === "darwin"
+    ? 'cat | script -q /dev/null "$PROGRAM" enroll-worker "$ORIGIN"'
+    : `exec script -qec 'exec "$PROGRAM" enroll-worker "$ORIGIN"' /dev/null`;
+  const child = spawn("/bin/sh", ["-c", command], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, SHELL: "/bin/sh", PROGRAM: program, ORIGIN: origin },
+  });
+  t.after(() => child.kill());
+  const done = once(child, "close");
+  let options;
+  const lines = [];
+  for await (const line of createInterface({ input: child.stdout })) {
+    lines.push(line);
+    if (line.startsWith(origin + "/enroll#")) {
+      options = JSON.parse(new URLSearchParams(new URL(line).hash.slice(1)).get("options"));
+    }
+    if (line.includes("input hidden")) {
+      const response = credential(options, true);
+      // Exceed both the macOS and Linux canonical line limits.
+      child.stdin.end(" ".repeat(8192) + JSON.stringify(response) + "\r");
+    }
+  }
+  assert.equal((await done)[0], 0);
+  assert.ok(lines.some(line => line.includes("Passkey verified locally")));
+  assert.ok(!lines.some(line => line.includes("attestationObject")));
+  assert.equal(JSON.parse(lines.find(line => line.startsWith('{"cred":'))).cred.cred_id, text(id));
+  const retry = (await enroll()).enrollmentOptions;
+  assert.equal(retry.publicKey.user.id, options.publicKey.user.id);
+  assert.notEqual(retry.publicKey.challenge, options.publicKey.challenge);
+});
+
 test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -94,8 +131,15 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
       },
     };
     let reads = 0;
-    globalThis.fetch = async (url, { body, headers, signal }) => {
+    globalThis.fetch = async (url, init) => {
+      // Exercise workerd's request validation before simulating GitHub.
+      const request = new Request(url, init);
+      if (request.redirect === "follow") throw Error("must not forward credentials");
+      const { body, headers, signal } = init;
       if (!(signal instanceof AbortSignal)) throw Error("missing GitHub deadline");
+      if (url.endsWith("/redirect/installation")) {
+        return Response.json({ id: 10 }, { status: 302, headers: { Location: "https://example.org/" } });
+      }
       if (url.endsWith("/installation")) return Response.json({ id: 10 });
       if (url.endsWith("/access_tokens")) {
         const {repository_ids, permissions} = JSON.parse(body);
@@ -120,7 +164,7 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   const { passkey, enrollmentLink, enrollmentOptions } = await enroll();
   const vars = {
     ORIGIN: origin, OWNER: "owner@example.org", APP_ID: "8",
-    REPOSITORIES: JSON.stringify({ "example/widget": 9 }),
+    REPOSITORIES: JSON.stringify({ "example/widget": 9, "example/redirect": 10 }),
     APP_KEY: app.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
     INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey,
   };
@@ -204,6 +248,7 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   for (const [url, stage, message] of [
     [pr + "/files", "link", /URL/],
     [pr.replace("widget", "other"), "repository", /REPOSITORIES/],
+    [pr.replace("widget", "redirect"), "installation", /installation/],
     [pr.replace("/7", "/8"), "read", /Cannot read/],
   ]) {
     elements = {};

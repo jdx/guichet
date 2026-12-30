@@ -4,7 +4,7 @@ export { default as style } from "./page.css" with { type: "text" };
 
 export const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Guichet approvals</title><link rel="stylesheet" href="/page.css"><script src="/page.js" defer></script></head>
+<title>Guichet Approvals</title><link rel="stylesheet" href="/page.css"><script src="/page.js" defer></script></head>
 <body>
 <header><a href="/">Guichet approvals</a><a href="/enroll">Enroll device</a></header>
 <main>
@@ -31,11 +31,12 @@ export const page = `<!doctype html>
     <li id="register">
       <h2>Create a passkey</h2>
       <p id="hint">Open the link from your terminal to enable this step.</p>
+      <p>Your password manager may replace the passkey for this site. Finish setup before using the new one.</p>
       <button class="primary" id="create" disabled>Create passkey</button>
     </li>
     <li id="finish">
       <h2>Return to your terminal</h2>
-      <p>Choose Copy response, then follow the terminal prompt. If it offers to read the clipboard, press Enter without pasting. The command verifies it locally and prints the value for the Worker’s <code>PASSKEY</code> secret.</p>
+      <p>Choose Copy response, paste it into the waiting terminal and press Enter. The paste is hidden, even over SSH. The command verifies it locally and prints the value for the Worker’s <code>PASSKEY</code> secret.</p>
       <div id="result" hidden>
         <div class="row"><button id="copy-response" class="primary">Copy response</button>
           <a href="/enroll">Start over</a></div>
