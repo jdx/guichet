@@ -124,11 +124,21 @@ async function serve(t) {
     import worker, { ApprovalDesk as Desk } from "./index.js";
     import { answer, fresh } from "./hub.js";
     let hub = fresh();
+    let resume;
     const real = globalThis.fetch;
     // With \`hub.real\`, the request goes over the network to a server of the test.
     globalThis.fetch = async (url, options) => hub.real
       ? real(url.replace("https://api.github.com", hub.real), options)
-      : answer(hub, url, options);
+      : fake(url, options);
+    async function fake(url, options) {
+      const response = answer(hub, url, options);
+      if (hub.pauseList && new URL(url).pathname === "/installation/repositories") {
+        hub.pauseList = false;
+        hub.paused = true;
+        await new Promise(resolve => { resume = resolve; });
+      }
+      return response;
+    }
     // Whatever the Worker isolate shares with the object, the test only changes it here.
     export class ApprovalDesk extends Desk {
       async fetch(request) {
@@ -136,6 +146,10 @@ async function serve(t) {
         if (pathname === "/hub") {
           const change = await request.json();
           if (change) hub = change;
+          if (hub.resumeList) {
+            resume();
+            delete hub.resumeList;
+          }
           return Response.json(hub);
         }
         if (pathname === "/abort") this.ctx.abort();
@@ -326,6 +340,18 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     await request("/settings", { REPOSITORIES: null });
     const shown = await open([7]);
     assert.equal(shown.targets.length, 1);
+    // GitHub replies to the older request last, after removal.
+    await hub(h => { h.pauseList = true; });
+    const older = start(shown.page, shown.targets);
+    try {
+      for (let i = 0; i < 100 && !(await hub()).paused; i++) await delay(10);
+      assert.ok((await hub()).paused);
+      await hub(h => { h.selected = []; });
+      assert.equal((await start(shown.page, shown.targets)).status, 422);
+    } finally {
+      await hub(h => { h.resumeList = true; delete h.selected; });
+    }
+    assert.equal((await older).status, 422);
     const selected = { id: 10, app_id: 8, repository_selection: "selected" };
     for (const installs of [[], [selected, selected], [{ ...selected, repository_selection: "all" }],
       [{ ...selected, suspended_at: "2026-01-01" }], [{ ...selected, id: 11 }]]) {

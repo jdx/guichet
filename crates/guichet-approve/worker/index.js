@@ -113,11 +113,14 @@ export class ApprovalDesk {
   async refresh() {
     if (this.env.REPOSITORIES !== undefined) return;
     const github = new GitHub(this.env);
+    // Even a failed newer lookup supersedes this one.
+    const lookup = this.lookup = Symbol();
     try {
       await github.discover();
     } catch {
       throw new Refused("Cannot list repositories. Check the App key and install the App once with selected repositories.");
     }
+    asked(this.lookup === lookup, "Another repository lookup started. Reload the page.");
     this.ctx.storage.transactionSync(() => {
       const pin = (name, id) => {
         this.sql.exec("INSERT OR IGNORE INTO repository_pins VALUES (?, ?)", name, id);
