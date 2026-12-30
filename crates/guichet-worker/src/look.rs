@@ -515,6 +515,25 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_ends_if_a_look_saw_the_closing_before_the_claim_was_saved() {
+        let world = World::new();
+        world.thing("issues/7", "me", Some(1100), &[]);
+        world.notify("Issue", 7, 1101);
+        world.run(1101).unwrap();
+        world.run(1221).unwrap();
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap();
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        // This request began before the closing.
+        ready(world.store.start(item.id, &who, false, time(1099))).unwrap();
+        world.run(1222).unwrap();
+        assert!(ready(world.store.in_progress()).unwrap().is_empty());
+    }
+
+    #[test]
     fn an_open_item_stays_claimed_and_is_looked_at_again() {
         let world = World::new();
         world.thing("issues/7", "me", None, &[]);
