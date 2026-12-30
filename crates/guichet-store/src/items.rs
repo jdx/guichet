@@ -275,6 +275,14 @@ impl Store {
             ),
             sql!(
                 join!(
+                    "UPDATE items SET ignored_at = o.ignored_at FROM place JOIN items o ON o.id = place.old
+                     WHERE place.old <> place.new AND items.id = place.new AND items.ignored_at IS NULL"
+                ),
+                old,
+                new,
+            ),
+            sql!(
+                join!(
                     "UPDATE items SET moved_to = place.new FROM place
                      WHERE place.old <> place.new
                        AND (items.id = place.old OR items.moved_to = place.old)"

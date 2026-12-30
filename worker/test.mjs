@@ -172,6 +172,13 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.equal((await done("--undo"))[0], 0);
   assert.match(await page(), /<a href="#waiting">1 waiting for you</);
   assert.deepEqual(await done("--undo"), [0, "It wasn't marked as done.\n"]);
+  // Whoever writes, what is ignored doesn't come back.
+  const listed = /<a href="#waiting">1 waiting for you</;
+  assert.deepEqual(await tap("/ignore", { item: id }), [303, "/"]);
+  assert.match(await page(), /Ignored: Example 80.*1 ignored</);
+  assert.doesNotMatch(await page(), listed);
+  assert.deepEqual(await tap("/unignore", { item: id }), [303, "/"]);
+  assert.match(await page(), listed);
   assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
   assert.deepEqual(github.requests, [], "GitHub never hears about it");
   const comments = github.pages["/repos/example/widget/issues/80/comments"];
@@ -358,6 +365,15 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   run = await guichet("two", "start", "\nexample/other#4");
   assert.match(run.stderr, /^error: GitHub doesn't show "\\nexample\/other#4" .*\n$/);
 
+  // Also what never sent a notification can be ignored.
+  run = await guichet("one", "ignore", "example/before#3");
+  assert.match(run.stdout, /^Ignored example\/other#3, /);
+  const ignored = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout).ignored?.rows.map(({ name }) => name);
+  assert.deepEqual(await ignored(), ["example/other#3"]);
+  assert.match((await guichet("one", "ignore", "--undo", "example/other#3")).stdout, /isn't ignored/);
+  assert.equal(await ignored(), undefined);
+  assert.match((await guichet("one", "ignore", "example/other#4")).stderr, /can't be ignored/);
+
   const list = async () => (await guichet("one", "list")).stdout.trim().split("\n");
   assert.equal((await list()).length, 2);
   assert.match((await guichet("two", "start", "--take", link)).stdout, /Started/);
@@ -429,7 +445,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo"] : [])]) {
+      for (const path of ["/saved", "/compared", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }

@@ -21,6 +21,16 @@ It comes back when someone writes there again. Agents: only do this when the use
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
+cmd ignore help="Never list something again as waiting for you, whoever writes there" {
+    long_help #"""
+Never list something again as waiting for you, whoever writes there
+
+Your own pull requests stay in their lists. Agents: only do this when the user says so. Nothing on GitHub is changed.
+"""#
+    flag --undo help="Stop ignoring it"
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <LINK> help="A link to it, or `owner/repository#7`"
+}
 cmd inbox help="Show what the page shows: who is waiting for you, and your pull requests" {
     long_help #"""
 Show what the page shows: who is waiting for you, and your pull requests

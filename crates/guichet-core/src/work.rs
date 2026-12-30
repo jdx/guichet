@@ -131,6 +131,28 @@ pub struct StopRequest {
     pub by: Option<Worker>,
 }
 
+/// `guichet ignore`, as the Worker gets it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IgnoreRequest {
+    pub link: String,
+    /// Take it back instead.
+    pub undo: bool,
+}
+
+/// The Worker's answer to an [`IgnoreRequest`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Ignored {
+    Ignored {
+        item: Item,
+    },
+    NotIgnored {
+        item: Item,
+    },
+    /// GitHub has no such thing, or doesn't show it to guichet.
+    Unknown,
+}
+
 /// What came of ending a claim. Also the Worker's answer to a [`StopRequest`].
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]

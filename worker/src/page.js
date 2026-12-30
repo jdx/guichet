@@ -150,20 +150,25 @@ function kind({ closed, mine, answered, url }) {
 }
 
 function waitingView(item, now) {
-  const { id, done, name, url, by, since, closed, claim } = item;
+  const { id, name, url, by, since, closed, claim, ignored = false } = item;
+  // Both are only there for Undo.
+  const done = item.done || ignored;
   const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
   const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
-  return { id, done, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
+  return { id, done, ignored, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
 }
 
-function waitingRow({ id, done, why, title, url, since, meta }) {
+const itemForm = (path, label, id, title, more = "") =>
+  `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
+
+function waitingRow({ id, done, ignored, why, title, url, since, meta }) {
   const text = escape(title);
-  const form = (path, label) =>
-    `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}"><input type="hidden" name="until" value="${seconds(since)}"><button aria-label="${label}: ${text}">${label}</button></form>`;
+  const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
+  const form = (path, label, more) => itemForm(path, label, id, title, more);
   if (done) {
-    return `<div class="row gone" id="w${escape(id)}"><span>Taken off the list: ${text}</span>${form("/undo", "Undo")}</div>`;
+    return `<div class="row gone" id="w${escape(id)}"><span>${ignored ? "Ignored" : "Taken off the list"}: ${text}</span>${form(ignored ? "/unignore" : "/undo", "Undo")}</div>`;
   }
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span>${form("/nothing-to-do", "Done")}</div>`;
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span><div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div></div>`;
 }
 
 /** GitHub's notification doesn't say which report it is about, or whether it is still open. */
@@ -350,14 +355,14 @@ export function view(row, now, timeZone, settings = {}) {
   const missed = doubts(row, now);
   const unsure = [...missed, ...holes(row, now)];
   const sure = !unsure.length;
-  const { items = [], behind = 0, unseen = [], security = [] } = row.waiting ?? {};
+  const { items = [], behind = 0, unseen = [], security = [], ignored = [] } = row.waiting ?? {};
   // The user releases when they choose, so a release never needs them here.
   const { releases, ready, stuck, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
 
   const isFirst = !row.report || behind >= FIRST_START;
   const more = (n) => `${number(n)} more`;
-  const oldest = Math.min(...items.filter(({ done }) => !done).map(({ since }) => seconds(since)));
+  const oldest = Math.min(...items.filter(({ done, ignored }) => !done && !ignored).map(({ since }) => seconds(since)));
   const lists = {
     waiting: {
       reports: reportsView(security, now),
@@ -416,13 +421,20 @@ export function view(row, now, timeZone, settings = {}) {
           })),
         }
       : null,
+    ignored: ignored.length
+      ? {
+          text: `${number(ignored.length)} ignored`,
+          note: "They aren't listed as waiting for you, whoever writes there.",
+          rows: ignored.map(({ id, name, url, title, since }) => ({ id, title: title ?? name, name, url, since, meta: `${name} · ignored ${ago(seconds(since), now)}` })),
+        }
+      : null,
     proof: { overdue, facts },
   };
 }
 
 export function render(row, now, timeZone, nonce, settings = {}) {
   const seen = view(row, now, timeZone, settings);
-  const { waiting, ready, stuck, unseen, rest, work, proof } = seen;
+  const { waiting, ready, stuck, unseen, rest, work, ignored, proof } = seen;
   const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
   const doubt = seen.doubt
     ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
@@ -446,6 +458,10 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     folds.push(fold("rest", rest.text, list(rows)));
   }
   folds.push(work ? fold("work", work.text, list(links(work.rows)), work.open) : `<p class="note" id="work">Nothing is being worked on.</p>`);
+  if (ignored) {
+    const rows = links(ignored.rows).map((link, i) => link + itemForm("/unignore", "Stop ignoring", ignored.rows[i].id, ignored.rows[i].title));
+    folds.push(fold("ignored", ignored.text, `<p class="note">${ignored.note}</p>${list(rows)}`));
+  }
   const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
   folds.push(
     fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts)),

@@ -32,7 +32,7 @@ export function row(change = {}, status = {}) {
   };
 }
 
-export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ...change });
+export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ignored: [], ...change });
 export const pulls = (change) => ({ ready: [], stuck: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
 
 export function item(id, change = {}) {
@@ -40,6 +40,7 @@ export function item(id, change = {}) {
   return {
     id,
     done: false,
+    ignored: false,
     name: `${repo}#${number}`,
     url: `https://github.com/${repo}/${path}/${number}`,
     title: `Example ${number}`,
@@ -104,13 +105,14 @@ const SECURITY = [
   { repo: "example/widget", url: "https://github.com/example/widget/security/advisories", count: 1, newest: at(NOW - 9 * DAY) },
 ];
 const UNSEEN = [{ name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private" }];
+const IGNORED = [{ id: 70, name: "example/lathe#70", url: "https://github.com/example/lathe/issues/70", title: "Yet another <idea>", since: at(NOW - 3 * DAY) }];
 const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list[i % list.length], ...change(i) }));
 
 /** Every state of the page. */
 export const STATES = {
-  normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN }), pulls: pulls({ ready: READY, stuck: STUCK, rest: REST }), work: WORK }),
+  normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, stuck: STUCK, rest: REST }), work: WORK }),
   busy: row({
-    waiting: waiting([{ ...WAITING[0], id: 99, done: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
+    waiting: waiting([{ ...WAITING[0], id: 99, done: true }, { ...WAITING[1], id: 98, ignored: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
     pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),
     work: WORK,
   }),

@@ -66,6 +66,16 @@ It says who had the last word, in case that is newer than what you have seen. Wi
 in `guichet inbox --json`. What guichet hasn't seen on GitHub yet brings the item back as soon
 as it has.
 
+**Ignore** is for what you never want to hear about again: it stays off this list whoever
+writes there, also if they mention you. What you ignore is behind a line at the end of the
+page, where you can stop ignoring it. Your own pull requests stay in their lists. The command
+also works for what isn't on the page:
+
+```bash
+guichet ignore https://github.com/example/widget/issues/7
+guichet ignore --undo https://github.com/example/widget/issues/7
+```
+
 GitHub Apps don't count. If a machine uses an ordinary account, tell the Worker its name.
 Several names are separated by commas:
 
