@@ -126,6 +126,9 @@ hours, or as many as the `STUCK_HOURS` setting says. The page lists the ready an
 the stuck ones, and the others behind a line, with the reasons why they aren't ready. A pull
 request needs work if CI has failed or it has a conflict or open findings.
 
+One with the label `release` is in none of these lists. The page only counts them. guichet knows
+the label after its first look, so a new one can be behind the line for some minutes.
+
 ### Finding them
 
 The user's own pull requests often send no notification. So the Worker searches for the
@@ -219,8 +222,9 @@ changes, and checks that this keeps up.
 ## Text from strangers
 
 Titles are written by anyone, and could be written to mislead an agent. The commands
-that agents run print only the repository, number and link, never a title. Only the
-status page shows titles.
+that agents run for their work print only the repository, number and link, never a title. Only
+the page and `guichet inbox`, which prints what is on it, show titles. The command replaces
+characters that could control the terminal or turn text around.
 
 ## Not there yet
 

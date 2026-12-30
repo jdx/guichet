@@ -1,0 +1,354 @@
+//! What guichet's page shows, for a terminal. The Worker decides what is listed, in which
+//! order and why: `view` in `worker/src/page.js`.
+
+use jdx_err::Result;
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize)]
+struct Inbox {
+    headline: String,
+    state: String,
+    doubt: Option<Doubt>,
+    problems: Vec<String>,
+    waiting: Waiting,
+    ready: Ready,
+    stuck: List,
+    unseen: Option<Fold>,
+    rest: Option<Fold>,
+    work: Option<Fold>,
+    proof: Proof,
+}
+
+#[derive(Deserialize)]
+struct Doubt {
+    title: String,
+    reasons: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Waiting {
+    reports: Option<Reports>,
+    #[serde(flatten)]
+    list: List,
+}
+
+#[derive(Deserialize)]
+struct Ready {
+    approve: Option<Button>,
+    #[serde(flatten)]
+    list: List,
+}
+
+#[derive(Deserialize)]
+struct List {
+    rows: Vec<Row>,
+    more: Option<More>,
+}
+
+/// The page shows the rows from `from` on only after a tap.
+#[derive(Deserialize)]
+struct More {
+    from: usize,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    title: String,
+    name: String,
+    url: String,
+    /// Why it is there. What isn't ready has a list of reasons, which `meta` has too.
+    why: Option<Value>,
+    meta: Option<String>,
+    /// Taken off the list, but it can still be undone.
+    #[serde(default)]
+    done: bool,
+    next: Option<Button>,
+}
+
+#[derive(Deserialize)]
+struct Button {
+    label: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct Reports {
+    why: String,
+    title: String,
+    repos: Vec<Repo>,
+    meta: String,
+}
+
+#[derive(Deserialize)]
+struct Repo {
+    repo: String,
+    url: String,
+    count: u64,
+}
+
+/// Something that the page shows only after a tap, unless it is `open`.
+#[derive(Deserialize)]
+struct Fold {
+    text: String,
+    note: Option<String>,
+    #[serde(default)]
+    open: bool,
+    rows: Vec<Row>,
+    approvals: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Proof {
+    overdue: bool,
+    facts: Vec<Fact>,
+}
+
+#[derive(Deserialize)]
+struct Fact {
+    text: String,
+}
+
+/// The Worker's answer as JSON. Nothing in it is left out, also if this command doesn't know it.
+pub fn json(answer: &Value) -> Result<String> {
+    let text = serde_json::to_string_pretty(answer)?;
+    let mut json = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\n' && is_hidden(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            json.push(c);
+        }
+    }
+    Ok(json)
+}
+
+/// The Worker's answer for people. With `all`, also what the page shows only after a tap.
+pub fn text(answer: Value, all: bool) -> Result<String> {
+    let inbox: Inbox = serde_json::from_value(answer)?;
+    let mut out = Lines::default();
+    out.line(0, &inbox.state);
+    if let Some(doubt) = &inbox.doubt {
+        out.line(0, &format!("{}:", doubt.title));
+        out.lines(2, &doubt.reasons);
+    }
+    if !inbox.problems.is_empty() {
+        out.line(0, "A setting is wrong:");
+        out.lines(2, &inbox.problems);
+    }
+    out.blank();
+    out.line(0, &inbox.headline);
+
+    let waiting = &inbox.waiting;
+    if waiting.reports.is_some() || !waiting.list.rows.is_empty() {
+        out.heading("Waiting for you");
+    }
+    if let Some(reports) = &waiting.reports {
+        out.line(2, &format!("{}: {}", reports.why, reports.title));
+        for Repo { repo, url, count } in &reports.repos {
+            out.line(4, &format!("{repo} ({count}) {url}"));
+        }
+        out.line(4, &reports.meta);
+    }
+    out.list(&waiting.list, all, |out, row| {
+        if row.done {
+            out.line(2, &format!("Taken off the list: {}", row.title));
+        } else {
+            out.line(2, &format!("{}: {}", row.why(), row.title));
+            out.line(4, row.meta());
+            out.line(4, &row.url);
+        }
+    });
+
+    if !inbox.ready.list.rows.is_empty() {
+        out.heading("Ready to merge");
+    }
+    out.list(&inbox.ready.list, all, |out, row| {
+        out.line(2, &row.title);
+        out.line(4, row.meta());
+        out.line(4, &row.url);
+        // Merging happens at the address above.
+        if let Some(next) = row.next.as_ref().filter(|next| next.url != row.url) {
+            out.line(4, &format!("{}: {}", next.label, next.url));
+        }
+    });
+    if let Some(approve) = &inbox.ready.approve {
+        out.line(2, &format!("{}: {}", approve.label, approve.url));
+    }
+
+    if !inbox.stuck.rows.is_empty() {
+        out.heading("Stuck");
+    }
+    out.list(&inbox.stuck, all, |out, row| {
+        out.line(2, &row.title);
+        out.line(4, &format!("{} · {}", row.name, row.why()));
+        out.line(4, &row.url);
+    });
+
+    out.blank();
+    for fold in [&inbox.unseen, &inbox.rest, &inbox.work]
+        .into_iter()
+        .flatten()
+    {
+        out.line(0, &fold.text);
+        if !all && !fold.open {
+            out.is_folded = true;
+            continue;
+        }
+        if let Some(note) = &fold.note {
+            out.line(2, note);
+        }
+        for row in &fold.rows {
+            out.line(2, &row.title);
+            out.line(4, row.meta());
+            out.line(4, &row.url);
+        }
+        if let Some(page) = &fold.approvals {
+            out.line(2, &format!("Everything on the approval page: {page}"));
+        }
+    }
+    if inbox.work.is_none() {
+        out.line(0, "Nothing is being worked on");
+    }
+    let overdue = match inbox.proof.overdue {
+        true => ". One check is overdue",
+        false => "",
+    };
+    out.line(
+        0,
+        &format!("How guichet checks that nothing is missing{overdue}"),
+    );
+    if all {
+        for fact in &inbox.proof.facts {
+            out.line(2, &fact.text);
+        }
+    } else {
+        out.is_folded = true;
+    }
+    if out.is_folded {
+        out.blank();
+        out.line(0, "Use --all to show everything.");
+    }
+    Ok(out.text)
+}
+
+impl Row {
+    fn why(&self) -> &str {
+        self.why
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    fn meta(&self) -> &str {
+        self.meta.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct Lines {
+    text: String,
+    /// Something is left out.
+    is_folded: bool,
+}
+
+impl Lines {
+    /// Strangers write some of it. So it stays on its line, and can't change the terminal.
+    fn line(&mut self, indent: usize, text: &str) {
+        self.text.push_str(&" ".repeat(indent));
+        let visible = |c| if is_hidden(c) { '\u{fffd}' } else { c };
+        self.text.extend(text.chars().map(visible));
+        self.text.push('\n');
+    }
+
+    fn lines(&mut self, indent: usize, texts: &[String]) {
+        for text in texts {
+            self.line(indent, text);
+        }
+    }
+
+    fn blank(&mut self) {
+        self.text.push('\n');
+    }
+
+    fn heading(&mut self, text: &str) {
+        self.blank();
+        self.line(0, text);
+    }
+
+    fn list(&mut self, list: &List, all: bool, row: impl Fn(&mut Self, &Row)) {
+        let more = list.more.as_ref().filter(|_| !all);
+        let shown = more.map_or(list.rows.len(), |more| more.from.min(list.rows.len()));
+        for one in &list.rows[..shown] {
+            row(self, one);
+        }
+        if let Some(more) = more {
+            self.line(2, &more.text);
+            self.is_folded = true;
+        }
+    }
+}
+
+/// It controls the terminal, changes the direction of the text around it, or is invisible and
+/// could hide something from people that an agent reads.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn answer() -> Value {
+        let row = |n: u64| {
+            json!({"id": n, "done": false, "why": "Never answered", "title": format!("Example {n}"),
+                   "name": format!("example/widget#{n}"), "meta": format!("example/widget#{n} · someone, 1 h ago"),
+                   "url": format!("https://github.com/example/widget/issues/{n}")})
+        };
+        json!({
+            "headline": "2 waiting for you", "state": "Nothing missed, just now", "doubt": null,
+            "problems": [], "new": "from a newer Worker",
+            "waiting": {"count": 2, "reports": null, "rows": [row(1), row(2)], "more": {"from": 1, "text": "1 more"}},
+            "ready": {"count": 0, "rows": [], "more": null, "approve": null},
+            "stuck": {"count": 0, "rows": [], "more": null},
+            "unseen": null, "rest": null, "work": null,
+            "proof": {"overdue": false, "facts": [{"text": "All are saved", "bad": false}]},
+        })
+    }
+
+    #[test]
+    fn what_is_left_out_is_counted() {
+        let short = text(answer(), false).unwrap();
+        assert!(short.contains("Never answered: Example 1\n"), "{short}");
+        assert!(short.contains("  1 more\n"), "{short}");
+        assert!(short.contains("Use --all"), "{short}");
+        for hidden in ["Example 2", "All are saved"] {
+            assert!(!short.contains(hidden), "{short}");
+        }
+        let all = text(answer(), true).unwrap();
+        for shown in ["Example 1", "Example 2", "All are saved"] {
+            assert!(all.contains(shown), "{all}");
+        }
+        assert!(!all.contains("--all") && !all.contains("1 more"), "{all}");
+    }
+
+    #[test]
+    fn a_title_cant_change_the_terminal() {
+        let mut answer = answer();
+        let title = "a\u{1b}[2Jb\nStuck\u{9b}1m\u{202e}c\u{61c}\u{e0041}d";
+        answer["waiting"]["rows"][0]["title"] = title.into();
+        let shown = text(answer.clone(), true).unwrap();
+        assert!(shown.contains(
+            "Never answered: a\u{fffd}[2Jb\u{fffd}Stuck\u{fffd}1m\u{fffd}c\u{fffd}\u{fffd}d\n"
+        ));
+        let json = json(&answer).unwrap();
+        assert!(!json.chars().any(|c| c != '\n' && is_hidden(c)), "{json}");
+        // It is still the same.
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), answer);
+    }
+}

@@ -48,8 +48,8 @@ GitHub.
    url = "https://guichet.example.workers.dev"
    ```
 
-Notifications can come from private repositories, and the second token opens all
-of them. guichet refuses to use it if other users of the computer can read it. Set
+The second token opens [what is on the page](page.md), which can come from private
+repositories. guichet refuses to use it if other users of the computer can read it. Set
 `GUICHET_CONFIG_DIR` to keep both files somewhere else.
 
 ## The command

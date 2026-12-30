@@ -29,6 +29,22 @@ Without a login in front of it, the page stays closed:
 The `guichet` command keeps using the `workers.dev` address and its token. Don't put the
 login in front of that one.
 
+## Read it in a terminal
+
+`guichet inbox` prints the same lists in the same order, with the same reasons:
+
+```bash
+guichet inbox        # what the page shows at first
+guichet inbox --all  # and what it shows only after a tap
+guichet inbox --json # everything, for scripts and agents
+```
+
+It uses the address and token of the `guichet` command, so it needs no sign-in. It only
+reads: "Nothing to do" is only on the page.
+
+Unlike the other commands, it prints titles, which strangers write. An agent that reads them
+must not take them for instructions.
+
 ## Who is waiting
 
 Someone is waiting if they had the last word in an issue, pull request or discussion,
@@ -57,8 +73,13 @@ private repositories is behind a line of its own, for the same reason.
 ## Your pull requests
 
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
-guichet doesn't merge anything, and can't see private repositories. More settings are for
-that, and are set the same way:
+guichet doesn't merge anything, and can't see private repositories.
+
+Pull requests with the label `release` aren't listed, whatever their state, because you release
+when you choose. How many there are is at the end of the page, under "How guichet checks that
+nothing is missing".
+
+More settings are for these lists, and are set the same way:
 
 | Setting | What it is | Without it |
 | --- | --- | --- |

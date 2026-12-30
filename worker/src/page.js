@@ -1,6 +1,9 @@
 // guichet's page: what needs the user, from facts alone. `live.js` keeps it up to date in
 // the browser.
 //
+// `view` decides what is listed, in which order and why. `render` only turns that into HTML,
+// and `guichet inbox` prints the same, so both always agree.
+//
 // guichet writes a report after every complete read of GitHub's list; the page adds what
 // only the time of reading can tell. It must never say that nothing is missing, or that
 // nothing needs the user, while that isn't sure.
@@ -27,6 +30,11 @@ const LOOKS_AN_HOUR = 900;
 export function page(row, timeZone, settings, now = Date.now() / 1000) {
   const nonce = crypto.randomUUID();
   return respond(200, nonce, render(row, now, timeZone, nonce, settings));
+}
+
+/** The same for `guichet inbox`, as JSON. */
+export function inbox(row, timeZone, settings, now = Date.now() / 1000) {
+  return view(row, now, timeZone, settings);
 }
 
 /** For when the lists can't be read. `error` is for whoever signed in. */
@@ -141,52 +149,80 @@ function kind({ closed, mine, answered, url }) {
   return answered ? "Replied after you" : "Had the last word";
 }
 
-function waitingRow(item, now) {
-  const { id, done, name, url, title, by, since } = item;
-  const text = escape(title ?? name);
+function waitingView(item, now) {
+  const { id, done, name, url, by, since, closed } = item;
+  const meta = `${name} · ${by}, ${ago(seconds(since), now)}`;
+  return { id, done, why: kind(item), title: item.title ?? name, name, url, by, since, closed, meta };
+}
+
+function waitingRow({ id, done, why, title, url, since, meta }) {
+  const text = escape(title);
   const form = (path, label) =>
     `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}"><input type="hidden" name="until" value="${seconds(since)}"><button aria-label="${label}: ${text}">${label}</button></form>`;
   if (done) {
     return `<div class="row gone" id="w${escape(id)}"><span>Taken off the list: ${text}</span>${form("/undo", "Undo")}</div>`;
   }
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${kind(item)}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(name)} · ${escape(by)}, ${ago(seconds(since), now)}</span>${form("/nothing-to-do", "Nothing to do")}</div>`;
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span>${form("/nothing-to-do", "Nothing to do")}</div>`;
 }
 
 /** GitHub's notification doesn't say which report it is about, or whether it is still open. */
-function reportsRow(security, now) {
+function reportsView(security, now) {
+  if (!security.length) return null;
   const total = security.reduce((sum, { count }) => sum + count, 0);
   const newest = Math.max(...security.map(({ newest }) => seconds(newest)));
-  const links = security.map(({ repo, url, count }) => `<a href="${escape(url)}">${escape(repo)}</a> (${number(count)})`);
   const what = total === 1 ? "whether one is still open" : `which of ${number(total)} are still open`;
-  return `<div class="row wait reports" id="reports"><span class="kind">Security reports</span><span class="title">guichet can't see ${what}</span><span class="meta">${links.join(", ")} · the newest ${ago(newest, now)}</span></div>`;
+  return {
+    why: "Security reports",
+    title: `guichet can't see ${what}`,
+    repos: security.map(({ repo, url, count }) => ({ repo, url, count })),
+    meta: `the newest ${ago(newest, now)}`,
+  };
+}
+
+function reportsRow({ why, title, repos, meta }) {
+  const links = repos.map(({ repo, url, count }) => `<a href="${escape(url)}">${escape(repo)}</a> (${number(count)})`);
+  return `<div class="row wait reports" id="reports"><span class="kind">${why}</span><span class="title">${escape(title)}</span><span class="meta">${links.join(", ")} · ${meta}</span></div>`;
+}
+
+/** The lists without the pull requests that release a new version, and how many those are. */
+function withoutReleases({ ready = [], stuck = [], rest = [] } = {}) {
+  const releases = [...ready, ...stuck, ...rest].filter(({ release }) => release).length;
+  const [others, halted, unready] = [ready, stuck, rest].map((pulls) => pulls.filter(({ release }) => !release));
+  return { releases, ready: others, stuck: halted, rest: unready };
 }
 
 /** The pull requests that have to be approved for this one, with those below it. */
 const unapproved = ({ url, approved, below }) =>
   approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
 
-function readyRow(pull, approvals, now) {
-  const { name, url, title, updated, approved, onto, below, size, release } = pull;
-  const parts = [escape(name)];
+function readyView(pull, approvals, now) {
+  const { name, url, title, updated, approved, onto, below, size } = pull;
+  const parts = [name];
   if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
-  if (release) parts.push("release");
   if (below.length) parts.push(`on top of #${below[0].number}`);
-  else if (onto) parts.push(`goes into ${escape(onto)}`);
+  else if (onto) parts.push(`goes into ${onto}`);
   if (approved) parts.push("approved");
   parts.push(ago(seconds(updated), now));
   const links = approvals.has(url) ? unapproved(pull) : [];
-  const label = ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`;
-  const button = links.length > MOST_APPROVALS
-    ? `<a class="button" href="${escape(approvals.list)}" aria-label="Approval page: ${escape(title)}">Approval page</a>`
+  const next = links.length > MOST_APPROVALS
+    ? { label: "Approval page", url: approvals.list }
     : links.length
-    ? `<a class="button" href="${escape(approvals.confirm(links))}" aria-label="${label}: ${escape(title)}">${label}</a>`
-    : `<a class="button" href="${escape(url)}" aria-label="Merge on GitHub: ${escape(title)}">Merge on GitHub</a>`;
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${parts.join(" · ")}</span>${button}</div>`;
+    ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
+    : { label: "Merge on GitHub", url };
+  return { title, name, url, updated, approved, meta: parts.join(" · "), next };
 }
 
-function stuckRow({ name, url, title, why, updated }, now) {
+function readyRow({ title, name, url, meta, next }) {
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a></div>`;
+}
+
+function stuckView({ name, url, title, why, updated }, now) {
   const since = ago(seconds(updated), now).replace(/ ago$/, "");
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why.join(", "))}, and nobody has worked on it for ${since}</span></span></div>`;
+  return { title, name, url, updated, why: `${why.join(", ")}, and nobody has worked on it for ${since}` };
+}
+
+function stuckRow({ name, url, title, why }) {
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span></div>`;
 }
 
 const pullId = (name) => `pr-${escape(name)}`;
@@ -202,21 +238,34 @@ function approveAll(ready, approvals) {
     const more = all.filter((link) => !links.has(link));
     if (links.size + more.length <= MOST_APPROVALS) more.forEach((link) => links.add(link));
   }
-  if (links.size < 2) return "";
+  if (links.size < 2) return null;
   const isAll = links.size === ready.length && ready.every(({ url }) => links.has(url));
   const which = links.size < wanted.size ? `${links.size} of ${number(wanted.size)}` : `${isAll ? "all" : "these"} ${links.size}`;
-  return `<a class="button main all" href="${escape(approvals.confirm([...links]))}">Look at ${which} and approve</a><p class="note">Opens the approval page. It needs ${approvals.needs} and your passkey.</p>`;
+  return {
+    label: `Look at ${which} and approve`,
+    url: approvals.confirm([...links]),
+    note: `Opens the approval page. It needs ${approvals.needs} and your passkey.`,
+  };
 }
 
-/** Everything after the first `shown` rows is behind a line that says how many there are. */
-function folded(id, rows, shown, text) {
+const approveButton = ({ label, url, note }) =>
+  `<a class="button main all" href="${escape(url)}">${label}</a><p class="note">${note}</p>`;
+
+/** A list. Everything from row `more.from` on is behind a line that says how many there are. */
+function listView(rows, shown, text) {
+  // What is done is only there for Undo.
+  const total = rows.filter(({ done }) => !done).length;
   // One or two more take no more room than that line.
-  const counted = rows.filter(({ done }) => !done).length;
-  if (counted <= shown + 2) return rows.map(({ html }) => html).join("");
+  if (total <= shown + 2) return { count: total, rows, more: null };
   let left = shown;
-  const at = rows.findIndex(({ done }) => !done && left-- === 0);
-  const html = (some) => some.map(({ html }) => html).join("");
-  return `${html(rows.slice(0, at))}${fold(`more-${id}`, text(counted - shown), html(rows.slice(at)))}`;
+  const from = rows.findIndex(({ done }) => !done && left-- === 0);
+  return { count: total, rows, more: { from, text: text(total - shown) } };
+}
+
+function listRows(id, { rows, more }, row) {
+  const html = (some) => some.map(row).join("");
+  if (!more) return html(rows);
+  return `${html(rows.slice(0, more.from))}${fold(`more-${id}`, more.text, html(rows.slice(more.from)))}`;
 }
 
 const fold = (id, summary, body, open = false) =>
@@ -233,135 +282,180 @@ function found({ missing, late, unread }) {
 }
 
 /** How guichet knows that nothing is missing. */
-function proof(row, now, time) {
+function proof(row, now, time, releases) {
   const { status, longest_without_comparison } = row.report ? JSON.parse(row.report) : {};
   const facts = [];
+  const fact = (text, bad = false) => facts.push({ text, bad });
   let overdue = false;
   if (status?.list) {
     const { list, saved, gaps, first_check, comparison } = status;
     const missing = list.counted - list.saved;
-    facts.push(
+    fact(
       `GitHub lists ${count(list.counted, "thread")}, and ${missing ? `${number(missing)} of them aren't saved` : "all of them are saved"}. It was read completely ${ago(seconds(list.at), now)}`,
+    );
+    fact(
       `${count(saved.arrivals, "update")} of ${count(saved.threads, "thread")} are saved. GitHub doesn't list ${number(saved.unlisted)} of the threads anymore, and guichet doesn't know what ${number(saved.unrecognized)} are about`,
     );
-    if (!gaps.length) facts.push(`No gaps since ${time(first_check)}`);
+    if (!gaps.length) fact(`No gaps since ${time(first_check)}`);
     for (const gap of gaps) {
       const note = !gap.covered
         ? "not covered"
         : gap.removed
           ? "covered, but threads left the list in it"
           : "covered; a thread marked done in it may not show";
-      facts.push(`Gap from ${time(gap.from)} to ${time(gap.to)}: ${note}`);
+      fact(`Gap from ${time(gap.from)} to ${time(gap.to)}: ${note}`);
     }
     // A report from before there was one doesn't have it.
     const compared = comparison && seconds(comparison.at);
     overdue = Boolean(comparison) && now - compared > longest_without_comparison;
-    facts.push(
+    fact(
       comparison
         ? `A second, separate check found ${found(comparison)} ${ago(compared, now)}${overdue ? ". It is overdue" : ""}`
         : "The second, separate check hasn't run yet",
     );
   }
-  facts.push(row.last_check ? `The last successful check was ${ago(row.last_check, now)}` : "No check was successful yet");
-  if (row.error) facts.push(`<span class="bad">The latest check failed: ${escape(row.error)}</span>`);
-  facts.push("guichet can't see your pull requests in private repositories");
+  fact(row.last_check ? `The last successful check was ${ago(row.last_check, now)}` : "No check was successful yet");
+  if (row.error) fact(`The latest check failed: ${row.error}`, true);
+  fact("guichet can't see your pull requests in private repositories");
+  if (releases) fact(`${count(releases, "release pull request")} of yours ${releases === 1 ? "isn't" : "aren't"} listed`);
   return { facts, overdue };
 }
 
-/** "At least 5 waiting for you, 2 ready to merge and 1 stuck", with links to the lists. */
-function headline(counts, isSure, isBlind) {
-  const parts = counts.filter(([n]) => n).map(([n, text, id]) => [`${number(n)} ${text}`, id]);
+/** "At least 5 waiting for you, 2 ready to merge and 1 stuck". `link` can lead to the lists. */
+function headline({ waiting, ready, stuck, sure, blind }, link = (text) => text) {
+  const parts = [
+    [waiting.count, "waiting for you", "waiting"],
+    [ready.count, "ready to merge", "ready"],
+    [stuck.count, "stuck", "stuck"],
+  ]
+    .filter(([n]) => n)
+    .map(([n, text, id]) => link(`${number(n)} ${text}`, id));
   if (!parts.length) {
-    if (!isSure) return ["guichet can't say if anything needs you"];
-    return [isBlind ? "Nothing needs you that guichet can see" : "Nothing needs you"];
+    if (!sure) return "guichet can't say if anything needs you";
+    return blind ? "Nothing needs you that guichet can see" : "Nothing needs you";
   }
-  const start = isSure ? "" : "At least ";
-  const join = (texts) => {
-    const last = texts.pop();
-    return `${start}${texts.length ? `${texts.join(", ")} and ` : ""}${last}`;
-  };
-  return [join(parts.map(([text]) => text)), join(parts.map(([text, id]) => `<a href="#${id}">${text}</a>`))];
+  const last = parts.pop();
+  return `${sure ? "" : "At least "}${parts.length ? `${parts.join(", ")} and ` : ""}${last}`;
 }
 
-export function render(row, now, timeZone, nonce, settings = {}) {
+/**
+ * All that the page says, as plain text: what is listed, in which order and why. Text from
+ * GitHub isn't escaped in it.
+ */
+export function view(row, now, timeZone, settings = {}) {
   const time = (text) =>
     new Date(text).toLocaleString("en", { timeZone, dateStyle: "medium", timeStyle: "short" });
   const approvals = approvalPage(settings.APPROVALS);
   const missed = doubts(row, now);
   const unsure = [...missed, ...holes(row, now)];
+  const sure = !unsure.length;
   const { items = [], behind = 0, unseen = [], security = [] } = row.waiting ?? {};
-  const { ready = [], stuck = [], rest = [] } = row.pulls ?? {};
+  // The user releases when they choose, so a release never needs them here.
+  const { releases, ready, stuck, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
 
-  const waits = items.filter(({ done }) => !done);
-  const [title, linked = title] = headline(
-    [
-      [waits.length, "waiting for you", "waiting"],
-      [ready.length, "ready to merge", "ready"],
-      [stuck.length, "stuck", "stuck"],
-    ],
-    !unsure.length,
-    unseen.length + security.length > 0,
-  );
   const isFirst = !row.report || behind >= FIRST_START;
-  const doubt = unsure.length
-    ? `<div class="doubt" id="doubt" role="status"><b>${isFirst ? "Not complete yet" : "Something may be missing here"}</b>${unsure.map((why) => `<p>${escape(why)}</p>`).join("")}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
-    : "";
-  const problems = [approvals.problem, stuckHours(settings.STUCK_HOURS).problem].filter(Boolean);
-  const wrong = problems.length
-    ? `<div class="doubt" id="settings"><b>A setting is wrong</b>${problems.map((why) => `<p>${escape(why)}</p>`).join("")}</div>`
-    : "";
-  const state = !unsure.length
-    ? `Nothing missed, ${ago(row.last_check, now)}`
-    : row.last_check
-      ? `Last check ${ago(row.last_check, now)}`
-      : "No check yet";
-
   const more = (n) => `${number(n)} more`;
-  const oldest = Math.min(...waits.map(({ since }) => seconds(since)));
-  const waiting = folded(
-    "waiting",
-    items.map((item) => ({ done: item.done, html: waitingRow(item, now) })),
-    ROWS.waiting,
-    (n) => `${more(n)}, the oldest from ${ago(oldest, now)}`,
-  );
-  const reports = security.length ? reportsRow(security, now) : "";
+  const oldest = Math.min(...items.filter(({ done }) => !done).map(({ since }) => seconds(since)));
+  const lists = {
+    waiting: {
+      reports: reportsView(security, now),
+      ...listView(
+        items.map((item) => waitingView(item, now)),
+        ROWS.waiting,
+        (n) => `${more(n)}, the oldest from ${ago(oldest, now)}`,
+      ),
+    },
+    ready: {
+      ...listView(ready.map((pull) => readyView(pull, approvals, now)), ROWS.ready, more),
+      approve: approveAll(ready, approvals),
+    },
+    stuck: listView(stuck.map((pull) => stuckView(pull, now)), ROWS.stuck, more),
+  };
+  const isEmpty = !lists.waiting.count && !lists.ready.count && !lists.stuck.count;
+  const { facts, overdue } = proof(row, now, time, releases);
+  const said = { sure, blind: unseen.length + security.length > 0, ...lists };
+  return {
+    at: new Date(now * 1000).toISOString(),
+    time: time(now * 1000),
+    headline: headline(said),
+    state: sure
+      ? `Nothing missed, ${ago(row.last_check, now)}`
+      : row.last_check
+        ? `Last check ${ago(row.last_check, now)}`
+        : "No check yet",
+    doubt: sure ? null : { title: isFirst ? "Not complete yet" : "Something may be missing here", reasons: unsure },
+    problems: [approvals.problem, stuckHours(settings.STUCK_HOURS).problem].filter(Boolean),
+    ...said,
+    unseen: unseen.length
+      ? {
+          text: `${number(unseen.length)} that guichet can't look into`,
+          note: "They are in private repositories or gone, so guichet doesn't know if someone waits for you there.",
+          rows: unseen.map(({ name, url, title }) => ({ title: title ?? name, name, url, meta: name })),
+        }
+      : null,
+    rest: rest.length
+      ? {
+          text: `${count(rest.length, "other pull request")} of yours, not ready yet`,
+          rows: rest.map(({ name, url, title, why, updated }) => ({ title, name, url, updated, why, meta: [name, ...why].join(" · ") })),
+          approvals: approvals.list ?? null,
+        }
+      : null,
+    work: work.length
+      ? {
+          text: `${number(work.length)} being worked on`,
+          open: isEmpty,
+          rows: work.map(({ name, url, by, since }) => ({
+            title: name,
+            name,
+            url,
+            by,
+            since,
+            meta: `${by.agent}, started ${ago(seconds(since), now)}${by.session && ` · ${by.session}`}`,
+          })),
+        }
+      : null,
+    proof: { overdue, facts },
+  };
+}
+
+export function render(row, now, timeZone, nonce, settings = {}) {
+  const seen = view(row, now, timeZone, settings);
+  const { waiting, ready, stuck, unseen, rest, work, proof } = seen;
+  const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
+  const doubt = seen.doubt
+    ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
+    : "";
+  const wrong = seen.problems.length
+    ? `<div class="doubt" id="settings"><b>A setting is wrong</b>${paragraphs(seen.problems)}</div>`
+    : "";
+
   const section = (id, name, body) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}</h2>${body}</section>` : "");
-  const rows = (pulls, row) => pulls.map((pull) => ({ html: row(pull) }));
-  const merge = folded("ready", rows(ready, (pull) => readyRow(pull, approvals, now)), ROWS.ready, more);
-  const halted = folded("stuck", rows(stuck, (pull) => stuckRow(pull, now)), ROWS.stuck, more);
+  const waits = (waiting.reports ? reportsRow(waiting.reports) : "") + listRows("waiting", waiting, waitingRow);
+  const merge = listRows("ready", ready, readyRow) + (ready.approve ? approveButton(ready.approve) : "");
+  const halted = listRows("stuck", stuck, stuckRow);
 
-  const link = ({ name, url, title }) => `<a href="${escape(url)}">${escape(title ?? name)}</a>`;
-  const meta = (text) => `<br><span class="meta">${text}</span>`;
+  const links = (rows) =>
+    rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
   const folds = [];
-  if (unseen.length) {
-    const rows = unseen.map((item) => link(item) + meta(escape(item.name)));
-    folds.push(fold("unseen", `${number(unseen.length)} that guichet can't look into`, `<p class="note">They are in private repositories or gone, so guichet doesn't know if someone waits for you there.</p>${list(rows)}`));
+  if (unseen) folds.push(fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`));
+  if (rest) {
+    const rows = links(rest.rows);
+    if (rest.approvals) rows.push(`<a href="${escape(rest.approvals)}">Everything on the approval page</a>`);
+    folds.push(fold("rest", rest.text, list(rows)));
   }
-  if (rest.length) {
-    const rows = rest.map((pull) => link(pull) + meta([pull.name, ...pull.why].map(escape).join(" · ")));
-    if (approvals.list) rows.push(`<a href="${escape(approvals.list)}">Everything on the approval page</a>`);
-    folds.push(fold("rest", `${count(rest.length, "other pull request")} of yours, not ready yet`, list(rows)));
-  }
-  if (work.length) {
-    const rows = work.map(({ name, url, by, since }) =>
-      link({ name, url }) + meta(`${escape(by.agent)}, started ${ago(seconds(since), now)}${by.session && ` · ${escape(by.session)}`}`),
-    );
-    const isEmpty = !waits.length && !ready.length && !stuck.length;
-    folds.push(fold("work", `${number(work.length)} being worked on`, list(rows), isEmpty));
-  } else {
-    folds.push(`<p class="note" id="work">Nothing is being worked on.</p>`);
-  }
-  const { facts, overdue } = proof(row, now, time);
+  folds.push(work ? fold("work", work.text, list(links(work.rows)), work.open) : `<p class="note" id="work">Nothing is being worked on.</p>`);
+  const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
   folds.push(
-    fold("proof", `How guichet checks that nothing is missing${overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts)),
+    fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts)),
   );
 
-  const old = `<div class="doubt" id="old" role="status" hidden><b>This page is old</b><p>It is from ${escape(time(now * 1000))} and couldn't be updated. What changed after that isn't here.</p><p><a href="/">Load it again</a></p></div>`;
+  const old = `<div class="doubt" id="old" role="status" hidden><b>This page is old</b><p>It is from ${escape(seen.time)} and couldn't be updated. What changed after that isn't here.</p><p><a href="/">Load it again</a></p></div>`;
+  const linked = headline(seen, (text, id) => `<a href="#${id}">${text}</a>`);
   return whole(
-    title,
+    seen.headline,
     nonce,
-    `<div class="top"><b>guichet</b><span id="state">${state}</span></div>${old}${doubt}${wrong}<h1 id="headline">${linked}</h1><div class="cols" id="lists"><div class="waiting" id="left">${section("waiting", "Waiting for you", reports + waiting)}</div><div class="pulls" id="right">${section("ready", "Ready to merge", merge && merge + approveAll(ready, approvals))}${section("stuck", "Stuck", halted)}</div><div id="rest-of-it">${folds.join("")}</div></div>`,
+    `<div class="top"><b>guichet</b><span id="state">${seen.state}</span></div>${old}${doubt}${wrong}<h1 id="headline">${linked}</h1><div class="cols" id="lists"><div class="waiting" id="left">${section("waiting", "Waiting for you", waits)}</div><div class="pulls" id="right">${section("ready", "Ready to merge", merge)}${section("stuck", "Stuck", halted)}</div><div id="rest-of-it">${folds.join("")}</div></div>`,
   );
 }
 
