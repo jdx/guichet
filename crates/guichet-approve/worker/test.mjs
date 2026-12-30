@@ -102,6 +102,12 @@ async function serve(t) {
           return Response.json(hub);
         }
         if (pathname === "/abort") this.ctx.abort();
+        if (pathname === "/settings") {
+          this.original ??= this.env;
+          this.env = { ...this.original, ...await request.json() };
+          this.rules = null;
+          return new Response();
+        }
         if (pathname === "/log") return Response.json(this.entries().map((entry) => JSON.parse(entry)));
         if (pathname === "/earlier") {
           this.sql.exec("INSERT INTO journal VALUES (?, ?, ?, ?)", ...await request.json());
@@ -117,7 +123,7 @@ async function serve(t) {
         switch (pathname) {
           case "/unsigned": return worker.fetch(new Request(new URL("/", req.url)), env, {});
           case "/direct": return desk.fetch("https://desk/api/confirm/start", { method: "POST", body: "{}" });
-          case "/hub": case "/log": case "/earlier": case "/abort":
+          case "/hub": case "/log": case "/earlier": case "/abort": case "/settings":
             return desk.fetch("https://desk" + pathname, { method: "POST", body: await req.text() });
           default: return worker.fetch(req, env, ctx);
         }
@@ -293,6 +299,33 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     assert.match(other, /Nothing can be approved here/);
     const elsewhere = await (await request("/confirm?pr=https://github.com/example/other/pull/7")).text();
     assert.match(elsewhere, /isn't a pull request in a configured repository/);
+  });
+
+  await t.test("a page says which part of the setup is wrong", async () => {
+    const page = async () => (await request("/confirm?pr=" + pr(7))).text();
+    await anew();
+    const settings = {
+      APP_KEY: ["not a key", /Check that APP_KEY is/],
+      PASSKEY: ["not a passkey", /Check PASSKEY/],
+      REPOSITORIES: ["not a list", /Check REPOSITORIES/],
+      APP_ID: ["not a number", /Check APP_ID/],
+    };
+    for (const [name, [value, expected]] of Object.entries(settings)) {
+      await request("/settings", { [name]: value });
+      const text = await page();
+      assert.match(text, expected);
+      // A setting can be secret.
+      assert.ok(!text.includes(value), text);
+    }
+    await request("/settings", {});
+    await hub((now) => { now.uninstalled = true; });
+    assert.match(await page(), /no installation, but answered 404\. Check APP_ID/);
+    await hub((now) => { now.uninstalled = false; now.refused = true; });
+    assert.match(await page(), /no token, but answered 422\. Check the repository.{1,6}s id/);
+    await hub((now) => { now.refused = false; });
+    assert.match((await open([7])).html, /Approve this pull request\?/);
+    assert.match((await open([98])).html, /GitHub answered 404/);
+    assert.deepEqual(await marks(), []);
   });
 
   await t.test("several and a whole stack go together", async () => {
