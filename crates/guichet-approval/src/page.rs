@@ -165,6 +165,8 @@ pub struct Setup {
     pub repositories: Option<String>,
     pub installed: Option<String>,
     pub passkey: Option<String>,
+    /// This is optional, so it is only a step if something is wrong.
+    pub when_done: Option<String>,
 }
 
 const GUIDE: &str = "https://guichet.jdx.dev/approvals/cloudflare#install";
@@ -193,6 +195,13 @@ pub fn setup(setup: &Setup) -> Markup {
             html! { a href="/enroll" { "The enrollment page" } " shows how to create one. Save what the command prints as " code { "PASSKEY" } "." },
         ),
     ];
+    let when_done = (
+        "Merge when it's done",
+        &setup.when_done,
+        html! { (settings) " Correct " code { "WHEN_DONE" } ", or remove it." },
+    );
+    let optional = setup.when_done.is_some().then_some(when_done);
+    let steps: Vec<_> = steps.into_iter().chain(optional).collect();
     let open = steps.iter().filter(|(_, problem, _)| problem.is_some());
     let title = match open.count() {
         1 => "One step is left before you can approve",
