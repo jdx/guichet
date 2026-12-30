@@ -858,10 +858,100 @@ fn a_merge_is_reported_once_with_the_reason_to_stop() {
 }
 
 #[test]
+fn a_late_merge_names_the_commit_that_was_merged() {
+    let setup = setup();
+    setup.pass();
+    during_mark(&setup, || {
+        // Nothing that the program looks at right after the mark can be read, so it only
+        // sees the merge once it has taken the mark back.
+        let file = setup.dir.path().join("when-done/example+widget+7.json");
+        std::fs::write(file, "{").unwrap();
+        setup.github.change(7, |pull| {
+            pull["head"]["sha"] = commit('b').into();
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+    });
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    assert_eq!(entry.commit, Some(commit('b')));
+    let detail = entry.detail.unwrap();
+    assert!(
+        detail.contains("another commit than the marked one"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_merge_is_reported_with_a_reason_that_only_the_log_has() {
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let mut entry = setup.last_entry();
+    entry.event = Event::Asked;
+    entry.detail = Some("someone wrote something".into());
+    journal::append(setup.dir.path(), &entry).unwrap();
+    setup.github.change(7, |pull| {
+        pull["state"] = "closed".into();
+        pull["merged_at"] = Timestamp::now().to_string().into();
+    });
+    setup.round();
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    let detail = entry.detail.unwrap();
+    assert!(detail.contains("someone wrote something"), "{detail}");
+}
+
+#[test]
+fn a_withdrawal_does_not_hide_an_earlier_reason() {
+    // Only the log or only this process has the reason, and then the owner withdraws, but
+    // GitHub merges all the same.
+    for in_log in [true, false] {
+        let setup = setup();
+        let mut pending = setup.pending().unwrap();
+        pending.marked = Some(commit('a'));
+        pending::save(setup.dir.path(), &pending).unwrap();
+        let why = "someone wrote something";
+        if in_log {
+            let mut entry = setup.last_entry();
+            entry.event = Event::Asked;
+            entry.detail = Some(why.into());
+            journal::append(setup.dir.path(), &entry).unwrap();
+        } else {
+            let new = (setup.dir.path()).join("when-done/example+widget+7.new");
+            let log = setup.dir.path().join(journal::FILE);
+            let text = std::fs::read(&log).unwrap();
+            std::fs::create_dir(&new).unwrap();
+            std::fs::remove_file(&log).unwrap();
+            std::fs::create_dir(&log).unwrap();
+            assert!(setup.app.desk.ask(&pending, vec![why.into()]).is_err());
+            std::fs::remove_dir(&new).unwrap();
+            std::fs::remove_dir(&log).unwrap();
+            std::fs::write(&log, text).unwrap();
+        }
+        // The page that the owner has open only knows another commit.
+        setup.github.push(7, &commit('b'));
+        setup.confirm("withdraw", &json!([target(7, &commit('b'))]));
+        let saved = setup.pending().unwrap();
+        assert!(saved.over && saved.asks.is_empty());
+        setup.github.change(7, |pull| {
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+        setup.round();
+        let entry = setup.last_entry();
+        assert_eq!(entry.event, Event::Merged);
+        let detail = entry.detail.unwrap();
+        assert!(detail.contains(why), "{in_log}: {detail}");
+    }
+}
+
+#[test]
 fn slow_answers_do_not_keep_a_mark_longer() {
     let setup = setup();
     setup.pass();
-    setup.github.world().slow_queries = true;
+    setup.github.world().hold_queries = true;
     let config = setup.app.desk.config.clone();
     let mut desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
     desk.pace = Duration::from_millis(1);
@@ -869,11 +959,10 @@ fn slow_answers_do_not_keep_a_mark_longer() {
     desk.round();
     assert!(setup.github.marks().is_empty());
     setup.later(SignedDuration::from_mins(3));
-    let start = Instant::now();
     desk.round();
-    let took = start.elapsed();
     assert_eq!(setup.conclusions(), ["success", "failure"]);
-    assert!(took < Duration::from_millis(2500), "{took:?}");
+    // It didn't wait for the answer.
+    assert!(!setup.github.world().held_too_long);
 }
 
 /// Each of these is sent from a thread of its own.
