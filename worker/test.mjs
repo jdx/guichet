@@ -155,6 +155,23 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(await page(), /<h1 id="headline">1 ready to merge|<h1 id="headline"><a href="#ready">.*Taken off the list: Example 80/);
   assert.deepEqual(await tap("/undo", { item: id }), [303, "/"]);
   assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  // The same from an agent session.
+  const done = async (...args) => {
+    const { code, stdout } = await guichet("one", "done", "example/widget#80", ...args);
+    return [code, stdout];
+  };
+  const [refused, still] = await done("--seen", new Date((until - 1) * 1000).toISOString());
+  assert.equal(refused, 1);
+  assert.match(still, /^Still on the list: someone wrote /);
+  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  const [code, off] = await done("--seen", new Date(until * 1000).toISOString());
+  assert.equal(code, 0);
+  assert.match(off, /^Taken off the list\. The last word there: someone, /);
+  assert.match(await page(), /Taken off the list: Example 80/);
+  assert.deepEqual(await done(), [0, "Nobody waits for you there.\n"]);
+  assert.equal((await done("--undo"))[0], 0);
+  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  assert.deepEqual(await done("--undo"), [0, "It wasn't marked as done.\n"]);
   assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
   assert.deepEqual(github.requests, [], "GitHub never hears about it");
   const comments = github.pages["/repos/example/widget/issues/80/comments"];
@@ -412,7 +429,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/start", "/stop", ...(base === url ? ["/nothing-to-do", "/undo"] : [])]) {
+      for (const path of ["/saved", "/compared", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }
@@ -448,10 +465,10 @@ test("the buttons work in a browser", { skip: !url || noBrowser }, async (t) => 
   const { run, until } = await browser.tab(signedIn);
   await run("window.same = true");
   const press = `document.querySelector(".row button").click()`;
-  await until(`document.querySelector(".row button")?.textContent === "Nothing to do"`);
+  await until(`document.querySelector(".row button")?.textContent === "Done"`);
   await run(press);
   await until(`document.querySelector(".row button")?.textContent === "Undo"`);
   await run(press);
-  await until(`document.querySelector(".row button")?.textContent === "Nothing to do"`);
+  await until(`document.querySelector(".row button")?.textContent === "Done"`);
   assert.equal(await run("window.same"), true, "the page wasn't loaded again");
 });

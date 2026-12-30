@@ -163,7 +163,7 @@ function waitingRow({ id, done, why, title, url, since, meta }) {
   if (done) {
     return `<div class="row gone" id="w${escape(id)}"><span>Taken off the list: ${text}</span>${form("/undo", "Undo")}</div>`;
   }
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span>${form("/nothing-to-do", "Nothing to do")}</div>`;
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span>${form("/nothing-to-do", "Done")}</div>`;
 }
 
 /** GitHub's notification doesn't say which report it is about, or whether it is still open. */

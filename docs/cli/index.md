@@ -11,6 +11,7 @@
 
 ## Subcommands
 
+- [`guichet done [--seen <TIME>] [--undo] <LINK>`](./done.md)
 - [`guichet inbox [--all] [--json]`](./inbox.md)
 - [`guichet list`](./list.md)
 - [`guichet start [--agent <NAME>] [--take] <LINK>`](./start.md)

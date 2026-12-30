@@ -312,10 +312,35 @@ impl Store {
         Ok(())
     }
 
+    /// Who wrote last in an item where someone waits for the user, and when.
+    pub async fn last_word(&self, item: i64) -> Result<Option<(String, Timestamp)>> {
+        #[derive(Deserialize)]
+        struct Row {
+            word_by: String,
+            word_at: i64,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                concat!(
+                    "SELECT word_by, word_at FROM states WHERE waiting AND subject_id IN ",
+                    places!(),
+                    " ORDER BY word_at DESC LIMIT 1"
+                ),
+                item,
+            )])
+            .await?;
+        let Some(row) = results[0].first().map(parse::<Row>).transpose()? else {
+            return Ok(None);
+        };
+        Ok(Some((row.word_by, Timestamp::from_second(row.word_at)?)))
+    }
+
     /// Take [`Store::nothing_to_do`] back. The user may have answered meanwhile, so guichet
-    /// looks at it right away.
-    pub async fn undo(&self, item: i64, now: Timestamp) -> Result<()> {
-        self.db
+    /// looks at it right away. Returns whether there was something to take back.
+    pub async fn undo(&self, item: i64, now: Timestamp) -> Result<bool> {
+        let results = self
+            .db
             .batch(&[sql!(
                 concat!(
                     "UPDATE states SET
@@ -326,13 +351,14 @@ impl Store {
                        -- it as done, isn't saved.
                        due_at = iif(due_at <= ?2, due_at - 1, ?2)
                      WHERE done_until IS NOT NULL AND subject_id IN ",
-                    places!()
+                    places!(),
+                    " RETURNING subject_id"
                 ),
                 item,
                 now.as_second(),
             )])
             .await?;
-        Ok(())
+        Ok(!results[0].is_empty())
     }
 
     /// Where someone else had the last word, newest first. What someone works on is left out,
