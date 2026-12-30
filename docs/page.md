@@ -48,7 +48,8 @@ must not take them for instructions.
 ## Who is waiting
 
 Someone is waiting if they had the last word in an issue, pull request or discussion,
-and no agent has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
+and no agent has claimed it. If they wrote after an agent claimed it, it is listed too as
+soon as the claim is 4 hours old, and says who has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
 
 Some last words need no answer. **Nothing to do** takes them off the list until someone
 writes again. You can undo it for 10 minutes. It changes nothing on GitHub.

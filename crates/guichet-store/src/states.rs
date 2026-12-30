@@ -2,11 +2,13 @@
 //! notifications, and who is waiting for the user.
 
 use crate::database::sql;
-use crate::{Store, one, parse};
-use guichet_core::Item;
+use crate::items::claim;
+use crate::{Row, Store, one, parse};
+use guichet_core::{Claim, Item};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Something to look at on GitHub.
 #[derive(Debug, Clone, Deserialize)]
@@ -133,7 +135,13 @@ pub struct WaitingItem {
     pub closed: bool,
     pub answered: Option<bool>,
     pub mine: Option<bool>,
+    /// Who works on it, although it was written to since they began.
+    pub claim: Option<Claim>,
 }
+
+/// For so long after someone began to work on something, what is written there is left to
+/// them. After that, the user sees it too.
+const UNSEEN: SignedDuration = SignedDuration::from_hours(4);
 
 /// For so long, something without anything to do stays on the page.
 const UNDO: SignedDuration = SignedDuration::from_mins(10);
@@ -327,7 +335,8 @@ impl Store {
         Ok(())
     }
 
-    /// Where someone else had the last word and nobody works on it, newest first.
+    /// Where someone else had the last word, newest first. What someone works on is left out,
+    /// unless they began longer than [`UNSEEN`] ago and it was written to since.
     pub async fn waiting(&self, now: Timestamp) -> Result<Waiting> {
         #[derive(Deserialize)]
         struct ItemRow {
@@ -370,7 +379,7 @@ impl Store {
                 sql!(
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
-                       st.mine, NOT st.waiting AS done,
+                       st.mine, NOT st.waiting AS done, c.agent, c.session, c.started_at,
                        (SELECT a.payload ->> '$.subject.title'
                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                         WHERE t.subject_id = s.id ORDER BY a.id DESC LIMIT 1) AS title
@@ -381,14 +390,16 @@ impl Store {
                        CROSS JOIN states st ON st.subject_id = listed.subject_id
                        JOIN subjects s ON s.id = st.subject_id
                        JOIN items i ON i.subject_id = s.id
+                       LEFT JOIN claims c ON c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL
                      -- What is done stays for Undo, also if someone starts to work on it.
-                     WHERE (NOT st.waiting OR NOT EXISTS (SELECT 1 FROM claims c
-                         WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL))
+                     WHERE (NOT st.waiting OR c.id IS NULL
+                       OR (st.word_at > c.started_at AND c.started_at <= ?2))
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
                      ORDER BY word_at DESC",
                     (now - UNDO).as_second(),
+                    (now - UNSEEN).as_second(),
                 ),
                 sql!(
                     "SELECT behind,
@@ -424,7 +435,11 @@ impl Store {
                 ),
             ])
             .await?;
-        let item = |row| -> Result<WaitingItem> {
+        let item = |row: &Row| -> Result<WaitingItem> {
+            let claim = match row.get("agent") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(claim(row)?),
+            };
             let row: ItemRow = parse(row)?;
             let item = Item {
                 id: row.id,
@@ -443,6 +458,7 @@ impl Store {
                 closed: row.closed != 0,
                 answered: row.answered.map(|answered| answered != 0),
                 mine: row.mine.map(|mine| mine != 0),
+                claim,
             })
         };
         let unseen = |row| -> Result<Unseen> {
@@ -958,6 +974,40 @@ mod tests {
             [("example/widget#2".to_string(), true)]
         );
         assert!(listed(&store, 9000).is_empty());
+    }
+
+    #[test]
+    fn a_reply_that_a_worker_leaves_for_hours_is_shown() {
+        const HOUR: i64 = 3600;
+        // When it was claimed and written to, and when the user looks.
+        for (word, looked, shown) in [
+            (HOUR + 1, 5 * HOUR, true),
+            (HOUR + 1, 5 * HOUR - 1, false),
+            // They have seen it when they began.
+            (HOUR, 9 * HOUR, false),
+        ] {
+            let store = Store::in_memory().unwrap();
+            notify(&store, 7, 10);
+            let due = ready(store.due(at(10), 1)).unwrap().remove(0);
+            ready(store.looked(&due, &waits(word), None, at(10))).unwrap();
+            let link = guichet_core::Link::parse("example/widget#7").unwrap();
+            let item = ready(store.find(&link)).unwrap().unwrap();
+            let who = Worker {
+                agent: "claude".into(),
+                session: "one".into(),
+            };
+            ready(store.start(item.id, &who, false, at(HOUR))).unwrap();
+            let items = ready(store.waiting(at(looked))).unwrap().items;
+            assert_eq!(items.len(), usize::from(shown), "{word} {looked}");
+            if shown {
+                let claim = items[0].claim.as_ref().unwrap();
+                assert_eq!((&claim.by, claim.since), (&who, at(HOUR)));
+            }
+            // Without the claim, it is there as always.
+            ready(store.stop(item.id, None, at(looked))).unwrap();
+            let items = ready(store.waiting(at(looked))).unwrap().items;
+            assert!(items.len() == 1 && items[0].claim.is_none());
+        }
     }
 
     #[test]

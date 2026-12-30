@@ -34,7 +34,7 @@ struct ClaimRow {
     started_at: i64,
 }
 
-fn claim(row: &Row) -> Result<Claim> {
+pub(crate) fn claim(row: &Row) -> Result<Claim> {
     let row: ClaimRow = parse(row)?;
     Ok(Claim {
         by: Worker {
