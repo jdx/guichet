@@ -43,3 +43,15 @@ export const page = `<!doctype html>
   </ol>
 </section>
 <p role="status"></p></main></body></html>`;
+
+export { default as previewScript } from "./preview.js" with { type: "text" };
+export const previewPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Release previews · Guichet</title><link rel="stylesheet" href="/enroll.css"><script src="/preview.js" defer></script></head>
+<body>
+<header><a href="/">Guichet approvals</a></header>
+<main>
+<noscript>Enable JavaScript to use passkeys.</noscript>
+<div id="previews"></div>
+<p role="status"></p>
+</main></body></html>`;

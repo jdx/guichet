@@ -172,6 +172,8 @@ A few times a day, `record` saves GitHub's whole list. It also searches for rece
 mentions, assignments and review requests, which is the second check. `compare`
 then asks the Worker what it saved and when, and counts, for each day, what is
 missing, was saved late or couldn't be checked. All of these should be zero.
+GitHub sends nothing about a repository that the user ignores, so calls there are only
+counted as ignored. If GitHub doesn't say that it is ignored, they count as missing.
 
 It also tells the Worker how many different things that were, and the names of up to 20
 that are missing, such as `example/widget#7`. If anything isn't saved, guichet isn't sure

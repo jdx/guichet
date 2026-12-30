@@ -173,7 +173,7 @@ export class GitHub {
     return answer;
   }
 
-  /** Only this can change anything. */
+  /** Only this can change a pull request check. */
   async mark(repository, body) {
     let token;
     try {
@@ -182,5 +182,81 @@ export class GitHub {
       throw problem(error.message, { unsent: true });
     }
     return send("/repos/" + repository + "/check-runs", token, body);
+  }
+}
+
+// One independently pinned preview repository. No caller supplies a URL,
+// environment name, callback path or credential.
+const workflow = ".github/workflows/release-preview.yml";
+const sha = /^[0-9a-f]{40}$/;
+
+export class Preview {
+  constructor(env) {
+    const { repository, workflow_blob } = JSON.parse(env.PREVIEW);
+    if (typeof repository !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repository) ||
+        repository.split("/").some(part => part === "." || part === "..") ||
+        typeof workflow_blob !== "string" || !sha.test(workflow_blob)) {
+      throw problem("Check the preview settings");
+    }
+    this.github = new GitHub(env);
+    this.repository = repository;
+    this.repoId = this.github.id(repository);
+    this.blob = workflow_blob;
+    this.root = "/repos/" + repository + "/";
+  }
+
+  async reader() {
+    const token = await this.github.token(this.repository, () => ({ actions: "read", contents: "read" }));
+    return async path => accepted(await send(this.root + path, token), "preview", "the preview App permissions");
+  }
+
+  target(info) {
+    const ours = repo => repo?.id === this.repoId && repo.full_name === this.repository;
+    const age = Date.now() - Date.parse(info.created_at);
+    // Accept qualified paths only for this repository and this exact branch.
+    const qualified = workflow + "@refs/heads/main";
+    const paths = [workflow, qualified, this.repository + "/" + qualified];
+    if (!ours(info.repository) || !ours(info.head_repository) || !paths.includes(info.path) ||
+        !Number.isSafeInteger(info.id) || info.id < 1 || info.run_attempt !== 1 ||
+        !["workflow_dispatch", "schedule"].includes(info.event) || info.status !== "waiting" ||
+        info.head_branch !== "main" || typeof info.head_sha !== "string" || !sha.test(info.head_sha) || !(age >= 0 && age < 12 * 3600000)) {
+      return null;
+    }
+    return { repository: this.repository, run: info.id, commit: info.head_sha, workflow: this.blob };
+  }
+
+  async waiting() {
+    const get = await this.reader();
+    const runs = new Map();
+    const query = "actions/workflows/release-preview.yml/runs?status=waiting&branch=main&per_page=100";
+    for (let page = 1; page <= 10; page++) {
+      const { workflow_runs, total_count } = await get(query + "&page=" + page);
+      for (const run of workflow_runs) {
+        const target = this.target(run);
+        if (target) runs.set(target.run, target);
+      }
+      if (workflow_runs.length < 100 || page * 100 >= total_count) return [...runs.values()];
+    }
+    throw problem("Too many waiting previews to list");
+  }
+
+  async verify(run) {
+    if (!Number.isSafeInteger(run) || run < 1) throw problem("Invalid run");
+    const get = await this.reader();
+    const target = this.target(await get("actions/runs/" + run));
+    if (!target || target.run !== run) throw problem("Expected a recent preview waiting on main");
+    const file = await get("contents/" + workflow + "?ref=" + target.commit);
+    if (file.path !== workflow || file.type !== "file" || file.sha !== this.blob) {
+      throw problem("Review the changed preview workflow");
+    }
+    return target;
+  }
+
+  async approve(run) {
+    const token = await this.github.token(this.repository, () => ({ deployments: "write" }));
+    const result = await send(this.root + "actions/runs/" + run + "/deployment_protection_rule",
+      token, JSON.stringify({ environment_name: "release-preview", state: "approved",
+        comment: "Preview only. Confirmed with a passkey in Guichet." }));
+    if (result.status !== 204) throw problem("GitHub did not confirm the preview");
   }
 }
