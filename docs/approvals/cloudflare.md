@@ -58,7 +58,24 @@ out of reach of agents. Use a browser they don't control.
    | ORIGIN | Exact origin such as `https://approve.example.org` without a trailing slash |
    | OWNER | Your Access email address |
    | APP_ID | Numeric GitHub App ID |
-   | REPOSITORIES | JSON such as `{"example/widget":12345}` using the ID from `gh api repos/example/widget --jq .id` |
+
+   With one private App installation, choose **Only select repositories** on
+   GitHub. Leave `REPOSITORIES` out. The Worker lists the selection with a
+   metadata-only token when you load a page or start a confirmation. Changes
+   on GitHub take effect on refresh. Each check or deployment still gets its
+   own token for one repository.
+
+   Existing installations can keep `REPOSITORIES` to limit the selection
+   further. To switch, verify the App's selection, deploy the new Worker,
+   then delete that secret and reload the page. The first successful lookup
+   records the installation ID and the numeric ID for each repository name.
+   If a name is reused with another ID or the App is reinstalled, discovery
+   stops. Verify the change before continuing with an explicit list.
+
+   For multiple installations, access to all repositories, or a narrower
+   list, set `REPOSITORIES` to JSON such as `{"example/widget":12345}`.
+   Get the ID with `gh api repos/example/widget --jq .id`. A present but
+   invalid setting blocks discovery.
 
    If you use guichet's own page, also set `GUICHET` to its address, such as
    `https://guichet.example.org`. The approval page then has a link back to it.
@@ -175,8 +192,7 @@ domain, Access setup and secrets in place.
 
 1. Finish the manual installation above. Protect `main` with required PRs,
    CI and `owner-approval` from an **independent** passkey app, without
-   bypasses. Keep this repository out of the deployed Worker's approval
-   list. The passkey prompt is at PR approval. There is no second prompt
+   bypasses. Keep this repository out of the deployed App's installation. The passkey prompt is at PR approval. There is no second prompt
    at deployment unless you add a separate deployment protection rule.
 2. Create the GitHub environment `cloudflare-approvals`. Allow only the
    branch `main`, no tags, and disable administrator bypass. Anyone who
@@ -221,7 +237,7 @@ job alone does not establish that the rule ran.
    not accept webhooks.
 3. Create the `release-preview` environment. Allow only the branch `main`,
    exclude tags, disable administrator bypass and enable the App rule.
-4. Include the repository and numeric ID in `REPOSITORIES`. Set the Worker
+4. If you use `REPOSITORIES`, include the preview repository there. Set the Worker
    secret `PREVIEW` to JSON like
    `{"repository":"example/widget","workflow_blob":"0123456789abcdef0123456789abcdef01234567"}`.
    Use the Git blob ID from

@@ -1,5 +1,5 @@
 // Only this module holds the GitHub App key. Mint a token for one repository
-// and one operation. Never follow a rename or a URL supplied in a response.
+// and one operation, except for metadata-only installation discovery. Never follow a rename or a URL supplied in a response.
 // What the answers mean is decided in Rust, in `crates/guichet-approval`.
 
 const base64 = (bytes) => btoa(String.fromCharCode(...bytes))
@@ -56,7 +56,7 @@ function accepted(answer, what, check) {
 export class GitHub {
   constructor(env) {
     this.env = env;
-    this.repositories = JSON.parse(env.REPOSITORIES);
+    this.repositories = env.REPOSITORIES === undefined ? {} : JSON.parse(env.REPOSITORIES);
     if (!this.repositories || typeof this.repositories !== "object" || Array.isArray(this.repositories)) {
       throw problem("REPOSITORIES has an unexpected form");
     }
@@ -91,6 +91,45 @@ export class GitHub {
     return input + "." + base64(new Uint8Array(signature));
   }
 
+  // Discovery never requests a check or deployment permission. Only the
+  // private App's single, explicitly selected installation is eligible.
+  async discover() {
+    const login = await this.login();
+    const check = "the App installation";
+    const installs = accepted(await send("/app/installations?per_page=2", login), "installations", check);
+    const app = installs[0];
+    if (!Array.isArray(installs) || installs.length !== 1 || app.repository_selection !== "selected" ||
+        app.suspended_at || !Number.isSafeInteger(app.id) || app.id <= 0 || String(app.app_id) !== this.env.APP_ID) {
+      throw problem("Expected one active installation with selected repositories");
+    }
+    const { token } = accepted(await send("/app/installations/" + app.id + "/access_tokens", login,
+      JSON.stringify({ permissions: { metadata: "read" } })), "metadata token", check);
+    if (typeof token !== "string" || !token) throw problem("Missing metadata token");
+    const found = Object.create(null);
+    const ids = new Set();
+    let total;
+    for (let page = 1; ; page++) {
+      const { total_count, repositories } = accepted(await send(
+        "/installation/repositories?per_page=100&page=" + page, token), "repositories", check);
+      total ??= total_count;
+      if (!Number.isSafeInteger(total) || total <= 0 || total_count !== total ||
+          !Array.isArray(repositories) || repositories.length !== Math.min(100, total - ids.size)) {
+        throw problem("Incomplete repository list");
+      }
+      for (const { id, full_name: name } of repositories) {
+        if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id) || typeof name !== "string" ||
+            !/^[\w-]+\/[\w.-]+$/.test(name) || name.endsWith("/.") || name.endsWith("/..") || name in found) {
+          throw problem("Unexpected repository");
+        }
+        ids.add(id);
+        found[name] = id;
+      }
+      if (ids.size === total) break;
+    }
+    this.repositories = found;
+    this.installationId = app.id;
+  }
+
   async installation(repository, login) {
     const answer = await send("/repos/" + repository + "/installation", login);
     if (answer.status === 404) {
@@ -103,7 +142,10 @@ export class GitHub {
     const id = this.id(repository);
     const login = await this.login();
     const installation = await this.installation(repository, login);
-    if (!Number.isSafeInteger(installation.id)) throw problem("GitHub's answer has an unexpected form");
+    if (!Number.isSafeInteger(installation.id) || (this.installationId &&
+        (installation.id !== this.installationId || installation.repository_selection !== "selected"))) {
+      throw problem("Check the App installation");
+    }
     const answer = await send("/app/installations/" + installation.id + "/access_tokens", login, JSON.stringify({
       repository_ids: [id], permissions: choose(installation.permissions ?? {}),
     }));
@@ -166,14 +208,14 @@ const workflow = ".github/workflows/release-preview.yml";
 const sha = /^[0-9a-f]{40}$/;
 
 export class Preview {
-  constructor(env) {
+  constructor(env, github) {
     const { repository, workflow_blob } = JSON.parse(env.PREVIEW);
     if (typeof repository !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repository) ||
         repository.split("/").some(part => part === "." || part === "..") ||
         typeof workflow_blob !== "string" || !sha.test(workflow_blob)) {
       throw problem("Check the preview settings");
     }
-    this.github = new GitHub(env);
+    this.github = github;
     this.repository = repository;
     this.repoId = this.github.id(repository);
     this.blob = workflow_blob;

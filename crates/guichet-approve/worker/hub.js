@@ -48,14 +48,26 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   const { pathname } = new URL(url);
   const date = { headers: { date: "Fri, 02 Jan 2026 04:00:00 GMT" } };
   if (hub.stranger) return new Response("{}", { status: 401 });
+  if (pathname === "/app/installations") {
+    return Response.json(hub.installs ?? [{ id: 10, app_id: 8, repository_selection: "selected" }]);
+  }
+  if (pathname === "/installation/repositories") {
+    if (headers.Authorization !== 'Bearer {"metadata":"read"}') throw Error("unexpected permissions");
+    const list = hub.selected ?? [repo()];
+    const start = (Number(new URL(url).searchParams.get("page")) - 1) * 100;
+    return Response.json({ total_count: list.length, repositories: list.slice(start, start + 100) });
+  }
   if (hub.uninstalled && pathname.endsWith("/installation")) return new Response("{}", { status: 404 });
   if (hub.refused && pathname.endsWith("/access_tokens")) return new Response("{}", { status: 422 });
-  if (pathname.endsWith("/installation")) return Response.json({ id: 10, permissions: {
+  if (pathname.endsWith("/installation")) return Response.json({ id: 10, repository_selection: "selected", permissions: {
     checks: "write", pull_requests: "read", ...(hub.statuses && { statuses: "read" }),
     ...(hub.actions && { actions: "read" }),
   } });
   if (pathname.endsWith("/access_tokens")) {
     const { repository_ids, permissions } = JSON.parse(body);
+    if (JSON.stringify(permissions) === '{"metadata":"read"}' && !repository_ids) {
+      return Response.json({ token: JSON.stringify(permissions) });
+    }
     if (String(repository_ids) !== "9") throw Error("not for this repository only");
     return Response.json({ token: JSON.stringify(permissions) });
   }

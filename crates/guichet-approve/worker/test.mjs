@@ -142,6 +142,7 @@ async function serve(t) {
         if (pathname === "/settings") {
           this.original ??= this.env;
           this.env = { ...this.original, ...await request.json() };
+          if (this.env.REPOSITORIES === null) delete this.env.REPOSITORIES;
           this.rules = null;
           return new Response();
         }
@@ -320,6 +321,33 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     return look("/");
   };
 
+  await t.test("only the selected installation supplies repository IDs", async () => {
+    await anew();
+    await request("/settings", { REPOSITORIES: null });
+    const shown = await open([7]);
+    assert.equal(shown.targets.length, 1);
+    const selected = { id: 10, app_id: 8, repository_selection: "selected" };
+    for (const installs of [[], [selected, selected], [{ ...selected, repository_selection: "all" }],
+      [{ ...selected, suspended_at: "2026-01-01" }], [{ ...selected, id: 11 }]]) {
+      await hub(h => { h.installs = installs; });
+      assert.equal((await start(shown.page, shown.targets)).status, 422);
+    }
+    await hub(h => { delete h.installs; });
+    for (const selected of [[], [{ id: 12, full_name: "example/widget" }],
+      [{ id: 9, full_name: "example/other" }], [{ id: 9, full_name: "example/.." }]]) {
+      await hub(h => { h.selected = selected; });
+      const response = await request("/confirm?pr=" + pr(7));
+      assert.doesNotMatch(await response.text(), /data-targets?=/);
+      assert.equal((await start(shown.page, shown.targets)).status, 422);
+    }
+    await anew();
+    assert.ok((await look("/")).targets.length);
+    await approve(await open([7]));
+    assert.equal((await marks()).length, 1);
+    await request("/settings", {});
+    await anew();
+  });
+
   await t.test("only a verified first attempt of the pinned preview can proceed", async () => {
     const path = "/api/preview/";
     const start = target => request(path + "start", { target });
@@ -331,9 +359,14 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
       path: ".github/workflows/release-preview.yml", event: "workflow_dispatch",
       created_at: new Date().toISOString(), head_branch: "main", head_sha: "a".repeat(40), status: "waiting" };
     const blob = "b".repeat(40);
-    await request("/settings", { PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
+    await request("/settings", { REPOSITORIES: null, PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
     await anew(h => Object.assign(h, { preview: run, callbacks: [], blob }));
+    await hub(h => {
+      h.selected = Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, full_name: "example/lib-" + i }));
+      h.selected.push(repository);
+    });
     const { waiting: [target] } = await post(path + "list", {});
+    await hub(h => { delete h.selected; });
     assert.deepEqual(target, { repository: repository.full_name, run: 123, commit: run.head_sha, workflow: blob });
     const sign = async (flags = 5) => {
       const { id, options } = await (await start(target)).json();
