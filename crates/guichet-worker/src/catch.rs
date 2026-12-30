@@ -143,7 +143,10 @@ pub async fn run<G: GitHub>(
 pub async fn is_limit_used_up(store: &Store, now: Timestamp) -> Result<bool> {
     let memory = store.memory_between_turns(now).await?;
     let memory = memory.and_then(|memory| serde_json::from_str::<Memory>(&memory).ok());
-    Ok(memory.is_some_and(|memory| memory.limits.are_used_up(now)))
+    // GitHub sends `Retry-After` if something went too fast, whatever is left.
+    Ok(memory.is_some_and(|Memory { limits, .. }| {
+        limits.are_used_up(now) && limits.retry_after.is_none()
+    }))
 }
 
 impl<G: GitHub> Catcher<'_, G> {

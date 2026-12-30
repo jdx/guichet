@@ -1,7 +1,7 @@
 //! The catcher against a stand-in for GitHub that behaves like the real list:
 //! ordered by a time that isn't in the entries, and moving while it is read.
 
-use crate::catch::{Catcher, Memory, Report, run};
+use crate::catch::{Catcher, Memory, Report, is_limit_used_up, run};
 use guichet_core::{FULL_EVERY, Kind, Outcome, Status};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Store, ready, status};
@@ -711,4 +711,29 @@ fn memory_that_cant_be_read_only_costs_a_full_check() {
         .unwrap();
     ready(w.store.end_turn(&turn, "{\"other\":1}", w.fake.clock())).unwrap();
     assert_eq!(w.tick().unwrap().kind, Kind::Full);
+}
+
+#[test]
+fn it_knows_if_only_the_limit_makes_it_wait() {
+    let waits = |left: i64, retry_after: Option<i64>| {
+        let fake = Fake::new(3);
+        let store = Store::in_memory().unwrap();
+        let mut headers = vec![
+            ("x-ratelimit-limit", "5000".to_string()),
+            ("x-ratelimit-remaining", left.to_string()),
+            ("x-ratelimit-reset", (START + 1800).to_string()),
+        ];
+        headers.extend(retry_after.map(|seconds| ("retry-after", seconds.to_string())));
+        *fake.refuse.borrow_mut() = Some(Response::new(403, &headers, String::new()));
+        ready(run(fake.clone(), &store, || fake.clock())).unwrap();
+        let after = |seconds| fake.clock() + SignedDuration::from_secs(seconds);
+        [60, 1800].map(|seconds| ready(is_limit_used_up(&store, after(seconds))).unwrap())
+    };
+    assert_eq!(
+        waits(0, None),
+        [true, false],
+        "until the limit starts again"
+    );
+    assert_eq!(waits(0, Some(120)), [false, false]);
+    assert_eq!(waits(4000, None), [false, false]);
 }
