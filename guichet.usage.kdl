@@ -14,7 +14,7 @@ Take something off the list of who is waiting for you
 
 It comes back when someone writes there again. Agents: only do this when the user says so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
 """#
-    flag --seen help="Only if nobody has written since: the `since` of it in `guichet inbox --json`" {
+    flag --seen help="Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`" {
         arg <TIME>
     }
     flag --undo help="Put it back on the list"

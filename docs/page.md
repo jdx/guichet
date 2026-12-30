@@ -59,9 +59,10 @@ guichet done https://github.com/example/widget/issues/7
 guichet done --undo https://github.com/example/widget/issues/7
 ```
 
-It says who had the last word, in case that is newer than what you have seen. An agent can
-rule that out with `--seen TIME`, where the time is `since` in `guichet inbox --json`. If
-someone has written later, the item stays on the list.
+It says who had the last word, in case that is newer than what you have seen. With
+`--seen TIME`, the item stays on the list if guichet knows of a later one. The time is `since`
+in `guichet inbox --json`. What guichet hasn't seen on GitHub yet brings the item back as soon
+as it has.
 
 GitHub Apps don't count. If a machine uses an ordinary account, tell the Worker its name.
 Several names are separated by commas:
