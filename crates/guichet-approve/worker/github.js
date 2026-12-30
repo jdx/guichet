@@ -18,7 +18,9 @@ async function api(path, token, body) {
       "Content-Type": "application/json",
       "X-GitHub-Api-Version": "2022-11-28",
     },
-    redirect: "error",
+    // This compatibility date rejects "error" before sending the request.
+    // Return redirects to the response.ok check without following them.
+    redirect: "manual",
     signal: AbortSignal.timeout(20_000),
     body: body && JSON.stringify(body),
   });
