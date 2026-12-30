@@ -138,7 +138,8 @@ impl Store {
              WHERE i.id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)
                AND s.type IN ('Issue', 'PullRequest', 'Discussion')
              ON CONFLICT (subject_id) DO UPDATE SET due_at = ?3
-             WHERE due_at IS NULL AND NOT hidden",
+             -- Also if GitHub didn't show it before. It may now.
+             WHERE due_at IS NULL",
             item,
             now.as_second(),
             (now + WHILE_CLAIMED).as_second(),
