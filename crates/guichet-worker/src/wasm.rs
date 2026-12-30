@@ -127,23 +127,24 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
                 .unwrap_or(pulls::APPROVAL_CHECK),
         };
         let store = store(&host).await?;
-        // Another check is running, or GitHub asked for a pause.
-        let Some(report) = catch::run(Login::user(&host), &store, clock).await? else {
-            return Ok(true);
-        };
+        let app = Login::app(&host);
+        // `None` if another check is running, or GitHub asked for a pause.
+        let report = catch::run(Login::user(&host), &store, clock).await?;
+        let failed = |report: &catch::Report| matches!(report.outcome, Outcome::Failed(_));
+        let caught = report.as_ref().is_some_and(|report| !failed(report));
+        let went_well = report.is_none_or(|report| !failed(&report) && report.warning.is_none());
         // Catching comes first, so whatever goes wrong in here can't get in its way.
-        if matches!(report.outcome, Outcome::Failed(_)) {
-            return Ok(false);
+        if !caught && !(app.is_some() && catch::is_limit_used_up(&store, clock()).await?) {
+            return Ok(went_well);
         }
         // If the app can't log in, nothing is looked at, and the page says why. The user's own
         // limit isn't used instead.
-        let app = Login::app(&host);
-        let failed = match &app {
+        let refused = match &app {
             Some(app) => app.host.log_in().await.err().map(|err| reason(&err)),
             None => None,
         };
-        store.app_login(failed.as_deref(), clock()).await?;
-        if failed.is_some() {
+        store.app_login(refused.as_deref(), clock()).await?;
+        if refused.is_some() {
             return Ok(false);
         }
         let github = Lookups::new(Login::user(&host), app, clock());
@@ -151,7 +152,7 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         // One thing that can't be read must not hold up everything else.
         pulls::run(&github, &store, &settings, clock).await?;
         looked?;
-        Ok(report.warning.is_none())
+        Ok(went_well)
     };
     run.await.map_err(thrown)
 }

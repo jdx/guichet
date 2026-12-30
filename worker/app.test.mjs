@@ -42,8 +42,8 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   await fetch(`${url}/`);
   const db = await database();
   t.after(() => db.close());
-  const check = async () => {
-    db.exec("UPDATE catcher SET next_at = 0; UPDATE states SET due_at = 0; UPDATE pull_search SET next_at = 0");
+  const check = async (catcher = "next_at = 0") => {
+    db.exec(`UPDATE catcher SET ${catcher}; UPDATE states SET due_at = 0; UPDATE pull_search SET next_at = 0`);
     github.requests = [];
     const { ok } = await fetch(`${url}/__scheduled`);
     const by = (who) => github.requests.filter((r) => r.authorization === who).map((r) => r.path);
@@ -77,6 +77,26 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   seen = await check();
   assert.deepEqual([seen.ok, seen.logins, app.tokens], [true, 2, 3]);
   assert.doesNotMatch(await page(), /GitHub App/);
+
+  // Nothing is left of the user's own limit. Catching fails and then waits, and lookups go on.
+  github.usedUp = true;
+  db.exec("UPDATE app_login SET me_at = 0");
+  seen = await check();
+  assert.deepEqual([seen.ok, [...seen.user].toSorted()], [false, ["/notifications", "/user"]]);
+  assert.ok(seen.app.includes("/search/issues"));
+  seen = await check("id = 1");
+  assert.deepEqual([seen.ok, [...seen.user]], [true, ["/user"]]);
+  assert.ok(seen.app.length > 1);
+  // Not while another check is running, or if catching waits for another reason.
+  seen = await check(`busy_until = ${Math.floor(Date.now() / 1000) + 60}`);
+  assert.deepEqual(github.requests, []);
+  github.usedUp = false;
+  assert.ok((await check("next_at = 0, busy_until = NULL")).ok);
+  github.down = true;
+  assert.ok(!(await check()).ok);
+  await check("id = 1");
+  assert.deepEqual(github.requests, []);
+  github.down = false;
 
   // A failed login is on the page, and the user's own limit isn't used instead.
   app.ended = "Bearer app-token-3";

@@ -54,6 +54,11 @@ impl Limits {
         };
         now.as_second() < reset && remaining < limit / parts
     }
+
+    /// So little is left that catching waits for the next hour.
+    fn are_used_up(&self, now: Timestamp) -> bool {
+        self.below(20, now)
+    }
 }
 
 /// What a check leaves for the next one. All of it can be lost: then the next
@@ -130,6 +135,15 @@ pub async fn run<G: GitHub>(
     let next = catcher.next(started, clock());
     store.end_turn(&turn, &memory, next).await?;
     Ok(Some(report))
+}
+
+/// Whether catching only waits because the user's hourly limit is nearly used up. An app has
+/// another limit, so its lookups go on. All other waits are for them too: then GitHub has
+/// trouble, or another check is running.
+pub async fn is_limit_used_up(store: &Store, now: Timestamp) -> Result<bool> {
+    let memory = store.memory_between_turns(now).await?;
+    let memory = memory.and_then(|memory| serde_json::from_str::<Memory>(&memory).ok());
+    Ok(memory.is_some_and(|memory| memory.limits.are_used_up(now)))
 }
 
 impl<G: GitHub> Catcher<'_, G> {
@@ -240,7 +254,7 @@ impl<G: GitHub> Catcher<'_, G> {
         if let Some(wait) = limits.retry_after {
             next = next.max(now + SignedDuration::from_secs(wait.max(0)));
         }
-        if let Some(reset) = limits.reset.filter(|_| limits.below(20, now)) {
+        if let Some(reset) = limits.reset.filter(|_| limits.are_used_up(now)) {
             next = next.max(now + SignedDuration::from_secs(reset - now.as_second() + 1));
         }
         next

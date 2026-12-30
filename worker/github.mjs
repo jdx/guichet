@@ -10,6 +10,8 @@ export class GitHub {
   /** What else there is to read, by path. A string is a redirect. */
   pages = { "/search/issues": { total_count: 0, incomplete_results: false, items: [] } };
   down = false;
+  /** The user's hourly limit is used up. */
+  usedUp = false;
   /** What `app` answers for a path of the app's login. */
   app;
 
@@ -36,6 +38,12 @@ export class GitHub {
     if (login) {
       login.then(([status, body]) => response.writeHead(status).end(JSON.stringify(body)));
       return;
+    }
+    if (["/notifications", "/user"].includes(url.pathname)) {
+      response.setHeader("x-ratelimit-limit", 5000);
+      response.setHeader("x-ratelimit-remaining", this.usedUp ? 0 : 5000);
+      response.setHeader("x-ratelimit-reset", Math.floor(Date.now() / 1000) + 1800);
+      if (this.usedUp) return response.writeHead(403).end("{}");
     }
     if (url.pathname !== "/notifications") {
       const found = this.pages[url.pathname];
