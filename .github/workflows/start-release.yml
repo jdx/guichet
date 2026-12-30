@@ -23,25 +23,17 @@ env:
 
 jobs:
   start:
-    if: github.repository == 'jdx/guichet' && github.ref == 'refs/heads/main'
+    # Without octroi there is no token to start a release with.
+    if: github.repository == 'jdx/guichet' && github.ref == 'refs/heads/main' && vars.OCTROI_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+      id-token: write # octroi
     outputs:
       branch: ${{ steps.start.outputs.branch }}
       status: ${{ steps.start.outputs.status }}
     steps:
-      # GitHub starts no workflows for what the built-in token pushes.
-      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        id: app
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_KEY }}
-          permission-checks: read
-          permission-contents: write
-          permission-pull-requests: write
-          permission-statuses: read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -49,10 +41,16 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false
+      # GitHub starts no workflows for what the built-in token pushes.
+      - uses: jdx/octroi@caf2e613eb1c8296a9e48794a1d95164ddd9676f # main, until 0.1.0 is released
+        id: octroi
+        with:
+          url: ${{ vars.OCTROI_URL }}
+          rule: release-start-manual
       - uses: jdx/communique/release-start@dd02d6a4bfed3d703be1490f5b63f1dca68d43b8 # v1.14.0
         id: start
         with:
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.octroi.outputs.token }}
           replace: ${{ inputs.replace }}
 
   # A run on main, for the commit on the release branch. If the release exists
