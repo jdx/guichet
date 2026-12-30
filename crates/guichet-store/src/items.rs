@@ -1,7 +1,6 @@
 //! Work items and who works on them.
 
 use crate::database::sql;
-use crate::states::WHILE_CLAIMED;
 use crate::{Row, Statement, Store, one, parse};
 use guichet_core::{Claim, InProgress, Item, Link, Start, Stopped, Subject, Worker};
 use jdx_err::Result;
@@ -129,20 +128,19 @@ impl Store {
                 now.as_second(),
             ));
         }
-        // It is looked at from time to time, to see when it is closed.
+        // Look at it right away, and then from time to time, to see when it is closed. When
+        // a discussion is closed, guichet has to know that it was open before.
         statements.push(sql!(
-            // What never sent a notification has no state yet. Look at it right away: when a
-            // discussion is closed, guichet has to know that it was open before.
+            // What never sent a notification has no state yet.
             "INSERT INTO states (subject_id, due_at)
              SELECT s.id, ?2 FROM items i JOIN subjects s ON s.id = i.subject_id
              WHERE i.id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)
                AND s.type IN ('Issue', 'PullRequest', 'Discussion')
-             ON CONFLICT (subject_id) DO UPDATE SET due_at = ?3
              -- Also if GitHub didn't show it before. It may now.
+             ON CONFLICT (subject_id) DO UPDATE SET due_at = excluded.due_at
              WHERE due_at IS NULL",
             item,
             now.as_second(),
-            (now + WHILE_CLAIMED).as_second(),
         ));
         // The index on open claims decides who is first.
         statements.push(sql!(

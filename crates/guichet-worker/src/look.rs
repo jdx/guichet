@@ -528,7 +528,13 @@ mod tests {
             session: String::new(),
         };
         ready(world.store.start(item.id, &who, false, time(1200))).unwrap();
-        for (second, looks) in [(2900, false), (3000, true), (4700, false), (4800, true)] {
+        for (second, looks) in [
+            (1200, true),
+            (2900, false),
+            (3000, true),
+            (4700, false),
+            (4800, true),
+        ] {
             assert_eq!(!world.run(second).unwrap().is_empty(), looks, "{second}");
             assert_eq!(ready(world.store.in_progress()).unwrap().len(), 1);
         }

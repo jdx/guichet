@@ -148,7 +148,7 @@ const UNDO: SignedDuration = SignedDuration::from_mins(10);
 
 /// Nothing tells guichet that the user has closed something, so it looks again at what is
 /// claimed.
-pub(crate) const WHILE_CLAIMED: SignedDuration = SignedDuration::from_mins(30);
+const WHILE_CLAIMED: SignedDuration = SignedDuration::from_mins(30);
 
 /// The subjects of item `?1`: a moved issue has one for each place it has been in. A page
 /// from before guichet knew about the move still has the old item.
