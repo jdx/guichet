@@ -188,3 +188,43 @@ Before merging a change that adds a Durable Object migration, remove
 build and deploy the approved `main` revision manually as in step 2 of
 [Install](#install). Verify the migration before setting `DEPLOY_APPROVALS`
 back to `true`.
+
+## Optional release previews
+
+You can confirm one secret-free GitHub Actions job with the same passkey.
+This experiment tests a [custom deployment protection rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules).
+Keep signing, publishing, tag changes and deployment credentials out of the
+workflow and environment. An administrator can change the rule. A successful
+job alone does not establish that the rule ran.
+
+1. Review `.github/workflows/release-preview.yml` on `main`. Exactly one job
+   may use the `release-preview` environment. Require
+   `github.ref == 'refs/heads/main' && github.run_attempt == '1'` on that job.
+   Give it `permissions: {}`, no secrets and only a summary step. GitHub's
+   decision applies to a run and environment, without an attempt number.
+2. Restrict the existing App installation to selected repositories **before**
+   expanding permissions. Every selected repository grants the App those
+   permissions even if the Worker only enables previews for one. Add Actions
+   and Contents read and Deployments read and write. Subscribe to Deployment
+   protection rule events and accept the permission update. Use a separate
+   webhook receiver you control for deliveries. The approval hostname stays
+   behind Access on every path. The Worker reads GitHub directly and does
+   not accept webhooks.
+3. Create the `release-preview` environment. Allow only the branch `main`,
+   exclude tags, disable administrator bypass and enable the App rule.
+4. Include the repository and numeric ID in `REPOSITORIES`. Set the Worker
+   secret `PREVIEW` to JSON like
+   `{"repository":"example/widget","workflow_blob":"0123456789abcdef0123456789abcdef01234567"}`.
+   Use the Git blob ID from
+   `git rev-parse HEAD:.github/workflows/release-preview.yml` at the reviewed
+   commit. Review any workflow change before replacing the pin.
+5. Dispatch on `main` and verify the job waits for the App in Actions. On the
+   approvals home page choose **Check waiting runs**. Inspect the linked run
+   and commit before confirming. Check the result in Actions.
+
+Only scheduled and manually dispatched first attempts less than twelve hours
+old are eligible. The Worker checks the run and workflow before and after
+passkey verification. It requests a separate deployment token restricted to
+one repository. The Durable Object records the attempt in `previews` before
+sending the callback. A row still marked `sending` has an unknown outcome.
+Check GitHub before trying again. Remove `PREVIEW` to disable the feature.

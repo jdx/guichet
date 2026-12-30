@@ -57,6 +57,20 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   }
   const token = JSON.parse(headers.Authorization.slice("Bearer ".length));
   const path = pathname.replace("/repos/example/widget/", "").split("/");
+  if (hub.preview && path[0] === "actions" && path[3] === "deployment_protection_rule") {
+    if (method !== "POST" || path[2] !== "123" || JSON.stringify(token) !== '{"deployments":"write"}') throw Error();
+    hub.callbacks.push(JSON.parse(body));
+    return new Response(null, { status: hub.callbackStatus ?? 204 });
+  }
+  if (hub.preview && (path[0] === "actions" || path[0] === "contents")) {
+    if (method !== "GET" || JSON.stringify(token) !== '{"actions":"read","contents":"read"}') throw Error();
+    if (path[0] === "contents" && new URL(url).searchParams.get("ref") === hub.preview.head_sha) {
+      return Response.json({ type: "file", path: hub.preview.path, sha: hub.blob });
+    }
+    if (path[1] === "workflows") return Response.json({ workflow_runs: [hub.preview] });
+    if (path[1] === "runs" && path[2] === "123") return Response.json(hub.preview);
+    throw Error();
+  }
   if (method === "POST") {
     if (path[0] !== "check-runs" || JSON.stringify(token) !== '{"checks":"write"}') throw Error("not allowed");
     const check = JSON.parse(body);

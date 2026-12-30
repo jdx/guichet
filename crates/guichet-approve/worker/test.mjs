@@ -254,6 +254,7 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
   }
   let elements = {};
   const document = {
+    getElementById() { return null; },
     querySelector(selector) {
       assert.ok(selectors.has(selector), "Missing element " + selector);
       return elements[selector] ??= {
@@ -310,6 +311,76 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     await post("/hub", fresh());
     await hub(change);
   };
+
+  await t.test("only a verified first attempt of the pinned preview can proceed", async () => {
+    const path = "/api/preview/";
+    const start = target => request(path + "start", { target });
+    const finish = body => request(path + "finish", body);
+    assert.equal((await request(path + "list", {})).status, 403);
+    const repository = { id: 9, full_name: "example/widget" };
+    const run = { repository, head_repository: repository, id: 123, run_attempt: 1,
+      path: ".github/workflows/release-preview.yml", event: "workflow_dispatch",
+      created_at: new Date().toISOString(), head_branch: "main", head_sha: "a".repeat(40), status: "waiting" };
+    const blob = "b".repeat(40);
+    await request("/settings", { PREVIEW: JSON.stringify({ repository: repository.full_name, workflow_blob: blob }) });
+    await anew(h => Object.assign(h, { preview: run, callbacks: [], blob }));
+    const { waiting: [target] } = await post(path + "list", {});
+    assert.deepEqual(target, { repository: repository.full_name, run: 123, commit: run.head_sha, workflow: blob });
+    const sign = async (flags = 5) => {
+      const { id, options } = await (await start(target)).json();
+      return { id, target, credential: credential(options, false, flags) };
+    };
+    for (const change of [{ status: "completed" }, { run_attempt: 2 }, { event: "pull_request" },
+      { head_branch: "dev" }, { head_repository: { ...repository, id: 8 } }, { path: "publish.yml" },
+      { created_at: "2020-01-01T00:00:00Z" }, { id: 124 }]) {
+      await hub(h => { h.preview = { ...run, ...change }; });
+      assert.equal((await start(target)).status, 422);
+    }
+    await hub(h => { h.preview = run; });
+    assert.equal((await finish(await sign(1))).status, 422);
+    const altered = await sign();
+    altered.target = { ...target, run: 124 };
+    assert.equal((await finish(altered)).status, 422);
+    const changed = await sign();
+    await hub(h => { h.blob = "c".repeat(40); });
+    assert.equal((await finish(changed)).status, 422);
+    await hub(h => { h.blob = blob; });
+    const retried = await sign();
+    await hub(h => { h.preview.run_attempt++; });
+    assert.equal((await finish(retried)).status, 422);
+    await hub(h => { h.preview = run; });
+    const signed = await sign();
+    assert.equal((await request("/api/confirm/finish", signed)).status, 422);
+    assert.deepEqual((await hub()).callbacks, []);
+    assert.deepEqual(await (await finish(signed)).json(), { approved: true });
+    assert.equal((await finish(signed)).status, 422);
+    assert.deepEqual((await hub()).callbacks, [{ environment_name: "release-preview",
+      state: "approved", comment: "Preview only. Confirmed with a passkey in Guichet." }]);
+    // Exercise the served script through the same endpoints as the owner.
+    const controls = [];
+    const status = {};
+    const element = () => ({ append(child) { controls.push(child); }, replaceChildren() {} });
+    const document = {
+      querySelector: name => name === "form" ? {} : status,
+      getElementById: name => name === "previews" ? element() : null,
+      createElement: element,
+    };
+    runInNewContext(await (await request("/enroll.js")).text(), {
+      document, location: new URL(origin),
+      fetch: (path, init) => request(path, JSON.parse(init.body)),
+      PublicKeyCredential: { parseRequestOptionsFromJSON: options => options },
+      navigator: { credentials: { get: async options => ({ toJSON: () => credential(options) }) } },
+    });
+    await controls.find(c => c.textContent === "Check waiting runs").onclick();
+    assert.ok(controls.some(c => c.href === "https://github.com/example/widget/actions/runs/123"));
+    await controls.find(c => c.textContent === "Confirm preview with a passkey").onclick();
+    assert.match(status.textContent, /Confirmed preview run 123/);
+    assert.equal((await hub()).callbacks.length, 2);
+    await hub(h => { h.callbackStatus = 403; });
+    assert.equal((await finish(await sign())).status, 500);
+    await request("/settings", {});
+    await anew();
+  });
 
   await t.test("only the signed-in owner gets anywhere", async () => {
     assert.equal((await request("/unsigned")).status, 403);

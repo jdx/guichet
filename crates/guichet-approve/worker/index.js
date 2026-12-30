@@ -1,6 +1,6 @@
 import wasm from "./build/guichet_approval_bg.wasm";
 import { Challenge, Program, asset, initSync } from "./build/guichet_approval.js";
-import { GitHub } from "./github.js";
+import { GitHub, Preview } from "./github.js";
 import { page, script, style } from "./page.js";
 
 initSync({ module: wasm });
@@ -14,7 +14,8 @@ const headers = {
 };
 const reply = (body, type) => new Response(body, { headers: { ...headers, "content-type": type } });
 const html = (body) => reply(body, "text/html;charset=utf-8");
-const actions = ["/api/confirm/start", "/api/confirm/finish", "/api/confirm/result"];
+const previews = ["/api/preview/list", "/api/preview/start", "/api/preview/finish"];
+const actions = [...previews, "/api/confirm/start", "/api/confirm/finish", "/api/confirm/result"];
 /** How long a page can be confirmed, and a result be asked for. */
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -62,6 +63,9 @@ export default {
         if (url.pathname === "/confirm") return await send("/confirm", url.search.slice(1));
         if (url.pathname === "/enroll.css") return reply(style, "text/css");
         if (url.pathname === "/enroll.js") return reply(script, "text/javascript");
+        if (url.pathname === "/" && env.PREVIEW) {
+          return html(page.replace("<!-- previews -->", '<div id="previews"></div>'));
+        }
         if (["/", "/enroll"].includes(url.pathname)) return html(page);
         const text = asset(url.pathname);
         if (text) return reply(text, url.pathname.endsWith(".css") ? "text/css" : "text/javascript");
@@ -95,6 +99,7 @@ export class ApprovalDesk {
     this.turn = Promise.resolve();
     this.running = new Set();
     this.sql.exec("CREATE TABLE IF NOT EXISTS counters (credential TEXT PRIMARY KEY, value INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, at INTEGER, target TEXT, result TEXT)");
     // From before several could be approved at once. Nothing is added to it anymore.
     this.sql.exec("CREATE TABLE IF NOT EXISTS journal (id TEXT, at INTEGER, target TEXT, result TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS log (number INTEGER PRIMARY KEY AUTOINCREMENT, entry TEXT NOT NULL)");
@@ -188,14 +193,67 @@ export class ApprovalDesk {
     const [found] = this.sql.exec("SELECT page FROM pages WHERE id = ? AND at >= ?", page, Date.now() - DAY);
     asked(found, "this page is too old. Load it again");
     const checked = program.check(String(action), JSON.stringify(targets), found.page);
+    return this.begin({ targets: checked, page: found.page });
+  }
+
+  begin(details) {
     const challenge = new Challenge(this.env.ORIGIN, this.env.PASSKEY);
     const lifetime = challenge.lifetime() * 1000;
     const id = crypto.randomUUID();
     this.take()?.challenge.free();
     // Without the timer, the object could be evicted while the owner looks at the page.
     const timer = setTimeout(() => this.take()?.challenge.free(), lifetime);
-    this.pending = { id, targets: checked, page: found.page, challenge, timer, expires: Date.now() + lifetime };
+    this.pending = { id, ...details, challenge, timer, expires: Date.now() + lifetime };
     return { id, options: JSON.parse(challenge.options()) };
+  }
+
+  verify(challenge, credential) {
+    const counter = challenge.finish(JSON.stringify(credential));
+    const program = this.program();
+    // Synced passkeys may always return zero. Once a hardware key reports a
+    // counter, require it to advance even after the object restarts.
+    const [last] = this.sql.exec("SELECT value FROM counters WHERE credential = ?", this.credential);
+    asked(!last || counter > last.value, "the passkey's counter didn't advance. Nothing was changed");
+    if (counter) this.sql.exec("INSERT OR REPLACE INTO counters VALUES (?, ?)", this.credential, counter);
+    return program;
+  }
+
+  async preview(path, body) {
+    const app = new Preview(this.env);
+    if (path === "/api/preview/list") return { waiting: await app.waiting() };
+    const { target, id, credential } = body;
+    const same = (a, b) => a.repository === b.repository && a.run === b.run &&
+      a.commit === b.commit && a.workflow === b.workflow;
+    if (path === "/api/preview/start") {
+      const preview = await app.verify(target.run);
+      asked(same(preview, target), "The preview changed. Refresh the list.");
+      return this.begin({ preview });
+    }
+    asked(path === "/api/preview/finish" && this.pending?.preview && id === this.pending.id,
+      "Start a new preview confirmation.");
+    const { preview, challenge, expires } = this.take();
+    if (Date.now() >= expires || !target || !same(preview, target)) {
+      challenge.free();
+      throw new Refused("This confirmation expired or changed.");
+    }
+    this.verify(challenge, credential);
+    const work = this.turn.then(async () => {
+      const checked = await app.verify(preview.run);
+      asked(same(checked, preview) && Date.now() < expires, "The preview changed or expired.");
+      this.sql.exec("INSERT INTO previews VALUES (?, ?, ?, ?)", id, Date.now(), JSON.stringify(preview), "sending");
+      await this.ctx.storage.sync();
+      try {
+        await app.approve(preview.run);
+        this.sql.exec("UPDATE previews SET result = 'approved' WHERE id = ?", id);
+        await this.ctx.storage.sync();
+        return { approved: true };
+      } catch {
+        throw new Unclear("Check the run on GitHub before retrying.");
+      }
+    });
+    this.turn = work.catch(() => {});
+    this.ctx.waitUntil(this.turn);
+    return work;
   }
 
   async finish({ id, targets, credential }) {
@@ -204,7 +262,7 @@ export class ApprovalDesk {
     const [earlier] = this.sql.exec("SELECT outcomes FROM results WHERE id = ?", String(id));
     if (earlier?.outcomes) return { outcomes: JSON.parse(earlier.outcomes) };
     if (earlier) throw new Unclear("this was already confirmed, and the result isn't known");
-    asked(this.pending && id === this.pending.id, over);
+    asked(this.pending && !this.pending.preview && id === this.pending.id, over);
     // Consume before verification or any await. Eviction also cancels it.
     const { targets: started, page, challenge, expires } = this.take();
     const plain = (list) => JSON.stringify(list.map((t) => [t.repository, t.number, t.commit]));
@@ -212,13 +270,7 @@ export class ApprovalDesk {
       challenge.free();
       throw new Refused(over);
     }
-    const counter = challenge.finish(JSON.stringify(credential));
-    const program = this.program();
-    // Synced passkeys may always return zero. Once a hardware key reports a
-    // counter, require it to advance even after the object restarts.
-    const [last] = this.sql.exec("SELECT value FROM counters WHERE credential = ?", this.credential);
-    asked(!last || counter > last.value, "the passkey's counter didn't advance. Nothing was changed");
-    if (counter) this.sql.exec("INSERT OR REPLACE INTO counters VALUES (?, ?)", this.credential, counter);
+    const program = this.verify(challenge, credential);
     this.sql.exec("DELETE FROM results WHERE at < ?", Date.now() - DAY);
     this.sql.exec("INSERT INTO results VALUES (?, ?, NULL)", id, Date.now());
     this.running.add(id);
@@ -261,6 +313,16 @@ export class ApprovalDesk {
       const text = await request.text();
       if (path === "/confirm") return this.confirm(text);
       const body = JSON.parse(text);
+      if (previews.includes(path)) {
+        if (!env.PREVIEW) return denied();
+        try {
+          return Response.json(await this.preview(path, body), { headers });
+        } catch (error) {
+          if (error instanceof Unclear || error instanceof Refused) throw error;
+          // Never send raw configuration, passkey or API errors to the browser.
+          throw new Refused("Cannot verify the preview. Check the waiting run, workflow pin and preview App settings.");
+        }
+      }
       switch (path) {
         case "/api/confirm/start": return Response.json(this.start(body), { headers });
         case "/api/confirm/result": return Response.json(this.result(body), { headers });

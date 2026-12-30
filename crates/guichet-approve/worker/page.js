@@ -16,6 +16,7 @@ export const page = `<!doctype html>
   <div class="row"><input id="url" type="url" name="pr" required placeholder="https://github.com/example/widget/pull/42">
   <button class="primary">Review</button></div>
 </form>
+<!-- previews -->
 <section hidden>
   <h1>Enroll this device</h1>
   <p>Use a passkey to approve commits. You’ll need this browser and a terminal on a trusted computer.</p>
