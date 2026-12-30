@@ -62,6 +62,13 @@ impl Progress {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         all.insert(key(pending), known);
     }
+
+    /// Forget those that are over.
+    fn keep_only(&self, pending: &[Result<Pending>]) {
+        let left: Vec<_> = pending.iter().flatten().map(key).collect();
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|key, _| left.contains(key));
+    }
 }
 
 fn key(pending: &Pending) -> (String, u64) {
@@ -93,6 +100,7 @@ impl Desk {
             Ok(all) => all,
             Err(e) => return eprintln!("Go-aheads can't be read: {e:#}"),
         };
+        self.progress.keep_only(&all);
         for pending in all {
             let pending = match pending {
                 Ok(pending) => pending,
@@ -149,8 +157,8 @@ impl Desk {
             }
             Verdict::Mark => {
                 self.saw(pending, look.clone(), Vec::new());
-                if self.mark(pending, &rules, &look)? {
-                    self.watch(pending, &rules, look)?;
+                if let Some(marked) = self.mark(pending, &rules, &look)? {
+                    self.watch(&marked, &rules, look)?;
                 }
                 Ok(())
             }
@@ -268,6 +276,11 @@ impl Desk {
     /// The go-ahead is over, also if the reasons go away again.
     fn ask(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
         let _turn = self.turn();
+        self.ask_now(pending, reasons)
+    }
+
+    /// The same for a caller that has the turn.
+    fn ask_now(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
         let detail = reasons.join(", ");
         let mut new = false;
         self.change(pending, |now| {
@@ -303,15 +316,17 @@ impl Desk {
         Ok(())
     }
 
-    /// Look once more and mark the commit. Returns whether there may be a mark now.
+    /// Look once more and mark the commit. Returns the go-ahead with the commit that may
+    /// have a mark now.
     ///
     /// It has the turn all the time, so nobody can withdraw the go-ahead in between.
-    fn mark(&self, pending: &Pending, rules: &Rules, before: &Look) -> Result<bool> {
+    fn mark(&self, pending: &Pending, rules: &Rules, before: &Look) -> Result<Option<Pending>> {
         let _turn = self.turn();
         let saved = pending::get(&self.config.dir, &pending.repository, pending.number)?;
         let (_, reasons) = self.standing(pending)?;
+        // The next round says why.
         if saved.as_ref() != Some(pending) || !reasons.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let now = (self.clock)();
         let (repository, number) = (&pending.repository, pending.number);
@@ -323,9 +338,11 @@ impl Desk {
             Some(before),
             now,
         )?;
-        // The next round says why.
-        if judge(&pending.go, &last.seen, rules) != Verdict::Mark {
-            return Ok(false);
+        match judge(&pending.go, &last.seen, rules) {
+            Verdict::Mark => {}
+            Verdict::Wait(_) => return Ok(None),
+            // Saved right away, because the reason may be gone by the next round.
+            Verdict::Ask(reasons) => return self.ask_now(pending, reasons).map(|()| None),
         }
         let commit = &last.seen.commit;
         // Saved first, so that no mark is ever forgotten.
@@ -355,7 +372,10 @@ impl Desk {
         if let Err(e) = logged {
             eprintln!("{repository}#{number}: {e:#}");
         }
-        Ok(true)
+        Ok(Some(Pending {
+            marked: Some(commit.clone()),
+            ..pending.clone()
+        }))
     }
 
     /// Look until GitHub has merged it, or take the mark back.
@@ -412,10 +432,12 @@ impl Desk {
 
     /// Take the mark back. If that doesn't work, the next round tries again.
     fn take_back(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
-        // First of all, so that it is never marked again.
-        if !reasons.is_empty() {
-            self.ask(pending, reasons)?;
-        }
+        // First of all, so that it is never marked again. The mark has to go even if that
+        // can't be saved.
+        let asked = match reasons.is_empty() {
+            true => Ok(()),
+            false => self.ask(pending, reasons.clone()),
+        };
         let (repository, number) = (&pending.repository, pending.number);
         let mut problem = None;
         for attempt in 0..TRIES {
@@ -423,12 +445,15 @@ impl Desk {
                 std::thread::sleep(self.pace);
             }
             let _turn = self.turn();
-            let saved = pending::get(&self.config.dir, repository, number)?;
+            let saved = match pending::get(&self.config.dir, repository, number) {
+                Err(_) if pending.marked.is_some() => Some(pending.clone()),
+                saved => saved?,
+            };
             let Some(commit) = saved
                 .filter(|now| now.confirmation == pending.confirmation)
                 .and_then(|now| now.marked)
             else {
-                return Ok(());
+                return asked;
             };
             let id = &pending.confirmation;
             let result =
@@ -449,8 +474,11 @@ impl Desk {
                         now.marked = None;
                         now.taken_back = false;
                         now.over |= merged;
+                        if now.asks.is_empty() {
+                            now.asks = reasons;
+                        }
                     })?;
-                    return Ok(());
+                    return asked;
                 }
                 Err(MarkError::Refused(e) | MarkError::Unconfirmed(e)) => problem = Some(e),
             }

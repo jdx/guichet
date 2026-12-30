@@ -824,13 +824,15 @@ fn a_required_check_can_be_from_a_review_bot() {
     let judge = |conclusion: &str| {
         let (go, mut seen) = world();
         seen.checks[3].conclusion = Some(conclusion.into());
-        seen.checks[3].summary = "Bugbot Review: found nothing".into();
+        seen.checks[3].summary = "Bugbot completed review and found 1 potential issue".into();
         let mut rules = rules();
         rules.ci.push("cursor:Cursor Bugbot".into());
         judge(&go, &seen, &rules)
     };
     assert_eq!(judge("success"), Verdict::Mark);
-    assert!(matches!(judge("neutral"), Verdict::Wait(_)));
+    // That is a finished review, but a required check has to pass.
+    let not_passed = vec!["Cursor Bugbot hasn't passed".to_string()];
+    assert_eq!(judge("neutral"), Verdict::Wait(not_passed));
 }
 
 #[test]
@@ -863,4 +865,19 @@ fn a_reply_that_does_not_matter_leaves_the_thread_of_the_owner_settled() {
     // One that began it has to agree.
     own.posts.rotate_right(1);
     assert!(!is_settled(&own, &world().1, &rules()));
+}
+
+#[test]
+fn capital_letters_in_a_login_do_not_matter() {
+    let (go, seen) = world();
+    let judge = |owner: &str| {
+        let mut rules = rules();
+        rules.owner = owner.into();
+        judge(&go, &seen, &rules)
+    };
+    assert_eq!(judge("owner"), Verdict::Mark);
+    assert_eq!(judge("Owner"), Verdict::Mark);
+    assert!(matches!(judge("own"), Verdict::Ask(_)));
+    // Not even with the same name.
+    assert!(!rules().is_owner(&bot("owner").unwrap()));
 }

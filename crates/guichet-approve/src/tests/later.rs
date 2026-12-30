@@ -393,8 +393,11 @@ fn it_looks_again_right_before_the_mark() {
         setup.talk("comments", json!([comment(1, "User", "someone")]));
     });
     assert!(setup.github.marks().is_empty());
+    // Also if the comment is gone by the next round.
+    setup.talk("comments", json!([]));
     setup.round();
     assert!(setup.asks("someone wrote something"));
+    assert!(setup.github.marks().is_empty());
 
     // A withdrawal at that time counts too.
     let setup = self::setup();
@@ -496,6 +499,125 @@ fn nothing_is_marked_without_the_log_or_a_place_to_save() {
     std::fs::create_dir(file.path().with_extension("new")).unwrap();
     setup.round();
     assert!(setup.github.marks().is_empty());
+}
+
+#[test]
+fn a_mark_goes_even_if_nothing_can_be_logged() {
+    let setup = setup();
+    setup.pass();
+    let log = setup.dir.path().join(journal::FILE);
+    let mut text = Vec::new();
+    during_mark(&setup, || {
+        text = std::fs::read(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        setup.talk("comments", json!([comment(1, "User", "someone")]));
+    });
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert!(setup.asks("someone wrote something"));
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::write(&log, text).unwrap();
+    setup.round();
+    assert_eq!(setup.pending().unwrap().marked, None);
+    assert_eq!(setup.last_entry().event, Event::Withdrawn);
+}
+
+#[test]
+fn a_mark_goes_even_if_its_file_cannot_be_read() {
+    let setup = setup();
+    setup.pass();
+    let file = setup.dir.path().join("when-done/example+widget+7.json");
+    during_mark(&setup, || std::fs::write(&file, "{").unwrap());
+    assert_eq!(setup.conclusions()[..2], ["success", "failure"]);
+}
+
+#[test]
+fn a_merge_with_another_commit_is_reported() {
+    let setup = setup();
+    setup.pass();
+    during_mark(&setup, || {
+        setup.github.change(7, |pull| {
+            pull["head"]["sha"] = commit('b').into();
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+    });
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    let detail = entry.detail.unwrap();
+    assert!(
+        detail.contains("another commit than the marked"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn what_is_over_is_forgotten() {
+    let setup = setup();
+    let pending = setup.pending().unwrap();
+    let known = || setup.app.desk.progress.of(&pending).looked_at.is_some();
+    setup.round();
+    assert!(known());
+    setup.confirm("withdraw", &seven());
+    setup.round();
+    assert!(!known());
+}
+
+#[test]
+fn a_damaged_one_does_not_hide_a_mark() {
+    let setup = setup();
+    setup.pass();
+    setup.github.world().broken_marks = Some(502);
+    setup.round();
+    setup.github.world().broken_marks = None;
+    assert_eq!(setup.pending().unwrap().marked, Some(commit('a')));
+    setup.github.push(7, &commit('b'));
+    let file = setup.dir.path().join("when-done/example+widget+7.json");
+    std::fs::write(&file, "{").unwrap();
+    // A page from before the mark only knows the newest commit.
+    let newest = json!([target(7, &commit('b'))]);
+    let done = setup.confirm("withdraw", &newest).json();
+    let message = done["outcomes"][0]["message"].to_string();
+    assert!(
+        message.contains("another commit still has an approval"),
+        "{message}"
+    );
+    assert!(file.exists());
+    let page = setup.get(&format!("{CONFIRM_SEVEN}&action=withdraw")).text;
+    let both = offered(&page).pop().unwrap();
+    assert_eq!(both.as_array().unwrap().len(), 2, "{both}");
+    let done = setup.confirm("withdraw", &both).json();
+    assert!(!file.exists(), "{done}");
+    let last = |digit| {
+        let mut marks = setup.github.marks().into_iter();
+        marks.rfind(|m| m["head_sha"] == commit(digit)).unwrap()["conclusion"].clone()
+    };
+    assert_eq!(last('a'), "failure");
+}
+
+#[test]
+fn the_page_says_why_it_ended() {
+    // Although its mark is still there.
+    let setup = setup();
+    setup.pass();
+    setup.round();
+    let mut pending = setup.pending().unwrap();
+    pending.asks = vec!["someone wrote something".into()];
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    setup.confirm("approve", &seven());
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let list = setup.list();
+    assert!(list.contains("Approved, not merged yet"), "{list}");
+    assert!(list.contains("Your go-ahead ended: "), "{list}");
+    assert!(list.contains("someone wrote something"), "{list}");
+
+    // And if GitHub can't be read.
+    setup.github.world().broken = Some(503);
+    let list = setup.list();
+    assert!(list.contains("GitHub can't be read now"), "{list}");
+    assert!(list.contains("These need you"), "{list}");
+    assert!(list.contains("someone wrote something"), "{list}");
 }
 
 #[test]

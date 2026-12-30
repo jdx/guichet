@@ -2,7 +2,7 @@
 
 use jdx_err::{Result, WrapErr, bail};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -33,12 +33,28 @@ pub fn replace(path: &Path, content: &[u8]) -> Result<()> {
         file.write_all(content)?;
         file.sync_all()?;
         std::fs::rename(&new, path)?;
-        match path.parent() {
-            Some(dir) => File::open(dir)?.sync_all(),
-            None => Ok(()),
-        }
+        sync_dir(path)
     };
     write().wrap_err_with(|| format!("could not write {}", path.display()))
+}
+
+/// Remove a file, so that a crash doesn't bring it back. It may be gone already.
+pub fn remove(path: &Path) -> Result<()> {
+    let found = |result: std::io::Result<()>| match result {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    // Also if it is gone, because an earlier try may have ended in between.
+    let remove = || found(std::fs::remove_file(path)).and_then(|()| found(sync_dir(path)));
+    remove().wrap_err_with(|| format!("could not remove {}", path.display()))
+}
+
+/// Make sure that a new or removed name of a file stays like that after a crash.
+pub fn sync_dir(path: &Path) -> std::io::Result<()> {
+    match path.parent() {
+        Some(dir) => File::open(dir)?.sync_all(),
+        None => Ok(()),
+    }
 }
 
 /// Hold a lock while changing files that a command and the server share.
