@@ -176,14 +176,17 @@ export class ApprovalDesk {
   }
 
   /** `passkey` can be empty. Then no go-ahead counts anymore, but a mark can be taken back. */
-  build(passkey) {
+  build(passkey, recovery) {
     const { env } = this;
     if (env.REPOSITORIES !== undefined) this.github = setting("REPOSITORIES", () => new GitHub(env));
-    const github = this.github;
+    const github = recovery ?? this.github;
     return setting("APP_ID and GUICHET", () => new Program({
       read: (repository, path) => github.read(repository, path),
       query: (repository, body) => github.query(repository, body),
-      mark: (repository, body) => github.mark(repository, body),
+      mark: (repository, body) => {
+        if (recovery) asked(JSON.parse(body).conclusion === "failure", "Only withdrawal is available");
+        return github.mark(repository, body);
+      },
       log: (entry) => this.log(entry),
       entries: () => this.entries(),
       entriesOf: (repository, number) => this.entriesOf(repository, number),
@@ -209,7 +212,7 @@ export class ApprovalDesk {
         }
       },
     }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, passkey,
-    env.WHEN_DONE || undefined));
+    recovery ? undefined : env.WHEN_DONE || undefined));
   }
 
   now() {
@@ -236,8 +239,20 @@ export class ApprovalDesk {
       // Set before the work begins, so that the looking goes on whatever happens to it.
       await this.ctx.storage.setAlarm(Date.now() + this.every);
       await this.ctx.storage.sync();
-      await this.refresh();
-      await this.looker().round();
+      try {
+        await this.refresh();
+      } catch {
+        // The previous object may have stopped after sending a success check.
+        // Use the saved IDs for withdrawal only. Keep the retry alarm above.
+        const github = new GitHub(this.env);
+        for (const { name, id } of this.sql.exec("SELECT name, id FROM repository_pins")) {
+          if (name === "installation") github.installationId = id;
+          else github.repositories[name] = id;
+        }
+        if (github.installationId) await this.build("", github).round(true);
+        return;
+      }
+      await this.looker().round(false);
     } catch {
       // The next one tries again.
     } finally {
@@ -276,7 +291,11 @@ export class ApprovalDesk {
   /** A page that says what is left to set up, if anything is. */
   async unready() {
     // It has worked, and a changed setting starts the object again.
-    if (this.ready) return null;
+    const refreshed = this.ready;
+    if (refreshed) {
+      await this.refresh();
+      if (this.ready) return null;
+    }
     const { env } = this;
     const missing = (...names) => {
       const list = names.filter((name) => !env[name]).join(" and ");
@@ -303,6 +322,10 @@ export class ApprovalDesk {
       passkey: missing("PASSKEY") || await works(() => typeof JSON.parse(env.PASSKEY).cred.cred_id === "string",
         "PASSKEY can't be read. Enroll again and save the whole line that the command prints."),
     };
+    if (!problems.app && env.REPOSITORIES === undefined && !refreshed) {
+      await this.refresh();
+      github = this.github;
+    }
     if (env.WHEN_DONE && github && !problems.repositories) {
       const names = JSON.stringify(Object.keys(github.repositories));
       const problem = when_done_problem(env.WHEN_DONE, names);
@@ -579,10 +602,10 @@ export class ApprovalDesk {
       const text = await request.text();
       if (path === "/previews") return env.PREVIEW ? html(previewPage) : denied();
       if (path === "/confirm" || path === "/list") {
-        if (env.APP_ID && env.APP_KEY) await this.refresh();
+        const setupPage = await this.unready();
         // It should be set already. Without it, nothing would look at the go-aheads.
         this.ctx.waitUntil(this.wake(this.every).catch(() => {}));
-        return await this.unready() ?? (path === "/list" ? this.list() : this.confirm(text));
+        return setupPage ?? (path === "/list" ? this.list() : this.confirm(text));
       }
       const body = JSON.parse(text);
       if (previews.includes(path)) {

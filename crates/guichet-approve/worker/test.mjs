@@ -369,6 +369,10 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
 
   await t.test("only the selected installation supplies repository IDs", async () => {
     await anew();
+    for (const name of ["APP_ID", "APP_KEY"]) {
+      await request("/settings", { REPOSITORIES: null, [name]: "invalid" });
+      assert.match((await look("/")).html, new RegExp(name));
+    }
     await request("/settings", { REPOSITORIES: null });
     const shown = await open([7]);
     assert.equal(shown.targets.length, 1);
@@ -1134,9 +1138,9 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
   });
 
   await t.test("a mark is taken back after the program was cut off", async () => {
-    await given();
+    await given({ REPOSITORIES: null });
     await post("/set", { toMerge: 60_000, pace: 100 });
-    await request("/settings", {});
+    await request("/settings", { REPOSITORIES: null });
     await happen(talk());
     await post("/alarm", "delete");
     const cut = round().catch(() => {});
@@ -1147,6 +1151,9 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     // The alarm was set before the work began.
     assert.notEqual(await post("/alarm", null), null);
     await hub((now) => { now.marks = [["d", "success"]]; Object.assign(now, { statuses: true }, talk()); });
+    // Cold start with no in-memory client and discovery now unavailable.
+    await request("/settings", { REPOSITORIES: null });
+    await hub(h => { h.installs = []; });
     await round(6);
     assert.equal((await marks()).at(-1), "failure");
     assert.equal((await row()).marked, null);
