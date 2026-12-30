@@ -49,16 +49,23 @@ pub struct Shown {
     /// The branch that it goes into, and the commit it was compared with.
     pub into: String,
     pub base: String,
+    /// The same for the lowest one of its stack, which can be approved already and so
+    /// have no entry of its own.
+    pub stack_into: String,
+    pub stack_base: String,
     /// The open pull requests that it was on top of, the lowest one first.
     pub below: Vec<Target>,
 }
 
 impl Shown {
     pub fn of(repository: &str, pull: &Pull, below: &[Pull]) -> Self {
+        let lowest = below.first().unwrap_or(pull);
         Self {
             target: Target::of(repository, pull),
             into: pull.base.branch.clone(),
             base: pull.base.sha.clone(),
+            stack_into: lowest.base.branch.clone(),
+            stack_base: lowest.base.sha.clone(),
             below: (below.iter())
                 .map(|lower| Target::of(repository, lower))
                 .collect(),
@@ -369,6 +376,11 @@ impl<H: Host, K: Keeper> Confirmed<'_, H, K> {
                 }
                 Some(shown) if shown.below != now.below => {
                     return Err("what it is on top of has changed".into());
+                }
+                Some(shown)
+                    if shown.stack_into != now.stack_into || shown.stack_base != now.stack_base =>
+                {
+                    return Err("what its stack goes into has changed".into());
                 }
                 Some(_) => {}
             }
