@@ -51,7 +51,8 @@ impl Opened {
 pub async fn opened<H: Host>(api: Api<'_, H>, repositories: &[String]) -> Opened {
     let found = together(repositories, async |repository| {
         let result = (api.open_pulls(repository).await)
-            // The lowest one of a stack is first, so the others aren't left without it.
+            // Those that are read come first: the newest, each with the rest of its stack.
+            // The upper ones couldn't be shown without the lower ones.
             .map(|(pulls, complete)| (stacked(pulls, |pull| pull), complete));
         (repository.clone(), result)
     });

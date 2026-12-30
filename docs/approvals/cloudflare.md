@@ -130,7 +130,8 @@ out of reach of agents. Use a browser they don't control.
 
 The first page lists what is open in the repositories. It names the PRs at once
 and then reads what each one changes, which takes a few seconds. To stay quick,
-it reads 30 of them, shared between the repositories, the newest first. The
+it reads 30 of them, shared between the repositories: the newest first, each
+with the rest of its stack, because it can't be approved without that. The
 others are listed too, and each can be approved on its own page. PRs that are
 approved but not merged yet have a **Withdraw** link.
 
