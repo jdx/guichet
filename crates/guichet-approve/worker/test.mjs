@@ -1088,6 +1088,26 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.match((await open([7])).html, /doesn't cover it anymore/);
     await hub((now) => { now.down = true; });
     assert.match((await look("/")).html, /These need you.*a-person wrote something/s);
+    // The reason also stays if its files can't be read, it goes elsewhere now, or there are
+    // too many others.
+    const { pulls: before } = await hub();
+    const others = Object.fromEntries(Array.from({ length: 3000 }, (_, i) =>
+      [1000 + i, { ...before[8], number: 1000 + i, head: { ...before[8].head, sha: (1000 + i).toString(16).padStart(40, "0") } }]));
+    const hidden = {
+      "Not everything|isn't everything": (now) => { now.pulls[7].changed_files = 2; },
+      "can't be approved here": (now) => { now.pulls[7].base.ref = "release"; },
+      "more open pull requests than this page shows": (now) => { Object.assign(now.pulls, others); },
+    };
+    for (const [why, change] of Object.entries(hidden)) {
+      await hub((now) => { now.down = false; now.pulls = structuredClone(before); change(now); });
+      const { html } = await look("/");
+      assert.match(html, new RegExp(why), why);
+      const [, needed] = html.match(/<h2>These need you<\/h2>(.*?)<\/section>/s) ?? [];
+      assert.match(needed ?? "nothing", /#7<.*a-person wrote something/s, why);
+      assert.equal(html.split("a-person wrote something").length, 2, why);
+    }
+    await hub((now) => { now.pulls = before; });
+
     // The reason stays if it is now on top of one that is too old to be read.
     const { pulls } = await hub();
     await hub((now) => {

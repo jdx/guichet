@@ -274,7 +274,7 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
         @if !listing.stopped.is_empty() {
             section {
                 h2 { "These need you" }
-                p.why { "Your go-ahead for them ended. More is shown once GitHub can be read." }
+                p.why { "Your go-ahead for them ended. This page couldn't read everything about them." }
                 ul { @for one in &listing.stopped { (stopped(one)) } }
             }
         }
@@ -841,7 +841,10 @@ fn stopped(one: &Stopped) -> Markup {
                         "Turn off auto-merge on GitHub to stop that"
                     }
                 }
-                div.links { (changes_on_github(&link)) }
+                div.links {
+                    a href=(format!("/confirm?pr={link}")) { "Look at it" }
+                    (changes_on_github(&link))
+                }
             }
         }
     }

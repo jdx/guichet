@@ -161,21 +161,59 @@ pub async fn list<H: Host, M: Memory>(
                     format!("Could not read this repository: {e:#}"),
                     unavailable,
                 );
-                match &given {
-                    Ok(given) => {
-                        let stopped = (given.iter())
-                            .filter(|(name, _)| name == repository)
-                            .filter_map(|(_, number)| stopped(memory, repository, *number));
-                        listing.stopped.extend(stopped);
-                    }
-                    Err(e) => incomplete(format!("Could not read its go-aheads: {e:#}"), false),
-                }
                 continue;
             }
         };
         add(&mut listing, repository, rows.by_ref().take(count));
     }
+    match given {
+        Ok(given) => {
+            for (repository, number) in given {
+                if !is_shown(&listing, opened, memory, &repository, number) {
+                    let stopped = stopped(memory, &repository, number);
+                    listing.stopped.extend(stopped);
+                }
+            }
+        }
+        Err(e) => listing.incomplete.push(Refused {
+            what: "Go-aheads".into(),
+            reason: format!("Could not read which there are: {e:#}"),
+            ..Default::default()
+        }),
+    }
     listing
+}
+
+/// Whether the rest of the page says what there is to say about a go-ahead. If not, its
+/// reason is shown by itself, whatever it was that couldn't be read.
+fn is_shown(
+    listing: &Listing,
+    opened: &Opened,
+    memory: &impl Memory,
+    repository: &str,
+    number: u64,
+) -> bool {
+    let found = (opened.repositories.iter()).find(|(name, _)| name == repository);
+    // Without a pull request here, it is either closed or wasn't listed.
+    let Some((_, Ok((pulls, complete)))) = found else {
+        // One of a repository that isn't configured anymore has no page.
+        return found.is_none();
+    };
+    if !pulls.iter().any(|pull| pull.number == number) {
+        return *complete;
+    }
+    match go_ahead(memory, repository, number) {
+        Ok(Some(pending)) if !pending.asks.is_empty() && !pending.over => {}
+        // It waits, is over, or can't be read. Its row says so.
+        _ => return true,
+    }
+    let is = |target: &Target| target.repository == repository && target.number == number;
+    let choices = listing.choices.iter().map(|choice| &choice.details);
+    choices
+        .into_iter()
+        .any(|details| details.asks.is_some() && is(&details.target))
+        || (listing.unread.iter().filter_map(|one| one.asks.as_ref())).any(|(target, _)| is(target))
+        || (listing.approved.iter()).any(|one| one.ended.is_some() && is(&one.target))
 }
 
 /// What is known without GitHub about a go-ahead that needs the owner.
