@@ -74,6 +74,11 @@ the user. No AI is involved:
   `--seen` says. If someone has written since, the item stays, or is back as soon as guichet
   has seen that on GitHub. The page offers Undo for 10 minutes. This only changes guichet's
   own database.
+- **"Ignore" takes it off the list for good.** New notifications are saved and looked at as
+  before, but nothing brings it back until the user stops ignoring it. The page has the
+  number of ignored items and lists them behind it, so they aren't dropped silently. It
+  belongs to the item, so a moved issue stays ignored. It has no effect on the lists of the
+  user's pull requests.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some

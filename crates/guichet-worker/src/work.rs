@@ -1,7 +1,8 @@
-//! What `guichet start`, `stop`, `list` and `done` ask for.
+//! What `guichet start`, `stop`, `list`, `done` and `ignore` ask for.
 
 use guichet_core::{
-    Done, DoneRequest, Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject,
+    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, Start, StartRequest, Started,
+    StopRequest, Stopped, Subject,
 };
 use guichet_github::{GitHub, Response};
 use guichet_store::Store;
@@ -63,6 +64,24 @@ pub async fn done(store: &Store, request: &DoneRequest, now: Timestamp) -> Resul
             false => Done::Newer { by, since },
         },
     )
+}
+
+/// Do what "Ignore" on the page does, also for what isn't on the page now.
+pub async fn ignore(
+    github: &impl GitHub,
+    store: &Store,
+    request: &IgnoreRequest,
+    now: Timestamp,
+) -> Result<Ignored> {
+    let Some(item) = item(github, store, &link(&request.link)?, now).await? else {
+        return Ok(Ignored::Unknown);
+    };
+    if request.undo {
+        store.unignore(item.id, now).await?;
+        return Ok(Ignored::NotIgnored { item });
+    }
+    store.ignore(item.id, now).await?;
+    Ok(Ignored::Ignored { item })
 }
 
 fn link(text: &str) -> Result<Link> {

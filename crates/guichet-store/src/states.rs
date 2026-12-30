@@ -17,6 +17,7 @@ pub struct Due {
     notified: i64,
     open_at: Option<i64>,
     done_until: Option<i64>,
+    ignored: i64,
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
     pub repo: String,
@@ -31,6 +32,8 @@ impl Due {
     /// Someone waits for the user, after this look.
     pub fn waits(&self, look: &Look) -> bool {
         match look {
+            // The next notification leads to a look, and so does the end of this.
+            _ if self.ignored != 0 => false,
             Look::Seen(state) => state.waiting && !self.is_done(state),
             Look::Unchanged => self.waiting != 0,
             Look::Hidden | Look::Failed(_) => false,
@@ -94,6 +97,8 @@ pub struct Waiting {
     /// Items that GitHub doesn't show to guichet.
     pub unseen: Vec<Unseen>,
     pub security: Vec<Reports>,
+    /// What the user ignores, the latest first.
+    pub ignored: Vec<IgnoredItem>,
 }
 
 /// Something that guichet knows only from its notification.
@@ -115,6 +120,18 @@ pub struct Reports {
     pub newest: Timestamp,
 }
 
+/// What the user never wants to hear about again.
+#[derive(Debug, Serialize)]
+pub struct IgnoredItem {
+    /// For [`Store::unignore`].
+    pub id: i64,
+    pub name: String,
+    pub url: String,
+    pub title: Option<String>,
+    /// When they said so.
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Serialize)]
 pub struct WaitingItem {
     /// For [`Store::nothing_to_do`].
@@ -122,6 +139,8 @@ pub struct WaitingItem {
     /// The user has just said that there is nothing to do. It is only listed so that
     /// they can take that back.
     pub done: bool,
+    /// The user has just ignored it. It is only listed for the same reason.
+    pub ignored: bool,
     pub name: String,
     pub url: String,
     /// Written by anyone, so only for the user's eyes.
@@ -158,7 +177,9 @@ impl Store {
                 sql!(
                     concat!(
                         "SELECT st.subject_id, st.due_at, st.waiting, st.notified, st.word_by, st.open_at, st.done_until, st.etag,
-                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number
+                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                           EXISTS (SELECT 1 FROM items i JOIN items here ON here.id = coalesce(i.moved_to, i.id)
+                             WHERE i.subject_id = s.id AND here.ignored_at IS NOT NULL) AS ignored
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
                         $order,
@@ -310,6 +331,45 @@ impl Store {
         Ok(!results[0].is_empty())
     }
 
+    /// Never list an item again as something where someone waits, whoever writes there.
+    pub async fn ignore(&self, item: i64, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE items SET ignored_at = ?2 WHERE ignored_at IS NULL
+                   AND id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)",
+                item,
+                now.as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// Take [`Store::ignore`] back. guichet looks at it right away.
+    pub async fn unignore(&self, item: i64, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[
+                sql!(
+                    concat!(
+                        // A new time for the same reason as in `undo`.
+                        "UPDATE states SET etag = NULL, due_at = iif(due_at <= ?2, due_at - 1, ?2)
+                         WHERE EXISTS (SELECT 1 FROM items WHERE ignored_at IS NOT NULL
+                             AND id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1))
+                           AND subject_id IN ",
+                        places!()
+                    ),
+                    item,
+                    now.as_second(),
+                ),
+                sql!(
+                    "UPDATE items SET ignored_at = NULL
+                     WHERE id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)",
+                    item,
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
     /// Where someone else had the last word and nobody works on it, newest first.
     pub async fn waiting(&self, now: Timestamp) -> Result<Waiting> {
         #[derive(Deserialize)]
@@ -326,6 +386,17 @@ impl Store {
             answered: Option<i64>,
             mine: Option<i64>,
             done: i64,
+            ignored: i64,
+        }
+        #[derive(Deserialize)]
+        struct IgnoredRow {
+            id: i64,
+            repo: String,
+            #[serde(rename = "type")]
+            kind: String,
+            number: u64,
+            title: Option<String>,
+            ignored_at: i64,
         }
         #[derive(Deserialize)]
         struct Counts {
@@ -353,7 +424,7 @@ impl Store {
                 sql!(
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
-                       st.mine, NOT st.waiting AS done,
+                       st.mine, NOT st.waiting AS done, here.ignored_at IS NOT NULL AS ignored,
                        (SELECT a.payload ->> '$.subject.title'
                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                         WHERE t.subject_id = s.id ORDER BY a.id DESC LIMIT 1) AS title
@@ -364,9 +435,11 @@ impl Store {
                        CROSS JOIN states st ON st.subject_id = listed.subject_id
                        JOIN subjects s ON s.id = st.subject_id
                        JOIN items i ON i.subject_id = s.id
+                       JOIN items here ON here.id = coalesce(i.moved_to, i.id)
                      -- What is done stays for Undo, also if someone starts to work on it.
                      WHERE (NOT st.waiting OR NOT EXISTS (SELECT 1 FROM claims c
                          WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL))
+                       AND (here.ignored_at IS NULL OR here.ignored_at > ?1)
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
@@ -405,6 +478,15 @@ impl Store {
                          AND a.payload ->> '$.subject.type' = 'RepositoryAdvisory')
                      WHERE repo IS NOT NULL GROUP BY coalesce(repo_id, repo) ORDER BY newest DESC, repo"
                 ),
+                sql!(
+                    "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number, i.ignored_at,
+                       (SELECT a.payload ->> '$.subject.title'
+                        FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
+                        WHERE t.subject_id = s.id ORDER BY a.id DESC LIMIT 1) AS title
+                     FROM items i INDEXED BY items_ignored CROSS JOIN subjects s ON s.id = i.subject_id
+                     WHERE i.ignored_at IS NOT NULL AND i.moved_to IS NULL
+                     ORDER BY i.ignored_at DESC, i.id"
+                ),
             ])
             .await?;
         let item = |row| -> Result<WaitingItem> {
@@ -418,6 +500,7 @@ impl Store {
             Ok(WaitingItem {
                 id: row.id,
                 done: row.done != 0,
+                ignored: row.ignored != 0,
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
@@ -442,6 +525,22 @@ impl Store {
                 title: row.title,
             })
         };
+        let ignored = |row| -> Result<IgnoredItem> {
+            let row: IgnoredRow = parse(row)?;
+            let item = Item {
+                id: row.id,
+                repo: row.repo,
+                kind: row.kind,
+                number: row.number,
+            };
+            Ok(IgnoredItem {
+                id: row.id,
+                name: item.to_string(),
+                url: item.url(),
+                title: row.title,
+                since: Timestamp::from_second(row.ignored_at)?,
+            })
+        };
         let reports = |row| -> Result<Reports> {
             let row: ReportsRow = parse(row)?;
             Ok(Reports {
@@ -459,6 +558,7 @@ impl Store {
             failed: counts.failed,
             unseen: results[2].iter().map(unseen).collect::<Result<_>>()?,
             security: results[3].iter().map(reports).collect::<Result<_>>()?,
+            ignored: results[4].iter().map(ignored).collect::<Result<_>>()?,
         })
     }
 }
@@ -467,7 +567,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::ready;
-    use guichet_core::{Kind, Worker};
+    use guichet_core::{Kind, Link, Worker};
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(second).unwrap()
@@ -649,6 +749,81 @@ mod tests {
         // A new one does.
         assert!(look(&waits(51), 900, Some(1000)));
         assert_eq!(listed(&store, 900), widget(false));
+    }
+
+    #[test]
+    fn what_is_ignored_stays_away_whoever_writes() {
+        let store = Store::in_memory().unwrap();
+        let written = |second| {
+            notify(&store, 1, second);
+            let due = ready(store.due(at(second), 1)).unwrap().remove(0);
+            let look = waits(second);
+            let again = due.waits(&look).then(|| at(second + 600));
+            ready(store.looked(&due, &look, again)).unwrap();
+            again.is_some()
+        };
+        let ignored = || {
+            let ignored = ready(store.waiting(at(0))).unwrap().ignored;
+            let of = |i: IgnoredItem| (i.name, i.title, i.since);
+            ignored.into_iter().map(of).collect::<Vec<_>>()
+        };
+        let listed = |now| {
+            let items = ready(store.waiting(at(now))).unwrap().items;
+            items.into_iter().map(|i| i.ignored).collect::<Vec<_>>()
+        };
+        assert!(written(100));
+        assert_eq!((listed(100), ignored()), (vec![false], vec![]));
+        let id = ready(store.waiting(at(100))).unwrap().items[0].id;
+        for second in [200, 300] {
+            ready(store.ignore(id, at(second))).unwrap();
+        }
+        let widget = (
+            "example/widget#1".to_string(),
+            Some("Example 1".to_string()),
+            at(200),
+        );
+        assert_eq!(ignored(), [widget]);
+        // For Undo.
+        assert_eq!(listed(799), [true]);
+        assert!(listed(800).is_empty());
+        // Nobody has to look again without a notification.
+        assert!(!written(900));
+        assert!(listed(900).is_empty());
+        assert!(ready(store.due(at(99999), 1)).unwrap().is_empty());
+
+        ready(store.unignore(id, at(1000))).unwrap();
+        assert_eq!((listed(1000), ignored()), (vec![false], vec![]));
+        assert_eq!(ready(store.due(at(1000), 1)).unwrap().len(), 1);
+        // Without anything to take back, there is no reason to look.
+        assert!(written(1100));
+        ready(store.unignore(id, at(1200))).unwrap();
+        assert!(ready(store.due(at(1200), 1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_issue_stays_ignored() {
+        let store = Store::in_memory().unwrap();
+        for number in [1, 2] {
+            notify(&store, number, 100);
+        }
+        for due in ready(store.due(at(100), 2)).unwrap() {
+            ready(store.looked(&due, &waits(50), None)).unwrap();
+        }
+        let find = |number| {
+            let link = Link::parse(&format!("example/widget#{number}")).unwrap();
+            ready(store.find(&link)).unwrap().unwrap().id
+        };
+        let (old, new) = (find(1), find(2));
+        ready(store.ignore(old, at(100))).unwrap();
+        ready(store.moved(&Link::parse("example/widget#1").unwrap(), new, at(200))).unwrap();
+        let waiting = |now| ready(store.waiting(at(now))).unwrap();
+        assert!(waiting(900).items.is_empty());
+        let names = |w: Waiting| w.ignored.into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(waiting(900)), ["example/widget#2"]);
+        // An old page still knows it by its old place.
+        ready(store.unignore(old, at(900))).unwrap();
+        assert_eq!(waiting(900).items.len(), 1);
+        assert!(names(waiting(900)).is_empty());
     }
 
     #[test]

@@ -15,6 +15,7 @@ struct Inbox {
     ready: Ready,
     stuck: List,
     unseen: Option<Fold>,
+    ignored: Option<Fold>,
     rest: Option<Fold>,
     work: Option<Fold>,
     proof: Proof,
@@ -64,6 +65,8 @@ struct Row {
     /// Taken off the list, but it can still be undone.
     #[serde(default)]
     done: bool,
+    #[serde(default)]
+    ignored: bool,
     next: Option<Button>,
 }
 
@@ -154,7 +157,9 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         out.line(4, &reports.meta);
     }
     out.list(&waiting.list, all, |out, row| {
-        if row.done {
+        if row.ignored {
+            out.line(2, &format!("Ignored: {}", row.title));
+        } else if row.done {
             out.line(2, &format!("Taken off the list: {}", row.title));
         } else {
             out.line(2, &format!("{}: {}", row.why(), row.title));
@@ -189,7 +194,7 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     });
 
     out.blank();
-    for fold in [&inbox.unseen, &inbox.rest, &inbox.work]
+    for fold in [&inbox.unseen, &inbox.rest, &inbox.work, &inbox.ignored]
         .into_iter()
         .flatten()
     {

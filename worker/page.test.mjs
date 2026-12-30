@@ -101,6 +101,16 @@ test("what has nothing to do can be taken back and isn't counted", () => {
   assert.match(last, /Undo</);
 });
 
+test("what is ignored isn't counted, and is behind a line at the end", () => {
+  const page = html(row({ waiting: waiting([item(1, { ignored: true }), item(2)], { ignored: STATES.normal.waiting.ignored }) }));
+  assert.equal(headline(page), "1 waiting for you");
+  assert.match(part(page, "w1"), /Ignored: Example 1<.*action="\/unignore".*Undo</);
+  assert.match(part(page, "w2"), /action="\/ignore"><input type="hidden" name="item" value="2"><button aria-label="Ignore: Example 2">/);
+  const fold = page.slice(page.indexOf('id="ignored"'), page.indexOf('id="proof"'));
+  assert.match(fold, /<summary>1 ignored<.*issues\/70">Yet another &#60;idea&#62;<.*ignored 3 days ago.*action="\/unignore".*value="70".*Stop ignoring</);
+  assert.doesNotMatch(html(row()), /id="ignored"/);
+});
+
 test("what guichet can't see is said, and has no button", () => {
   const page = html(STATES.blind);
   assert.equal(headline(page), "Nothing needs you that guichet can see");

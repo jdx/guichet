@@ -3,8 +3,8 @@ use crate::config::Config;
 use crate::inbox;
 use crate::session;
 use guichet_core::{
-    Claim, Comparison, Done, DoneRequest, Gap, InProgress, Link, StartRequest, Started, Status,
-    StopRequest, Stopped, Worker, ago,
+    Claim, Comparison, Done, DoneRequest, Gap, IgnoreRequest, Ignored, InProgress, Link,
+    StartRequest, Started, Status, StopRequest, Stopped, Worker, ago,
 };
 use jdx_err::{Result, WrapErr, bail, bail_exit};
 use jiff::Timestamp;
@@ -26,6 +26,7 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Done(MarkDone),
+    Ignore(IgnoreItem),
     Inbox(ShowInbox),
     List(List),
     Start(StartWork),
@@ -76,6 +77,19 @@ struct MarkDone {
     undo: bool,
 }
 
+/// Never list something again as waiting for you, whoever writes there
+///
+/// Your own pull requests stay in their lists. Agents: only do this when the user says so.
+/// Nothing on GitHub is changed.
+#[derive(Debug, usage_rs::Args)]
+struct IgnoreItem {
+    /// A link to it, or `owner/repository#7`
+    link: String,
+    /// Stop ignoring it
+    #[usage(long)]
+    undo: bool,
+}
+
 /// Show what is being worked on, and by whom
 #[derive(Debug, usage_rs::Args)]
 struct List {}
@@ -117,6 +131,7 @@ struct Usage {}
 pub fn run() -> Result<()> {
     match Cli::parse().command {
         Commands::Done(args) => done(args),
+        Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
         Commands::List(_) => list(),
         Commands::Start(args) => start(args),
@@ -246,6 +261,24 @@ fn done(args: MarkDone) -> Result<()> {
         Done::NotWaiting => println!("Nobody waits for you there."),
         Done::Undone => println!("Not done anymore. guichet looks at it again within minutes."),
         Done::NotDone => println!("It wasn't marked as done."),
+    }
+    Ok(())
+}
+
+fn ignore(args: IgnoreItem) -> Result<()> {
+    let request = IgnoreRequest {
+        link: link(args.link)?,
+        undo: args.undo,
+    };
+    match client()?.post("ignore", &request)? {
+        Ignored::Ignored { item } => {
+            println!("Ignored {item}, whoever writes there. Use --undo to take that back.");
+        }
+        Ignored::NotIgnored { item } => println!("{item} isn't ignored."),
+        Ignored::Unknown => bail!(
+            "GitHub doesn't show {:?} to guichet, so it can't be ignored",
+            request.link
+        ),
     }
     Ok(())
 }

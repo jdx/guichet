@@ -63,9 +63,10 @@ summary { cursor: pointer; }
 .wait .kind { grid-area: 1 / 1; }
 .wait .title { grid-area: 2 / 1; }
 .wait .meta { grid-area: 3 / 1 / 4 / 3; }
-.wait form { grid-area: 1 / 2 / 3 / 3; }
+.wait .does { grid-area: 1 / 2 / 3 / 3; display: flex; gap: .9rem; }
 .wait button { color: var(--soft); font-weight: 400; font-size: .925rem; }
 .reports .title { grid-area: 2 / 1 / 3 / 3; }
+.day form { margin-top: .3rem; }
 .gone { padding: .8rem 0; color: var(--soft); }
 .gone button { color: var(--act); font-weight: 600; font-size: 1rem; }
 .all { width: 100%; margin-top: 1rem; }

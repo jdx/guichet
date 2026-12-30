@@ -130,6 +130,12 @@ enum Tap {
     Undo {
         item: i64,
     },
+    Ignore {
+        item: i64,
+    },
+    Unignore {
+        item: i64,
+    },
 }
 
 /// Do what the user tapped on the page. This only changes guichet's own database.
@@ -145,6 +151,8 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
             Tap::Undo { item } => {
                 store.undo(item, clock()).await?;
             }
+            Tap::Ignore { item } => store.ignore(item, clock()).await?,
+            Tap::Unignore { item } => store.unignore(item, clock()).await?,
         }
         Ok(())
     };
@@ -170,6 +178,7 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
             "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
             "/stop" => json(&work::stop(&host, &store, &request(&body)?, clock()).await?),
             "/done" => json(&work::done(&store, &request(&body)?, clock()).await?),
+            "/ignore" => json(&work::ignore(&host, &store, &request(&body)?, clock()).await?),
             _ => bail!("there is no {path}"),
         }
     };
