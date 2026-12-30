@@ -180,10 +180,10 @@ impl Desk {
 
     /// The go-ahead with why it is over, also if only the log or this process knows that.
     pub fn with_reasons(&self, mut pending: Pending) -> Pending {
-        if pending.asks.is_empty() && !pending.over {
+        if pending.asks.is_empty() {
             pending.asks = self.progress.of(&pending).asked;
         }
-        if pending.asks.is_empty() && !pending.over {
+        if pending.asks.is_empty() {
             // The page says elsewhere if the log can't be read.
             pending.asks.extend(self.over(&pending).unwrap_or_default());
         }

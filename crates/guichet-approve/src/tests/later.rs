@@ -902,6 +902,50 @@ fn a_merge_is_reported_with_a_reason_that_only_the_log_has() {
 }
 
 #[test]
+fn a_withdrawal_does_not_hide_an_earlier_reason() {
+    // Only the log or only this process has the reason, and then the owner withdraws, but
+    // GitHub merges all the same.
+    for in_log in [true, false] {
+        let setup = setup();
+        let mut pending = setup.pending().unwrap();
+        pending.marked = Some(commit('a'));
+        pending::save(setup.dir.path(), &pending).unwrap();
+        let why = "someone wrote something";
+        if in_log {
+            let mut entry = setup.last_entry();
+            entry.event = Event::Asked;
+            entry.detail = Some(why.into());
+            journal::append(setup.dir.path(), &entry).unwrap();
+        } else {
+            let new = (setup.dir.path()).join("when-done/example+widget+7.new");
+            let log = setup.dir.path().join(journal::FILE);
+            let text = std::fs::read(&log).unwrap();
+            std::fs::create_dir(&new).unwrap();
+            std::fs::remove_file(&log).unwrap();
+            std::fs::create_dir(&log).unwrap();
+            assert!(setup.app.desk.ask(&pending, vec![why.into()]).is_err());
+            std::fs::remove_dir(&new).unwrap();
+            std::fs::remove_dir(&log).unwrap();
+            std::fs::write(&log, text).unwrap();
+        }
+        // The page that the owner has open only knows another commit.
+        setup.github.push(7, &commit('b'));
+        setup.confirm("withdraw", &json!([target(7, &commit('b'))]));
+        let saved = setup.pending().unwrap();
+        assert!(saved.over && saved.asks.is_empty());
+        setup.github.change(7, |pull| {
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+        setup.round();
+        let entry = setup.last_entry();
+        assert_eq!(entry.event, Event::Merged);
+        let detail = entry.detail.unwrap();
+        assert!(detail.contains(why), "{in_log}: {detail}");
+    }
+}
+
+#[test]
 fn slow_answers_do_not_keep_a_mark_longer() {
     let setup = setup();
     setup.pass();

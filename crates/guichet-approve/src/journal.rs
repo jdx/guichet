@@ -119,22 +119,34 @@ pub fn over(
     number: u64,
     confirmation: &str,
 ) -> Result<Option<String>> {
-    let mut over = Some("the log doesn't have it".to_string());
+    let mut given = false;
+    let mut reasons: Vec<String> = Vec::new();
     for entry in read(dir)?.into_iter().flatten() {
         if entry.repository.as_deref() != Some(repository) || entry.number != Some(number) {
             continue;
         }
         let own = entry.confirmation.as_deref() == Some(confirmation);
-        match entry.event {
-            Event::GoAhead if own => over = None,
-            Event::Asked if own => over = entry.detail.or(Some("you had to look at it".into())),
-            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => {
-                over = Some("you approved or withdrew it after the go-ahead".into());
+        let reason = match entry.event {
+            Event::GoAhead if own => {
+                given = true;
+                // What came before it doesn't matter.
+                reasons.clear();
+                continue;
             }
-            _ => {}
+            Event::Asked if own => entry.detail.unwrap_or("you had to look at it".into()),
+            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => {
+                "you approved or withdrew it after the go-ahead".into()
+            }
+            _ => continue,
+        };
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
         }
     }
-    Ok(over)
+    if !given {
+        return Ok(Some("the log doesn't have it".into()));
+    }
+    Ok((!reasons.is_empty()).then(|| reasons.join(", ")))
 }
 
 /// The commits of each pull request that have an approval, or may have one.
