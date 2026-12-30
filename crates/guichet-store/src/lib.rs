@@ -452,10 +452,12 @@ impl Store {
                 ),
                 // Nothing is saved without a work item. Threads about the same thing
                 // share one.
+                // `CROSS JOIN` makes SQLite look up each entry of the page. With `JOIN`
+                // it reads every saved thread instead.
                 sql!(
                     "INSERT INTO items (subject_id, thread_id, created_at)
                      SELECT DISTINCT t.subject_id, iif(t.subject_id IS NULL, t.id, NULL), ?3
-                     FROM json_each(?1) e JOIN threads t
+                     FROM json_each(?1) e CROSS JOIN threads t
                        ON t.source = ?2 AND t.key = e.value ->> '$.key'
                      WHERE true
                      ON CONFLICT DO NOTHING",
@@ -468,7 +470,7 @@ impl Store {
                 // link.
                 sql!(
                     "DELETE FROM items WHERE thread_id IN (SELECT t.id
-                     FROM json_each(?1) e JOIN threads t
+                     FROM json_each(?1) e CROSS JOIN threads t
                        ON t.source = ?2 AND t.key = e.value ->> '$.key'
                      WHERE t.subject_id IS NOT NULL)",
                     fields,
@@ -740,6 +742,48 @@ mod tests {
             let status = ready(status(&store, now)).unwrap();
             assert_eq!(status.saved.items, 1);
             assert_eq!(ready(store.find(&link)).unwrap().is_some(), found);
+        }
+    }
+
+    /// Keeps how SQLite runs each statement about the items of threads.
+    struct Explained {
+        db: Memory,
+        plans: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl Database for Explained {
+        fn batch<'a>(&'a self, statements: &'a [Statement]) -> Answer<'a> {
+            for Statement { sql, params } in statements {
+                if sql.contains("items") && sql.contains("JOIN threads") {
+                    let explain = Statement {
+                        sql: format!("EXPLAIN QUERY PLAN {sql}").leak(),
+                        params: params.clone(),
+                    };
+                    let plan = ready(self.db.batch(&[explain])).unwrap();
+                    self.plans.borrow_mut().push(format!("{plan:?}"));
+                }
+            }
+            self.db.batch(statements)
+        }
+    }
+
+    #[test]
+    fn a_page_is_saved_without_reading_every_thread() {
+        let plans = std::rc::Rc::default();
+        let db = Explained {
+            db: Memory::new(Default::default()).unwrap(),
+            plans: std::rc::Rc::clone(&plans),
+        };
+        let store = ready(Store::open(Box::new(db))).unwrap();
+        plans.borrow_mut().clear();
+        let now = Timestamp::UNIX_EPOCH;
+        let check = ready(store.begin_check(Kind::Quick, now)).unwrap();
+        let body = r#"[{"id":"a","updated_at":"2027-01-04T09:00:12Z"}]"#;
+        ready(store.save_page(check, body, now)).unwrap();
+        let plans = plans.borrow();
+        assert_eq!(plans.len(), 2);
+        for plan in plans.iter() {
+            assert!(plan.contains("(source=? AND key=?)"), "{plan}");
         }
     }
 
