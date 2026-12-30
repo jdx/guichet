@@ -147,9 +147,10 @@ impl<G: GitHub> Lookups<G> {
         self.budget().begin_second_half();
     }
 
-    /// Read what GitHub only tells the user's own login.
-    pub(crate) async fn get_as_user(&self, path: &str) -> Result<Response> {
-        if self.has_app() && self.user.low.get() {
+    /// Read what GitHub only tells the user's own login. With an app, this has the user's
+    /// budget. Without one, whoever asks has looked at it already.
+    pub(crate) async fn get_as_user(&self, path: &str, now: Timestamp) -> Result<Response> {
+        if self.has_app() && self.user.is_spent(now) {
             bail!("too little of the user's own limit is left");
         }
         self.user.get(path, None).await
@@ -168,7 +169,7 @@ impl<G: GitHub> Lookups<G> {
         };
         let me = match known {
             Some((me, at)) if now.duration_since(at) < NAME_LASTS => me,
-            known => match (self.ask_who().await, known) {
+            known => match (self.ask_who(now).await, known) {
                 (Ok(me), _) => {
                     if self.has_app() {
                         store.save_me(&me, now).await?;
@@ -183,8 +184,8 @@ impl<G: GitHub> Lookups<G> {
         Ok(me)
     }
 
-    async fn ask_who(&self) -> Result<String> {
-        let user: User = read(&self.get_as_user("user").await?)?;
+    async fn ask_who(&self, now: Timestamp) -> Result<String> {
+        let user: User = read(&self.get_as_user("user", now).await?)?;
         Ok(user.login)
     }
 }
@@ -324,25 +325,33 @@ mod tests {
         };
         // Little of the user's own limit is left.
         let github = lookups(1000, Some(5000));
-        ready(github.get_as_user("a")).unwrap();
+        ready(github.get_as_user("a", now)).unwrap();
         assert!(!github.is_spent(now));
-        assert!(ready(github.get_as_user("b")).is_err());
+        assert!(ready(github.get_as_user("b", now)).is_err());
         ready(github.get("c", None)).unwrap();
+        assert!(!github.is_spent(now));
+        // Of what is left for others, a run only takes its share, which is 2 here.
+        let github = lookups(1700, Some(5000));
+        ready(github.get_as_user("a", now)).unwrap();
+        ready(github.get_as_user("a", now)).unwrap();
+        assert!(ready(github.get_as_user("b", now)).is_err());
         assert!(!github.is_spent(now));
         // Little of the app's limit is left.
         let github = lookups(5000, Some(1000));
         ready(github.get("d", None)).unwrap();
         assert!(github.is_spent(now));
-        ready(github.get_as_user("e")).unwrap();
+        ready(github.get_as_user("e", now)).unwrap();
         // Without an app, there is only one.
         let github = lookups(1000, None);
         ready(github.get("f", None)).unwrap();
         assert!(github.is_spent(now));
-        ready(github.get_as_user("g")).unwrap();
+        ready(github.get_as_user("g", now)).unwrap();
         let asked = asked.borrow();
         assert_eq!(
             asked[..],
-            ["user a", "app c", "app d", "user e", "user f", "user g"]
+            [
+                "user a", "app c", "user a", "user a", "app d", "user e", "user f", "user g"
+            ]
         );
     }
 
@@ -353,7 +362,7 @@ mod tests {
         let me = |left, app: bool, second| {
             asked.borrow_mut().clear();
             let now = Timestamp::from_second(second).unwrap();
-            let app = app.then(|| Login("app", 5000, &asked));
+            let app = app.then_some(Login("app", 5000, &asked));
             let github = Lookups::new(Login("user", left, &asked), app, now);
             let me = ready(github.me(&store, now)).ok();
             assert_eq!(ready(github.me(&store, now)).ok(), me);

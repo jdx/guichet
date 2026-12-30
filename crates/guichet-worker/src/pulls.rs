@@ -82,7 +82,7 @@ pub async fn run(
     }
     if store.should_search(clock()).await? {
         let now = clock();
-        match search(github, &github.me(store, now).await?).await {
+        match search(github, store, now).await {
             Ok((found, partial)) => {
                 let next = now + SEARCH_EVERY;
                 store.searched(&found, partial, now, next).await?;
@@ -150,7 +150,11 @@ fn again(facts: &Facts, now: Timestamp) -> SignedDuration {
 
 /// All the open pull requests of the user that GitHub shows to guichet, except drafts,
 /// and whether some may be missing.
-async fn search(github: &impl GitHub, me: &str) -> Result<(Vec<Found>, bool)> {
+async fn search(
+    github: &Lookups<impl GitHub>,
+    store: &Store,
+    now: Timestamp,
+) -> Result<(Vec<Found>, bool)> {
     #[derive(Deserialize)]
     struct Page {
         total_count: usize,
@@ -164,6 +168,7 @@ async fn search(github: &impl GitHub, me: &str) -> Result<(Vec<Found>, bool)> {
         title: String,
         updated_at: Timestamp,
     }
+    let me = github.me(store, now).await?;
     let query = format!("is:pr+is:open+draft:false+archived:false+author:{me}");
     let mut found: BTreeMap<(String, u64), Found> = BTreeMap::new();
     let mut partial = false;
@@ -276,7 +281,7 @@ async fn look(
     if ready {
         if pull.author_association != "OWNER" {
             let repo = &pull.base.repo.full_name;
-            blockers.extend(match can_merge(github, repo).await {
+            blockers.extend(match can_merge(github, repo, now).await {
                 Ok(true) => None,
                 Ok(false) => {
                     let why = "only others can merge it in this project";
@@ -387,7 +392,7 @@ async fn below(
 /// The user may push to a repository. An organization's members don't always.
 ///
 /// An app only hears about its own permissions, so this takes the user's login.
-async fn can_merge(github: &Lookups<impl GitHub>, repo: &str) -> Result<bool> {
+async fn can_merge(github: &Lookups<impl GitHub>, repo: &str, now: Timestamp) -> Result<bool> {
     #[derive(Deserialize)]
     struct Answer {
         #[serde(default)]
@@ -397,7 +402,7 @@ async fn can_merge(github: &Lookups<impl GitHub>, repo: &str) -> Result<bool> {
     struct Permissions {
         push: bool,
     }
-    let answer: Answer = read(&github.get_as_user(&format!("repos/{repo}")).await?)?;
+    let answer: Answer = read(&github.get_as_user(&format!("repos/{repo}"), now).await?)?;
     Ok(answer.permissions.push)
 }
 
@@ -1700,6 +1705,16 @@ mod tests {
                 false => res,
             })
         }
+    }
+
+    #[test]
+    fn a_search_that_doesnt_know_the_user_has_failed() {
+        let world = World::new();
+        world.answer("user", Value::Null);
+        assert!(world.run(0).is_err());
+        assert!(world.run(4).unwrap().is_empty(), "it waits for the next");
+        world.answer("user", user("me"));
+        assert!(world.run(5).unwrap().contains(&SEARCH.to_string()));
     }
 
     #[test]
