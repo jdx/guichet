@@ -737,3 +737,21 @@ fn it_knows_if_only_the_limit_makes_it_wait() {
     assert_eq!(waits(0, Some(120)), [false, true, false]);
     assert_eq!(waits(4000, None), [false, false, false]);
 }
+
+#[test]
+fn a_pause_doesnt_begin_again_without_an_answer() {
+    let fake = Fake::new(3);
+    let store = Store::in_memory().unwrap();
+    let check = || ready(run(fake.clone(), &store, || fake.clock())).unwrap();
+    let pause = [("retry-after", "600".to_string())];
+    *fake.refuse.borrow_mut() = Some(Response::new(403, &pause, String::new()));
+    assert!(check().is_some());
+    fake.wait(SignedDuration::from_secs(599));
+    assert!(check().is_none());
+    fake.wait(SignedDuration::from_secs(1));
+    fake.down.set(true);
+    assert!(check().is_some());
+    // Two failures in a row are a wait of two minutes.
+    fake.wait(SignedDuration::from_secs(120));
+    assert!(check().is_some());
+}

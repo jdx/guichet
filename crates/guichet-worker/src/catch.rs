@@ -132,6 +132,8 @@ pub async fn run<G: GitHub>(
         memory: memory.and_then(Result::ok).unwrap_or_default(),
     };
     catcher.memory.failed |= turn.cut_off;
+    // That pause is over, and mustn't begin again if GitHub doesn't answer now.
+    catcher.memory.limits.retry_after = None;
     let report = catcher.check(&clock).await;
     let now = clock();
     let next = catcher.next(started, now);
