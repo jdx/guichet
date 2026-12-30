@@ -20,6 +20,7 @@ jdx-err = { workspace = true, features = ["cli"] }
 jiff.workspace = true
 maud = "0.28"
 ring = "0.17"
+rpassword = "7.5.5"
 rustls-pki-types = "1"
 serde.workspace = true
 serde_json.workspace = true
