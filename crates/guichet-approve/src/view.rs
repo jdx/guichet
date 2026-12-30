@@ -52,6 +52,12 @@ fn merged(dir: &Path, now: Timestamp) -> Result<Vec<Merged>> {
     Ok(found)
 }
 
+/// The go-ahead of a pull request, with everything that is known about why it is over.
+fn go_ahead(desk: &Desk, repository: &str, number: u64) -> Result<Option<Pending>> {
+    let found = pending::get(&desk.config.dir, repository, number)?;
+    Ok(found.map(|pending| desk.with_reasons(pending)))
+}
+
 /// Whether nothing has looked at a go-ahead for a while.
 fn stuck(desk: &Desk, pending: &Pending) -> bool {
     // A restart forgets the looks, and the first one may still be on its way.
@@ -60,9 +66,10 @@ fn stuck(desk: &Desk, pending: &Pending) -> bool {
 }
 
 /// Those of one repository.
-fn stopped(dir: &Path, repository: &str) -> Result<Vec<Stopped>> {
-    let all = pending::all(dir)?.into_iter().flatten();
+fn stopped(desk: &Desk, repository: &str) -> Result<Vec<Stopped>> {
+    let all = pending::all(&desk.config.dir)?.into_iter().flatten();
     Ok(all
+        .map(|one| desk.with_reasons(one))
         .filter(|one| one.repository == repository)
         .filter(|one| {
             if one.over {
@@ -148,7 +155,7 @@ pub fn asked(desk: &Desk, pulls: &[(String, u64)], refused: Vec<Refused>) -> Ask
     let own = |repository: &str, pull: &Pull| {
         Ok(Own {
             can_wait: can_wait(desk, repository, pull),
-            asks: pending::get(&desk.config.dir, repository, pull.number)?.and_then(asks),
+            asks: go_ahead(desk, repository, pull.number)?.and_then(asks),
         })
     };
     wait(view::asked(Api(&desk.github), pulls, refused, own))
@@ -201,7 +208,7 @@ fn list(desk: &Desk) -> Listing {
             }
             Err(e) => {
                 incomplete(format!("Could not read this repository: {e:#}"));
-                match stopped(&desk.config.dir, repository) {
+                match stopped(desk, repository) {
                     Ok(stopped) => listing.stopped.extend(stopped),
                     Err(e) => incomplete(format!("Could not read its go-aheads: {e:#}")),
                 }
@@ -257,7 +264,7 @@ fn row(
         ..Refused::new(repository, pull.number, &reason)
     };
     if state.approved() {
-        let pending = pending::get(&desk.config.dir, repository, pull.number);
+        let pending = go_ahead(desk, repository, pull.number);
         let (ended, stuck) = match pending.map(|found| found.filter(|pending| !pending.over)) {
             Ok(Some(pending)) if pending.asks.is_empty() => (None, stuck(desk, &pending)),
             Ok(Some(pending)) => (Some(pending.asks.join(", ")), false),
@@ -272,7 +279,7 @@ fn row(
             stuck,
         }));
     }
-    let asks = match pending::get(&desk.config.dir, repository, pull.number) {
+    let asks = match go_ahead(desk, repository, pull.number) {
         Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
             let known = desk.progress.of(&pending);
             let stuck = stuck(desk, &pending);
@@ -347,7 +354,7 @@ pub async fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<App
         "it is already merged or closed"
     );
     // Withdrawing ends its go-ahead too. If that can't be read, it may have one.
-    let going = !matches!(pending::get(&desk.config.dir, repository, number), Ok(None));
+    let going = !matches!(go_ahead(desk, repository, number), Ok(None));
     let mut commits = match journal::approved(&desk.config.dir) {
         Ok(mut all) => (all.remove(&(repository.to_string(), number))).unwrap_or_default(),
         // Ending the go-ahead doesn't need the log.
