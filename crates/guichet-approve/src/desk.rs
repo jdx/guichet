@@ -39,6 +39,8 @@ pub struct Desk {
     pub progress: Progress,
     /// Between two looks at a pull request that was just marked.
     pub pace: Duration,
+    /// How long GitHub gets to merge after a mark.
+    pub to_merge: Duration,
     confirmations: Waiting<Confirmation>,
     registrations: Waiting<Registration>,
     /// Held while a confirmation is carried out, so that the log has the same
@@ -87,6 +89,7 @@ impl Desk {
             clock,
             progress: Progress::default(),
             pace: Duration::from_secs(1),
+            to_merge: crate::later::TO_MERGE,
             confirmations: Waiting::default(),
             registrations: Waiting::default(),
             one_at_a_time: Mutex::default(),
