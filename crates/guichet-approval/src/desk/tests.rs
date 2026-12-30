@@ -310,6 +310,44 @@ fn another_order_below_is_not_covered() {
     assert!(outcomes[2].message.contains("on top of has changed"));
 }
 
+/// The lower one has its approval already, so only the upper one is confirmed.
+#[test]
+fn another_base_of_the_stack_is_not_covered() {
+    type Case = (&'static str, fn(&Hub), bool);
+    let cases: [Case; 3] = [
+        ("nothing", |_| {}, true),
+        (
+            "another commit",
+            |hub| hub.change(1, |p| p["base"]["sha"] = json!(commit('e'))),
+            false,
+        ),
+        (
+            "another default branch",
+            |hub| {
+                for number in [1, 2, 3] {
+                    hub.change(number, |p| {
+                        p["base"]["repo"]["default_branch"] = json!("next");
+                        p["stack"]["base"]["ref"] = json!("next");
+                    });
+                }
+                hub.change(1, |p| p["base"]["ref"] = json!("next"));
+            },
+            false,
+        ),
+    ];
+    for (what, change, approved) in cases {
+        let hub = Hub::new();
+        hub.marks.borrow_mut().push(commit('a'));
+        let outcomes = hub.after(&[2], change);
+        assert_eq!(done(&outcomes), [approved], "{what}: {outcomes:?}");
+        assert_eq!(hub.marks.borrow().len(), 1 + usize::from(approved));
+        if !approved {
+            let message = &outcomes[0].message;
+            assert!(message.contains("its stack goes into"), "{message}");
+        }
+    }
+}
+
 #[test]
 fn what_was_not_shown_is_not_approved() {
     let hub = Hub::new();
