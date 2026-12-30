@@ -557,10 +557,11 @@ fn going(one: &Going) -> Markup {
                 pull,
                 state,
                 ended: _,
+                stuck,
             },
         since,
         waits,
-        stuck,
+        marked,
         standing,
     } = one;
     let link = link(&target.repository, target.number);
@@ -571,7 +572,12 @@ fn going(one: &Going) -> Markup {
                 span.meta { "commit " (short(&target.commit)) }
                 p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
                 @if *stuck {
-                    p.bad { "Nothing has looked at it for more than 10 minutes, so it can't merge now" }
+                    p.bad {
+                        "Nothing has looked at it for more than 10 minutes"
+                        @if *marked {
+                            ". It may still count as approved, so it can merge. Withdraw it to stop that"
+                        }
+                    }
                 }
                 @if let Some(standing) = standing { p.careful { (standing) } }
                 @if !waits.is_empty() {
@@ -597,6 +603,12 @@ fn stopped(one: &Stopped) -> Markup {
             div {
                 span.what { (one.repository) " #" (one.number) }
                 p.careful { bdi { (plain(&one.why, MAX_PATH)) } }
+                @if one.marked {
+                    p.bad {
+                        "It may still count as approved, so GitHub can merge it. "
+                        "Turn off auto-merge on GitHub to stop that"
+                    }
+                }
                 div.links { (changes_on_github(&link)) }
             }
         }
@@ -643,6 +655,7 @@ fn approved(one: &Approved) -> Markup {
         pull,
         state,
         ended,
+        stuck,
     } = one;
     let link = link(&target.repository, target.number);
     html! {
@@ -655,6 +668,12 @@ fn approved(one: &Approved) -> Markup {
                     p.bad {
                         "Your go-ahead ended: " bdi { (plain(why, MAX_PATH)) }
                         ". It still counts as approved, so it can merge. Withdraw it to stop that"
+                    }
+                }
+                @if *stuck {
+                    p.bad {
+                        "Nothing has looked at it for more than 10 minutes, but it can still merge. "
+                        "Withdraw it to stop that"
                     }
                 }
                 @if passed(state) { p.meta { "CI has passed" } }

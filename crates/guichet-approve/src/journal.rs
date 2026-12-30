@@ -110,19 +110,27 @@ pub fn read(dir: &Path) -> Result<Vec<Result<Entry, String>>> {
         .collect())
 }
 
-/// Whether the owner approved or withdrew anything of this pull request after the go-ahead
-/// that was given with `confirmation`. That ends it, even if its file couldn't be changed.
-/// One that isn't in the log doesn't count either.
-pub fn is_over(dir: &Path, repository: &str, number: u64, confirmation: &str) -> Result<bool> {
-    let mut over = true;
+/// Why the go-ahead that was given with `confirmation` is over, even if its file couldn't
+/// be changed: the owner approved or withdrew anything of this pull request after it, or
+/// has to look at it. One that isn't in the log doesn't count either.
+pub fn over(
+    dir: &Path,
+    repository: &str,
+    number: u64,
+    confirmation: &str,
+) -> Result<Option<String>> {
+    let mut over = Some("the log doesn't have it".to_string());
     for entry in read(dir)?.into_iter().flatten() {
         if entry.repository.as_deref() != Some(repository) || entry.number != Some(number) {
             continue;
         }
         let own = entry.confirmation.as_deref() == Some(confirmation);
         match entry.event {
-            Event::GoAhead if own => over = false,
-            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => over = true,
+            Event::GoAhead if own => over = None,
+            Event::Asked if own => over = entry.detail.or(Some("you had to look at it".into())),
+            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => {
+                over = Some("you approved or withdrew it after the go-ahead".into());
+            }
             _ => {}
         }
     }
