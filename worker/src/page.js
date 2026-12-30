@@ -362,7 +362,7 @@ export function view(row, now, timeZone, settings = {}) {
 
   const isFirst = !row.report || behind >= FIRST_START;
   const more = (n) => `${number(n)} more`;
-  const oldest = Math.min(...items.filter(({ done }) => !done).map(({ since }) => seconds(since)));
+  const oldest = Math.min(...items.filter(({ done, ignored }) => !done && !ignored).map(({ since }) => seconds(since)));
   const lists = {
     waiting: {
       reports: reportsView(security, now),

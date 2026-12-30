@@ -84,7 +84,8 @@ the user. No AI is involved:
 - **"Ignore" takes it off the list for good.** New notifications are saved and looked at as
   before, but nothing brings it back until the user stops ignoring it. The page has the
   number of ignored items and lists them behind it, so they aren't dropped silently. It
-  belongs to the item, so a moved issue stays ignored. It has no effect on the lists of the
+  belongs to the item, so a moved issue stays ignored. If guichet can't look into it, that
+  doesn't make the page unsure, because nobody waits for the user there. It has no effect on the lists of the
   user's pull requests.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right

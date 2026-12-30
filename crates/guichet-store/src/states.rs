@@ -179,6 +179,18 @@ macro_rules! places {
     };
 }
 
+/// The subjects of what is ignored, also the old places of a moved issue. Nobody waits for
+/// the user there, so it doesn't matter if guichet knows its state.
+macro_rules! ignored {
+    () => {
+        "(SELECT subject_id FROM items INDEXED BY items_ignored
+          WHERE ignored_at IS NOT NULL AND subject_id IS NOT NULL
+          UNION ALL SELECT i.subject_id FROM items here INDEXED BY items_ignored
+            CROSS JOIN items i INDEXED BY items_by_new_place ON i.moved_to = here.id
+          WHERE here.ignored_at IS NOT NULL AND i.subject_id IS NOT NULL)"
+    };
+}
+
 /// GitHub is asked once a minute, so an item can be due for that long.
 const BEHIND: SignedDuration = SignedDuration::from_mins(3);
 
@@ -502,14 +514,22 @@ impl Store {
                     (now - UNSEEN).as_second(),
                 ),
                 sql!(
-                    "SELECT behind,
-                       (SELECT count(*) FROM states
-                        WHERE (hidden OR error IS NOT NULL) AND NOT hidden) AS failed,
-                       iif(behind, (SELECT count(*) FROM states), NULL) AS total
-                     FROM (SELECT count(*) AS behind FROM states WHERE due_at <= ?1)",
+                    concat!(
+                        "SELECT behind,
+                           (SELECT count(*) FROM states
+                            WHERE (hidden OR error IS NOT NULL) AND NOT hidden
+                              AND subject_id NOT IN ",
+                        ignored!(),
+                        ") AS failed,
+                           iif(behind, (SELECT count(*) FROM states), NULL) AS total
+                         FROM (SELECT count(*) AS behind FROM states
+                           WHERE due_at <= ?1 AND subject_id NOT IN ",
+                        ignored!(),
+                        ")"
+                    ),
                     (now - BEHIND).as_second(),
                 ),
-                sql!(
+                sql!(concat!(
                     "SELECT s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        a.payload ->> '$.subject.title' AS title
                      FROM states st JOIN subjects s ON s.id = st.subject_id
@@ -517,8 +537,10 @@ impl Store {
                          FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                          WHERE t.subject_id = s.id)
                      WHERE (st.hidden OR st.error IS NOT NULL) AND st.hidden
-                     ORDER BY a.id DESC"
-                ),
+                       AND st.subject_id NOT IN ",
+                    ignored!(),
+                    " ORDER BY a.id DESC"
+                )),
                 // GitHub's entry for a security report has no link and no number.
                 sql!(
                     // A renamed repository is still the same. `repo` is its newest name,
@@ -858,6 +880,37 @@ mod tests {
         assert!(written(1100));
         ready(store.unignore(id, at(1200))).unwrap();
         assert!(ready(store.due(at(1200), 1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_ignored_doesnt_make_the_page_unsure() {
+        for look in [Look::Failed("GitHub answered 500".into()), Look::Hidden] {
+            let store = Store::in_memory().unwrap();
+            for number in [1, 2, 3] {
+                notify(&store, number, 100);
+            }
+            let find = |number| {
+                let link = Link::parse(&format!("example/widget#{number}")).unwrap();
+                ready(store.find(&link)).unwrap().unwrap().id
+            };
+            let unsure = || {
+                let w = ready(store.waiting(at(900))).unwrap();
+                (w.behind, w.failed + w.unseen.len() as i64)
+            };
+            // 1 was moved to 2.
+            let (new, other) = (find(2), find(3));
+            ready(store.moved(&Link::parse("example/widget#1").unwrap(), new, at(100))).unwrap();
+            assert_eq!(unsure(), (3, 0));
+            ready(store.ignore(new, at(100))).unwrap();
+            assert_eq!(unsure(), (1, 0));
+
+            for due in ready(store.due(at(100), 3)).unwrap() {
+                ready(store.looked(&due, &look, Some(at(5000)), at(100))).unwrap();
+            }
+            assert_eq!(unsure(), (0, 1), "{look:?}");
+            ready(store.ignore(other, at(100))).unwrap();
+            assert_eq!(unsure(), (0, 0), "{look:?}");
+        }
     }
 
     #[test]

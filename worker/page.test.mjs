@@ -116,6 +116,10 @@ test("what is ignored isn't counted, and is behind a line at the end", () => {
   const fold = page.slice(page.indexOf('id="ignored"'), page.indexOf('id="proof"'));
   assert.match(fold, /<summary>1 ignored<.*issues\/70">Yet another &#60;idea&#62;<.*ignored 3 days ago.*action="\/unignore".*value="70".*Stop ignoring</);
   assert.doesNotMatch(html(row()), /id="ignored"/);
+
+  const items = Array.from({ length: 9 }, (_, i) => item(i + 1, { age: i * 86400 }));
+  items.push(item(10, { ignored: true, age: 20 * 86400 }));
+  assert.match(html(row({ waiting: waiting(items) })), /<summary>3 more, the oldest from 8 days ago</);
 });
 
 test("what guichet can't see is said, and has no button", () => {
