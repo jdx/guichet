@@ -68,9 +68,10 @@ the user. No AI is involved:
   afterwards. GitHub doesn't say when a discussion was closed. So guichet compares with
   its last look, and shows the discussion if that doesn't tell.
 - **A claim takes it off the list,** until the claim ends.
-- **"Nothing to do" takes it off the list,** until someone writes again. The button on the
-  page is for a last word that needs no answer, such as "thanks". It covers only what the
-  page showed: if someone has written since, the item stays, or is back as soon as guichet
+- **"Done" takes it off the list,** until someone writes again. The button on the page
+  and `guichet done` are for a last word that needs no answer, such as "thanks". The button
+  covers only what the page showed, and the command what guichet knows about, or what
+  `--seen` says. If someone has written since, the item stays, or is back as soon as guichet
   has seen that on GitHub. The page offers Undo for 10 minutes. This only changes guichet's
   own database.
 

@@ -79,7 +79,7 @@ test("each row says why someone waits", () => {
   for (const [change, kind] of kinds) {
     const page = part(html(row({ waiting: waiting([item(7, change)]) })), "w7");
     assert.ok(text(page).includes(`|${kind}|`), kind);
-    assert.match(page, /name="item" value="7"><input type="hidden" name="until" value="1799996400"><button aria-label="Nothing to do: Example 7">/);
+    assert.match(page, /name="item" value="7"><input type="hidden" name="until" value="1799996400"><button aria-label="Done: Example 7">/);
   }
   const named = part(html(row({ waiting: waiting([item(7, { title: null })]) })), "w7");
   assert.match(named, /href="https:\/\/github\.com\/example\/widget\/issues\/7">example\/widget#7</);

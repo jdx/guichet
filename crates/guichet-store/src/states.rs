@@ -235,9 +235,11 @@ impl Store {
     }
 
     /// The user has nothing to do in an item about what was written until `until`, which
-    /// is what they saw. This does nothing if someone has written since.
-    pub async fn nothing_to_do(&self, item: i64, until: Timestamp, now: Timestamp) -> Result<()> {
-        self.db
+    /// is what they saw. This does nothing if someone has written since, and returns
+    /// whether it did something.
+    pub async fn nothing_to_do(&self, item: i64, until: Timestamp, now: Timestamp) -> Result<bool> {
+        let results = self
+            .db
             .batch(&[sql!(
                 // Also where guichet hasn't looked yet. It would find the same word there.
                 concat!(
@@ -249,20 +251,45 @@ impl Store {
                     " AND EXISTS (SELECT 1 FROM states w
                        WHERE w.waiting AND w.word_at <= ?2 AND w.subject_id IN ",
                     places!(),
-                    ")"
+                    ") RETURNING subject_id"
                 ),
                 item,
                 until.as_second(),
                 now.as_second(),
             )])
             .await?;
-        Ok(())
+        Ok(!results[0].is_empty())
+    }
+
+    /// Who wrote last in an item where someone waits for the user, and when.
+    pub async fn last_word(&self, item: i64) -> Result<Option<(String, Timestamp)>> {
+        #[derive(Deserialize)]
+        struct Row {
+            word_by: String,
+            word_at: i64,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                concat!(
+                    "SELECT word_by, word_at FROM states WHERE waiting AND subject_id IN ",
+                    places!(),
+                    " ORDER BY word_at DESC LIMIT 1"
+                ),
+                item,
+            )])
+            .await?;
+        let Some(row) = results[0].first().map(parse::<Row>).transpose()? else {
+            return Ok(None);
+        };
+        Ok(Some((row.word_by, Timestamp::from_second(row.word_at)?)))
     }
 
     /// Take [`Store::nothing_to_do`] back. The user may have answered meanwhile, so guichet
-    /// looks at it right away.
-    pub async fn undo(&self, item: i64, now: Timestamp) -> Result<()> {
-        self.db
+    /// looks at it right away. Returns whether there was something to take back.
+    pub async fn undo(&self, item: i64, now: Timestamp) -> Result<bool> {
+        let results = self
+            .db
             .batch(&[sql!(
                 concat!(
                     "UPDATE states SET
@@ -273,13 +300,14 @@ impl Store {
                        -- it as done, isn't saved.
                        due_at = iif(due_at <= ?2, due_at - 1, ?2)
                      WHERE done_until IS NOT NULL AND subject_id IN ",
-                    places!()
+                    places!(),
+                    " RETURNING subject_id"
                 ),
                 item,
                 now.as_second(),
             )])
             .await?;
-        Ok(())
+        Ok(!results[0].is_empty())
     }
 
     /// Where someone else had the last word and nobody works on it, newest first.
@@ -606,11 +634,11 @@ mod tests {
         let id = ready(store.waiting(at(700))).unwrap().items[0].id;
 
         // Someone wrote after what the page showed.
-        ready(store.nothing_to_do(id, at(49), at(700))).unwrap();
-        ready(store.nothing_to_do(id + 1, at(50), at(700))).unwrap();
+        assert!(!ready(store.nothing_to_do(id, at(49), at(700))).unwrap());
+        assert!(!ready(store.nothing_to_do(id + 1, at(50), at(700))).unwrap());
         assert_eq!(listed(&store, 700), widget(false));
 
-        ready(store.nothing_to_do(id, at(50), at(700))).unwrap();
+        assert!(ready(store.nothing_to_do(id, at(50), at(700))).unwrap());
         assert_eq!(listed(&store, 700), widget(true));
         assert_eq!(listed(&store, 700 + 599), widget(true));
         assert!(listed(&store, 700 + 600).is_empty());

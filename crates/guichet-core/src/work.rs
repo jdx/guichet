@@ -146,6 +146,33 @@ pub enum Stopped {
     Nobody,
 }
 
+/// `guichet done`, as the Worker gets it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DoneRequest {
+    pub link: String,
+    /// When the last word that the user knows about was written. `None` stands for
+    /// whatever guichet knows about.
+    pub seen: Option<Timestamp>,
+    /// Take it back instead.
+    pub undo: bool,
+}
+
+/// The Worker's answer to a [`DoneRequest`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Done {
+    /// It is off the list. This is who had the last word there.
+    Done { by: String, since: Timestamp },
+    /// This was written after what the user has seen, so it stays on the list.
+    Newer { by: String, since: Timestamp },
+    /// Nobody waits for the user there.
+    NotWaiting,
+    /// It isn't done anymore.
+    Undone,
+    /// It wasn't done, so there was nothing to take back.
+    NotDone,
+}
+
 /// The Worker's answer to a [`StartRequest`].
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
