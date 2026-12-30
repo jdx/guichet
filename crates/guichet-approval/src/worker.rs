@@ -6,7 +6,7 @@ use crate::desk::{Action, Confirmed, Keeper, MAX_TARGETS, Shown, Target, check};
 use crate::github::{Answer, Api, Host, MarkError, UNAVAILABLE};
 use crate::journal::Entry;
 use crate::link::Wanted;
-use crate::page::Site;
+use crate::page::{Setup, Site};
 use crate::view::{Own, asked, withdrawable};
 use jdx_err::Report;
 use jiff::Timestamp;
@@ -86,6 +86,9 @@ extern "C" {
     fn unsent(this: &Problem) -> Option<bool>;
     #[wasm_bindgen(method, getter)]
     fn unavailable(this: &Problem) -> Option<bool>;
+    /// Which step of the setup is left: "app" or "installed".
+    #[wasm_bindgen(method, getter)]
+    fn setup(this: &Problem) -> Option<String>;
 }
 
 impl From<Reply> for Answer {
@@ -99,14 +102,20 @@ impl From<Reply> for Answer {
     }
 }
 
+/// The codes of errors that a step of the setup is left.
+const NO_LOGIN: &str = "guichet_approve::no_login";
+const NOT_INSTALLED: &str = "guichet_approve::not_installed";
+
 fn problem(error: JsValue) -> (Report, bool) {
     if !error.is_object() {
         return (err!("the program failed"), false);
     }
     let problem: Problem = error.unchecked_into();
     let report = err!("{}", problem.message().unwrap_or_default());
-    let report = match problem.unavailable() {
-        Some(true) => report.code(UNAVAILABLE),
+    let report = match problem.setup().as_deref() {
+        _ if problem.unavailable() == Some(true) => report.code(UNAVAILABLE),
+        Some("app") => report.code(NO_LOGIN),
+        Some("installed") => report.code(NOT_INSTALLED),
         _ => report,
     };
     (report, problem.unsent() == Some(true))
@@ -195,10 +204,8 @@ impl Program {
         Ok(Self {
             outside,
             site: Site {
-                reach: "Only you can sign in",
-                first: "Another pull request",
-                guichet: guichet.map(|url| Url::parse(&url)).transpose()?,
                 repositories: serde_json::from_str(repositories)?,
+                ..site(guichet)?
             },
             app: app.parse()?,
             passkey,
@@ -234,23 +241,48 @@ impl Program {
         } else {
             let own = |_: &str, _: &github::Pull| Ok(Own::default());
             let asked = asked(Api(self), &pulls, refused, own).await;
-            let shown: Vec<_> = (asked.choices.iter().map(|choice| &choice.details))
-                .map(|one| Shown::of(&one.target.repository, &one.pull, &one.below))
+            let shown: Vec<_> = (asked.choices.iter())
+                .map(|choice| Shown::from(&choice.details))
                 .collect();
             let targets = shown.iter().map(|shown| shown.target.clone()).collect();
             let main = page::confirm(&asked, wanted.links.len() == 1, &self.site);
             (main, shown, targets)
         };
-        let content = main.into_string() + &page::remembered(&id).into_string();
-        let remember = Remembered {
-            action: wanted.action(),
-            shown,
-            targets,
+        page_of(main, &id, wanted.action(), shown, targets)
+    }
+
+    /// Start the list. Returns what comes `before` and `after` its content.
+    pub fn begin_list(&self) -> String {
+        let (before, after) = page::around("what is open", &self.site);
+        json!({ "before": before, "after": after }).to_string()
+    }
+
+    /// Find out what is open, which is quick.
+    pub async fn open(&self) -> Opened {
+        Opened(list::opened(Api(self), &self.site.repositories).await)
+    }
+
+    /// Read everything about what is open. Returns the same as [`Program::content`].
+    pub async fn list(&self, opened: Opened, id: String) -> Result<String, JsError> {
+        let why = |code| opened.0.failed(code).map(|error| format!("{error:#}"));
+        let setup = Setup {
+            app: why(NO_LOGIN),
+            installed: why(NOT_INSTALLED),
+            ..Default::default()
         };
-        Ok(
-            json!({ "content": content, "remember": serde_json::to_string(&remember)? })
-                .to_string(),
-        )
+        let mut shown = Vec::new();
+        let content = if setup.app.is_some() || setup.installed.is_some() {
+            page::setup(&setup)
+        } else {
+            let listing = list::list(Api(self), &opened.0, self.entries()).await;
+            shown.extend((listing.choices.iter()).map(|choice| Shown::from(&choice.details)));
+            maud::html! {
+                (page::list(&listing, &self.site))
+                (page::by_link())
+            }
+        };
+        let targets = shown.iter().map(|shown| shown.target.clone()).collect();
+        page_of(content, &id, Action::Approve, shown, targets)
     }
 
     pub fn failed(&self) -> String {
@@ -296,6 +328,50 @@ impl Program {
         };
         Ok(serde_json::to_string(&confirmed.settle_all().await)?)
     }
+}
+
+/// The content of a page, and what to `remember` of it.
+fn page_of(
+    content: page::Markup,
+    id: &str,
+    action: Action,
+    shown: Vec<Shown>,
+    targets: Vec<Target>,
+) -> Result<String, JsError> {
+    let content = content.into_string() + &page::remembered(id).into_string();
+    let remember = Remembered {
+        action,
+        shown,
+        targets,
+    };
+    Ok(json!({ "content": content, "remember": serde_json::to_string(&remember)? }).to_string())
+}
+
+/// What is open, between the two parts of the list.
+#[wasm_bindgen]
+pub struct Opened(list::Opened);
+
+#[wasm_bindgen]
+impl Opened {
+    /// What to show until the list is there.
+    pub fn content(&self) -> String {
+        page::opened(&self.0).into_string()
+    }
+}
+
+fn site(guichet: Option<String>) -> Result<Site, JsError> {
+    Ok(Site {
+        reach: "Only you can sign in",
+        guichet: guichet.map(|url| Url::parse(&url)).transpose()?,
+        repositories: Vec::new(),
+    })
+}
+
+/// A page that says what is left to set up. `problems` is a [`Setup`] as JSON.
+#[wasm_bindgen]
+pub fn setup(problems: &str) -> Result<String, JsError> {
+    let problems = serde_json::from_str(problems)?;
+    Ok(page::setup_page(&problems, &site(None)?))
 }
 
 /// What the pages load.

@@ -1,11 +1,11 @@
 # Self-hosting approvals on Cloudflare
 
 This optional Worker serves one owner with one passkey and their own GitHub
-App. One confirmation approves up to 50 PRs, also whole stacks, or withdraws
-their approvals. For a list of everything open, several passkeys or "merge it
-when it's done", use the [standalone server](README.md). The two share their
-rules and the page where you confirm. Large confirmations need the Workers Paid
-plan. On the Free plan, only a few PRs fit, because the Worker can send
+App. Its first page lists the open PRs. One confirmation approves up to 50 of
+them, also whole stacks, or withdraws their approvals. For several passkeys or
+"merge it when it's done", use the [standalone server](README.md). The two
+share their rules and their pages. The list and large confirmations need the
+Workers Paid plan. On the Free plan, only a few PRs fit, because the Worker can send
 [50 requests](https://developers.cloudflare.com/workers/platform/limits/#subrequests) at a time to GitHub.
 Neither the notification Worker nor a central Guichet service needs your key.
 
@@ -118,14 +118,23 @@ out of reach of agents. Use a browser they don't control.
    can take up to [five minutes](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/)
    to reach an object that is running, and until then the old passkey may still
    work. If a device was stolen, also end its Access session right away.
-5. Try an ordinary PR in a test repository. Paste its GitHub URL into the
-   approval page, look at what it shows and confirm. Check the commit and the
+5. Open `https://approve.example.org`. As long as something isn't set up, the
+   page says what. Then try an ordinary PR in a test repository: approve just
+   that one from the list. Check the commit and the
    app that wrote the check before requiring `owner-approval` from that
    specific app in the default branch ruleset. You may also link to this
    origin from Guichet's [status page](../page.md#link-to-approvals), with
    the word `cloudflare` in the setting.
 
 ## Approve and withdraw
+
+The first page lists what is open in the repositories. It names the PRs at once
+and then reads what each one changes, which takes a few seconds. To stay quick,
+it reads at most 30 of them. Each repository gets a share of these, and its
+newest PRs come first. A stack counts as one with its newest PR and is read from
+the lowest one up, so if the share ends within a stack, its upper PRs aren't
+read. What isn't read is listed too, and each can be approved on its own page.
+PRs that are approved but not merged yet have a **Withdraw** link.
 
 A link to `/confirm` names the PRs, each as `pr=` with its GitHub URL. With
 `action=withdraw`, it is about taking approvals back. The Worker takes only the

@@ -203,9 +203,12 @@ function owner({ request }) {
     change(now);
     return post("/hub", now);
   };
-  async function open(numbers, action) {
+  const open = (numbers, action) => {
     const query = numbers.map((number) => "pr=" + pr(number)).join("&");
-    const response = await request("/confirm?" + (action ? "action=" + action + "&" : "") + query);
+    return look("/confirm?" + (action ? "action=" + action + "&" : "") + query);
+  };
+  async function look(path) {
+    const response = await request(path);
     assert.equal(response.status, 200);
     const html = await response.text();
     const page = /data-page="([^"]+)"/.exec(html)?.[1];
@@ -226,7 +229,7 @@ function owner({ request }) {
     assert.ok(outcomes, error);
     return outcomes;
   }
-  return { post, hub, open, start, confirm, approve };
+  return { post, hub, open, look, start, confirm, approve };
 }
 
 const done = (outcomes) => Object.fromEntries(outcomes.map((o) => [o.number, o.done]));
@@ -235,6 +238,9 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
   const server = await serve(t);
   const { request, enrollmentLink, enrollmentOptions } = server;
   const { hub, open } = owner(server);
+  const { html: unknown } = await open([7]);
+  assert.match(unknown, /can't tell whether CI has passed/);
+  // Loading it again is enough once the app may read more.
   await hub((now) => { now.statuses = now.actions = true; });
   const { html: allowed } = await open([7]);
   assert.match(allowed, /CI has passed/);
@@ -262,8 +268,6 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
       };
     },
   };
-  await runInNewContext(script, { document, location: new URL(origin), URL });
-  assert.equal(elements.form.hidden, false);
   const PublicKeyCredential = { parseCreationOptionsFromJSON: options => options };
   const location = new URL(enrollmentLink);
   const context = {
@@ -277,7 +281,6 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
   };
   await runInNewContext(script, context);
   assert.equal(location.hash, "");
-  assert.equal(elements.section.hidden, false);
   const create = elements["#create"];
   assert.equal(create.disabled, false);
   await create.onclick();
@@ -302,13 +305,19 @@ test("a signed-in owner enrolls a passkey, and the pages load", { timeout: 60000
 test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (t) => {
   const server = await serve(t);
   const { request } = server;
-  const { post, hub, open, start, confirm, approve } = owner(server);
+  const { post, hub, open, look, start, confirm, approve } = owner(server);
   const marks = async () => (await hub()).marks;
   const finish = (body) => request("/api/confirm/finish", body);
   const anew = async (change = () => {}) => {
     const { fresh } = await import("./hub.js");
     await post("/hub", fresh());
     await hub(change);
+  };
+  /** The list, with an app that may read everything and no token from before. */
+  const fromList = async (change = () => {}) => {
+    await anew((now) => { now.statuses = true; change(now); });
+    await request("/settings", {});
+    return look("/");
   };
 
   await t.test("only the signed-in owner gets anywhere", async () => {
@@ -338,31 +347,119 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     assert.match(elsewhere, /isn't a pull request in a configured repository/);
   });
 
-  await t.test("a page says which part of the setup is wrong", async () => {
-    const page = async () => (await request("/confirm?pr=" + pr(7))).text();
+  await t.test("a page says what is left to set up", async () => {
     await anew();
-    const settings = {
-      APP_KEY: ["not a key", /Check that APP_KEY is/],
-      PASSKEY: ["not a passkey", /Check PASSKEY/],
-      REPOSITORIES: ["not a list", /Check REPOSITORIES/],
-      APP_ID: ["not a number", /Check APP_ID/],
-    };
-    for (const [name, [value, expected]] of Object.entries(settings)) {
-      await request("/settings", { [name]: value });
-      const text = await page();
-      assert.match(text, expected);
-      // A setting can be secret.
-      assert.ok(!text.includes(value), text);
+    const settings = [
+      ["APP_KEY", "not a key", "APP_KEY can't be read"],
+      ["APP_KEY", "", "APP_KEY isn't set yet"],
+      ["APP_ID", "not a number", "APP_ID has to be the number"],
+      ["PASSKEY", "not a passkey", "PASSKEY can't be read"],
+      ["PASSKEY", "", "PASSKEY isn't set yet"],
+      ["REPOSITORIES", "not a list", "REPOSITORIES has to be JSON"],
+      ["REPOSITORIES", "", "REPOSITORIES isn't set yet"],
+      ["REPOSITORIES", "{}", "REPOSITORIES has to be JSON"],
+      ["REPOSITORIES", '{"example/widget":"9"}', "REPOSITORIES has to be JSON"],
+    ];
+    for (const path of ["/", "/confirm?pr=" + pr(7)]) {
+      for (const [name, value, expected] of settings) {
+        await request("/settings", { [name]: value });
+        const text = await (await request(path)).text();
+        assert.ok(text.includes(expected), expected + text);
+        // A setting can be secret.
+        if (value.length > 2) assert.ok(!text.includes(value), text);
+        assert.doesNotMatch(text, /data-action/);
+        // Only the passkey is missing, and the way to one is right there.
+        assert.equal(/One step is left/.test(text) && text.includes('href="/enroll"'), name === "PASSKEY", name + text);
+      }
     }
     await request("/settings", {});
-    await hub((now) => { now.uninstalled = true; });
-    assert.match(await page(), /no installation, but answered 404\. Check APP_ID/);
-    await hub((now) => { now.uninstalled = false; now.refused = true; });
-    assert.match(await page(), /no token, but answered 422\. Check the repository.{1,6}s id/);
-    await hub((now) => { now.refused = false; });
+    // Everything is set, but GitHub says no.
+    const list = async (change) => (await fromList(change)).html;
+    const uninstalled = await list((now) => { now.uninstalled = true; });
+    assert.match(uninstalled, /One step is left.*the app isn't installed in example\/widget/s);
+    assert.match(uninstalled, /choose Install App/);
+    assert.match(await list((now) => { now.stranger = true; }), /One step is left.*GitHub doesn't accept the app's key/s);
+    const refused = await list((now) => { now.refused = true; });
+    assert.match(refused, /<details class="fold" open>.*no token, but answered 422\. Check the repository's id/s);
+    // Both are said if the passkey is missing too.
+    await hub((now) => { now.refused = false; now.uninstalled = true; });
+    await request("/settings", { PASSKEY: "" });
+    assert.match((await look("/")).html, /isn't set up yet.*isn't installed in.*PASSKEY isn't set yet/s);
+    await anew();
+    await request("/settings", {});
     assert.match((await open([7])).html, /Approve this pull request\?/);
     assert.match((await open([98])).html, /GitHub answered 404/);
     assert.deepEqual(await marks(), []);
+  });
+
+  await t.test("the list shows what is open, and approves it", async () => {
+    const shown = await fromList((now) => {
+      now.files[8] = ".github/workflows/ci.yml";
+      now.pulls[9].base.ref = "release";
+    });
+    // What is open is there before the rest is read.
+    const [early, main] = shown.html.split("<main>");
+    assert.match(early, /5 open pull requests/);
+    assert.match(early, /href="\/confirm\?pr=https:\/\/github\.com\/example\/widget\/pull\/7"/);
+    assert.match(main, /5 pull requests wait for your approval/);
+    assert.match(main, /1 that can't be approved here/);
+    assert.match(main, /name="pr"/);
+    assert.deepEqual(shown.targets.map((t) => t.number), [8, 7, 1, 2, 3]);
+    // Only the one with a workflow isn't ticked.
+    const boxes = [...main.matchAll(/<input type="checkbox"[^>]*>/g)].map(([box]) => box.includes(" checked"));
+    assert.deepEqual(boxes, [false, true, true, true, true]);
+    const ticked = { ...shown, targets: shown.targets.slice(1) };
+    assert.deepEqual(done(await approve(ticked)), { 1: true, 2: true, 3: true, 7: true });
+    const after = await look("/");
+    assert.deepEqual(after.targets.map((t) => t.number), [8]);
+    assert.match(after.html, /Approved, not merged yet.*action=withdraw&amp;pr=[^"]*\/pull\/7"/s);
+  });
+
+  await t.test("what changed after the list isn't approved", async () => {
+    const other = "9".repeat(40);
+    const shown = await fromList();
+    await hub((now) => {
+      now.pulls[7].head.sha = other;
+      now.pulls[8].base.sha = other;
+      now.pulls[2].base.sha = other;
+    });
+    // The log keeps every approval, and a test below needs one that never had any.
+    const some = { ...shown, targets: shown.targets.filter((t) => t.number !== 9) };
+    assert.deepEqual(done(await approve(some)), { 1: true, 2: false, 3: false, 7: false, 8: false });
+    assert.equal((await start(shown.page, [{ ...shown.targets[0], commit: other }])).status, 422);
+    // After a push below, those above wait.
+    const { html, targets } = await fromList((now) => { now.pulls[1].head.sha = other; });
+    assert.match(html, /2 that aren't up to date yet/);
+    assert.deepEqual(targets.map((t) => t.number), [9, 8, 7, 1]);
+  });
+
+  await t.test("the list stays quick with many open ones", async () => {
+    const { html, targets } = await fromList((now) => {
+      for (let number = 100; number < 220; number++) {
+        now.pulls[number] = { ...now.pulls[7], number, head: { ...now.pulls[7].head, sha: number.toString(16).padStart(40, "0") } };
+      }
+    });
+    assert.match(html, /126 open pull requests/);
+    assert.equal(targets.length, 30);
+    assert.equal(targets[0].number, 219);
+    assert.match(html, /96 that this page didn't read/);
+    assert.match(html, /At least 30 pull requests wait/);
+    // Nothing is asked about the others.
+    const { reads } = await hub();
+    assert.ok(reads <= 2 + 30 * 8, String(reads));
+    // One that was approved is known all the same.
+    const seven = await open([7]);
+    await approve(seven);
+    assert.match((await look("/")).html, /Approved, not merged yet.*example\/widget #7/s);
+  });
+
+  await t.test("the list says when GitHub can't be read", async () => {
+    await anew((now) => { now.down = true; });
+    const { html, targets } = await look("/");
+    assert.match(html, /GitHub can't be read now/);
+    assert.deepEqual(targets, []);
+    await anew((now) => { now.pulls = {}; });
+    assert.match((await look("/")).html, /Nothing waits for your approval/);
   });
 
   await t.test("several and a whole stack go together", async () => {
@@ -552,5 +649,12 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     await request("/earlier", ["old", Date.now(), JSON.stringify(target), "confirmed 99"]);
     const old = await open([9], "withdraw");
     assert.deepEqual(old.targets.map((t) => t.commit), [target.commit]);
+  });
+
+  await t.test("without the log, the list says that approvals may be missing", async () => {
+    await request("/earlier", ["broken", Date.now(), "not JSON", "confirmed 1"]);
+    const { html, targets } = await fromList();
+    assert.match(html, /Some approvals may not be shown/);
+    assert.equal(targets.length, 6);
   });
 });

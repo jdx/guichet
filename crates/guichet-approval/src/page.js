@@ -220,7 +220,7 @@ async function addPasskey(code) {
 }
 
 // The style hides this already, except in older browsers.
-document.querySelector(".reading")?.remove();
+for (const reading of document.querySelectorAll(".reading")) reading.remove();
 document.title = `${document.querySelector("main h1").textContent} · guichet approvals`;
 
 for (const box of boxes) {

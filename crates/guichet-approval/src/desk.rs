@@ -2,7 +2,7 @@
 
 use crate::github::{Api, Conclusion, Host, MarkError, Pull, Why, is_commit};
 use crate::journal::{Entry, Event, on_top};
-use crate::view::together;
+use crate::view::{Details, together};
 use jdx_err::{Result, ensure};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,12 @@ impl Shown {
                 .map(|lower| Target::of(repository, lower))
                 .collect(),
         }
+    }
+}
+
+impl From<&Details> for Shown {
+    fn from(one: &Details) -> Self {
+        Self::of(&one.target.repository, &one.pull, &one.below)
     }
 }
 
