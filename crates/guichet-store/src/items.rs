@@ -131,14 +131,16 @@ impl Store {
         }
         // It is looked at from time to time, to see when it is closed.
         statements.push(sql!(
-            // What never sent a notification has no state yet.
+            // What never sent a notification has no state yet. Look at it right away: when a
+            // discussion is closed, guichet has to know that it was open before.
             "INSERT INTO states (subject_id, due_at)
              SELECT s.id, ?2 FROM items i JOIN subjects s ON s.id = i.subject_id
              WHERE i.id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)
                AND s.type IN ('Issue', 'PullRequest', 'Discussion')
-             ON CONFLICT (subject_id) DO UPDATE SET due_at = excluded.due_at
+             ON CONFLICT (subject_id) DO UPDATE SET due_at = ?3
              WHERE due_at IS NULL AND NOT hidden",
             item,
+            now.as_second(),
             (now + WHILE_CLAIMED).as_second(),
         ));
         // The index on open claims decides who is first.

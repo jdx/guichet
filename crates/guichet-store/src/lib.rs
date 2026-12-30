@@ -702,11 +702,13 @@ mod tests {
             "CREATE TABLE schema (version INTEGER NOT NULL) STRICT",
             "INSERT INTO schema VALUES (10)",
             "INSERT INTO subjects VALUES (1, 5, 'example/widget', 0, 'Issue', '7'),
-               (2, 5, 'example/widget', 0, 'Issue', '8'), (3, 5, 'example/widget', 0, 'Issue', '9')",
-            "INSERT INTO items (id, subject_id, created_at) VALUES (11, 1, 0), (12, 2, 0), (13, 3, 0)",
+               (2, 5, 'example/widget', 0, 'Issue', '8'), (3, 5, 'example/widget', 0, 'Issue', '9'),
+               (4, 5, 'example/widget', 0, 'Issue', '10')",
+            "INSERT INTO items (id, subject_id, created_at) VALUES (11, 1, 0), (12, 2, 0), (13, 3, 0), (14, 4, 0)",
             "INSERT INTO states (subject_id, etag, closed) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1)",
             "INSERT INTO claims (item_id, agent, session, started_at, ended_at)
-             VALUES (11, 'claude', 'one', 5, NULL), (12, 'claude', 'two', 5, 6)",
+             VALUES (11, 'claude', 'one', 5, NULL), (12, 'claude', 'two', 5, 6),
+               (14, 'claude', 'one', 5, NULL)",
         ] {
             statements.push(sql!(sql));
         }
@@ -714,7 +716,10 @@ mod tests {
         let store = ready(Store::open(Box::new(db))).unwrap();
         let sql = sql!("SELECT subject_id, etag FROM states WHERE due_at IS NOT NULL");
         let rows = ready(store.db.batch(&[sql])).unwrap();
-        assert_eq!(json!(rows[0]), json!([{"subject_id": 1, "etag": null}]));
+        assert_eq!(
+            json!(rows[0]),
+            json!([{"subject_id": 1, "etag": null}, {"subject_id": 4, "etag": null}])
+        );
     }
 
     #[test]
