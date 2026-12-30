@@ -44,6 +44,9 @@ pub async fn run(
         }
         match look(github, at, &people, now).await {
             Ok(look) => {
+                // Someone may have claimed it during the look, and their claim can't end
+                // before it began.
+                let now = clock();
                 let again = match at.was_notified() {
                     _ if at.waits(&look) => Some(now + AGAIN),
                     true => Some(now + SETTLED),
