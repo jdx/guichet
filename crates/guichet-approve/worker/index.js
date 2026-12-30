@@ -28,6 +28,16 @@ function asked(condition, message) {
   if (!condition) throw new Refused(message);
 }
 
+/** Only the name of a setting is shown, because an error could quote its value. */
+function setting(name, read) {
+  let value;
+  try {
+    value = read();
+  } catch {}
+  asked(value, "the approval page isn't set up correctly. Check " + name);
+  return value;
+}
+
 export default {
   async fetch(request, env, ctx) {
     try {
@@ -96,16 +106,19 @@ export class ApprovalDesk {
   program() {
     if (!this.rules) {
       const { env } = this;
-      const { cred_id } = JSON.parse(env.PASSKEY).cred;
-      if (typeof cred_id !== "string") throw new Error();
+      const cred_id = setting("PASSKEY", () => {
+        const id = JSON.parse(env.PASSKEY).cred.cred_id;
+        return typeof id === "string" && id;
+      });
+      setting("PASSKEY", () => typeof cred_id === "string" || null);
       this.credential = cred_id;
-      const github = new GitHub(env);
-      this.rules = new Program({
+      const github = setting("REPOSITORIES", () => new GitHub(env));
+      this.rules = setting("APP_ID and GUICHET", () => new Program({
         read: (repository, path) => github.read(repository, path),
         mark: (repository, body) => github.mark(repository, body),
         log: (entry) => this.log(entry),
         entries: () => this.entries(),
-      }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, cred_id);
+      }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, cred_id));
     }
     return this.rules;
   }
@@ -255,6 +268,10 @@ export class ApprovalDesk {
         default: return denied();
       }
     } catch (error) {
+      if (path === "/confirm") {
+        const why = error instanceof Refused ? error.message : "the program failed";
+        return new Response("Nothing can be shown: " + why, { status: 500, headers });
+      }
       const status = error instanceof Unclear ? 500 : 422;
       return Response.json({ error: error?.message || "the program failed" }, { status, headers });
     }

@@ -32,6 +32,9 @@ export function fresh() {
     // Whether the app may read commit statuses.
     statuses: false,
     asked: [],
+    // Whether the app isn't installed, or gets no token.
+    uninstalled: false,
+    refused: false,
   };
 }
 
@@ -39,6 +42,8 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   if (!(signal instanceof AbortSignal) || redirect !== "manual") throw Error("not a careful request");
   const { pathname } = new URL(url);
   const date = { headers: { date: "Fri, 02 Jan 2026 04:00:00 GMT" } };
+  if (hub.uninstalled && pathname.endsWith("/installation")) return new Response("{}", { status: 404 });
+  if (hub.refused && pathname.endsWith("/access_tokens")) return new Response("{}", { status: 422 });
   if (pathname.endsWith("/installation")) return Response.json({ id: 10, permissions: {
     checks: "write", pull_requests: "read", ...(hub.statuses && { statuses: "read" }),
   } });
