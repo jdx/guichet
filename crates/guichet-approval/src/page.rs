@@ -7,7 +7,7 @@ use crate::risk::Risk;
 use crate::text::plain;
 use crate::view::{
     Approvals, Approved, Asked, Asks, Changes, Choice, Details, Going, Listing, Merged, Refused,
-    State,
+    State, Stopped,
 };
 pub use maud::Html as Markup;
 use maud::{DOCTYPE, html};
@@ -141,6 +141,13 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
             div.doubt role="status" {
                 strong { "Some approvals may not be shown" }
                 p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
+            }
+        }
+        @if !listing.stopped.is_empty() {
+            section {
+                h2 { "These need you" }
+                p.why { "Your go-ahead for them ended. More is shown once GitHub can be read." }
+                ul { @for one in &listing.stopped { (stopped(one)) } }
             }
         }
         @if !slipped.is_empty() {
@@ -572,11 +579,13 @@ fn more(details: &Details) -> Markup {
 /// One that has a go-ahead, and what it waits for.
 fn going(one: &Going) -> Markup {
     let Going {
-        one: Approved {
-            target,
-            pull,
-            state,
-        },
+        one:
+            Approved {
+                target,
+                pull,
+                state,
+                ended: _,
+            },
         since,
         waits,
         stuck,
@@ -603,6 +612,20 @@ fn going(one: &Going) -> Markup {
                     (changes_on_github(&link))
                     (since_then(target, since))
                 }
+            }
+        }
+    }
+}
+
+/// One whose go-ahead ended, without anything from GitHub.
+fn stopped(one: &Stopped) -> Markup {
+    let link = link(&one.repository, one.number);
+    html! {
+        li.pull {
+            div {
+                span.what { (one.repository) " #" (one.number) }
+                p.careful { bdi { (plain(&one.why, MAX_PATH)) } }
+                div.links { (changes_on_github(&link)) }
             }
         }
     }
@@ -647,6 +670,7 @@ fn approved(one: &Approved) -> Markup {
         target,
         pull,
         state,
+        ended,
     } = one;
     let link = link(&target.repository, target.number);
     html! {
@@ -655,6 +679,12 @@ fn approved(one: &Approved) -> Markup {
                 span.what { (name(target)) } " "
                 span.meta { "commit " (short(&target.commit)) }
                 p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                @if let Some(why) = ended {
+                    p.bad {
+                        "Your go-ahead ended: " bdi { (plain(why, MAX_PATH)) }
+                        ". It still counts as approved, so it can merge. Withdraw it to stop that"
+                    }
+                }
                 @if passed(state) { p.meta { "CI has passed" } }
                 (facts(pull, state))
                 div.links { (withdraw_link(&link)) (changes_on_github(&link)) }

@@ -74,18 +74,15 @@ pub fn save(dir: &Path, pending: &Pending) -> Result<()> {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
         _ => Ok(()),
     };
-    make().wrap_err_with(|| format!("could not make {}", dir.join(DIR).display()))?;
+    // A crash may not take the directory either, because a mark can depend on it. An
+    // earlier try may have ended before that, so it is done each time.
+    (make().and_then(|()| files::sync_dir(&dir.join(DIR))))
+        .wrap_err_with(|| format!("could not make {}", dir.join(DIR).display()))?;
     files::replace(&path, &serde_json::to_vec(pending)?)
 }
 
 pub fn remove(dir: &Path, repository: &str, number: u64) -> Result<()> {
-    let path = path(dir, repository, number);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            Err(e).wrap_err_with(|| format!("could not remove {}", path.display()))
-        }
-        _ => Ok(()),
-    }
+    files::remove(&path(dir, repository, number))
 }
 
 fn read(path: &Path) -> Result<Option<Pending>> {

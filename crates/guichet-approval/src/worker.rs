@@ -165,7 +165,7 @@ impl Keeper for Program {
             .collect()
     }
 
-    fn drop_go_ahead(&self, _: &Target, _: Option<&str>) -> Result<bool> {
+    fn drop_go_ahead(&self, _: &Target, _: Option<&str>, _: &[Target]) -> Result<bool> {
         // This program has none.
         Ok(false)
     }
