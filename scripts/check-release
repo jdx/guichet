@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Writes what a release has besides the programs, and checks that nothing is missing.
+# Usage: scripts/check-release PROGRAM DIRECTORY
+set -euo pipefail
+
+program=$1 dist=$2
+
+"$program" usage >"$dist/guichet.usage.kdl"
+# The program has to be the one that this commit describes.
+cmp guichet.usage.kdl "$dist/guichet.usage.kdl"
+for shell in bash zsh fish powershell; do
+	"$program" completion "$shell" >"$dist/guichet.$shell"
+	test -s "$dist/guichet.$shell"
+done
+bash -n "$dist/guichet.bash"
+# The packslip lists it, and mise installs it from there.
+grep -qx 'name: guichet' skills/guichet/SKILL.md
