@@ -298,9 +298,13 @@ export class ApprovalDesk {
     const restart = "Start a new preview confirmation.";
     asked(path === "/api/preview/finish" && typeof id === "string", restart);
     if (!this.pending?.preview || id !== this.pending.id) {
-      // A duplicate can arrive while the first request is still checking GitHub.
-      await this.turn;
-      const [earlier] = this.sql.exec("SELECT target, result FROM previews WHERE id = ?", id);
+      const read = () => this.sql.exec("SELECT target, result FROM previews WHERE id = ?", id).toArray()[0];
+      let earlier = read();
+      // Only unfinished requests need to wait for GitHub.
+      if (earlier?.result !== "approved") {
+        await this.turn;
+        earlier = read();
+      }
       asked(earlier && target && same(JSON.parse(earlier.target), target), restart);
       if (earlier.result === "approved") return { approved: true };
       throw new Unclear("Check the run on GitHub before retrying.");
