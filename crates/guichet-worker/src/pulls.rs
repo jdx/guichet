@@ -223,6 +223,8 @@ struct Head {
 struct Base {
     #[serde(rename = "ref")]
     branch: String,
+    /// The newest commit of the branch that is part of the pull request.
+    sha: String,
     repo: Repository,
 }
 
@@ -301,13 +303,22 @@ async fn look(
         Some(branch) => below(github, &base.repo, branch).await?,
         None => Some(Vec::new()),
     };
+    // Normal for a while after a push to the lower one. Approving is refused until then.
+    let behind = (below.iter().flatten()).find(|lower| lower.head.sha != base.sha);
+    if let Some(lower) = behind {
+        let why = format!(
+            "it doesn't have the newest commits of #{} yet",
+            lower.number
+        );
+        blockers.push(Blocker::Blocked(why));
+    }
     Ok(Some(Facts {
         repo_id: base.repo.id,
         head_at: before.map_or(pushed, |f| f.head_at.min(pushed)),
         head: pull.head.sha,
         looked_at: now,
         updated_at: pull.updated_at,
-        below,
+        below: below.map(|all| all.iter().map(|lower| lower.number).collect()),
         size: Some(pull.size),
         release: pull.labels.iter().any(|label| label.name == "release"),
         onto,
@@ -319,23 +330,32 @@ async fn look(
     }))
 }
 
+/// A pull request that another one is on top of.
+#[derive(Deserialize)]
+struct Lower {
+    number: u64,
+    head: LowerHead,
+}
+
+#[derive(Deserialize)]
+struct LowerHead {
+    sha: String,
+    /// `None` if the fork is gone.
+    repo: Option<LowerRepo>,
+}
+
+#[derive(Deserialize)]
+struct LowerRepo {
+    id: i64,
+}
+
 /// The open pull requests that want to merge this branch of the repository, also drafts and
 /// those of others. `None` if there are more than guichet reads.
-async fn below(github: &impl GitHub, repo: &Repository, branch: &str) -> Result<Option<Vec<u64>>> {
-    #[derive(Deserialize)]
-    struct Lower {
-        number: u64,
-        head: Head,
-    }
-    #[derive(Deserialize)]
-    struct Head {
-        /// `None` if the fork is gone.
-        repo: Option<Repo>,
-    }
-    #[derive(Deserialize)]
-    struct Repo {
-        id: i64,
-    }
+async fn below(
+    github: &impl GitHub,
+    repo: &Repository,
+    branch: &str,
+) -> Result<Option<Vec<Lower>>> {
     // With the owner from before a move, GitHub finds nothing, and doesn't say why.
     let name = &repo.full_name;
     let (owner, _) = name.split_once('/').unwrap_or_default();
@@ -350,7 +370,7 @@ async fn below(github: &impl GitHub, repo: &Repository, branch: &str) -> Result<
     // The owner can have a fork too, with a branch of the same name.
     let is_here = |lower: &Lower| lower.head.repo.as_ref().is_some_and(|r| r.id == repo.id);
     let here = found.into_iter().filter(is_here);
-    Ok(Some(here.map(|lower| lower.number).collect()))
+    Ok(Some(here.collect()))
 }
 
 /// The user may push to a repository. An organization's members don't always.
@@ -1116,7 +1136,7 @@ mod tests {
             "author_association": "OWNER", "mergeable": true,
             "mergeable_state": "clean", "additions": 41, "deletions": 9, "labels": [],
             "head": { "sha": "abc" },
-            "base": { "ref": "main", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } } })
+            "base": { "ref": "main", "sha": "low", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } } })
     }
 
     fn search(list: &[(u64, i64)]) -> Value {
@@ -1139,11 +1159,11 @@ mod tests {
             world.answer(
                 "repos/new/widget/pulls?state=open&head=new:a%2Fb&per_page=100",
                 json!([
-                    { "number": 5, "draft": true, "head": { "repo": { "id": 5 } } },
-                    { "number": 6, "head": { "repo": { "id": 5 } } },
+                    { "number": 5, "draft": true, "head": { "sha": "low", "repo": { "id": 5 } } },
+                    { "number": 6, "head": { "sha": "low", "repo": { "id": 5 } } },
                     // Branches with the same name in a fork, and in one that is gone.
-                    { "number": 7, "head": { "repo": { "id": 8 } } },
-                    { "number": 8, "head": { "repo": null } },
+                    { "number": 7, "head": { "sha": "low", "repo": { "id": 8 } } },
+                    { "number": 8, "head": { "sha": "low", "repo": null } },
                 ]),
             );
             world.run(0).unwrap();
@@ -1157,7 +1177,7 @@ mod tests {
         assert_eq!((facts.below, facts.release), (Some(vec![]), false));
         let release = json!({ "labels": [{ "name": "bug" }, { "name": "release" }] });
         assert!(seen(release).unwrap().release);
-        let onto = |branch| json!({ "base": { "ref": branch, "repo": { "id": 5, "full_name": "new/widget", "default_branch": "main" } } });
+        let onto = |branch| json!({ "base": { "ref": branch, "sha": "low", "repo": { "id": 5, "full_name": "new/widget", "default_branch": "main" } } });
         let facts = seen(onto("a/b")).unwrap();
         assert_eq!(
             (facts.onto.as_deref(), facts.below),
@@ -1166,14 +1186,33 @@ mod tests {
     }
 
     #[test]
+    fn it_isnt_ready_without_the_newest_commits_of_what_is_below() {
+        let with = |newest: &str| {
+            let world = World::new();
+            let onto = json!({ "ref": "a", "sha": "low", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } });
+            world.change(PULL, json!({ "base": onto }));
+            world.answer(
+                "repos/example/widget/pulls?state=open&head=example:a&per_page=100",
+                json!([{ "number": 6, "head": { "sha": newest, "repo": { "id": 5 } } }]),
+            );
+            world.run(0).unwrap();
+            world.now(0)
+        };
+        let why = "it doesn't have the newest commits of #6 yet";
+        assert_eq!(with("new"), (Settled, why.into()));
+        // #6 itself isn't known here, so it still isn't ready, but not because of this.
+        assert!(!with("low").1.contains(why));
+    }
+
+    #[test]
     fn it_isnt_ready_on_top_of_more_than_guichet_reads() {
         let world = World::new();
-        let onto = json!({ "ref": "a/b", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } });
+        let onto = json!({ "ref": "a/b", "sha": "low", "repo": { "id": 5, "full_name": "example/widget", "default_branch": "main" } });
         world.change(PULL, json!({ "base": onto }));
         let below = "repos/example/widget/pulls?state=open&head=example:a%2Fb&per_page=100";
         let many = |n: u64| {
             (100..100 + n)
-                .map(|n| json!({ "number": n, "head": { "repo": null } }))
+                .map(|n| json!({ "number": n, "head": { "sha": "low", "repo": null } }))
                 .collect()
         };
         world.answer(below, Value::Array(many(100)));

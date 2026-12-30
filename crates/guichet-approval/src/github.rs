@@ -5,7 +5,7 @@
 
 use crate::done::Change;
 use guichet_core::{RunCheck, WorkflowRuns, workflow_runs_of};
-use jdx_err::{Result, WrapErr, bail, ensure, err};
+use jdx_err::{Report, Result, WrapErr, bail, ensure, err};
 use jiff::fmt::rfc2822::DateTimeParser;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
@@ -101,6 +101,36 @@ pub struct Pull {
     pub changed_files: u64,
     #[serde(default)]
     pub commits: u64,
+}
+
+/// Why a pull request can't be approved yet: it, or one that it is on top of, was made
+/// before the newest commits of the one below. That is normal after a push to a stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Behind {
+    pub number: u64,
+    pub title: String,
+    /// The one that is behind `lower`.
+    pub upper: u64,
+    pub lower: u64,
+}
+
+impl std::error::Error for Behind {}
+
+impl std::fmt::Display for Behind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            number,
+            upper,
+            lower,
+            ..
+        } = self;
+        if number != upper {
+            write!(f, "#{number} waits for #{upper}, which")?;
+        } else {
+            write!(f, "#{number}")?;
+        }
+        write!(f, " doesn't have the newest commits of #{lower} yet")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -392,13 +422,16 @@ impl<H: Host> Api<'_, H> {
             );
             // GitHub compares it with `base.sha`, which can be older than what is in
             // the branch by now. What only that one has would be shown nowhere.
-            ensure!(
-                upper.base.sha == lower.head.sha
-                    && self.contains(repository, upper, &lower.head.sha).await?,
-                "#{0} isn't up to date with #{1}. Rebase it, or merge the branch of #{1} into it",
-                upper.number,
-                lower.number
-            );
+            let up_to_date = upper.base.sha == lower.head.sha
+                && self.contains(repository, upper, &lower.head.sha).await?;
+            if !up_to_date {
+                return Err(Report::new(Behind {
+                    number: pull.number,
+                    title: pull.title.clone(),
+                    upper: upper.number,
+                    lower: lower.number,
+                }));
+            }
         }
         Ok(below)
     }
