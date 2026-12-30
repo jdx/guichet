@@ -26,6 +26,8 @@ pub enum Event {
     Refused,
     /// GitHub may or may not have taken it.
     Unconfirmed,
+    /// The owner said "merge it when it's done". That marks nothing by itself.
+    GoAhead,
     PasskeyAdded,
     PasskeyRemoved,
 }
@@ -115,6 +117,8 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
         marked: bool,
         /// Confirmations that started to approve, without a result so far.
         open: BTreeSet<Option<String>>,
+        /// Those that started to withdraw. An unclear answer to that doesn't approve.
+        closing: BTreeSet<Option<String>>,
     }
     let mut commits: BTreeMap<(String, u64, String), State> = BTreeMap::new();
     for entry in read(dir)?.into_iter().flatten() {
@@ -128,6 +132,10 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
             Event::Approving => {
                 state.open.insert(entry.confirmation);
             }
+            Event::Withdrawing => {
+                state.closing.insert(entry.confirmation);
+            }
+            Event::Unconfirmed if state.closing.contains(&entry.confirmation) => {}
             Event::Approved | Event::Unconfirmed => {
                 state.marked = true;
                 state.open.remove(&entry.confirmation);
@@ -137,7 +145,7 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
                 state.open.remove(&entry.confirmation);
             }
             Event::Withdrawn => *state = State::default(),
-            Event::Withdrawing | Event::PasskeyAdded | Event::PasskeyRemoved => {}
+            Event::GoAhead | Event::PasskeyAdded | Event::PasskeyRemoved => {}
         }
     }
     let mut approved: HashMap<_, BTreeSet<_>> = HashMap::new();
@@ -190,6 +198,7 @@ mod tests {
             (vec![(1, Approving), (1, Unconfirmed)], true),
             // The program was stopped before it got an answer.
             (vec![(1, Approving)], true),
+            (vec![(1, GoAhead)], false),
             (vec![(1, Approving), (2, Withdrawing), (2, Refused)], true),
             (vec![(1, Approving), (2, Approving), (2, Refused)], true),
             (
@@ -203,6 +212,7 @@ mod tests {
                 vec![(1, Approved), (2, Withdrawing), (2, Unconfirmed)],
                 true,
             ),
+            (vec![(1, Withdrawing), (1, Unconfirmed)], false),
             (vec![(1, Approved), (2, Approving), (2, Refused)], true),
         ] {
             let tmp = tempfile::tempdir().unwrap();

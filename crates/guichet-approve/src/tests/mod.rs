@@ -4,9 +4,10 @@
 mod github;
 mod look;
 mod passkey;
+mod when_done;
 
 use crate::Clock;
-use crate::config::Config;
+use crate::config::{Config, WhenDone};
 use crate::desk::Desk;
 use crate::journal::{self, Event};
 use crate::view::Cache;
@@ -55,7 +56,11 @@ impl Reply {
 impl Setup {
     /// The program with one open pull request, #7, and one passkey.
     fn new() -> Self {
-        let setup = Self::without_passkey();
+        Self::without_passkey().add_passkey()
+    }
+
+    fn add_passkey(self) -> Self {
+        let setup = self;
         let code = setup.app.desk.passkeys.invite("phone").unwrap();
         let start = setup
             .post("/api/passkeys/start", &json!({ "code": code }))
@@ -70,6 +75,10 @@ impl Setup {
     }
 
     fn without_passkey() -> Self {
+        Self::with(None)
+    }
+
+    fn with(when_done: Option<WhenDone>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -98,7 +107,7 @@ impl Setup {
             repositories: vec![REPOSITORY.into()],
             check_name: "owner-approval".into(),
             guichet: Some("https://guichet.example/".parse().unwrap()),
-            when_done: None,
+            when_done,
             api: serve(github.router()),
         };
         let ahead = Arc::new(AtomicI64::new(0));
@@ -116,7 +125,8 @@ impl Setup {
         let base = serve(web::router(app.clone()));
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(20)))
+            // Long, because a busy computer can take a while for many requests.
+            .timeout_global(Some(Duration::from_secs(60)))
             .build()
             .into();
         Self {

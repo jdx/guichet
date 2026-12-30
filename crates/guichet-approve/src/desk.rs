@@ -6,12 +6,15 @@
 use crate::config::Config;
 use crate::github::{Conclusion, GitHub, MarkError, Pull, is_commit};
 use crate::journal::{self, Entry, Event};
+use crate::look::look;
 use crate::passkeys::{Invitation, Named, Passkeys};
+use crate::pending::{self, Pending};
 use crate::{Clock, files, parallel};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use guichet_approval::done::{GoAhead, Verdict, excused, judge};
 use guichet_approval::*;
-use jdx_err::{Result, WrapErr, ensure, err};
+use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,9 @@ const MAX_WAITING: usize = 1000;
 pub enum Action {
     Approve,
     Withdraw,
+    /// Merge it when it's done.
+    #[serde(rename = "when-done")]
+    WhenDone,
 }
 
 /// One commit of one pull request.
@@ -81,7 +87,19 @@ pub struct Desk {
 struct Confirmation {
     action: Action,
     targets: Vec<Target>,
+    /// What was there when the challenge was made, for [`Action::WhenDone`]. Whatever
+    /// comes later isn't covered, also if it comes before the passkey. The number is how
+    /// much was decided about the pull request until then.
+    go: Option<(GoAhead, usize)>,
     challenge: PasskeyAuthentication,
+}
+
+/// A challenge for the passkey.
+pub struct Started {
+    pub id: String,
+    pub options: RequestChallengeResponse,
+    /// What a go-ahead excuses. The page shows it before it asks for the passkey.
+    pub covers: Vec<String>,
 }
 
 struct Registration {
@@ -108,11 +126,7 @@ impl Desk {
     }
 
     /// Make a challenge for exactly these commits.
-    pub fn start(
-        &self,
-        action: Action,
-        targets: Vec<Target>,
-    ) -> Result<(String, RequestChallengeResponse)> {
+    pub fn start(&self, action: Action, targets: Vec<Target>) -> Result<Started> {
         ensure!(!targets.is_empty(), "nothing is selected");
         ensure!(
             targets.len() <= MAX_TARGETS,
@@ -138,14 +152,61 @@ impl Desk {
         let passkeys = self.passkeys.load()?.passkeys;
         ensure!(!passkeys.is_empty(), "no passkey was added yet");
         let passkeys: Vec<_> = passkeys.into_iter().map(|p| p.passkey).collect();
+        let (go, covers) = match (action, targets.as_slice()) {
+            (Action::WhenDone, [target]) => {
+                let decided = self.decided(target)?;
+                let (go, covers) = self.go_ahead(target)?;
+                (Some((go, decided)), covers)
+            }
+            (Action::WhenDone, _) => bail!("a go-ahead is for one pull request at a time"),
+            _ => (None, Vec::new()),
+        };
         let (options, challenge) = self.webauthn.start_passkey_authentication(&passkeys)?;
         let confirmation = Confirmation {
             action,
             targets,
+            go,
             challenge,
         };
         let id = (self.confirmations).add(confirmation, (self.clock)())?;
-        Ok((id, options))
+        Ok(Started {
+            id,
+            options,
+            covers,
+        })
+    }
+
+    /// How many entries the log has about a pull request. An approval, a withdrawal or
+    /// another go-ahead adds one.
+    fn decided(&self, target: &Target) -> Result<usize> {
+        let entries = journal::read(&self.config.dir)?;
+        Ok((entries.iter().flatten())
+            .filter(|entry| {
+                entry.repository.as_ref() == Some(&target.repository)
+                    && entry.number == Some(target.number)
+            })
+            .count())
+    }
+
+    /// What a go-ahead for `target` would be, and what it excuses.
+    fn go_ahead(&self, target: &Target) -> Result<(GoAhead, Vec<String>)> {
+        let Target {
+            repository, number, ..
+        } = target;
+        let rules = (self.config.rules(repository))
+            .ok_or_else(|| err!("\"merge when it's done\" isn't on for {repository}"))?;
+        let now = (self.clock)();
+        let seen = look(&self.github, repository, *number, &rules.owner, None, now)?.seen;
+        ensure!(
+            seen.commit == target.commit,
+            "it has a new commit. Load the page again"
+        );
+        let go = GoAhead::new(&seen);
+        // Nothing has changed since, so these are about the pull request itself.
+        if let Verdict::Ask(reasons) = judge(&go, &seen, &rules) {
+            bail!("it can't be merged later: {}", reasons.join(", "));
+        }
+        Ok((go, excused(&seen, &rules)))
     }
 
     /// Check the passkey and mark every commit that is still the newest one.
@@ -162,6 +223,7 @@ impl Desk {
         let Confirmation {
             action,
             targets,
+            go,
             challenge,
         } = (self.confirmations)
             .take(id, (self.clock)())
@@ -176,7 +238,73 @@ impl Desk {
         let passkey = (self.passkeys)
             .used(&result)
             .wrap_err("nothing was changed")?;
-        Ok(self.settle_all(action, &targets, id, &passkey))
+        match (go, targets.as_slice()) {
+            (Some((go, decided)), [target]) => {
+                ensure!(
+                    self.decided(target)? == decided,
+                    "something else was decided about it meanwhile. Load the page again. \
+                     Nothing was changed"
+                );
+                Ok(vec![self.keep(target, go, id, &passkey)])
+            }
+            _ => Ok(self.settle_all(action, &targets, id, &passkey)),
+        }
+    }
+
+    /// Remember a go-ahead. This marks nothing on GitHub.
+    fn keep(&self, target: &Target, go: GoAhead, id: &str, by: &Named) -> Outcome {
+        let pending = Pending {
+            repository: target.repository.clone(),
+            number: target.number,
+            go,
+            passkey: by.name.clone(),
+            passkey_id: by.id(),
+            confirmation: id.to_string(),
+            asks: Vec::new(),
+        };
+        let entry = Entry {
+            at: (self.clock)(),
+            event: Event::GoAhead,
+            passkey: by.name.clone(),
+            passkey_id: by.id(),
+            confirmation: Some(id.to_string()),
+            repository: Some(target.repository.clone()),
+            number: Some(target.number),
+            commit: Some(target.commit.clone()),
+            on: Vec::new(),
+            check_run: None,
+            detail: None,
+        };
+        let keep = || {
+            let _lock = files::lock(&self.config.dir)?;
+            // Without the log, it doesn't count.
+            journal::append(&self.config.dir, &entry)?;
+            pending::save(&self.config.dir, &pending)
+        };
+        let (done, message) = match keep() {
+            Ok(()) => (true, "Go-ahead given".to_string()),
+            Err(e) => (false, format!("The go-ahead wasn't saved: {e:#}")),
+        };
+        // It can fail after the file is in place.
+        let saved = pending::get(&self.config.dir, &target.repository, target.number);
+        let unclear = !done && !saved.is_ok_and(|saved| saved.is_none_or(|p| p.confirmation != id));
+        let message = if unclear {
+            format!("{message}. It may count all the same. Withdraw it to be sure")
+        } else {
+            message
+        };
+        Outcome {
+            target: target.clone(),
+            done,
+            unclear,
+            message,
+        }
+    }
+
+    /// End the go-ahead of a pull request, if it has one.
+    fn drop_go_ahead(&self, target: &Target) -> Result<()> {
+        let _lock = files::lock(&self.config.dir)?;
+        pending::remove(&self.config.dir, &target.repository, target.number)
     }
 
     /// Mark everything in one confirmation. Something that is on top of another one
@@ -250,9 +378,20 @@ impl Desk {
         id: &str,
         by: &Named,
     ) -> Result<Outcome, Vec<Target>> {
+        // What can't be read is one too.
+        let saved = pending::get(&self.config.dir, &target.repository, target.number);
+        let mut ended = false;
         let valid = match action {
             Action::Approve => self.can_approve(target, all, settled)?,
-            Action::Withdraw => self.can_withdraw(target),
+            Action::Withdraw => match self.drop_go_ahead(target) {
+                // Whether GitHub can be asked doesn't matter for that.
+                Ok(()) => {
+                    ended = !matches!(saved, Ok(None));
+                    self.can_withdraw(target)
+                }
+                Err(e) => Err(format!("its go-ahead couldn't be ended: {e:#}")),
+            },
+            Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
         };
         let log = |event, check_run, detail: Option<&str>| {
             let _lock = files::lock(&self.config.dir)?;
@@ -272,7 +411,7 @@ impl Desk {
             journal::append(&self.config.dir, &entry)
         };
         let (intent, event, conclusion, done) = match action {
-            Action::Approve => (
+            Action::Approve | Action::WhenDone => (
                 Event::Approving,
                 Event::Approved,
                 Conclusion::Success,
@@ -316,6 +455,16 @@ impl Desk {
                 }
             }
         };
+        let mut message = message;
+        if ended && !done {
+            message += ". Its go-ahead is over all the same";
+        }
+        if done && action == Action::Approve {
+            // The approval takes its place.
+            if let Err(e) = self.drop_go_ahead(target) {
+                message += &format!(", but its go-ahead couldn't be ended: {e:#}");
+            }
+        }
         Ok(Outcome {
             target: target.clone(),
             done,

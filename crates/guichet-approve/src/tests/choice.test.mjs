@@ -165,3 +165,36 @@ test("everything that wasn't included is named", () => {
     ],
   ]);
 });
+
+test("what a go-ahead excuses is shown before the passkey", async () => {
+  const targets = [target(1)];
+  const run = async (covers, agree) => {
+    const steps = [];
+    const send = async (path) => {
+      steps.push(path);
+      if (path.endsWith("start")) return { id: "x", options: {}, covers };
+      return { outcomes: [{ ...targets[0], done: true }] };
+    };
+    const ask = async () => steps.push("passkey");
+    const shown = async (list) => {
+      steps.push(list);
+      return agree();
+    };
+    await confirm("when-done", targets, send, ask, shown).catch((e) => steps.push(e));
+    return steps;
+  };
+  const [start, finish] = ["/api/confirm/start", "/api/confirm/finish"];
+  assert.deepEqual(await run([], () => {}), [start, "passkey", finish]);
+  assert.deepEqual(await run(["a"], () => {}), [start, ["a"], "passkey", finish]);
+  const no = new Refused("you cancelled it");
+  const cancelled = await run(["a"], () => Promise.reject(no));
+  assert.deepEqual(cancelled, [start, ["a"], no]);
+});
+
+test("a go-ahead isn't called an approval", () => {
+  const done = { ...target(1), done: true };
+  assert.equal(result("when-done", [done]).title, "Go-ahead for 1 pull request");
+  const failed = { ...done, done: false };
+  assert.equal(result("when-done", [failed]).title, "No go-ahead was given");
+  assert.equal(result("approve", [failed]).title, "Approved nothing");
+});

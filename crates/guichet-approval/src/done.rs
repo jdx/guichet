@@ -265,6 +265,46 @@ pub fn judge(go: &GoAhead, seen: &Seen, rules: &Rules) -> Verdict {
     }
 }
 
+/// What a go-ahead for what is there now would excuse. Afterwards, the same things would
+/// be a reason to ask the owner, so they have to be told.
+pub fn excused(seen: &Seen, rules: &Rules) -> Vec<String> {
+    let nothing = GoAhead {
+        posts: BTreeSet::new(),
+        resolved: BTreeSet::new(),
+        ..GoAhead::new(seen)
+    };
+    let mut found = Vec::new();
+    let mut open = Vec::new();
+    words(&nothing, seen, rules, &mut found);
+    if word(&nothing, seen, rules) == Some(Word::NeedsOwner) {
+        found.push("an agent says that it needs you".into());
+    }
+    let threads = Seen {
+        // Those that are open still have to be resolved.
+        threads: (seen.threads.iter().filter(|t| t.resolved))
+            .cloned()
+            .collect(),
+        ..seen.clone()
+    };
+    findings(&nothing, &threads, rules, &mut found, &mut open);
+    found.append(&mut open);
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for what in found {
+        match counted.iter_mut().find(|(known, _)| *known == what) {
+            Some((_, n)) => *n += 1,
+            None => counted.push((what, 1)),
+        }
+    }
+    let line = |(what, n)| {
+        if n == 1 {
+            what
+        } else {
+            format!("{what} ({n} times)")
+        }
+    };
+    counted.into_iter().map(line).collect()
+}
+
 /// The last time that anything is known to have changed.
 fn quiet_since(seen: &Seen) -> Timestamp {
     let threads = seen.threads.iter().flat_map(|thread| &thread.posts);
