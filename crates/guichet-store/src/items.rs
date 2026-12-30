@@ -1,6 +1,7 @@
 //! Work items and who works on them.
 
 use crate::database::sql;
+use crate::states::WHILE_CLAIMED;
 use crate::{Row, Statement, Store, one, parse};
 use guichet_core::{Claim, InProgress, Item, Link, Start, Stopped, Subject, Worker};
 use jdx_err::Result;
@@ -128,6 +129,15 @@ impl Store {
                 now.as_second(),
             ));
         }
+        // It is looked at from time to time, to see when it is closed.
+        statements.push(sql!(
+            "UPDATE states SET due_at = ?2 WHERE due_at IS NULL AND NOT hidden AND subject_id IN
+               (SELECT subject_id FROM items WHERE id = ?1
+                UNION SELECT moved.subject_id FROM items i JOIN items moved ON moved.id = i.moved_to
+                  WHERE i.id = ?1)",
+            item,
+            (now + WHILE_CLAIMED).as_second(),
+        ));
         // The index on open claims decides who is first.
         statements.push(sql!(
             "INSERT INTO claims (item_id, agent, session, started_at)

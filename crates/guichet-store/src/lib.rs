@@ -36,7 +36,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -47,6 +47,7 @@ const MIGRATIONS: [&str; 10] = [
     include_str!("missing.sql"),
     include_str!("done.sql"),
     include_str!("unrecognized.sql"),
+    include_str!("finished.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -688,6 +689,32 @@ mod tests {
                 {"subject_id": null, "thread_id": 3, "created_at": 30},
             ])
         );
+    }
+
+    #[test]
+    fn what_was_claimed_before_claims_could_end_is_looked_at_once() {
+        let db = Memory::new(Default::default()).unwrap();
+        let mut statements: Vec<_> = MIGRATIONS[..10]
+            .iter()
+            .flat_map(|m| statements(m))
+            .collect();
+        for sql in [
+            "CREATE TABLE schema (version INTEGER NOT NULL) STRICT",
+            "INSERT INTO schema VALUES (10)",
+            "INSERT INTO subjects VALUES (1, 5, 'example/widget', 0, 'Issue', '7'),
+               (2, 5, 'example/widget', 0, 'Issue', '8'), (3, 5, 'example/widget', 0, 'Issue', '9')",
+            "INSERT INTO items (id, subject_id, created_at) VALUES (11, 1, 0), (12, 2, 0), (13, 3, 0)",
+            "INSERT INTO states (subject_id, etag, closed) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1)",
+            "INSERT INTO claims (item_id, agent, session, started_at, ended_at)
+             VALUES (11, 'claude', 'one', 5, NULL), (12, 'claude', 'two', 5, 6)",
+        ] {
+            statements.push(sql!(sql));
+        }
+        ready(db.batch(&statements)).unwrap();
+        let store = ready(Store::open(Box::new(db))).unwrap();
+        let sql = sql!("SELECT subject_id, etag FROM states WHERE due_at IS NOT NULL");
+        let rows = ready(store.db.batch(&[sql])).unwrap();
+        assert_eq!(json!(rows[0]), json!([{"subject_id": 1, "etag": null}]));
     }
 
     #[test]

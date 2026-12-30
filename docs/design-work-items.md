@@ -32,9 +32,13 @@ stops, an end, so the history stays.
 - **A claim belongs to a session,** not to a kind of agent. Two Claude Code sessions
   are two workers. If guichet can't tell the session, it warns even if the name is
   the same.
-- **A claim doesn't expire.** guichet can't see whether a session still runs. It shows
-  how old the claim is, and `--take` hands the item over.
-- **Only its own session ends a claim,** unless `--force` is used. So a session that
+- **Closing ends a claim.** What is closed counts as done, so nobody has to run
+  `guichet stop` for it. If someone writes there afterwards, [they wait](#who-is-waiting) like
+  anyone else. A claim that began after the closing stays, because it is about what was
+  written since.
+- **A claim doesn't expire.** While the item is open, guichet can't see whether a session
+  still runs. It shows how old the claim is, and `--take` hands the item over.
+- **Otherwise, only its own session ends a claim,** unless `--force` is used. So a session that
   didn't get the item, or doesn't know if it did, can't end someone else's claim.
   If guichet can't tell the session, it always takes `--force`.
 
@@ -77,7 +81,10 @@ the user. No AI is involved:
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some
 seconds to show a review. The user's own answers send no notification. So it looks
-at everything on the list again every 10 minutes. That is free while nothing changed.
+at everything on the list again every 10 minutes, and at what is claimed every 30 minutes,
+to see if it was closed. That is free while nothing changed. GitHub doesn't say when a
+discussion was closed. So a claim that began after the last look, but also after the closing,
+ends too.
 
 Looking never gets in the way of catching. It takes at most about 50 requests a minute, and
 less if little of GitHub's hourly limit is left. [What it costs](#what-it-costs) has the
