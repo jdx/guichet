@@ -1,6 +1,7 @@
 mod cli;
 mod client;
 mod config;
+mod inbox;
 mod session;
 
 use jdx_err::{PanicHook, Renderer};

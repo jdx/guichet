@@ -1,22 +1,23 @@
 // guichet's Worker. Cloudflare starts it every minute to check GitHub. The code
 // for that is in `crates/guichet-worker`.
 //
-// `GET /` is the page, for whoever signed in with Cloudflare Access. It is the
-// only thing that shows titles. `TAPS` are its buttons. They change guichet's own database
-// and nothing on GitHub.
-// What `API` lists is for whoever has the token: the `guichet` command, and
-// `/saved` and `/compared` for `scripts/independent-check`. None of it reads out
-// what a notification says.
+// `GET /` is the page, for whoever signed in with Cloudflare Access. `TAPS` are its buttons.
+// They change guichet's own database and nothing on GitHub.
+// `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
+// `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
+// page. It is the only one of them that shows titles.
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, initSync, report, tapped } from "../build/guichet_worker.js";
 import { Host } from "./host.js";
 import LIVE from "./live.js";
-import { errorPage, page, stuckHours } from "./page.js";
+import { errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
 const API = ["GET /status", "GET /list", "POST /saved", "POST /compared", "POST /start", "POST /stop"];
+
+const INBOX = "GET /inbox";
 
 const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo" };
 
@@ -35,8 +36,7 @@ export default {
     try {
       if (route === "GET /" && (await isSignedIn(ctx))) {
         try {
-          const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
-          return page(row, request.cf?.timezone, env);
+          return page(await lists(env), request.cf?.timezone, env);
         } catch (error) {
           return errorPage(error?.message ?? error, request.cf?.timezone);
         }
@@ -55,6 +55,9 @@ export default {
         await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until }));
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
       }
+      if (route === INBOX && (await hasToken(request, env))) {
+        return answer(200, inbox(await lists(env), request.cf?.timezone, env));
+      }
       if (API.includes(route) && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
       }
@@ -64,6 +67,11 @@ export default {
     return answer(401, { error: "unauthorized" });
   },
 };
+
+/** What the page and `guichet inbox` are made of. */
+async function lists(env) {
+  return JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+}
 
 // Cloudflare sets `ctx.access` only for a request that Access let through. The
 // Worker's other addresses have no login in front, so there it is missing. A

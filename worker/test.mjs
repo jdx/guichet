@@ -3,13 +3,16 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { glob, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { findBrowser, open } from "./browser.mjs";
+import { NOW, SETTINGS, STATES } from "./examples.mjs";
 import { GitHub } from "./github.mjs";
+import { render, view } from "./src/page.js";
 
 const at = (seconds) => new Date(seconds * 1000).toISOString();
 
@@ -276,9 +279,9 @@ sys.exit(1) if found is None else print(json.dumps(found))
 }
 
 /** A directory with guichet's settings. */
-async function configured() {
+async function configured(address = url) {
   const dir = await mkdtemp(join(tmpdir(), "guichet-"));
-  await writeFile(join(dir, "config.toml"), `url = "${url}"`);
+  await writeFile(join(dir, "config.toml"), `url = "${address}"`);
   await writeFile(join(dir, "token"), token, { mode: 0o600 });
   return dir;
 }
@@ -292,8 +295,10 @@ async function run(program, args, env = process.env) {
 }
 
 /** Run the command the way a session of Claude Code does. */
-async function guichet(session, ...args) {
-  const dir = await configured();
+const guichet = (session, ...args) => guichetAt(url, session, ...args);
+
+async function guichetAt(address, session, ...args) {
+  const dir = await configured(address);
   const env = { ...process.env, GUICHET_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: session };
   delete env.CODEX_THREAD_ID;
   try {
@@ -355,6 +360,50 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   assert.match((await guichet("one", "stop", link)).stdout, /Stopped: claude \(session one\)/);
 });
 
+test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
+  // From the same Worker. The tests before this one left something in the database.
+  const seen = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+  const page = await (await fetch(`${signedIn}/`)).text();
+  assert.equal(seen.headline, /<title>(.*) · guichet</.exec(page)[1]);
+  assert.ok(seen.waiting.rows.length > 0);
+  const ids = [...page.matchAll(/class="row (?:wait|gone)" id="w(\d+)"/g)].map(([, id]) => Number(id));
+  assert.deepEqual(seen.waiting.rows.map(({ id }) => id), ids);
+
+  // Every state of the page, as the command prints it.
+  let state;
+  const server = createServer((request, response) => {
+    const isKnown = request.url === "/inbox" && request.headers.authorization === authorization;
+    response.writeHead(isKnown ? 200 : 401, { "content-type": "application/json" });
+    response.end(JSON.stringify(isKnown ? view(state, NOW, "America/Chicago", SETTINGS) : { error: "no" }));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const at = `http://127.0.0.1:${server.address().port}`;
+  const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
+  /** Title and address of each row on the page, in its order. */
+  const onPage = (html) =>
+    [...html.matchAll(/<(?:a class="title"|li><a) href="([^"]*)">([^<]*)</g)]
+      .map(([, link, title]) => `${unescape(title)} ${unescape(link)}`)
+      .filter((row) => !row.startsWith("Everything on the approval page"));
+  /** The same of what the command printed. */
+  const printed = (stdout) =>
+    [...stdout.matchAll(/^ {2}(\S.*)\n(?: {4}.*\n)*? {4}(https:\S+)$/gm)]
+      .map(([, title, link]) => `${title.replace(/^(Never answered|Replied after you|Wrote on your pull request|Wrote after it was closed): /, "")} ${link}`);
+  for (const [name, row] of Object.entries(STATES)) {
+    state = row;
+    const html = render(row, NOW, "America/Chicago", "n", SETTINGS);
+    // Without `--all`, what the page shows only after a tap is missing.
+    const short = html.replace(/<details class="fold" id="[^"]*">.*?<\/details>/g, "");
+    for (const [args, wanted] of [[["--all"], html], [[], short]]) {
+      const { code, stdout } = await guichetAt(at, "one", "inbox", ...args);
+      assert.equal(code, 0, name);
+      assert.ok(stdout.includes(`\n${unescape(/<title>(.*) · guichet</.exec(html)[1])}\n`), name);
+      assert.deepEqual(printed(stdout), onPage(wanted), `${name} ${args}`);
+      for (const why of view(row, NOW, "America/Chicago", SETTINGS).doubt?.reasons ?? []) assert.ok(stdout.includes(why), name);
+    }
+  }
+});
+
 test("nobody gets in without a token or a login", { skip: !url }, async () => {
   const get = async (base, path, headers) => (await fetch(base + path, { headers })).status;
   for (const headers of [{}, { authorization }, { "cf-access-jwt-assertion": "x.y.z" }]) {
@@ -362,7 +411,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   }
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
-      for (const path of ["/status", "/list"]) assert.equal(await get(base, path, headers), 401);
+      for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
       for (const path of ["/saved", "/compared", "/start", "/stop", ...(base === url ? ["/nothing-to-do", "/undo"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);

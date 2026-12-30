@@ -205,10 +205,11 @@ command asks the Worker, which has one address for each command.
   HTTPS, and redirects.
 - The Worker logs nothing about requests.
 
-The token doesn't open the notifications themselves. It shows the status, who works
-on what, and for the independent check when each update was saved and which
-repository, type and number it is about, without names, titles or GitHub's JSON. All
-it can change is who works on what, and the result of the independent check.
+The token shows the status, who works on what, and [what is on the page](page.md), with
+titles and names, also those from private repositories. For the independent check, it shows
+when each update was saved and which repository, type and number it is about. It doesn't open
+the database or GitHub's JSON. All it can change is who works on what, and the result of the
+independent check. It can't take anything off the list of who is waiting.
 
 ### The status page
 
@@ -227,8 +228,9 @@ full read. What the independent check found is part of the report, so it can tak
 until the next full read to show.
 
 Who is waiting, how far along pull requests are and what is being worked on is read each
-time. This is the only place
-that shows titles.
+time. The Worker first makes a plain list of all that the page says, and then HTML from it.
+`guichet inbox` gets that list, so it can't differ from the page. These two are the only
+places that show titles.
 
 A small script in the page loads it again every minute and changes only what is different, so
 nothing closes or moves while someone reads. An update waits until the page hasn't been
