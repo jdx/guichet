@@ -46,6 +46,23 @@ impl Opened {
             .find(|share| counts.iter().map(|n| n.min(share)).sum::<usize>() <= MAX_READ)
             .unwrap_or(1)
     }
+
+    /// Every pull request with its repository, and whether to read it.
+    fn pulls(&self) -> Vec<(&String, &Pull, bool)> {
+        let share = self.share();
+        let mut room = MAX_READ;
+        let mut all = Vec::new();
+        for (repository, result) in &self.repositories {
+            let pulls = result.as_ref().map_or(&[][..], |(pulls, _)| pulls);
+            for (i, pull) in pulls.iter().enumerate() {
+                // With many repositories, there isn't even room for one of each.
+                let read = i < share && room > 0;
+                room -= usize::from(read);
+                all.push((repository, pull, read));
+            }
+        }
+        all
+    }
 }
 
 pub async fn opened<H: Host>(api: Api<'_, H>, repositories: &[String]) -> Opened {
@@ -82,13 +99,7 @@ pub async fn list<H: Host>(
         Ok(entries) => (Some(journal::approved(&entries)), None),
         Err(e) => (None, Some(format!("{e:#}"))),
     };
-    let share = opened.share();
-    let pulls: Vec<_> = (opened.repositories.iter())
-        .filter_map(|(repository, result)| Some((repository, &result.as_ref().ok()?.0)))
-        .flat_map(|(repository, pulls)| {
-            (pulls.iter().enumerate()).map(move |(i, pull)| (repository, pull, i < share))
-        })
-        .collect();
+    let pulls = opened.pulls();
     // All in one line, because only a few connections can be open at a time.
     let rows = together(&pulls, async |(repository, pull, read)| {
         let marks = match &log {
@@ -290,8 +301,21 @@ mod tests {
         assert_eq!(opened(&[Some(100)]).share(), 30);
         assert_eq!(opened(&[Some(100), Some(4), None]).share(), 26);
         assert_eq!(opened(&[Some(100), Some(100), Some(1)]).share(), 14);
-        // Each has at least one, however many there are.
-        assert_eq!(opened(&vec![Some(9); 40]).share(), 1);
+    }
+
+    #[test]
+    fn never_more_are_read_than_fit() {
+        for (counts, all) in [
+            (vec![Some(100), None, Some(4)], 104),
+            (vec![Some(9); 40], 360),
+            (vec![Some(2)], 2),
+        ] {
+            let opened = opened(&counts);
+            let pulls = opened.pulls();
+            assert_eq!(pulls.len(), all);
+            let read = pulls.iter().filter(|(.., read)| *read).count();
+            assert_eq!(read, all.min(MAX_READ));
+        }
     }
 
     #[test]
