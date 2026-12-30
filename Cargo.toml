@@ -28,7 +28,7 @@ toml = { version = "1", default-features = false, features = [
   "serde",
 ] }
 ureq = "3"
-usage-rs = { version = "7", features = ["completions", "diagnostics"] }
+usage-rs = { version = "8", features = ["completions", "diagnostics"] }
 # The same version as `wasm-bindgen` in mise.toml.
 wasm-bindgen = "=0.2.131"
 wasm-bindgen-futures = "0.4"

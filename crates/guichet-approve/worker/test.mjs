@@ -71,7 +71,7 @@ async function enroll() {
   return { passkey: result.trim(), enrollmentLink, enrollmentOptions };
 }
 
-test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 60000 }, async (t) => {
+test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const file of ["index.js", "page.js", "browser.js", "page.css", "github.js", "build"]) {
@@ -201,6 +201,22 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   assert.equal((await request("/direct")).status, 403);
   assert.equal((await request("/start", { pr }, "https://other.example")).status, 403);
   assert.equal((await request("/start", { pr: pr.replace("widget", "other") })).status, 403);
+  for (const [url, stage, message] of [
+    [pr + "/files", "link", /URL/],
+    [pr.replace("widget", "other"), "repository", /REPOSITORIES/],
+    [pr.replace("/7", "/8"), "read", /Cannot read/],
+  ]) {
+    elements = {};
+    const response = await request("/start", { pr: url });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.clone().json(), { stage });
+    await runInNewContext(script, {
+      document, URL, location: new URL(origin + "/confirm?pr=" + encodeURIComponent(url)),
+      fetch: async () => response,
+    });
+    assert.equal(elements["#url"].value, url);
+    assert.match(elements["[role=status]"].textContent, message);
+  }
   async function start(flags) {
     const response = await request("/start", { pr });
     assert.equal(response.status, 200);
@@ -213,6 +229,9 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   changed.target.number++;
   assert.equal((await request("/finish", changed)).status, 403);
   const body = await start();
+  // An idle object forgets everything after about ten seconds, and the deadline of the last
+  // request to GitHub keeps it for twenty. The owner may take longer.
+  await delay(40_000);
   const result = await request("/finish", body);
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), { check: 99 });
