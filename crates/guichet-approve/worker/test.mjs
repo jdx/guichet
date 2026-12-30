@@ -536,6 +536,12 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
   await t.test("an approval can be withdrawn, with those on top", async () => {
     await anew();
     await approve(await open([3]));
+    // The page of what is approved leads there.
+    const { html } = await open([1, 2]);
+    for (const number of [1, 2]) {
+      const link = "/confirm?action=withdraw&amp;pr=" + pr(number);
+      assert.ok(html.includes(`example/widget #${number} (<a href="${link}">Withdraw</a>)`), html);
+    }
     const shown = await open([1], "withdraw");
     assert.deepEqual(shown.targets.map((t) => t.number), [1, 2, 3]);
     assert.deepEqual(done(await approve(shown, "withdraw")), { 1: true, 2: true, 3: true });
