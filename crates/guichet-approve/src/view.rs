@@ -97,8 +97,8 @@ pub struct Going {
     pub since: String,
     /// What it still waits for.
     pub waits: Vec<String>,
-    /// Whether nobody has looked at it for a while.
-    pub stuck: bool,
+    /// Whether it may still count as approved because of an earlier look.
+    pub marked: bool,
     /// Why it may have an approval to take back.
     pub standing: Option<&'static str>,
 }
@@ -153,6 +153,8 @@ pub struct Approved {
     pub state: State,
     /// Why its go-ahead ended, although its mark is still there.
     pub ended: Option<String>,
+    /// Whether nothing looks at its go-ahead anymore.
+    pub stuck: bool,
 }
 
 /// A go-ahead that is over, as far as that is known without GitHub.
@@ -160,17 +162,37 @@ pub struct Stopped {
     pub repository: String,
     pub number: u64,
     pub why: String,
+    /// Whether it may still count as approved.
+    pub marked: bool,
+}
+
+/// Whether nothing has looked at a go-ahead for a while.
+fn stuck(desk: &Desk, pending: &Pending) -> bool {
+    // A restart forgets the looks, and the first one may still be on its way.
+    let since = (desk.progress.of(pending).looked_at).unwrap_or(pending.go.at.max(desk.started));
+    (desk.clock)().duration_since(since) > SignedDuration::from_mins(10)
 }
 
 /// Those of one repository.
 fn stopped(dir: &Path, repository: &str) -> Result<Vec<Stopped>> {
     let all = pending::all(dir)?.into_iter().flatten();
     Ok(all
-        .filter(|one| one.repository == repository && !one.asks.is_empty() && !one.over)
+        .filter(|one| one.repository == repository)
+        .filter(|one| {
+            if one.over {
+                one.marked.is_some()
+            } else {
+                !one.asks.is_empty()
+            }
+        })
         .map(|one| Stopped {
             repository: one.repository,
             number: one.number,
-            why: one.asks.join(", "),
+            why: match one.over {
+                true => "it was withdrawn or replaced".into(),
+                false => one.asks.join(", "),
+            },
+            marked: one.marked.is_some(),
         })
         .collect())
 }
@@ -461,24 +483,25 @@ fn row(
         ..Refused::new(repository, pull.number, &reason)
     };
     if state.approved() {
-        let ended = match pending::get(&desk.config.dir, repository, pull.number) {
-            Ok(pending) => pending
-                .filter(|pending| !pending.over && !pending.asks.is_empty())
-                .map(|pending| pending.asks.join(", ")),
-            Err(e) => Some(format!("it can't be read: {e:#}")),
+        let pending = pending::get(&desk.config.dir, repository, pull.number);
+        let (ended, stuck) = match pending.map(|found| found.filter(|pending| !pending.over)) {
+            Ok(Some(pending)) if pending.asks.is_empty() => (None, stuck(desk, &pending)),
+            Ok(Some(pending)) => (Some(pending.asks.join(", ")), false),
+            Ok(None) => (None, false),
+            Err(e) => (Some(format!("it can't be read: {e:#}")), false),
         };
         return Row::Approved(Box::new(Approved {
             target: Target::of(repository, pull),
             pull: pull.clone(),
             state,
             ended,
+            stuck,
         }));
     }
     let asks = match pending::get(&desk.config.dir, repository, pull.number) {
         Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
             let known = desk.progress.of(&pending);
-            // A restart forgets the looks, and the first one may still be on its way.
-            let since = (known.looked_at).unwrap_or(pending.go.at.max(desk.started));
+            let stuck = stuck(desk, &pending);
             let standing = state.standing(approved_before);
             return Row::Going(Box::new(Going {
                 one: Approved {
@@ -486,11 +509,12 @@ fn row(
                     pull: pull.clone(),
                     state,
                     ended: None,
+                    stuck,
                 },
+                marked: pending.marked.is_some(),
                 since: pending.go.commit,
                 waits: known.waits,
                 standing,
-                stuck: (desk.clock)().duration_since(since) > SignedDuration::from_mins(10),
             }));
         }
         Ok(asks) => asks.filter(|pending| !pending.over),

@@ -6,26 +6,25 @@
 //! looking until GitHub has merged, and takes the mark back if anything is new.
 
 use crate::desk::Desk;
-use crate::github::{Conclusion, MarkError, Pull, Why};
+use crate::github::{Conclusion, MarkError, Pull, Why, until};
 use crate::journal::{self, Entry, Event};
 use crate::look::{Look, look, look_at};
 use crate::pending::{self, Pending};
 use crate::{files, text::plain};
 use guichet_approval::done::{Rules, Verdict, judge};
 use jdx_err::{Result, ensure};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Between two looks at everything.
 const EVERY: Duration = Duration::from_secs(60);
 /// How long GitHub gets to merge after a mark, and how often the program looks then.
-const TO_MERGE: SignedDuration = SignedDuration::from_mins(1);
+pub const TO_MERGE: Duration = Duration::from_secs(60);
 const LOOKS: usize = 60;
 const TOO_LATE: &str = "it was merged while the mark was taken back";
-const OVER: &str = "you approved or withdrew it after the go-ahead";
 /// How often it tries to take a mark back before it goes on with the others.
 const TRIES: usize = 5;
 
@@ -41,6 +40,8 @@ pub struct Known {
     /// When the last look worked.
     pub looked_at: Option<Timestamp>,
     failing_since: Option<Timestamp>,
+    /// Why the owner has to look, also if that couldn't be saved.
+    asked: Vec<String>,
 }
 
 impl Progress {
@@ -65,6 +66,10 @@ impl Progress {
 
     /// Forget those that are over.
     fn keep_only(&self, pending: &[Result<Pending>]) {
+        // One that can't be read now may be readable again later.
+        if pending.iter().any(|one| one.is_err()) {
+            return;
+        }
         let left: Vec<_> = pending.iter().flatten().map(key).collect();
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|key, _| left.contains(key));
@@ -124,22 +129,24 @@ impl Desk {
     }
 
     fn attend(&self, pending: &Pending) -> Result<()> {
+        let asked = self.progress.of(pending).asked;
         if pending.marked.is_some() {
             // The program was stopped before it knew what became of the mark, or it
             // couldn't take it back.
             let pull = self.github.pull(&pending.repository, pending.number);
             return match pull {
                 Ok(pull) if pull.merged_at.is_some() => self.merged(pending, pull),
-                _ => self.take_back(pending, Vec::new()),
+                _ => self.take_back(pending, asked),
             };
         }
         if !pending.asks.is_empty() {
             return Ok(());
         }
-        let (rules, mut reasons) = self.standing(pending)?;
-        if self.is_over(pending)? {
-            reasons.push(OVER.into());
+        if !asked.is_empty() {
+            return self.ask(pending, asked);
         }
+        let (rules, mut reasons) = self.standing(pending)?;
+        reasons.extend(self.over(pending)?);
         let Some(rules) = rules.filter(|_| reasons.is_empty()) else {
             return self.ask(pending, reasons);
         };
@@ -168,8 +175,8 @@ impl Desk {
         }
     }
 
-    fn is_over(&self, pending: &Pending) -> Result<bool> {
-        journal::is_over(
+    fn over(&self, pending: &Pending) -> Result<Option<String>> {
+        journal::over(
             &self.config.dir,
             &pending.repository,
             pending.number,
@@ -293,15 +300,24 @@ impl Desk {
 
     /// The same for a caller that has the turn.
     fn ask_now(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
+        // The first reasons stay, wherever they can be kept.
+        let mut first = false;
+        self.progress.change(pending, |known| {
+            if known.asked.is_empty() {
+                known.asked = reasons;
+                first = true;
+            }
+        });
+        let reasons = self.progress.of(pending).asked;
         let detail = reasons.join(", ");
         let mut new = false;
-        self.change(pending, |now| {
+        let saved = self.change(pending, |now| {
             if now.asks.is_empty() {
                 now.asks = reasons;
                 new = true;
             }
-        })?;
-        if new {
+        });
+        if first && (new || saved.is_err()) {
             self.log(
                 pending,
                 Event::Asked,
@@ -310,7 +326,7 @@ impl Desk {
                 Some(detail),
             )?;
         }
-        Ok(())
+        saved.map(|_| ())
     }
 
     /// Nothing is left to do for it.
@@ -337,7 +353,7 @@ impl Desk {
         let saved = pending::get(&self.config.dir, &pending.repository, pending.number)?;
         let (_, reasons) = self.standing(pending)?;
         // The next round says why.
-        if saved.as_ref() != Some(pending) || !reasons.is_empty() || self.is_over(pending)? {
+        if saved.as_ref() != Some(pending) || !reasons.is_empty() || self.over(pending)?.is_some() {
             return Ok(None);
         }
         let now = (self.clock)();
@@ -392,16 +408,17 @@ impl Desk {
 
     /// Look until GitHub has merged it, or take the mark back.
     fn watch(&self, pending: &Pending, rules: &Rules, mut before: Look) -> Result<()> {
-        let until = (self.clock)() + TO_MERGE;
+        // Slow answers don't make it longer.
+        let deadline = Instant::now() + self.to_merge;
         for _ in 0..LOOKS {
             std::thread::sleep(self.pace);
-            match self.after(pending, rules, &mut before) {
+            match until(deadline, || self.after(pending, rules, &mut before)) {
                 Ok(After::Merged(pull)) => return self.merged(pending, *pull),
                 Ok(After::TakeBack(reasons)) => return self.take_back(pending, reasons),
                 // What can't be read now may be readable in a second.
                 Ok(After::Fine) | Err(_) => {}
             }
-            if (self.clock)() >= until {
+            if Instant::now() >= deadline {
                 break;
             }
         }
@@ -420,9 +437,7 @@ impl Desk {
         }
         let (_, mut reasons) = self.standing(pending)?;
         // If the log can't be read now, the rest still has to be looked at.
-        if self.is_over(pending).unwrap_or_default() {
-            reasons.push(OVER.into());
-        }
+        reasons.extend(self.over(pending).unwrap_or_default());
         if !reasons.is_empty() {
             return Ok(After::TakeBack(reasons));
         }
@@ -478,7 +493,12 @@ impl Desk {
             match result {
                 Ok(run) => {
                     if lost.is_none() {
-                        self.change(pending, |now| now.taken_back = true)?;
+                        self.change(pending, |now| {
+                            now.taken_back = true;
+                            if now.asks.is_empty() {
+                                now.asks = reasons.clone();
+                            }
+                        })?;
                     }
                     self.log(pending, Event::Withdrawn, &commit, Some(run), None)?;
                     // GitHub may have been faster. If that isn't known, the next round
@@ -493,8 +513,7 @@ impl Desk {
                     }
                     let merged = pull?.merged_at.is_some();
                     if merged {
-                        let detail = Some(TOO_LATE.into());
-                        self.log(pending, Event::Merged, &commit, None, detail)?;
+                        self.log_merge(pending, &commit, vec![TOO_LATE.into()])?;
                     }
                     if let Some(e) = lost {
                         return Err(e);
@@ -531,18 +550,34 @@ impl Desk {
             slipped.insert(0, TOO_LATE.into());
         }
         let _turn = self.turn();
-        self.log(
-            pending,
-            Event::Merged,
-            &commit,
-            None,
-            (!slipped.is_empty()).then(|| slipped.join(", ")),
-        )?;
+        self.log_merge(pending, &commit, slipped)?;
         self.change(pending, |now| {
             now.marked = None;
             now.over = true;
         })?;
         Ok(())
+    }
+
+    /// Only once, also if what comes after it fails and is tried again.
+    fn log_merge(&self, pending: &Pending, commit: &str, mut slipped: Vec<String>) -> Result<()> {
+        let known = journal::read(&self.config.dir)?
+            .into_iter()
+            .flatten()
+            .any(|entry| {
+                entry.event == Event::Merged
+                    && entry.confirmation.as_ref() == Some(&pending.confirmation)
+            });
+        if known {
+            return Ok(());
+        }
+        // Why it should have stopped, even if that is gone by now.
+        for reason in pending.asks.iter().chain(&self.progress.of(pending).asked) {
+            if !slipped.contains(reason) {
+                slipped.push(reason.clone());
+            }
+        }
+        let detail = (!slipped.is_empty()).then(|| slipped.join(", "));
+        self.log(pending, Event::Merged, commit, None, detail)
     }
 
     fn slipped(&self, pending: &Pending, pull: Pull) -> Result<Vec<String>> {
