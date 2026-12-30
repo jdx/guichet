@@ -131,10 +131,13 @@ impl Store {
         }
         // It is looked at from time to time, to see when it is closed.
         statements.push(sql!(
-            "UPDATE states SET due_at = ?2 WHERE due_at IS NULL AND NOT hidden AND subject_id IN
-               (SELECT subject_id FROM items WHERE id = ?1
-                UNION SELECT moved.subject_id FROM items i JOIN items moved ON moved.id = i.moved_to
-                  WHERE i.id = ?1)",
+            // What never sent a notification has no state yet.
+            "INSERT INTO states (subject_id, due_at)
+             SELECT s.id, ?2 FROM items i JOIN subjects s ON s.id = i.subject_id
+             WHERE i.id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)
+               AND s.type IN ('Issue', 'PullRequest', 'Discussion')
+             ON CONFLICT (subject_id) DO UPDATE SET due_at = excluded.due_at
+             WHERE due_at IS NULL AND NOT hidden",
             item,
             (now + WHILE_CLAIMED).as_second(),
         ));

@@ -275,7 +275,7 @@ pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guichet_core::{Kind, Link, Start, Worker};
+    use guichet_core::{Kind, Link, Start, Subject, Worker};
     use guichet_store::ready;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -455,6 +455,40 @@ mod tests {
             world.thing(path, "someone", Some(2000), &more);
             assert!(run(12000), "{kind}");
             assert_eq!(claims(), 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_claim_without_a_notification_ends_too() {
+        // Also where the issue was moved to a place that guichet didn't know.
+        for moved in [false, true] {
+            let world = World::new();
+            let store = &world.store;
+            let item = |number| {
+                let subject = Subject {
+                    repo_id: 5,
+                    repo: "example/widget".into(),
+                    private: false,
+                    kind: "Issue".into(),
+                    number,
+                };
+                ready(store.item(&subject, time(1000))).unwrap().id
+            };
+            let mut claimed = item(7);
+            if moved {
+                claimed = item(8);
+                let old = Link::parse("example/widget#7").unwrap();
+                ready(store.moved(&old, claimed, time(1000))).unwrap();
+            }
+            let who = Worker {
+                agent: "claude".into(),
+                session: "one".into(),
+            };
+            ready(store.start(claimed, &who, false, time(1200))).unwrap();
+            let path = if moved { "issues/8" } else { "issues/7" };
+            world.thing(path, "someone", Some(2000), &[]);
+            world.run(3000).unwrap();
+            assert!(ready(store.in_progress()).unwrap().is_empty(), "{moved}");
         }
     }
 

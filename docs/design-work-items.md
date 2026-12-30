@@ -234,5 +234,6 @@ characters that could control the terminal or turn text around.
   anyone uses the old link. Until then, the new link doesn't show it: GitHub doesn't
   say where an issue came from.
 - A closed issue still has an item.
-- Something that never sent a notification isn't on the list of who is waiting.
+- Something that never sent a notification and was never claimed isn't on the list of who is
+  waiting.
 - guichet doesn't merge what is ready.
