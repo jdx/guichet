@@ -339,7 +339,14 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
       const { id, options } = await (await start(target)).json();
       return { id, target, credential: credential(options, false, flags) };
     };
+    const qualified = run.path + "@refs/heads/main";
+    for (const path of [qualified, repository.full_name + "/" + qualified]) {
+      await hub(h => { h.preview = { ...run, path }; });
+      assert.equal((await start(target)).status, 200);
+    }
     for (const change of [{ status: "completed" }, { run_attempt: 2 }, { event: "pull_request" },
+      { path: run.path + "@refs/tags/main" }, { path: "example/other/" + qualified },
+      { path: run.path + "@refs/heads/dev" },
       { head_branch: "dev" }, { head_repository: { ...repository, id: 8 } }, { path: "publish.yml" },
       { created_at: "2020-01-01T00:00:00Z" }, { id: 124 }]) {
       await hub(h => { h.preview = { ...run, ...change }; });
@@ -376,15 +383,25 @@ test("one passkey confirms exactly what was shown", { timeout: 180000 }, async (
     };
     assert.match(await (await request("/")).text(), /href="\/previews"/);
     assert.match(await (await request("/previews")).text(), /src="\/preview.js"/);
+    let simulate;
     runInNewContext(await (await request("/preview.js")).text(), {
       document, location: new URL(origin),
-      fetch: (path, init) => request(path, JSON.parse(init.body)),
+      fetch: (path, init) => simulate && path.endsWith("/finish")
+        ? Response.json({ error: "Expired" }, { status: simulate }) : request(path, JSON.parse(init.body)),
       PublicKeyCredential: { parseRequestOptionsFromJSON: options => options },
       navigator: { credentials: { get: async options => ({ toJSON: () => credential(options) }) } },
     });
     await controls.find(c => c.textContent === "Check waiting runs").onclick();
     assert.ok(controls.some(c => c.href === "https://github.com/example/widget/actions/runs/123"));
-    await controls.find(c => c.textContent === "Confirm preview with a passkey").onclick();
+    const confirmPreview = controls.find(c => c.textContent === "Confirm preview with a passkey");
+    simulate = 422;
+    await confirmPreview.onclick();
+    assert.equal(status.textContent, "Expired");
+    simulate = 500;
+    await confirmPreview.onclick();
+    assert.match(status.textContent, /Confirmation uncertain/);
+    simulate = undefined;
+    await confirmPreview.onclick();
     assert.match(status.textContent, /Confirmed preview run 123/);
     assert.equal((await hub()).callbacks.length, 2);
     await hub(h => { h.callbackStatus = 403; });

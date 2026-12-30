@@ -14,7 +14,11 @@
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Cannot check this preview.");
+    if (!response.ok) {
+      const error = new Error(result.error || "Cannot check this preview.");
+      error.refused = response.status === 422;
+      throw error;
+    }
     return result;
   }
   add(previews, "h1", "Release previews");
@@ -51,7 +55,7 @@
             button.disabled = true;
             status.textContent = "Confirmed preview run " + target.run + ".";
           } catch (error) {
-            status.textContent = sent ? "Confirmation uncertain. Check the run on GitHub." : error.message;
+            status.textContent = sent && !error.refused ? "Confirmation uncertain. Check the run on GitHub." : error.message;
           } finally {
             list.inert = refresh.disabled = false;
           }

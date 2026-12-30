@@ -188,7 +188,10 @@ export class Preview {
   target(info) {
     const ours = repo => repo?.id === this.repoId && repo.full_name === this.repository;
     const age = Date.now() - Date.parse(info.created_at);
-    if (!ours(info.repository) || !ours(info.head_repository) || info.path !== workflow ||
+    // Accept qualified paths only for this repository and this exact branch.
+    const qualified = workflow + "@refs/heads/main";
+    const paths = [workflow, qualified, this.repository + "/" + qualified];
+    if (!ours(info.repository) || !ours(info.head_repository) || !paths.includes(info.path) ||
         !Number.isSafeInteger(info.id) || info.id < 1 || info.run_attempt !== 1 ||
         !["workflow_dispatch", "schedule"].includes(info.event) || info.status !== "waiting" ||
         info.head_branch !== "main" || typeof info.head_sha !== "string" || !sha.test(info.head_sha) || !(age >= 0 && age < 12 * 3600000)) {
@@ -199,8 +202,17 @@ export class Preview {
 
   async waiting() {
     const get = await this.reader();
-    const { workflow_runs } = await get("actions/workflows/release-preview.yml/runs?status=waiting&branch=main");
-    return workflow_runs.map(run => this.target(run)).filter(Boolean);
+    const runs = new Map();
+    const query = "actions/workflows/release-preview.yml/runs?status=waiting&branch=main&per_page=100";
+    for (let page = 1; page <= 10; page++) {
+      const { workflow_runs, total_count } = await get(query + "&page=" + page);
+      for (const run of workflow_runs) {
+        const target = this.target(run);
+        if (target) runs.set(target.run, target);
+      }
+      if (workflow_runs.length < 100 || page * 100 >= total_count) return [...runs.values()];
+    }
+    throw problem("Too many waiting previews to list");
   }
 
   async verify(run) {

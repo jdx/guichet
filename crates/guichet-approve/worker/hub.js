@@ -69,9 +69,15 @@ export function answer(hub, url, { method, body, headers, signal, redirect }) {
   if (hub.preview && (path[0] === "actions" || path[0] === "contents")) {
     if (method !== "GET" || JSON.stringify(token) !== '{"actions":"read","contents":"read"}') throw Error();
     if (path[0] === "contents" && new URL(url).searchParams.get("ref") === hub.preview.head_sha) {
-      return Response.json({ type: "file", path: hub.preview.path, sha: hub.blob });
+      return Response.json({ type: "file", path: path.slice(1).join("/"), sha: hub.blob });
     }
-    if (path[1] === "workflows") return Response.json({ workflow_runs: [hub.preview] });
+    if (path[1] === "workflows") {
+      const params = new URL(url).searchParams;
+      if (params.get("per_page") !== "100") throw Error();
+      const first = params.get("page") === "1";
+      const skipped = { ...hub.preview, run_attempt: 2 };
+      return Response.json({ total_count: 101, workflow_runs: first ? Array(100).fill(skipped) : [hub.preview] });
+    }
     if (path[1] === "runs" && path[2] === "123") return Response.json(hub.preview);
     throw Error();
   }
