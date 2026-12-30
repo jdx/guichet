@@ -141,6 +141,9 @@ and what is below in a stack.
 - The passkey confirms exactly what the page showed. The Worker looks at each
   PR again right before it marks it. If there is a new commit, another base or
   another order in the stack, that one isn't approved, and the page says why.
+- **Withdraw** takes an approval back, also those of the PRs on top. The link is
+  on the page after you approved something, and on the page of a PR that is
+  already approved. A PR that was merged meanwhile stays merged.
 - If only some of it works, the page says which. If GitHub's answer got lost,
   it says that it isn't known. Check that PR on GitHub.
 

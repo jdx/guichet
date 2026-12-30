@@ -115,12 +115,13 @@ function row(name, ...lines) {
 function show(action, outcomes, left) {
   const { title, done, unclear, failed } = result(action, outcomes);
   const approving = action !== "withdraw";
-  const again = (outcome, text) => {
+  const lead = (outcome, text, withdraw) => {
     const link = make("a", "", text);
     const pull = `https://github.com/${outcome.repository}/pull/${outcome.number}`;
-    link.href = `/confirm?${approving ? "" : "action=withdraw&"}pr=${pull}`;
+    link.href = `/confirm?${withdraw ? "action=withdraw&" : ""}pr=${pull}`;
     return make("span", "", link);
   };
+  const again = (outcome, text) => lead(outcome, text, !approving);
   // One pull request can have several approvals to take back.
   const outcomeRow = (o, ...lines) =>
     row(
@@ -132,7 +133,12 @@ function show(action, outcomes, left) {
   const plain = { approve: "Approved", withdraw: "Approval withdrawn" }[action] ?? "Go-ahead given";
   const list = {
     done: done.map((o) =>
-      outcomeRow(o, ...(o.message === plain ? [] : [make("span", "careful", o.message)])),
+      outcomeRow(
+        o,
+        ...(o.message === plain ? [] : [make("span", "careful", o.message)]),
+        // For a mistake that is only noticed now.
+        ...(action === "approve" ? [lead(o, "Withdraw", true)] : []),
+      ),
     ),
     unclear: unclear.map((o) =>
       outcomeRow(o, make("span", "careful", o.message), again(o, "Check again")),
