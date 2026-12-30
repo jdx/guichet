@@ -56,6 +56,17 @@ complete then. Even without such a warning, it never has the user's pull request
 private repositories, and it leaves out their release pull requests. Say so when you report
 which pull requests are ready or stuck. `--all` shows these limits at the end.
 
+### Take something off the list
+
+```bash
+guichet done https://github.com/example/widget/issues/7     # until someone writes there again
+guichet ignore https://github.com/example/widget/issues/7   # for good, whoever writes there
+```
+
+Only do either if the user says so. That you finished your work on an item, or answered
+there, isn't a reason. `--undo` takes back both. `done` exits with 1 if the item stays on the
+list, so pass on what it says.
+
 ## Is anything missing?
 
 `guichet status` compares what was saved with what GitHub lists. It exits with 1 and
