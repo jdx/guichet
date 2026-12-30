@@ -3,6 +3,7 @@
 use crate::Url;
 use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{Behind, ChangedFile, Conclusion, Pull};
+use crate::list::Opened;
 use crate::risk::Risk;
 use crate::text::plain;
 use crate::view::{
@@ -21,8 +22,6 @@ pub const STYLE: &str = include_str!("page.css");
 pub struct Site {
     /// Who can reach it, for the top of every page.
     pub reach: &'static str,
-    /// What its first page is, for a link to that.
-    pub first: &'static str,
     /// The address of guichet's own page, to go back to. It is only a link.
     pub guichet: Option<Url>,
     /// The repositories that it is for.
@@ -117,7 +116,7 @@ fn back(site: &Site) -> Markup {
     html! {
         p.buttons {
             @if let Some(guichet) = &site.guichet { a.button.main href=(guichet) { "Back to guichet" } }
-            a.button href="/" { (site.first) }
+            a.button href="/" { "Back to the list" }
         }
     }
 }
@@ -129,6 +128,126 @@ fn try_again() -> Markup {
 
 fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What is open, until the list is there. Whoever is in a hurry can look at one already.
+pub fn opened(opened: &Opened) -> Markup {
+    let pulls: Vec<_> = (opened.repositories.iter())
+        .filter_map(|(repository, result)| Some((repository, &result.as_ref().ok()?.0)))
+        .flat_map(|(repository, pulls)| pulls.iter().map(move |pull| (repository, pull)))
+        .filter(|(_, pull)| pull.problem().is_none())
+        .collect();
+    html! {
+        @if !pulls.is_empty() {
+            div.reading {
+                div role="status" {
+                    h1 { (count(pulls.len(), "open pull request")) }
+                    p.under { "Reading their files, CI and reviews from GitHub. That takes a few seconds…" }
+                }
+                ul {
+                    @for (repository, pull) in pulls {
+                        @let link = link(repository, pull.number);
+                        li.result {
+                            span { a.what href=(format!("/confirm?pr={link}")) { (repository) " #" (pull.number) } }
+                            span.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What still has to be set up, each with what is wrong with it. `None` is done.
+#[derive(Default, serde::Deserialize)]
+pub struct Setup {
+    pub app: Option<String>,
+    pub repositories: Option<String>,
+    pub installed: Option<String>,
+    pub passkey: Option<String>,
+}
+
+const GUIDE: &str = "https://guichet.jdx.dev/approvals/cloudflare#install";
+
+pub fn setup(setup: &Setup) -> Markup {
+    let settings = "In Cloudflare, open this Worker's settings and look for Variables and Secrets.";
+    let steps = [
+        (
+            "The GitHub App's key",
+            &setup.app,
+            html! { (settings) " Set " code { "APP_ID" } " and " code { "APP_KEY" } "." },
+        ),
+        (
+            "The repositories that this page is for",
+            &setup.repositories,
+            html! { (settings) " Set " code { "REPOSITORIES" } " to their names and ids." },
+        ),
+        (
+            "The GitHub App in these repositories",
+            &setup.installed,
+            html! { "On GitHub, open the app's settings, choose Install App and select these repositories." },
+        ),
+        (
+            "Your passkey",
+            &setup.passkey,
+            html! { a href="/enroll" { "The enrollment page" } " shows how to create one. Save what the command prints as " code { "PASSKEY" } "." },
+        ),
+    ];
+    let open = steps.iter().filter(|(_, problem, _)| problem.is_some());
+    let title = match open.count() {
+        1 => "One step is left before you can approve",
+        // Some of them can't be checked before the others are done.
+        _ => "This page isn't set up yet",
+    };
+    // Only the first one that is open leads on.
+    let next = steps.iter().position(|(_, problem, _)| problem.is_some());
+    main(
+        title,
+        html! {
+            ol.steps {
+                @for (i, (name, problem, how)) in steps.iter().enumerate() {
+                    li.result {
+                        @match problem {
+                            None => span.meta { "✓ " (name) },
+                            Some(problem) => {
+                                span.what { (name) }
+                                span.careful { (plain(problem, MAX_PATH)) }
+                                span { (how) }
+                                @if Some(i) == next {
+                                    span.buttons {
+                                        @if i == 3 { a.button.main href="/enroll" { "Enroll your passkey" } }
+                                        a.button href=(GUIDE) target="_blank" rel="noreferrer" { "Open the guide" }
+                                        a.button href="" { "Check again" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            p.why { "A changed setting can take up to five minutes to arrive here." }
+        },
+    )
+}
+
+/// A page for [`setup`] by itself.
+pub fn setup_page(problems: &Setup, site: &Site) -> String {
+    let (before, after) = shell("Setup · guichet approvals", None, site);
+    before + &setup(problems).into_string() + &after
+}
+
+/// What comes after the list of the hosted Worker.
+pub fn by_link() -> Markup {
+    html! {
+        form.by-link action="/confirm" {
+            label for="url" { "Or open one by its link" }
+            div {
+                input #url type="url" name="pr" required placeholder="https://github.com/example/widget/pull/42";
+                button type="submit" { "Look at it" }
+            }
+            p.meta { a href="/enroll" { "Replace your passkey" } }
+        }
+    }
 }
 
 /// Everything that is open.
@@ -328,7 +447,8 @@ fn down(refused: &[Refused], known: Markup) -> Markup {
             }
             p.buttons { a.button.main href="" { "Try again" } }
             (known)
-            details.fold {
+            // If GitHub did answer, trying again doesn't help.
+            details.fold open[refused.iter().any(|one| !one.unavailable)] {
                 summary { "What exactly failed" }
                 ul { @for one in refused { (reason(one)) } }
             }

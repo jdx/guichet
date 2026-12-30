@@ -1,5 +1,5 @@
 import wasm from "./build/guichet_approval_bg.wasm";
-import { Challenge, Program, asset, initSync } from "./build/guichet_approval.js";
+import { Challenge, Program, asset, initSync, setup } from "./build/guichet_approval.js";
 import { GitHub } from "./github.js";
 import { page, script, style } from "./page.js";
 
@@ -59,10 +59,11 @@ export default {
         // Other sites may link here, but not load anything from here.
         if (site && !["same-origin", "none"].includes(site) &&
             request.headers.get("sec-fetch-dest") !== "document") return denied();
+        if (url.pathname === "/") return await send("/list");
         if (url.pathname === "/confirm") return await send("/confirm", url.search.slice(1));
         if (url.pathname === "/enroll.css") return reply(style, "text/css");
         if (url.pathname === "/enroll.js") return reply(script, "text/javascript");
-        if (["/", "/enroll"].includes(url.pathname)) return html(page);
+        if (url.pathname === "/enroll") return html(page);
         const text = asset(url.pathname);
         if (text) return reply(text, url.pathname.endsWith(".css") ? "text/css" : "text/javascript");
       }
@@ -112,7 +113,7 @@ export class ApprovalDesk {
       });
       setting("PASSKEY", () => typeof cred_id === "string" || null);
       this.credential = cred_id;
-      const github = setting("REPOSITORIES", () => new GitHub(env));
+      const github = this.github = setting("REPOSITORIES", () => new GitHub(env));
       this.rules = setting("APP_ID and GUICHET", () => new Program({
         read: (repository, path) => github.read(repository, path),
         mark: (repository, body) => github.mark(repository, body),
@@ -121,6 +122,53 @@ export class ApprovalDesk {
       }, JSON.stringify(Object.keys(github.repositories)), env.APP_ID, env.GUICHET || undefined, cred_id));
     }
     return this.rules;
+  }
+
+  /** A page that says what is left to set up, if anything is. */
+  async unready() {
+    // It has worked, and a changed setting starts the object again.
+    if (this.rules) return null;
+    const { env } = this;
+    const missing = (...names) => {
+      const list = names.filter((name) => !env[name]).join(" and ");
+      return list && list + (list.includes(" ") ? " aren't" : " isn't") + " set yet.";
+    };
+    const works = async (what, wrong) => {
+      try {
+        return (await what()) ? undefined : wrong;
+      } catch {
+        // Its own message could quote the setting.
+        return wrong;
+      }
+    };
+    let github;
+    const problems = {
+      repositories: missing("REPOSITORIES") || await works(() => {
+        github = new GitHub(env);
+        const names = Object.keys(github.repositories);
+        return names.length && names.every((name) => github.id(name));
+      }, "REPOSITORIES has to be JSON such as {\"example/widget\":12345}."),
+      app: missing("APP_ID", "APP_KEY") || await works(() => /^\d+$/.test(env.APP_ID),
+        "APP_ID has to be the number of the app.") || await works(() => new GitHub({ ...env, REPOSITORIES: "{}" }).login(),
+        "APP_KEY can't be read. It has to be the app's PKCS#8 key in base64."),
+      passkey: missing("PASSKEY") || await works(() => typeof JSON.parse(env.PASSKEY).cred.cred_id === "string",
+        "PASSKEY can't be read. Enroll again and save the whole line that the command prints."),
+    };
+    if (!Object.values(problems).some(Boolean)) return null;
+    problems.installed = problems.app || problems.repositories
+      ? "This can be checked once the steps above are done." : await this.uninstalled(github);
+    return html(setup(JSON.stringify(problems)));
+  }
+
+  /** Why the app can't be used in any of the repositories, if that is so. */
+  async uninstalled(github) {
+    try {
+      const login = await github.login();
+      await Promise.any(Object.keys(github.repositories).map((name) => github.installation(name, login)));
+    } catch (error) {
+      const [first] = error.errors ?? [error];
+      return "It couldn't be found: " + first.message + ".";
+    }
   }
 
   async log(entry) {
@@ -156,25 +204,42 @@ export class ApprovalDesk {
     const program = this.program();
     const begun = program.begin(query);
     if (!begun) return new Response("This link isn't understood", { status: 400, headers });
-    const { whole, before, after } = JSON.parse(begun);
-    if (whole) return html(whole);
+    const page = JSON.parse(begun);
+    if (page.whole) return html(page.whole);
+    return this.stream(page, (id) => program.content(query, id));
+  }
+
+  /** What is open comes first, and then everything about it. */
+  list() {
+    const program = this.program();
+    return this.stream(JSON.parse(program.begin_list()), async (id, send) => {
+      const opened = await program.open();
+      await send(opened.content());
+      return program.list(opened, id);
+    });
+  }
+
+  /** A page whose middle takes a while. `read` can send something until it is there. */
+  stream({ before, after }, read) {
+    this.github.renew();
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
     const text = new TextEncoder();
+    const send = (part) => writer.write(text.encode(part));
     const write = async () => {
-      await writer.write(text.encode(before));
+      await send(before);
       let main;
       try {
         const id = crypto.randomUUID();
-        const { content, remember } = JSON.parse(await program.content(query, id));
+        const { content, remember } = JSON.parse(await read(id, send));
         this.sql.exec("DELETE FROM pages WHERE at < ?", Date.now() - DAY);
         this.sql.exec("INSERT INTO pages VALUES (?, ?, ?)", id, Date.now(), remember);
         main = content;
       } catch {
         // It is too late for another status.
-        main = program.failed();
+        main = this.rules.failed();
       }
-      await writer.write(text.encode(main + after));
+      await send(main + after);
       await writer.close();
     };
     // Nobody may be there to read it anymore.
@@ -259,7 +324,9 @@ export class ApprovalDesk {
     const path = new URL(request.url).pathname;
     try {
       const text = await request.text();
-      if (path === "/confirm") return this.confirm(text);
+      if (path === "/confirm" || path === "/list") {
+        return await this.unready() ?? (path === "/list" ? this.list() : this.confirm(text));
+      }
       const body = JSON.parse(text);
       switch (path) {
         case "/api/confirm/start": return Response.json(this.start(body), { headers });
@@ -268,7 +335,7 @@ export class ApprovalDesk {
         default: return denied();
       }
     } catch (error) {
-      if (path === "/confirm") {
+      if (path === "/confirm" || path === "/list") {
         const why = error instanceof Refused ? error.message : "the program failed";
         return new Response("Nothing can be shown: " + why, { status: 500, headers });
       }

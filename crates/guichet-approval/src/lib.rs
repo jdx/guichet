@@ -8,6 +8,7 @@ pub mod done;
 pub mod github;
 pub mod journal;
 pub mod link;
+pub mod list;
 pub mod page;
 pub mod risk;
 pub mod text;

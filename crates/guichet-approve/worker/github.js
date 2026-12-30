@@ -40,9 +40,12 @@ async function send(path, token, body) {
 const parse = ({ body }) => JSON.parse(new TextDecoder().decode(body));
 
 /** `what` is what the app wanted, and `check` which settings could be wrong. */
-async function ask(what, check, path, token, body) {
-  const answer = await send(path, token, body && JSON.stringify(body));
+function accepted(answer, what, check) {
   if (answer.status < 200 || answer.status >= 300) {
+    if (answer.status === 401) {
+      throw problem("GitHub doesn't accept the app's key. Check that APP_ID and APP_KEY are from the same app",
+        { setup: "app" });
+    }
     const unavailable = answer.status >= 500;
     throw problem("GitHub gave the app no " + what + ", but answered " + answer.status +
       (unavailable ? "" : ". Check " + check), { unavailable });
@@ -54,7 +57,12 @@ export class GitHub {
   constructor(env) {
     this.env = env;
     this.repositories = JSON.parse(env.REPOSITORIES);
+    if (!this.repositories || typeof this.repositories !== "object" || Array.isArray(this.repositories)) {
+      throw problem("REPOSITORIES has an unexpected form");
+    }
     this.tokens = new Map();
+    /** Repositories where a token wasn't allowed to read something. */
+    this.refused = new Set();
   }
 
   /** The id of a repository. A new one with an old name has another. */
@@ -74,7 +82,7 @@ export class GitHub {
         { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
     } catch {
       // Its own message could be about the key.
-      throw problem("the app's key can't be read. Check that APP_KEY is a PKCS#8 key in base64");
+      throw problem("the app's key can't be read. Check that APP_KEY is a PKCS#8 key in base64", { setup: "app" });
     }
     const now = Math.floor(Date.now() / 1000);
     const input = encode({ alg: "RS256", typ: "JWT" }) + "." +
@@ -83,18 +91,24 @@ export class GitHub {
     return input + "." + base64(new Uint8Array(signature));
   }
 
+  async installation(repository, login) {
+    const answer = await send("/repos/" + repository + "/installation", login);
+    if (answer.status === 404) {
+      throw problem("the app isn't installed in " + repository, { setup: "installed" });
+    }
+    return accepted(answer, "installation", "APP_ID and APP_KEY");
+  }
+
   async token(repository, choose) {
     const id = this.id(repository);
     const login = await this.login();
-    const installation = await ask("installation",
-      "APP_ID, APP_KEY and whether the app is installed in the repository",
-      "/repos/" + repository + "/installation", login);
+    const installation = await this.installation(repository, login);
     if (!Number.isSafeInteger(installation.id)) throw problem("GitHub's answer has an unexpected form");
-    const { token } = await ask("token",
-      "the repository's id in REPOSITORIES and the permissions of the app",
-      "/app/installations/" + installation.id + "/access_tokens", login, {
+    const answer = await send("/app/installations/" + installation.id + "/access_tokens", login, JSON.stringify({
       repository_ids: [id], permissions: choose(installation.permissions ?? {}),
-    });
+    }));
+    const { token } = accepted(answer, "token",
+      "the repository's id in REPOSITORIES and the permissions of the app");
     if (typeof token !== "string" || !token) throw problem("GitHub's answer has an unexpected form");
     return token;
   }
@@ -118,9 +132,16 @@ export class GitHub {
     return token;
   }
 
+  /** The app may have got more permissions since the last page. Only a new token has them. */
+  renew() {
+    for (const repository of this.refused) this.tokens.delete(repository);
+    this.refused.clear();
+  }
+
   async read(repository, path) {
     const id = this.id(repository);
     const answer = await send(path, await this.readToken(repository));
+    if (answer.status === 401 || answer.status === 403) this.refused.add(repository);
     if (answer.status === 200 && /\/pulls\/\d+$/.test(path) && parse(answer).base?.repo?.id !== id) {
       throw problem("GitHub answered with another repository. Check its id in REPOSITORIES");
     }

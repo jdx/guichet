@@ -1,0 +1,303 @@
+//! Everything that is open, for the first page of the hosted Worker.
+//!
+//! What is open is known after one request for each repository. Reading what each one
+//! changes takes several more, so the page shows the first part already meanwhile.
+
+use crate::desk::Target;
+use crate::github::{Api, Host, Pull};
+use crate::journal::{self, Entry};
+use crate::view::{
+    Approved, Details, Listing, Refused, changes, choices, stacked, state, together,
+};
+use jdx_err::{Report, Result, ensure, err};
+use std::collections::BTreeSet;
+
+/// The list reads this many pull requests, the newest ones of each repository. The others
+/// can be approved on a page of their own.
+const MAX_READ: usize = 30;
+
+/// The open pull requests of a repository, and whether that is all of them.
+type Found = Result<(Vec<Pull>, bool)>;
+
+/// What is open in each repository, before anything else about it is known.
+pub struct Opened {
+    pub repositories: Vec<(String, Found)>,
+}
+
+impl Opened {
+    /// Why nothing could be read, if every repository failed because of `code`.
+    pub fn failed(&self, code: &str) -> Option<&Report> {
+        let failed = |(_, result): &(String, Found)| {
+            result.as_ref().is_err_and(|error| error.has_code(code))
+        };
+        let all = self.repositories.iter().all(failed);
+        let first = self.repositories.first().filter(|_| all)?;
+        first.1.as_ref().err()
+    }
+
+    /// How many of each repository can be read, so that a busy one doesn't use up the
+    /// room of the others.
+    fn share(&self) -> usize {
+        let counts: Vec<_> = (self.repositories.iter())
+            .filter_map(|(_, result)| Some(result.as_ref().ok()?.0.len()))
+            .collect();
+        (1..=MAX_READ)
+            .rev()
+            .find(|share| counts.iter().map(|n| n.min(share)).sum::<usize>() <= MAX_READ)
+            .unwrap_or(1)
+    }
+}
+
+pub async fn opened<H: Host>(api: Api<'_, H>, repositories: &[String]) -> Opened {
+    let found = together(repositories, async |repository| {
+        let result = (api.open_pulls(repository).await)
+            // The lowest one of a stack is first, so the others aren't left without it.
+            .map(|(pulls, complete)| (stacked(pulls, |pull| pull), complete));
+        (repository.clone(), result)
+    });
+    Opened {
+        repositories: found.await,
+    }
+}
+
+/// What the list says about one open pull request.
+enum Row {
+    Open(Box<Details>),
+    Approved(Box<Approved>),
+    Refused(Refused),
+    Unread(Refused),
+    Elsewhere(Refused),
+}
+
+/// Read everything about what is open. `entries` is the log, which knows every commit
+/// that was approved here.
+pub async fn list<H: Host>(
+    api: Api<'_, H>,
+    opened: &Opened,
+    entries: Result<Vec<Entry>>,
+) -> Listing {
+    // The list is still useful without it.
+    let (log, log_problem) = match entries {
+        Ok(entries) => (Some(journal::approved(&entries)), None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
+    let share = opened.share();
+    let pulls: Vec<_> = (opened.repositories.iter())
+        .filter_map(|(repository, result)| Some((repository, &result.as_ref().ok()?.0)))
+        .flat_map(|(repository, pulls)| {
+            (pulls.iter().enumerate()).map(move |(i, pull)| (repository, pull, i < share))
+        })
+        .collect();
+    // All in one line, because only a few connections can be open at a time.
+    let rows = together(&pulls, async |(repository, pull, read)| {
+        let marks = match &log {
+            Some(log) => Marks::Known(log.get(&(repository.to_string(), pull.number))),
+            None => Marks::Unknown,
+        };
+        row(api, repository, pull, marks, *read).await
+    });
+    let mut rows = rows.await.into_iter();
+
+    let mut listing = Listing {
+        log_problem,
+        down: opened
+            .repositories
+            .iter()
+            .all(|(_, result)| result.is_err()),
+        ..Default::default()
+    };
+    for (repository, result) in &opened.repositories {
+        let mut incomplete = |reason: String, unavailable| {
+            listing.incomplete.push(Refused {
+                what: repository.clone(),
+                reason,
+                unavailable,
+                ..Default::default()
+            });
+        };
+        let count = match result {
+            Ok((pulls, complete)) => {
+                if !complete {
+                    let more = "There are more open pull requests than this page shows";
+                    incomplete(more.into(), false);
+                }
+                pulls.len()
+            }
+            Err(e) => {
+                let unavailable = e.has_code(crate::github::UNAVAILABLE);
+                incomplete(
+                    format!("Could not read this repository: {e:#}"),
+                    unavailable,
+                );
+                continue;
+            }
+        };
+        add(&mut listing, repository, rows.by_ref().take(count));
+    }
+    listing
+}
+
+/// Sort out the rows of one repository.
+fn add(listing: &mut Listing, repository: &str, rows: impl Iterator<Item = Row>) {
+    let mut found: Vec<Details> = Vec::new();
+    let mut approved = Vec::new();
+    let mut unread = Vec::new();
+    for row in rows {
+        match row {
+            Row::Open(details) => found.push(*details),
+            Row::Approved(one) => {
+                approved.push(one.target.clone());
+                listing.approved.push(*one);
+            }
+            Row::Refused(refused) => listing.refused.push(refused),
+            Row::Unread(refused) => {
+                unread.extend(refused.pull.as_ref().map(|(_, number)| *number));
+                listing.unread.push(refused);
+            }
+            Row::Elsewhere(refused) => listing.elsewhere.push(refused),
+        }
+    }
+    let (above, found): (Vec<_>, Vec<_>) = (found.into_iter())
+        .partition(|d| d.below.iter().any(|lower| unread.contains(&lower.number)));
+    for details in above {
+        let reason = err!("it is on top of one that wasn't read for this page");
+        listing.unread.push(Refused {
+            standing: details.state.standing(details.approved_before),
+            ..Refused::new(repository, details.target.number, &reason)
+        });
+    }
+    let (choices, refused) = choices(found, &approved);
+    listing.choices.extend(choices);
+    listing.refused.extend(refused);
+}
+
+/// What the log says about a pull request.
+enum Marks<'a> {
+    /// The commits that have an approval, or may have one.
+    Known(Option<&'a BTreeSet<String>>),
+    Unknown,
+}
+
+async fn row<H: Host>(
+    api: Api<'_, H>,
+    repository: &str,
+    pull: &Pull,
+    marks: Marks<'_>,
+    read: bool,
+) -> Row {
+    let outside = |standing| {
+        let refused = |reason: Report| Refused {
+            standing,
+            ..Refused::new(repository, pull.number, &reason)
+        };
+        match pull.problem() {
+            Some(problem) => Some(Row::Elsewhere(refused(err!(problem)))),
+            None if read => None,
+            None => {
+                let reason = err!("its files weren't read for this page");
+                Some(Row::Unread(refused(reason)))
+            }
+        }
+    };
+    // Without an approval in the log, there is nothing to ask GitHub about these.
+    let early = match marks {
+        Marks::Known(Some(_)) => None,
+        Marks::Known(None) => outside(None),
+        Marks::Unknown => outside(Some("It may already be approved")),
+    };
+    if let Some(row) = early {
+        return row;
+    }
+    let state = state(api, repository, pull).await;
+    if state.approved() {
+        return Row::Approved(Box::new(Approved {
+            target: Target::of(repository, pull),
+            pull: pull.clone(),
+            state,
+            ended: None,
+            stuck: false,
+        }));
+    }
+    let approved_before = matches!(
+        marks,
+        Marks::Known(Some(commits)) if commits.iter().any(|commit| *commit != pull.head.sha)
+    );
+    let standing = state.standing(approved_before);
+    if let Some(row) = outside(standing) {
+        return row;
+    }
+    let read = async {
+        let new = api.pull(repository, pull.number).await?;
+        // CI and the title belong to the commit in the list.
+        ensure!(
+            new.head.sha == pull.head.sha,
+            "it has a new commit. Load the page again"
+        );
+        // It can go somewhere else by now, and its files are what is new there.
+        if let Some(problem) = new.problem() {
+            return Err(err!(problem));
+        }
+        let (below, changes) = changes(api, repository, &new).await?;
+        Ok((new, below, changes))
+    };
+    match read.await {
+        Ok((pull, below, changes)) => Row::Open(Box::new(Details {
+            target: Target::of(repository, &pull),
+            can_wait: false,
+            asks: None,
+            pull,
+            below,
+            changes,
+            state,
+            approved_before,
+        })),
+        Err(e) => Row::Refused(Refused {
+            standing,
+            ..Refused::new(repository, pull.number, &e)
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn opened(counts: &[Option<usize>]) -> Opened {
+        let pull = || -> Pull {
+            let side = json!({ "ref": "main", "sha": "a".repeat(40), "repo": null });
+            serde_json::from_value(json!({
+                "number": 7, "title": "", "state": "open", "merged_at": null,
+                "updated_at": "2026-01-02T03:04:05Z", "user": null,
+                "head": side, "base": side, "stack": null,
+            }))
+            .unwrap()
+        };
+        let found = |count: &Option<usize>| match count {
+            Some(count) => Ok(((0..*count).map(|_| pull()).collect(), true)),
+            None => Err(err!("it is private").code("example::setup")),
+        };
+        Opened {
+            repositories: (counts.iter())
+                .map(|count| ("example/widget".to_string(), found(count)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_busy_repository_leaves_room_for_the_others() {
+        assert_eq!(opened(&[Some(100)]).share(), 30);
+        assert_eq!(opened(&[Some(100), Some(4), None]).share(), 26);
+        assert_eq!(opened(&[Some(100), Some(100), Some(1)]).share(), 14);
+        // Each has at least one, however many there are.
+        assert_eq!(opened(&vec![Some(9); 40]).share(), 1);
+    }
+
+    #[test]
+    fn a_step_of_the_setup_is_only_left_if_no_repository_works() {
+        assert!(opened(&[None, None]).failed("example::setup").is_some());
+        assert!(opened(&[None]).failed("example::other").is_none());
+        assert!(opened(&[None, Some(0)]).failed("example::setup").is_none());
+        assert!(opened(&[]).failed("example::setup").is_none());
+    }
+}

@@ -98,8 +98,8 @@ export function holes(row, now) {
  * `https://machine.example.ts.net example/widget example/gadget`: the address of
  * `guichet-approve`, and the repositories it is for. guichet only links there.
  *
- * With `cloudflare` between them, it is the one for Cloudflare, which has no list. The word
- * was `single` when that one took one pull request at a time.
+ * With `cloudflare` between them, it is the one for Cloudflare, which needs a sign-in. The
+ * word was `single` when that one took one pull request at a time.
  */
 export function approvalPage(setting) {
   const [address, ...names] = (setting ?? "").split(/[\s,]+/).filter(Boolean);
@@ -113,7 +113,7 @@ export function approvalPage(setting) {
   const hosted = ["cloudflare", "single"].filter((word) => repos.delete(word)).length > 0;
   const wrong = [...repos].find((name) => !name.includes("/"));
   return {
-    list: hosted ? undefined : `${url.origin}/`,
+    list: `${url.origin}/`,
     needs: hosted ? "your sign-in" : "your private network",
     problem: wrong && `The setting APPROVALS has "${wrong}", which isn't a repository.`,
     /** This is a pull request in one of the repositories. */
@@ -176,9 +176,7 @@ function readyRow(pull, approvals, now) {
   parts.push(ago(seconds(updated), now));
   const links = approvals.has(url) ? unapproved(pull) : [];
   const label = ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`;
-  const button = links.length > MOST_APPROVALS && !approvals.list
-    ? `<a class="button" href="${escape(url)}" aria-label="Open on GitHub: ${escape(title)}">Open on GitHub</a>`
-    : links.length > MOST_APPROVALS
+  const button = links.length > MOST_APPROVALS
     ? `<a class="button" href="${escape(approvals.list)}" aria-label="Approval page: ${escape(title)}">Approval page</a>`
     : links.length
     ? `<a class="button" href="${escape(approvals.confirm(links))}" aria-label="${label}: ${escape(title)}">${label}</a>`

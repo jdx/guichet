@@ -1,4 +1,4 @@
-// The first page and enrollment. The confirmation is in `crates/guichet-approval`.
+// Enrollment. The list and the confirmation are in `crates/guichet-approval`.
 // Keep browser code independent of helpers injected into the Worker bundle.
 export { default as script } from "./browser.js" with { type: "text" };
 export { default as style } from "./page.css" with { type: "text" };
@@ -7,16 +7,10 @@ export const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Guichet Approvals</title><link rel="stylesheet" href="/enroll.css"><script src="/enroll.js" defer></script></head>
 <body>
-<header><a href="/">Guichet approvals</a><a href="/enroll">Enroll device</a></header>
+<header><a href="/">Guichet approvals</a></header>
 <main>
 <noscript>Enable JavaScript to use passkeys.</noscript>
-<form action="/confirm" hidden>
-  <h1>Review a pull request</h1>
-  <label for="url">GitHub pull request URL</label>
-  <div class="row"><input id="url" type="url" name="pr" required placeholder="https://github.com/example/widget/pull/42">
-  <button class="primary">Review</button></div>
-</form>
-<section hidden>
+<section>
   <h1>Enroll this device</h1>
   <p>Use a passkey to approve commits. You’ll need this browser and a terminal on a trusted computer.</p>
   <ol>

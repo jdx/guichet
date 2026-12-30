@@ -81,8 +81,8 @@ of others that aren't approved, they go along: "Approve both". The large button 
 them, at most 50 at once. In other repositories, and once it is approved, **Merge on GitHub**
 leads to the pull request. guichet itself can't approve or merge anything.
 
-The [approval page on Cloudflare](approvals/cloudflare.md) works the same way, but has no list
-of its own. Say so with the word `cloudflare`:
+The [approval page on Cloudflare](approvals/cloudflare.md) works the same way. Say with the
+word `cloudflare` that it needs your sign-in instead of your private network:
 
 ```text
 https://approve.example.org cloudflare example/widget
