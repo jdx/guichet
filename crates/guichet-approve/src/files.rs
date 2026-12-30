@@ -50,7 +50,7 @@ pub fn remove(path: &Path) -> Result<()> {
 }
 
 /// Make sure that a new or removed name of a file stays like that after a crash.
-fn sync_dir(path: &Path) -> std::io::Result<()> {
+pub fn sync_dir(path: &Path) -> std::io::Result<()> {
     match path.parent() {
         Some(dir) => File::open(dir)?.sync_all(),
         None => Ok(()),
