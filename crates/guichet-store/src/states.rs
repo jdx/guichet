@@ -235,11 +235,9 @@ impl Store {
     }
 
     /// The user has nothing to do in an item about what was written until `until`, which
-    /// is what they saw. This does nothing if someone has written since, and returns
-    /// whether it did something.
-    pub async fn nothing_to_do(&self, item: i64, until: Timestamp, now: Timestamp) -> Result<bool> {
-        let results = self
-            .db
+    /// is what they saw. This does nothing if someone has written since.
+    pub async fn nothing_to_do(&self, item: i64, until: Timestamp, now: Timestamp) -> Result<()> {
+        self.db
             .batch(&[sql!(
                 // Also where guichet hasn't looked yet. It would find the same word there.
                 concat!(
@@ -251,14 +249,14 @@ impl Store {
                     " AND EXISTS (SELECT 1 FROM states w
                        WHERE w.waiting AND w.word_at <= ?2 AND w.subject_id IN ",
                     places!(),
-                    ") RETURNING subject_id"
+                    ")"
                 ),
                 item,
                 until.as_second(),
                 now.as_second(),
             )])
             .await?;
-        Ok(!results[0].is_empty())
+        Ok(())
     }
 
     /// Who wrote last in an item where someone waits for the user, and when.
@@ -634,11 +632,11 @@ mod tests {
         let id = ready(store.waiting(at(700))).unwrap().items[0].id;
 
         // Someone wrote after what the page showed.
-        assert!(!ready(store.nothing_to_do(id, at(49), at(700))).unwrap());
-        assert!(!ready(store.nothing_to_do(id + 1, at(50), at(700))).unwrap());
+        ready(store.nothing_to_do(id, at(49), at(700))).unwrap();
+        ready(store.nothing_to_do(id + 1, at(50), at(700))).unwrap();
         assert_eq!(listed(&store, 700), widget(false));
 
-        assert!(ready(store.nothing_to_do(id, at(50), at(700))).unwrap());
+        ready(store.nothing_to_do(id, at(50), at(700))).unwrap();
         assert_eq!(listed(&store, 700), widget(true));
         assert_eq!(listed(&store, 700 + 599), widget(true));
         assert!(listed(&store, 700 + 600).is_empty());
