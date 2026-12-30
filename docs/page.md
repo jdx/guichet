@@ -73,8 +73,13 @@ private repositories is behind a line of its own, for the same reason.
 ## Your pull requests
 
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
-guichet doesn't merge anything, and can't see private repositories. More settings are for
-that, and are set the same way:
+guichet doesn't merge anything, and can't see private repositories.
+
+Pull requests with the label `release` aren't listed, whatever their state, because you release
+when you choose. How many there are is at the end of the page, under "How guichet checks that
+nothing is missing".
+
+More settings are for these lists, and are set the same way:
 
 | Setting | What it is | Without it |
 | --- | --- | --- |

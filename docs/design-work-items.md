@@ -119,6 +119,9 @@ hours, or as many as the `STUCK_HOURS` setting says. The page lists the ready an
 the stuck ones, and the others behind a line, with the reasons why they aren't ready. A pull
 request needs work if CI has failed or it has a conflict or open findings.
 
+One with the label `release` is in none of these lists. The page only counts them. guichet knows
+the label after its first look, so a new one can be behind the line for some minutes.
+
 ### Finding them
 
 The user's own pull requests often send no notification. So the Worker searches for the
