@@ -42,6 +42,8 @@ pub struct Known {
     failing_since: Option<Timestamp>,
     /// Why the owner has to look, also if that couldn't be saved.
     asked: Vec<String>,
+    /// Whether the log has that.
+    logged: bool,
 }
 
 impl Progress {
@@ -175,6 +177,18 @@ impl Desk {
         }
     }
 
+    /// The go-ahead with why it is over, also if only the log or this process knows that.
+    pub fn with_reasons(&self, mut pending: Pending) -> Pending {
+        if pending.asks.is_empty() && !pending.over {
+            pending.asks = self.progress.of(&pending).asked;
+        }
+        if pending.asks.is_empty() && !pending.over {
+            // The page says elsewhere if the log can't be read.
+            pending.asks.extend(self.over(&pending).unwrap_or_default());
+        }
+        pending
+    }
+
     fn over(&self, pending: &Pending) -> Result<Option<String>> {
         journal::over(
             &self.config.dir,
@@ -293,7 +307,7 @@ impl Desk {
     }
 
     /// The go-ahead is over, also if the reasons go away again.
-    fn ask(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
+    pub fn ask(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
         let _turn = self.turn();
         self.ask_now(pending, reasons)
     }
@@ -301,23 +315,21 @@ impl Desk {
     /// The same for a caller that has the turn.
     fn ask_now(&self, pending: &Pending, reasons: Vec<String>) -> Result<()> {
         // The first reasons stay, wherever they can be kept.
-        let mut first = false;
         self.progress.change(pending, |known| {
             if known.asked.is_empty() {
                 known.asked = reasons;
-                first = true;
             }
         });
-        let reasons = self.progress.of(pending).asked;
+        let known = self.progress.of(pending);
+        let reasons = known.asked;
         let detail = reasons.join(", ");
-        let mut new = false;
         let saved = self.change(pending, |now| {
             if now.asks.is_empty() {
                 now.asks = reasons;
-                new = true;
             }
         });
-        if first && (new || saved.is_err()) {
+        // Tried again each time until it works. Nothing is left to say if it is gone.
+        if !known.logged && !matches!(saved, Ok(false)) {
             self.log(
                 pending,
                 Event::Asked,
@@ -325,6 +337,7 @@ impl Desk {
                 None,
                 Some(detail),
             )?;
+            self.progress.change(pending, |known| known.logged = true);
         }
         saved.map(|_| ())
     }

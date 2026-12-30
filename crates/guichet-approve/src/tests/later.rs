@@ -776,6 +776,54 @@ fn the_reason_to_stop_is_never_forgotten() {
 }
 
 #[test]
+fn a_reason_that_could_not_be_kept_is_kept_later_and_shown() {
+    let why = "someone wrote something";
+    let setup = setup();
+    setup.pass();
+    let log = setup.dir.path().join(journal::FILE);
+    let new = (setup.dir.path()).join("when-done/example+widget+7.new");
+    let text = std::fs::read(&log).unwrap();
+    setup.talk("comments", json!([comment(1, "User", "someone")]));
+    // It can neither be saved nor logged.
+    std::fs::create_dir(&new).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    // The log is read before the comment, so this is what a look would do then.
+    let pending = setup.pending().unwrap();
+    assert!(setup.app.desk.ask(&pending, vec![why.into()]).is_err());
+    setup.talk("comments", json!([]));
+    assert!(setup.pending().unwrap().asks.is_empty());
+    // The page knows it, also without GitHub.
+    let list = setup.list();
+    assert!(list.contains(why), "{list}");
+    setup.github.world().broken = Some(503);
+    let list = setup.list();
+    assert!(list.contains(why), "{list}");
+    setup.github.world().broken = None;
+
+    // Only the log works again. It gets the reason once.
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::write(&log, text).unwrap();
+    setup.round();
+    setup.round();
+    let asked = setup
+        .events()
+        .into_iter()
+        .filter(|e| *e == Event::Asked)
+        .count();
+    assert_eq!(asked, 1);
+    // So a restart still knows it.
+    let config = setup.app.desk.config.clone();
+    let desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
+    assert_eq!(desk.with_reasons(setup.pending().unwrap()).asks, [why]);
+    for _ in 0..3 {
+        setup.later(SignedDuration::from_mins(3));
+        desk.round();
+    }
+    assert!(setup.github.marks().is_empty());
+}
+
+#[test]
 fn a_merge_is_reported_once_with_the_reason_to_stop() {
     let setup = setup();
     let mut pending = setup.pending().unwrap();
@@ -829,9 +877,10 @@ fn slow_answers_do_not_keep_a_mark_longer() {
 #[test]
 fn the_page_says_if_nothing_looks_at_an_approved_one() {
     let setup = setup();
+    setup.confirm("approve", &seven());
+    setup.confirm("when-done", &seven());
     let mut pending = setup.pending().unwrap();
     pending.marked = Some(commit('a'));
-    setup.confirm("approve", &seven());
     pending::save(setup.dir.path(), &pending).unwrap();
     let warning = "Nothing has looked at it for more than 10 minutes, but it can still merge";
     assert!(!setup.list().contains(warning));
