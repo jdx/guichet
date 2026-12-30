@@ -41,7 +41,8 @@ fn default_patience() -> u16 {
 }
 
 impl WhenDone {
-    /// Refuse what can't be meant. `repositories` are those that can be approved at all.
+    /// Refuse what can't be meant. The reason doesn't quote the settings, because a page can
+    /// show it. `repositories` are those that can be approved at all.
     pub fn check(&self, repositories: &[String]) -> Result<()> {
         ensure!(!self.owner.is_empty(), "the owner of when_done is empty");
         ensure!(
@@ -52,14 +53,14 @@ impl WhenDone {
         for (name, done) in &self.repositories {
             ensure!(
                 repositories.contains(name),
-                "when_done has {name:?}, which isn't in repositories"
+                "when_done has a repository that isn't in repositories"
             );
             for check in &done.ci {
                 ensure!(
                     check
                         .split_once(':')
                         .is_some_and(|(app, name)| !app.is_empty() && !name.is_empty()),
-                    "{check:?} isn't a check like github-actions:final"
+                    "a check in ci isn't like github-actions:final"
                 );
             }
         }
