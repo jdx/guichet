@@ -181,7 +181,7 @@ jobs:
             echo "final: $result"
             case $result in
               success) exit 0 ;;
-              queued | in_progress | waiting | pending | missing) sleep 30 ;;
+              requested | queued | in_progress | waiting | pending | missing) sleep 30 ;;
               *) echo "::error::CI of the release pull request ended with: $result"; exit 1 ;;
             esac
           done
