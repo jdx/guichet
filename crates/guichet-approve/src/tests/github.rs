@@ -48,8 +48,10 @@ pub struct World {
     /// Check runs that are being answered now, and the most there ever were.
     pub marking: usize,
     pub most_marking: usize,
-    /// Take three seconds for each answer of GraphQL while there is an approval.
-    pub slow_queries: bool,
+    /// Don't answer GraphQL while there is an approval.
+    pub hold_queries: bool,
+    /// Whether an approval was still there after a long time of that.
+    pub held_too_long: bool,
     /// Seconds that GitHub's clock is ahead.
     pub ahead: i64,
     /// Don't answer which files this one changes.
@@ -501,11 +503,20 @@ fn respond(
         let now = Timestamp::now() + SignedDuration::from_secs(world.ahead);
         now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
     };
-    let approved = (world.check_runs.last()).is_some_and(|run| run["conclusion"] == "success");
-    let slow = world.slow_queries && approved && parts.last() == Some(&"graphql");
+    let hold_query = world.hold_queries && parts.last() == Some(&"graphql");
     drop(world);
-    if slow {
-        std::thread::sleep(Duration::from_secs(3));
+    if hold_query {
+        let until = Instant::now() + Duration::from_secs(15);
+        let approved = |world: &World| {
+            (world.check_runs.last()).is_some_and(|run| run["conclusion"] == "success")
+        };
+        while approved(&github.world()) {
+            if Instant::now() >= until {
+                github.world().held_too_long = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     if late {
         std::thread::sleep(Duration::from_millis(50));
