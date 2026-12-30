@@ -67,6 +67,9 @@ pub struct Outcome {
     pub done: bool,
     /// Whether GitHub gave no clear answer, so that it may be done.
     pub unclear: bool,
+    /// Whether GitHub has the mark, also if something else is left to do.
+    #[serde(skip)]
+    marked: bool,
     pub message: String,
 }
 
@@ -322,6 +325,7 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked: false,
             message,
         }
     }
@@ -402,13 +406,14 @@ impl Desk {
                 target: target.clone(),
                 done: false,
                 unclear: false,
+                marked: false,
                 message: "Not sent to GitHub: its stack changed meanwhile".into(),
             });
         }
         let mut outcomes: Vec<_> = outcomes.into_iter().flatten().collect();
         if action == Action::Withdraw {
             // Now the log knows which ones on top were taken back too.
-            for outcome in outcomes.iter_mut().filter(|outcome| outcome.done) {
+            for outcome in outcomes.iter_mut().filter(|outcome| outcome.marked) {
                 outcome.message += &self.still_covered(&outcome.target);
             }
         }
@@ -439,16 +444,18 @@ impl Desk {
         // What can't be read is one too.
         let saved = pending::get(&self.config.dir, &target.repository, target.number);
         let mut ended = false;
+        let mut not_ended = None;
         let valid = match action {
             Action::Approve => self.can_approve(target, all, settled)?,
-            Action::Withdraw => match self.drop_go_ahead(target, None, all) {
-                // Whether GitHub can be asked doesn't matter for that.
-                Ok(()) => {
-                    ended = !matches!(saved, Ok(None));
-                    self.can_withdraw(target)
+            Action::Withdraw => {
+                // Neither waits for the other: the mark goes even if this fails, and this
+                // is done even if GitHub can't be asked.
+                match self.drop_go_ahead(target, None, all) {
+                    Ok(()) => ended = !matches!(saved, Ok(None)),
+                    Err(e) => not_ended = Some(format!("its go-ahead couldn't be ended: {e:#}")),
                 }
-                Err(e) => Err(format!("its go-ahead couldn't be ended: {e:#}")),
-            },
+                self.can_withdraw(target)
+            }
             Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
         };
         let log = |event, check_run, detail: Option<&str>| {
@@ -519,7 +526,12 @@ impl Desk {
                 }
             }
         };
-        let mut message = message;
+        let marked = done;
+        let (mut done, mut message) = (done, message);
+        if let Some(problem) = not_ended {
+            message += &format!(", but {problem}");
+            done = false;
+        }
         if ended && !done {
             message += ". Its go-ahead is over all the same";
         }
@@ -533,6 +545,7 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked,
             message,
         })
     }

@@ -528,7 +528,109 @@ fn a_mark_goes_even_if_its_file_cannot_be_read() {
     setup.pass();
     let file = setup.dir.path().join("when-done/example+widget+7.json");
     during_mark(&setup, || std::fs::write(&file, "{").unwrap());
-    assert_eq!(setup.conclusions()[..2], ["success", "failure"]);
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert_eq!(setup.last_entry().event, Event::Withdrawn);
+}
+
+#[test]
+fn a_late_merge_is_reported_even_if_its_file_cannot_be_read() {
+    let setup = setup();
+    setup.pass();
+    let file = setup.dir.path().join("when-done/example+widget+7.json");
+    during_mark(&setup, || {
+        std::fs::write(&file, "{").unwrap();
+        setup.github.change(7, |pull| {
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+    });
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    assert!(entry.detail.is_some());
+}
+
+#[test]
+fn a_withdrawal_reaches_github_even_if_its_go_ahead_stays() {
+    let setup = setup();
+    setup.confirm("approve", &seven());
+    setup.confirm("when-done", &seven());
+    // The new version of the file can't be written.
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('c'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let file = setup.dir.path().join("when-done/example+widget+7.json");
+    std::fs::create_dir(file.with_extension("new")).unwrap();
+    let done = setup.confirm("withdraw", &seven()).json();
+    let last = setup.github.marks().pop().unwrap();
+    assert_eq!(last["conclusion"], "failure");
+    assert_eq!(last["head_sha"], commit('a'));
+    let outcome = &done["outcomes"][0];
+    assert_eq!(outcome["done"], false, "{done}");
+    let message = outcome["message"].to_string();
+    assert!(
+        message.contains("Approval withdrawn, but its go-ahead couldn't be ended"),
+        "{message}"
+    );
+
+    // Once the file can be written again, it doesn't count anymore.
+    std::fs::remove_dir(file.with_extension("new")).unwrap();
+    setup.pass();
+    let before = setup.github.marks().len();
+    for _ in 0..3 {
+        setup.round();
+    }
+    let new = setup.github.marks().split_off(before);
+    assert!(new.iter().all(|m| m["conclusion"] == "failure"), "{new:?}");
+    assert!(setup.asks("you approved or withdrew it after the go-ahead"));
+}
+
+#[test]
+fn what_the_owner_does_later_ends_it() {
+    let later = |event| {
+        let mut entry = setup().last_entry();
+        assert_eq!(entry.event, Event::GoAhead);
+        entry.event = event;
+        entry.confirmation = Some("another".into());
+        entry
+    };
+    for (event, over) in [
+        (Event::Withdrawing, true),
+        (Event::Approved, true),
+        (Event::Unconfirmed, true),
+        // GitHub didn't take it.
+        (Event::Refused, false),
+    ] {
+        // Before a mark.
+        let setup = setup();
+        setup.pass();
+        setup.github.world().merges_after = Some(0);
+        journal::append(setup.dir.path(), &later(event)).unwrap();
+        setup.round();
+        assert_eq!(setup.github.marks().is_empty(), over, "{event:?}");
+    }
+
+    // Right before it, and right after it.
+    let setup = setup();
+    setup.pass();
+    between_looks(&setup, || {
+        journal::append(setup.dir.path(), &later(Event::Withdrawing)).unwrap();
+    });
+    assert!(setup.github.marks().is_empty());
+    let setup = self::setup();
+    setup.pass();
+    during_mark(&setup, || {
+        journal::append(setup.dir.path(), &later(Event::Withdrawing)).unwrap();
+    });
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert!(setup.asks("you approved or withdrew it"));
+
+    // One that the log doesn't have isn't sure either.
+    let setup = self::setup();
+    setup.pass();
+    std::fs::write(setup.dir.path().join(journal::FILE), "").unwrap();
+    setup.round();
+    assert!(setup.github.marks().is_empty());
 }
 
 #[test]

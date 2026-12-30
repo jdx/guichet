@@ -25,6 +25,7 @@ const EVERY: Duration = Duration::from_secs(60);
 const TO_MERGE: SignedDuration = SignedDuration::from_mins(1);
 const LOOKS: usize = 60;
 const TOO_LATE: &str = "it was merged while the mark was taken back";
+const OVER: &str = "you approved or withdrew it after the go-ahead";
 /// How often it tries to take a mark back before it goes on with the others.
 const TRIES: usize = 5;
 
@@ -135,7 +136,10 @@ impl Desk {
         if !pending.asks.is_empty() {
             return Ok(());
         }
-        let (rules, reasons) = self.standing(pending)?;
+        let (rules, mut reasons) = self.standing(pending)?;
+        if self.is_over(pending)? {
+            reasons.push(OVER.into());
+        }
         let Some(rules) = rules.filter(|_| reasons.is_empty()) else {
             return self.ask(pending, reasons);
         };
@@ -162,6 +166,15 @@ impl Desk {
                 Ok(())
             }
         }
+    }
+
+    fn is_over(&self, pending: &Pending) -> Result<bool> {
+        journal::is_over(
+            &self.config.dir,
+            &pending.repository,
+            pending.number,
+            &pending.confirmation,
+        )
     }
 
     /// The rules, and why the go-ahead doesn't count anymore, whatever GitHub says.
@@ -324,7 +337,7 @@ impl Desk {
         let saved = pending::get(&self.config.dir, &pending.repository, pending.number)?;
         let (_, reasons) = self.standing(pending)?;
         // The next round says why.
-        if saved.as_ref() != Some(pending) || !reasons.is_empty() {
+        if saved.as_ref() != Some(pending) || !reasons.is_empty() || self.is_over(pending)? {
             return Ok(None);
         }
         let now = (self.clock)();
@@ -405,7 +418,11 @@ impl Desk {
         if !same {
             return Ok(After::TakeBack(Vec::new()));
         }
-        let (_, reasons) = self.standing(pending)?;
+        let (_, mut reasons) = self.standing(pending)?;
+        // If the log can't be read now, the rest still has to be looked at.
+        if self.is_over(pending).unwrap_or_default() {
+            reasons.push(OVER.into());
+        }
         if !reasons.is_empty() {
             return Ok(After::TakeBack(reasons));
         }
@@ -444,9 +461,10 @@ impl Desk {
                 std::thread::sleep(self.pace);
             }
             let _turn = self.turn();
-            let saved = match pending::get(&self.config.dir, repository, number) {
-                Err(_) if pending.marked.is_some() => Some(pending.clone()),
-                saved => saved?,
+            // No later round looks at one that can't be read, so all is done now.
+            let (saved, lost) = match pending::get(&self.config.dir, repository, number) {
+                Err(e) if pending.marked.is_some() => (Some(pending.clone()), Some(e)),
+                saved => (saved?, None),
             };
             let Some(commit) = saved
                 .filter(|now| now.confirmation == pending.confirmation)
@@ -459,15 +477,27 @@ impl Desk {
                 (self.github).mark(repository, &commit, Conclusion::Failure, Why::GoAhead, id);
             match result {
                 Ok(run) => {
-                    self.change(pending, |now| now.taken_back = true)?;
+                    if lost.is_none() {
+                        self.change(pending, |now| now.taken_back = true)?;
+                    }
                     self.log(pending, Event::Withdrawn, &commit, Some(run), None)?;
                     // GitHub may have been faster. If that isn't known, the next round
                     // looks again, because the mark is only forgotten below.
-                    let pull = self.github.pull(repository, number)?;
-                    let merged = pull.merged_at.is_some();
+                    let mut pull = self.github.pull(repository, number);
+                    for _ in 1..TRIES {
+                        if pull.is_ok() || lost.is_none() {
+                            break;
+                        }
+                        std::thread::sleep(self.pace);
+                        pull = self.github.pull(repository, number);
+                    }
+                    let merged = pull?.merged_at.is_some();
                     if merged {
                         let detail = Some(TOO_LATE.into());
                         self.log(pending, Event::Merged, &commit, None, detail)?;
+                    }
+                    if let Some(e) = lost {
+                        return Err(e);
                     }
                     self.change(pending, |now| {
                         now.marked = None;
