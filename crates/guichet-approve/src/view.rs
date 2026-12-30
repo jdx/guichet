@@ -1,7 +1,7 @@
 //! What the pages show, all of it read from GitHub.
 
 use crate::desk::{Desk, Target};
-use crate::github::{Api, Conclusion, Pull, wait};
+use crate::github::{Api, Pull, wait};
 use crate::journal::{self, Event};
 use crate::parallel;
 use crate::pending::{self, Pending};
@@ -345,43 +345,17 @@ fn can_wait(desk: &Desk, repository: &str, pull: &Pull) -> bool {
     desk.config.rules(repository).is_some() && pull.stack.is_none()
 }
 
-/// GitHub is asked about the newest commit, and the log knows older ones.
-pub async fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals> {
-    let api = Api(&desk.github);
-    let pull = api.pull(repository, number).await?;
-    ensure!(
-        pull.state == "open" && pull.merged_at.is_none(),
-        "it is already merged or closed"
-    );
-    // Withdrawing ends its go-ahead too. If that can't be read, it may have one.
-    let going = !matches!(go_ahead(desk, repository, number), Ok(None));
-    let mut commits = match journal::approved(&desk.config.dir) {
-        Ok(mut all) => (all.remove(&(repository.to_string(), number))).unwrap_or_default(),
-        // Ending the go-ahead doesn't need the log.
-        Err(_) if going => BTreeSet::new(),
-        Err(e) => return Err(e),
-    };
-    if going {
-        commits.insert(pull.head.sha.clone());
-    }
-    // If GitHub doesn't say, it is offered too. Taking back an approval that isn't
-    // there does no harm.
-    let checks = api.checks(repository, &pull.head.sha).await;
-    if checks.map_or(true, |c| c.mark == Some(Conclusion::Success)) {
-        commits.insert(pull.head.sha.clone());
-    }
-    ensure!(!commits.is_empty(), "it has no approval");
-    // The newest commit first, because it can be merged right now.
-    let mut commits: Vec<_> = commits.into_iter().collect();
-    commits.sort_by_key(|commit| *commit != pull.head.sha);
-    let target = |commit| Target {
-        repository: repository.to_string(),
-        number,
-        commit,
-    };
-    Ok(Approvals {
-        targets: commits.into_iter().map(target).collect(),
-        on: Vec::new(),
-        pull,
-    })
+/// What can be taken back of what a link asks for, and of what is on top of that.
+pub fn withdrawable(desk: &Desk, pulls: &[(String, u64)], refused: Vec<Refused>) -> Withdrawable {
+    // If that can't be read, it may have one.
+    let has_go_ahead =
+        |repository: &str, number| !matches!(go_ahead(desk, repository, number), Ok(None));
+    let entries = journal::entries(&desk.config.dir);
+    wait(view::withdrawable(
+        Api(&desk.github),
+        entries,
+        pulls,
+        refused,
+        has_go_ahead,
+    ))
 }

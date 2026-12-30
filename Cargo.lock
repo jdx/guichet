@@ -857,6 +857,7 @@ dependencies = [
 name = "guichet-approval"
 version = "0.1.0"
 dependencies = [
+ "futures-executor",
  "futures-util",
  "getrandom 0.4.4",
  "jdx-err",

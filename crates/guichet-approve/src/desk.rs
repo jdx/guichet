@@ -4,13 +4,13 @@
 //! two minutes, and only as long as the program runs.
 
 use crate::config::Config;
-use crate::github::{Conclusion, GitHub, MarkError, Pull, Why, is_commit};
+use crate::github::{Api, GitHub, wait};
 use crate::journal::{self, Entry, Event};
 use crate::later::Progress;
 use crate::look::look;
 use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::pending::{self, Pending};
-use crate::{Clock, files, parallel};
+use crate::{Clock, files};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 pub use guichet_approval::desk::*;
@@ -102,28 +102,9 @@ impl Desk {
 
     /// Make a challenge for exactly these commits.
     pub fn start(&self, action: Action, targets: Vec<Target>) -> Result<Started> {
-        ensure!(!targets.is_empty(), "nothing is selected");
-        ensure!(
-            targets.len() <= MAX_TARGETS,
-            "at most {MAX_TARGETS} pull requests fit in one confirmation"
-        );
-        for (i, target) in targets.iter().enumerate() {
-            ensure!(
-                self.config.repository(&target.repository) == Some(&target.repository)
-                    && target.number > 0
-                    && is_commit(&target.commit),
-                "the list has an invalid entry"
-            );
-            // An approval is about the newest commit, so there is one for each
-            // pull request. Older ones can still have an approval to take back.
-            ensure!(
-                (targets[..i].iter()).all(|t| {
-                    (&t.repository, t.number) != (&target.repository, target.number)
-                        || (action == Action::Withdraw && t.commit != target.commit)
-                }),
-                "the list has an entry twice"
-            );
-        }
+        check(action, &targets, |name| {
+            self.config.repository(name) == Some(name)
+        })?;
         let passkeys = self.passkeys.load()?.passkeys;
         ensure!(!passkeys.is_empty(), "no passkey was added yet");
         let passkeys: Vec<_> = passkeys.into_iter().map(|p| p.passkey).collect();
@@ -226,7 +207,19 @@ impl Desk {
                 );
                 Ok(vec![self.keep(target, go, id, &passkey)])
             }
-            _ => Ok(self.settle_all(action, &targets, id, &passkey)),
+            _ => {
+                let confirmed = Confirmed {
+                    api: Api(&self.github),
+                    keeper: self,
+                    action,
+                    targets: &targets,
+                    shown: None,
+                    id,
+                    passkey: &passkey.name,
+                    passkey_id: &passkey.id(),
+                };
+                Ok(wait(confirmed.settle_all()))
+            }
         }
     }
 
@@ -287,324 +280,10 @@ impl Desk {
         }
     }
 
-    /// End the go-ahead of a pull request, if it has one. A mark that it left is taken
-    /// back by the next look, unless it is on the commit in `keeps`. `all` is everything
-    /// that is confirmed together with it.
-    fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>, all: &[Target]) -> Result<()> {
-        let key = (target.repository.clone(), target.number);
-        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
-        *ended.entry(key).or_default() += 1;
-        drop(ended);
-        let dir = &self.config.dir;
-        let _lock = files::lock(dir)?;
-        let pending = match pending::get(dir, &target.repository, target.number) {
-            Ok(pending) => pending,
-            // It can't be carried out, but only it knows about a mark that it left. So it
-            // stays if the log has an approval that isn't dealt with here.
-            Err(e) => {
-                let key = (target.repository.clone(), target.number);
-                let approved = journal::approved(dir)?.remove(&key).unwrap_or_default();
-                let here = |commit: &String| {
-                    (all.iter()).any(|t| {
-                        (&t.repository, t.number) == (&key.0, key.1) && t.commit == *commit
-                    })
-                };
-                if !approved.iter().all(here) {
-                    return Err(e.wrap_err(
-                        "another commit still has an approval. Load the page again and withdraw all of them",
-                    ));
-                }
-                None
-            }
-        };
-        match pending {
-            Some(mut pending) if pending.marked.as_deref().is_some_and(|c| Some(c) != keeps) => {
-                pending.over = true;
-                pending::save(dir, &pending)
-            }
-            _ => pending::remove(dir, &target.repository, target.number),
-        }
-    }
-
-    /// Mark everything in one confirmation. Something that is on top of another one
-    /// waits until that is marked.
-    fn settle_all(&self, action: Action, targets: &[Target], id: &str, by: &Named) -> Vec<Outcome> {
-        let mut outcomes: Vec<Option<Outcome>> = targets.iter().map(|_| None).collect();
-        // What each one still waits for. Nothing at first, because only GitHub knows.
-        let mut waiting: Vec<_> = targets.iter().map(|t| (t, Vec::new())).collect();
-        loop {
-            let settled: Vec<_> = outcomes.iter().flatten().collect();
-            let (next, mut later): (Vec<_>, Vec<_>) =
-                (waiting.into_iter()).partition(|(_, lower): &(_, Vec<Target>)| {
-                    lower.iter().all(|t| settled.iter().any(|o| o.target == *t))
-                });
-            if next.is_empty() {
-                waiting = later;
-                break;
-            }
-            let results = parallel(&next, |(target, _)| {
-                self.settle(action, target, targets, &settled, id, by)
-            });
-            for ((target, _), result) in next.into_iter().zip(results) {
-                match result {
-                    Ok(outcome) => {
-                        let place = targets.iter().position(|t| t == target);
-                        outcomes[place.expect("it is from there")] = Some(outcome);
-                    }
-                    Err(lower) => later.push((target, lower)),
-                }
-            }
-            waiting = later;
-        }
-        // Only if a stack changes all the time.
-        for (target, _) in waiting {
-            let place = targets.iter().position(|t| t == target);
-            outcomes[place.expect("it is from there")] = Some(Outcome {
-                target: target.clone(),
-                done: false,
-                unclear: false,
-                marked: false,
-                message: "Not sent to GitHub: its stack changed meanwhile".into(),
-            });
-        }
-        let mut outcomes: Vec<_> = outcomes.into_iter().flatten().collect();
-        if action == Action::Withdraw {
-            // Now the log knows which ones on top were taken back too.
-            for outcome in outcomes.iter_mut().filter(|outcome| outcome.marked) {
-                outcome.message += &self.still_covered(&outcome.target);
-            }
-        }
-        outcomes
-    }
-
     pub fn turn(&self) -> MutexGuard<'_, ()> {
         #[cfg(test)]
         (self.asked_for_turn).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Mark one commit after its confirmation. It never fails as a whole, so
-    /// that the page can show what happened to each pull request.
-    ///
-    /// `all` is everything in the same confirmation, and `settled` what happened to
-    /// some of it already. An `Err` means that nothing happened yet, because these
-    /// have to be settled first.
-    fn settle(
-        &self,
-        action: Action,
-        target: &Target,
-        all: &[Target],
-        settled: &[&Outcome],
-        id: &str,
-        by: &Named,
-    ) -> Result<Outcome, Vec<Target>> {
-        // What can't be read is one too.
-        let saved = pending::get(&self.config.dir, &target.repository, target.number);
-        let mut ended = false;
-        let mut not_ended = None;
-        let valid = match action {
-            Action::Approve => self.can_approve(target, all, settled)?,
-            Action::Withdraw => {
-                // Neither waits for the other: the mark goes even if this fails, and this
-                // is done even if GitHub can't be asked.
-                match self.drop_go_ahead(target, None, all) {
-                    Ok(()) => ended = !matches!(saved, Ok(None)),
-                    Err(e) => not_ended = Some(format!("its go-ahead couldn't be ended: {e:#}")),
-                }
-                self.can_withdraw(target)
-            }
-            Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
-        };
-        let log = |event, check_run, detail: Option<&str>| {
-            let _lock = files::lock(&self.config.dir)?;
-            let entry = Entry {
-                at: (self.clock)(),
-                event,
-                passkey: by.name.clone(),
-                passkey_id: by.id(),
-                confirmation: Some(id.to_string()),
-                repository: Some(target.repository.clone()),
-                number: Some(target.number),
-                commit: Some(target.commit.clone()),
-                on: valid.clone().unwrap_or_default(),
-                check_run,
-                detail: detail.map(str::to_string),
-            };
-            journal::append(&self.config.dir, &entry)
-        };
-        let (intent, event, conclusion, done) = match action {
-            Action::Approve | Action::WhenDone => (
-                Event::Approving,
-                Event::Approved,
-                Conclusion::Success,
-                "Approved",
-            ),
-            Action::Withdraw => (
-                Event::Withdrawing,
-                Event::Withdrawn,
-                Conclusion::Failure,
-                "Approval withdrawn",
-            ),
-        };
-        let refused = |reason: String| match log(Event::Refused, None, Some(&reason)) {
-            Ok(()) => (false, reason),
-            Err(e) => (false, format!("{reason}. The log failed too: {e:#}")),
-        };
-
-        let mut unclear = false;
-        let (done, message) = if let Err(e) = log(intent, None, None) {
-            (false, format!("Not sent to GitHub: {e:#}"))
-        } else if let Err(reason) = &valid {
-            refused(format!("Not sent to GitHub: {reason}"))
-        } else {
-            match (self.github).mark(
-                &target.repository,
-                &target.commit,
-                conclusion,
-                Why::Passkey,
-                id,
-            ) {
-                Ok(run) => match log(event, Some(run), None) {
-                    Ok(()) => (true, done.to_string()),
-                    Err(e) => (true, format!("{done}, but the log failed: {e:#}")),
-                },
-                Err(MarkError::Refused(e)) => refused(format!("GitHub didn't take it: {e:#}")),
-                Err(MarkError::Unconfirmed(e)) => {
-                    unclear = true;
-                    let reason = format!(
-                        "GitHub didn't confirm it, so it may or may not be there. \
-                         Look at the pull request: {e:#}"
-                    );
-                    let logged = log(Event::Unconfirmed, None, Some(&reason));
-                    match logged {
-                        Ok(()) => (false, reason),
-                        Err(e) => (false, format!("{reason}. The log failed too: {e:#}")),
-                    }
-                }
-            }
-        };
-        let marked = done;
-        let (mut done, mut message) = (done, message);
-        if let Some(problem) = not_ended {
-            message += &format!(", but {problem}");
-            done = false;
-        }
-        if ended && !done {
-            message += ". Its go-ahead is over all the same";
-        }
-        if (done || unclear) && action == Action::Approve {
-            // The approval takes its place. If it may be there, nothing else may take it back.
-            if let Err(e) = self.drop_go_ahead(target, Some(&target.commit), all) {
-                message += &format!(", but its go-ahead couldn't be ended: {e:#}");
-            }
-        }
-        Ok(Outcome {
-            target: target.clone(),
-            done,
-            unclear,
-            marked,
-            message,
-        })
-    }
-
-    /// Ask GitHub again right before marking. Returns the open pull requests below,
-    /// which an approval covers too. See [`Desk::settle`] for the outer `Err`.
-    fn can_approve(
-        &self,
-        target: &Target,
-        all: &[Target],
-        settled: &[&Outcome],
-    ) -> Result<Result<Vec<u64>, String>, Vec<Target>> {
-        let below = match self.newest(target) {
-            Ok(below) => below,
-            Err(reason) => return Ok(Err(reason)),
-        };
-        let (confirmed, others): (Vec<_>, Vec<_>) = (below.iter())
-            .map(|lower| Target::of(&target.repository, lower))
-            .partition(|lower| all.contains(lower));
-        for lower in others {
-            match self.is_approved(&lower) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Ok(Err(format!(
-                        "it is on top of #{}, which isn't approved. Approve them together",
-                        lower.number
-                    )));
-                }
-                Err(e) => return Ok(Err(e)),
-            }
-        }
-        for lower in &confirmed {
-            match settled.iter().find(|outcome| outcome.target == *lower) {
-                None => return Err(confirmed),
-                Some(outcome) if outcome.done => {}
-                Some(_) => {
-                    return Ok(Err(format!(
-                        "it is on top of #{}, whose approval didn't work",
-                        lower.number
-                    )));
-                }
-            }
-        }
-        Ok(Ok(below.iter().map(|lower| lower.number).collect()))
-    }
-
-    /// Whether this is the newest commit of a pull request that can be approved.
-    /// Returns those below it.
-    fn newest(&self, target: &Target) -> Result<Vec<Pull>, String> {
-        let pull = (self.github)
-            .pull(&target.repository, target.number)
-            .map_err(|e| format!("{e:#}"))?;
-        if let Some(problem) = pull.problem() {
-            return Err(problem);
-        }
-        if pull.head.sha != target.commit {
-            return Err(format!("it has a new commit, {}", &pull.head.sha[..10]));
-        }
-        (self.github.below(&target.repository, &pull)).map_err(|e| format!("{e:#}"))
-    }
-
-    /// Taking an approval back can only block a merge. An older commit can become
-    /// the newest one again, so the commit doesn't matter here.
-    fn can_withdraw(&self, target: &Target) -> Result<Vec<u64>, String> {
-        let pull = (self.github)
-            .pull(&target.repository, target.number)
-            .map_err(|e| format!("{e:#}"))?;
-        if pull.merged_at.is_some() || pull.state != "open" {
-            return Err("it is already merged or closed".into());
-        }
-        Ok(Vec::new())
-    }
-
-    /// What to say about other approvals that count for the changes of `target` too.
-    /// Someone can have given them after the page was made. That is no reason to
-    /// refuse, because it is still better to take this one back.
-    fn still_covered(&self, target: &Target) -> String {
-        let above = match journal::on_top(&self.config.dir, &target.repository, target.number) {
-            Ok(above) => above,
-            Err(e) => return format!(", but approvals on top of it aren't known: {e:#}"),
-        };
-        let left: Vec<_> = (above.into_iter())
-            .filter(|(number, _)| {
-                // Of a closed one, it can't be taken back here.
-                (self.github.pull(&target.repository, *number))
-                    .map_or(true, |pull| pull.state == "open")
-            })
-            .map(|(number, _)| format!("#{number}"))
-            .collect();
-        if left.is_empty() {
-            return String::new();
-        }
-        format!(
-            ", but approvals on top of it still cover its changes. Withdraw these too: {}",
-            left.join(", ")
-        )
-    }
-
-    fn is_approved(&self, target: &Target) -> Result<bool, String> {
-        (self.github.checks(&target.repository, &target.commit))
-            .map(|checks| checks.mark == Some(Conclusion::Success))
-            .map_err(|e| format!("{e:#}"))
     }
 
     /// Make a challenge for a new passkey. Needs the code from the machine.
@@ -645,6 +324,61 @@ impl Desk {
         let passkey = register(&self.webauthn, credential, &challenge)?;
         self.passkeys.add(&invitation, passkey, user)?;
         Ok(invitation.name)
+    }
+}
+
+impl Keeper for Desk {
+    fn now(&self) -> Timestamp {
+        (self.clock)()
+    }
+
+    async fn log(&self, entry: &Entry) -> Result<()> {
+        let _lock = files::lock(&self.config.dir)?;
+        journal::append(&self.config.dir, entry)
+    }
+
+    fn entries(&self) -> Result<Vec<Entry>> {
+        journal::entries(&self.config.dir)
+    }
+
+    /// A mark that it left is taken back by the next look.
+    fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>, all: &[Target]) -> Result<bool> {
+        let key = (target.repository.clone(), target.number);
+        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+        *ended.entry(key.clone()).or_default() += 1;
+        drop(ended);
+        let dir = &self.config.dir;
+        let _lock = files::lock(dir)?;
+        let pending = pending::get(dir, &target.repository, target.number);
+        // One that can't be read is one too.
+        let had = !matches!(pending, Ok(None));
+        let pending = match pending {
+            Ok(pending) => pending,
+            // It can't be carried out, but only it knows about a mark that it left. So it
+            // stays if the log has an approval that isn't dealt with here.
+            Err(e) => {
+                let approved = journal::approved(dir)?.remove(&key).unwrap_or_default();
+                let here = |commit: &String| {
+                    (all.iter()).any(|t| {
+                        (&t.repository, t.number) == (&key.0, key.1) && t.commit == *commit
+                    })
+                };
+                if !approved.iter().all(here) {
+                    return Err(e.wrap_err(
+                        "another commit still has an approval. Load the page again and withdraw all of them",
+                    ));
+                }
+                None
+            }
+        };
+        match pending {
+            Some(mut pending) if pending.marked.as_deref().is_some_and(|c| Some(c) != keeps) => {
+                pending.over = true;
+                pending::save(dir, &pending)?;
+            }
+            _ => pending::remove(dir, &target.repository, target.number)?,
+        }
+        Ok(had)
     }
 }
 
