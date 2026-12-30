@@ -12,7 +12,8 @@ pub struct WorkflowRun {
     run_number: u64,
     head_sha: String,
     head_branch: Option<String>,
-    /// Empty for those from forks.
+    /// The open ones with its branch, whichever of them it is for. Empty for those from
+    /// forks.
     #[serde(default)]
     pull_requests: Vec<Number>,
 }
@@ -43,8 +44,9 @@ impl WorkflowRun {
             && self.head_sha == old.head_sha
             && self.head_branch == old.head_branch
             && self.pull_requests == old.pull_requests
-            // Two of forks can share all of this, and still be merged into other branches.
-            && (!self.event.starts_with("pull_request") || !self.pull_requests.is_empty())
+            // Without exactly one, two runs can be for different ones, which are merged into
+            // different branches.
+            && (!self.event.starts_with("pull_request") || self.pull_requests.len() == 1)
     }
 }
 
@@ -153,22 +155,24 @@ mod tests {
     }
 
     #[test]
-    fn a_run_for_a_fork_does_not_say_which_pull_request_it_is_for() {
+    fn a_run_has_to_say_which_pull_request_it_is_for() {
         let checks = [check("test", 1, true), check("test", 2, false)];
-        let runs = |event: &str| {
+        let runs = |event: &str, pulls: &[u64]| {
             [(1, 10), (2, 11)].map(|(suite, number)| WorkflowRun {
                 event: event.into(),
-                pull_requests: vec![],
+                pull_requests: pulls.iter().map(|&number| Number { number }).collect(),
                 ..run(suite, 5, number)
             })
         };
-        assert_eq!(replaced(&checks, &runs("pull_request")), [false, false]);
-        assert_eq!(
-            replaced(&checks, &runs("pull_request_target")),
-            [false, false]
-        );
+        for event in ["pull_request", "pull_request_target"] {
+            assert_eq!(replaced(&checks, &runs(event, &[7])), [true, false]);
+            // From a fork, or with a branch that two of them have.
+            for pulls in [&[][..], &[7, 8]] {
+                assert_eq!(replaced(&checks, &runs(event, pulls)), [false, false]);
+            }
+        }
         // Without a pull request, the branch says enough.
-        assert_eq!(replaced(&checks, &runs("push")), [true, false]);
+        assert_eq!(replaced(&checks, &runs("push", &[])), [true, false]);
     }
 
     #[test]
