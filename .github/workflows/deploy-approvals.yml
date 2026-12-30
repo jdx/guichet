@@ -34,7 +34,8 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false
-      - run: mise run test-approvals
+      # The tests already passed on the pull request. `main` only takes what passed them.
+      - run: mise run build-approvals
       # Prepare the multipart request without any production credentials.
       - working-directory: crates/guichet-approve/worker
         run: mise x node@24 npm:wrangler@4.177.0 -- wrangler deploy --dry-run --keep-vars --outfile "$RUNNER_TEMP/worker.bin"
