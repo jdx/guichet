@@ -23,6 +23,8 @@ pub struct World {
     /// The files of these pull requests, instead of `files`.
     pub files_of: BTreeMap<u64, Vec<Value>>,
     pub check_runs: Vec<Value>,
+    /// Runs of workflows. `None` answers with an error.
+    pub workflow_runs: Option<Vec<Value>>,
     /// What the newest commit of each pull request was made on top of, if that
     /// isn't what it goes into.
     pub parents: BTreeMap<u64, String>,
@@ -451,6 +453,10 @@ fn respond(
                 .collect();
             json!({ "total_count": runs.len(), "check_runs": runs })
         }
+        ("GET", ["repos", "example", "widget", "actions", "runs"]) => match &world.workflow_runs {
+            Some(runs) => json!({ "total_count": runs.len(), "workflow_runs": runs }),
+            None => return (StatusCode::FORBIDDEN, "no").into_response(),
+        },
         ("GET", ["repos", "example", "widget", "commits", _, "status"]) => {
             json!({ "state": "pending", "total_count": 0 })
         }

@@ -129,7 +129,7 @@ and what is below in a stack.
   them first.
 - A PR in a stack needs those below it, in the same confirmation or approved
   before. The lowest one can be approved by itself. If a PR isn't up to date
-  with the one below, rebase the stack first.
+  with the one below, rebase it or merge the lower branch into it.
 - The passkey confirms exactly what the page showed. The Worker looks at each
   PR again right before it marks it. If there is a new commit, another base or
   another order in the stack, that one isn't approved, and the page says why.

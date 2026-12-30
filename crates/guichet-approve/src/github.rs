@@ -10,6 +10,7 @@ use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 pub use guichet_approval::github::*;
+use guichet_core::RunCheck;
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::SystemRandom;
@@ -141,6 +142,10 @@ impl GitHub {
     #[cfg(test)]
     pub fn checks(&self, repository: &str, commit: &str) -> Result<Checks> {
         wait(Api(self).checks(repository, commit))
+    }
+
+    pub fn replaced(&self, repository: &str, commit: &str, checks: &[RunCheck<'_>]) -> Vec<bool> {
+        wait(Api(self).replaced(repository, commit, checks))
     }
 
     pub fn threads_block(&self, repository: &str, branch: &str) -> Result<bool> {

@@ -4,6 +4,7 @@
 //! other. It has no key and opens no connection: a [`Host`] does that.
 
 use crate::done::Change;
+use guichet_core::{RunCheck, WorkflowRuns, workflow_runs_of};
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::fmt::rfc2822::DateTimeParser;
 use jiff::{SignedDuration, Timestamp};
@@ -262,6 +263,12 @@ struct CheckRun {
     head_sha: String,
     conclusion: Option<String>,
     app: Option<AppId>,
+    check_suite: Option<SuiteId>,
+}
+
+#[derive(Deserialize)]
+struct SuiteId {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -388,7 +395,7 @@ impl<H: Host> Api<'_, H> {
             ensure!(
                 upper.base.sha == lower.head.sha
                     && self.contains(repository, upper, &lower.head.sha).await?,
-                "#{} isn't up to date with #{}. Rebase the stack first",
+                "#{0} isn't up to date with #{1}. Rebase it, or merge the branch of #{1} into it",
                 upper.number,
                 lower.number
             );
@@ -524,10 +531,18 @@ impl<H: Host> Api<'_, H> {
         let path = format!("/repos/{repository}/commits/{commit}/status");
         let statuses = self.read::<Combined>(repository, &path).await;
 
+        let known: Vec<_> = (runs.iter())
+            .map(|run| RunCheck {
+                name: &run.name,
+                suite: run.check_suite.as_ref().map(|suite| suite.id),
+                cancelled: run.conclusion.as_deref() == Some("cancelled"),
+            })
+            .collect();
+        let replaced = self.replaced(repository, commit, &known).await;
         let (check_name, app_id) = self.0.own_check();
         let mut checks = Checks::default();
         let mut newest = 0;
-        for run in runs {
+        for (run, replaced) in runs.into_iter().zip(replaced) {
             let conclusion = run.conclusion.as_deref();
             if run.name == check_name && run.app.is_some_and(|app| app.id == app_id) {
                 if run.id > newest {
@@ -537,6 +552,9 @@ impl<H: Host> Api<'_, H> {
                         _ => Conclusion::Failure,
                     });
                 }
+                continue;
+            }
+            if replaced {
                 continue;
             }
             match conclusion {
@@ -556,6 +574,23 @@ impl<H: Host> Api<'_, H> {
             },
         }
         Ok(checks)
+    }
+
+    /// Which of the `checks` of `commit` don't count, because a newer run of their
+    /// workflow took their place. GitHub is only asked if one was cancelled. If it
+    /// doesn't say, all of them count.
+    pub async fn replaced(
+        &self,
+        repository: &str,
+        commit: &str,
+        checks: &[RunCheck<'_>],
+    ) -> Vec<bool> {
+        let mut runs = WorkflowRuns::default();
+        if checks.iter().any(|check| check.cancelled) {
+            let path = format!("/{}", workflow_runs_of(repository, commit));
+            runs = self.read(repository, &path).await.unwrap_or_default();
+        }
+        guichet_core::replaced(checks, &runs.workflow_runs)
     }
 
     /// The latest opinion of everyone who reviewed.

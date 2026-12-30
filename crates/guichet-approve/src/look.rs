@@ -6,6 +6,7 @@
 
 use crate::github::{GitHub, Host, Pull};
 use guichet_approval::done::{Account, Change, Check, Post, Seen, Thread};
+use guichet_core::RunCheck;
 use jdx_err::{Result, ensure, err};
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -29,7 +30,7 @@ query($owner: String!, $name: String!, $number: Int!,
         contexts(first: 100, after: $checks) { pageInfo { hasNextPage endCursor } nodes {
           __typename
           ... on CheckRun { name status conclusion title summary completedAt
-            checkSuite { app { databaseId slug } } }
+            checkSuite { databaseId app { databaseId slug } } }
           ... on StatusContext { context state createdAt }
         } }
       } } } }
@@ -163,7 +164,9 @@ enum Context {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Suite {
+    database_id: Option<u64>,
     app: Option<AppData>,
 }
 
@@ -299,9 +302,14 @@ pub fn look_at(
             commit.oid == pull.head.sha,
             "GitHub answered with another commit"
         );
-        let contexts = commit.status_check_rollup.map(|r| r.contexts.nodes);
-        checks
-            .extend((contexts.into_iter().flatten()).filter_map(|c| check(c, github.own_check())));
+        let contexts = (commit.status_check_rollup).map_or(Vec::new(), |r| r.contexts.nodes);
+        let known: Vec<_> = contexts.iter().map(run_check).collect();
+        let replaced = github.replaced(repository, &commit.oid, &known);
+        checks.extend(
+            (contexts.into_iter().zip(replaced))
+                .filter(|(_, replaced)| !replaced)
+                .filter_map(|(context, _)| check(context, github.own_check())),
+        );
     }
     let threads = (answer.review_threads.nodes.into_iter())
         .map(|thread| {
@@ -469,6 +477,27 @@ impl<T> List<T> {
             },
             nodes: Vec::new(),
         }
+    }
+}
+
+/// What tells whether a newer check took its place.
+fn run_check(context: &Context) -> RunCheck<'_> {
+    match context {
+        Context::CheckRun {
+            name,
+            conclusion,
+            check_suite,
+            ..
+        } => RunCheck {
+            name,
+            suite: check_suite.database_id,
+            cancelled: conclusion.as_deref() == Some("CANCELLED"),
+        },
+        Context::StatusContext { context, .. } => RunCheck {
+            name: context,
+            suite: None,
+            cancelled: false,
+        },
     }
 }
 

@@ -1733,6 +1733,47 @@ fn nothing_is_approved_without_the_log() {
     );
 }
 
+/// A run of a workflow for #7, and the check suite that it has.
+fn workflow_run(suite: u64, workflow: u64, number: u64) -> Value {
+    json!({
+        "check_suite_id": suite, "workflow_id": workflow, "event": "pull_request",
+        "run_number": number, "head_sha": commit('a'), "head_branch": "fix-7",
+        "pull_requests": [{ "number": 7 }],
+    })
+}
+
+#[test]
+fn a_newer_run_takes_the_place_of_a_cancelled_one() {
+    let setup = Setup::new();
+    let run = |suite: u64, conclusion: Value| {
+        json!({
+            "id": suite, "name": "test", "head_sha": commit('a'), "conclusion": conclusion,
+            "app": { "id": 1 }, "check_suite": { "id": suite },
+        })
+    };
+    // How many passed, are running and failed.
+    let counts = |new: Option<Value>, workflows: Option<Vec<Value>>| {
+        let mut world = setup.github.world();
+        world.check_runs = vec![run(1, json!("cancelled"))];
+        world.check_runs.extend(new.map(|new| run(2, new)));
+        world.workflow_runs = workflows;
+        drop(world);
+        let checks = (setup.app.desk.github)
+            .checks(REPOSITORY, &commit('a'))
+            .unwrap();
+        (checks.passed, checks.running, checks.failed.len())
+    };
+    let both = || Some(vec![workflow_run(1, 5, 10), workflow_run(2, 5, 11)]);
+    assert_eq!(counts(Some(json!("success")), both()), (1, 0, 0));
+    assert_eq!(counts(Some(json!("failure")), both()), (0, 0, 1));
+    assert_eq!(counts(Some(Value::Null), both()), (0, 1, 0));
+    assert_eq!(counts(None, both()), (0, 0, 1));
+    // The same name in another workflow, and if GitHub doesn't say.
+    let others = Some(vec![workflow_run(1, 5, 10), workflow_run(2, 6, 11)]);
+    assert_eq!(counts(Some(json!("success")), others), (1, 0, 1));
+    assert_eq!(counts(Some(json!("success")), None), (1, 0, 1));
+}
+
 #[test]
 fn a_mark_with_the_same_name_from_another_app_does_not_count() {
     let setup = Setup::new();

@@ -7,7 +7,9 @@
 use crate::budget::{Careful, MOST_REQUESTS};
 use crate::look::{People, Post, User, Word, read};
 use crate::work::follow;
-use guichet_core::{Blocker, Facts, Size, Talk};
+use guichet_core::{
+    Blocker, Facts, RunCheck, Size, Talk, WorkflowRuns, replaced, workflow_runs_of,
+};
 use guichet_github::GitHub;
 use guichet_store::{DuePull, Found, Store};
 use jdx_err::{Result, WrapErr, bail};
@@ -259,7 +261,7 @@ async fn look(
         _ => talk(github, at, people, settings, now).await?,
     };
     let mut blockers = checks.blockers;
-    if let Some(blocker) = obstacle(&pull, checks.approved) {
+    if let Some(blocker) = obstacle(&pull, checks.approved, checks.replaced) {
         blockers.push(blocker);
     }
     let ready = blockers.is_empty() && talk.blockers.is_empty();
@@ -368,13 +370,15 @@ async fn can_merge(github: &impl GitHub, repo: &str) -> Result<bool> {
 
 /// Why GitHub wouldn't merge it, as far as `mergeable_state` says. What `blocked` means
 /// takes another request.
-fn obstacle(pull: &PullRequest, approved: Option<bool>) -> Option<Blocker> {
+fn obstacle(pull: &PullRequest, approved: Option<bool>, replaced: bool) -> Option<Blocker> {
     let state = pull.mergeable_state.as_deref().unwrap_or("unknown");
     match (pull.mergeable, state) {
         (Some(false), _) | (_, "dirty") => Some(Blocker::Conflict),
         (Some(true), "clean" | "has_hooks" | "blocked") => None,
         // An approval that isn't required, and that the user hasn't given or took back.
         (Some(true), "unstable") if approved == Some(false) => None,
+        // GitHub counts a cancelled check that a newer one replaced. All others were looked at.
+        (Some(true), "unstable") if replaced => None,
         (Some(true), "unstable") => Some(Blocker::Blocked(
             "GitHub says that something hasn't passed".into(),
         )),
@@ -394,6 +398,8 @@ struct Checks {
     reviewers: BTreeMap<String, Timestamp>,
     /// `None` if there is no such check.
     approved: Option<bool>,
+    /// Whether one was left out, because a newer one took its place.
+    replaced: bool,
     /// When the first one began.
     began: Option<Timestamp>,
 }
@@ -432,7 +438,13 @@ struct CheckRun {
     started_at: Option<Timestamp>,
     conclusion: Option<String>,
     app: Option<App>,
+    check_suite: Option<Suite>,
     output: Output,
+}
+
+#[derive(Deserialize)]
+struct Suite {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -492,11 +504,31 @@ async fn checks(
         began: runs.iter().filter_map(|run| run.started_at).min(),
         ..Checks::default()
     };
+    let known: Vec<_> = (runs.iter())
+        .map(|run| RunCheck {
+            name: &run.name,
+            suite: run.check_suite.as_ref().map(|suite| suite.id),
+            cancelled: run.conclusion.as_deref() == Some("cancelled"),
+        })
+        .collect();
+    let mut workflows = WorkflowRuns::default();
+    if known.iter().any(|check| check.cancelled) {
+        let res = follow(github, &workflow_runs_of(repo, head), None).await?;
+        // If GitHub doesn't say, every check counts.
+        if res.status == 200 {
+            workflows = read(&res)?;
+        }
+    }
+    let replaced = replaced(&known, &workflows.workflow_runs);
     let mut running = 0;
     let mut failed = Vec::new();
-    for run in runs {
+    for (run, replaced) in runs.into_iter().zip(replaced) {
         if run.head_sha != head {
             bail!("GitHub answered with another commit");
+        }
+        if replaced {
+            checks.replaced = true;
+            continue;
         }
         let conclusion = run.conclusion.as_deref();
         let slug = run.app.as_ref().map_or("", |app| &app.slug);
@@ -1516,6 +1548,52 @@ mod tests {
         let world = World::new();
         world.answer(RUNS, runs(&[]));
         assert_eq!(world.state().0, Working);
+    }
+
+    #[test]
+    fn a_newer_run_takes_the_place_of_a_cancelled_one() {
+        const WORKFLOWS: &str = "repos/example/widget/actions/runs?head_sha=abc&per_page=100";
+        let workflow = |suite: u64, workflow: u64, number: u64| {
+            json!({ "check_suite_id": suite, "workflow_id": workflow, "event": "pull_request",
+                "run_number": number, "head_sha": "abc", "head_branch": "fix",
+                "pull_requests": [{ "number": 7 }] })
+        };
+        let test = |suite: u64, conclusion: Option<&str>| {
+            let mut test = test_run(conclusion);
+            test["check_suite"] = json!({ "id": suite });
+            test
+        };
+        let with = |list: &[Value], workflows: &[Value]| {
+            let world = World::new();
+            world.answer(RUNS, runs(list));
+            world.answer(WORKFLOWS, json!({ "workflow_runs": workflows }));
+            // GitHub counts the cancelled one.
+            world.change(PULL, json!({ "mergeable_state": "unstable" }));
+            world.state()
+        };
+        let old = || test(1, Some("cancelled"));
+        let both = [workflow(1, 5, 10), workflow(2, 5, 11)];
+        let failed = (Settled, "failed: test".to_string());
+        assert_eq!(with(&[old(), test(2, Some("success"))], &both).0, Ready);
+        assert_eq!(with(&[old(), test(2, Some("failure"))], &both), failed);
+        // The cancelled one doesn't count as a finished check either.
+        let (state, why) = with(&[old(), test(2, None)], &both);
+        assert_eq!(state, Working);
+        assert!(why.contains("1 check still running"), "{why}");
+        // Nothing took its place, or only a check of another workflow.
+        assert!(with(&[old()], &both).1.contains("failed: test"));
+        let others = [workflow(1, 5, 10), workflow(2, 6, 11)];
+        let passed = || test(2, Some("success"));
+        assert!(with(&[old(), passed()], &others).1.contains("failed: test"));
+        assert!(with(&[old(), passed()], &[]).1.contains("failed: test"));
+
+        // GitHub doesn't say.
+        let world = World::new();
+        world.answer(RUNS, runs(&[old(), passed()]));
+        assert_eq!(world.state(), failed);
+        // It is only asked if there is a cancelled one.
+        let world = World::new();
+        assert!(world.run(0).unwrap().iter().all(|path| path != WORKFLOWS));
     }
 
     #[test]

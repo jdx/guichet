@@ -12,6 +12,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+guichet-core.workspace = true
 jdx-err.workspace = true
 futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
