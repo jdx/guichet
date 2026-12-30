@@ -528,7 +528,50 @@ fn a_mark_goes_even_if_its_file_cannot_be_read() {
     setup.pass();
     let file = setup.dir.path().join("when-done/example+widget+7.json");
     during_mark(&setup, || std::fs::write(&file, "{").unwrap());
-    assert_eq!(setup.conclusions()[..2], ["success", "failure"]);
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert_eq!(setup.last_entry().event, Event::Withdrawn);
+}
+
+#[test]
+fn a_late_merge_is_reported_even_if_its_file_cannot_be_read() {
+    let setup = setup();
+    setup.pass();
+    let file = setup.dir.path().join("when-done/example+widget+7.json");
+    during_mark(&setup, || {
+        std::fs::write(&file, "{").unwrap();
+        setup.github.change(7, |pull| {
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+    });
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    assert!(entry.detail.is_some());
+}
+
+#[test]
+fn a_withdrawal_reaches_github_even_if_its_go_ahead_stays() {
+    let setup = setup();
+    setup.confirm("approve", &seven());
+    setup.confirm("when-done", &seven());
+    // The new version of the file can't be written.
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('c'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let file = setup.dir.path().join("when-done/example+widget+7.json");
+    std::fs::create_dir(file.with_extension("new")).unwrap();
+    let done = setup.confirm("withdraw", &seven()).json();
+    let last = setup.github.marks().pop().unwrap();
+    assert_eq!(last["conclusion"], "failure");
+    assert_eq!(last["head_sha"], commit('a'));
+    let outcome = &done["outcomes"][0];
+    assert_eq!(outcome["done"], false, "{done}");
+    let message = outcome["message"].to_string();
+    assert!(
+        message.contains("Approval withdrawn, but its go-ahead couldn't be ended"),
+        "{message}"
+    );
 }
 
 #[test]

@@ -439,16 +439,18 @@ impl Desk {
         // What can't be read is one too.
         let saved = pending::get(&self.config.dir, &target.repository, target.number);
         let mut ended = false;
+        let mut not_ended = None;
         let valid = match action {
             Action::Approve => self.can_approve(target, all, settled)?,
-            Action::Withdraw => match self.drop_go_ahead(target, None, all) {
-                // Whether GitHub can be asked doesn't matter for that.
-                Ok(()) => {
-                    ended = !matches!(saved, Ok(None));
-                    self.can_withdraw(target)
+            Action::Withdraw => {
+                // Neither waits for the other: the mark goes even if this fails, and this
+                // is done even if GitHub can't be asked.
+                match self.drop_go_ahead(target, None, all) {
+                    Ok(()) => ended = !matches!(saved, Ok(None)),
+                    Err(e) => not_ended = Some(format!("its go-ahead couldn't be ended: {e:#}")),
                 }
-                Err(e) => Err(format!("its go-ahead couldn't be ended: {e:#}")),
-            },
+                self.can_withdraw(target)
+            }
             Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
         };
         let log = |event, check_run, detail: Option<&str>| {
@@ -519,7 +521,11 @@ impl Desk {
                 }
             }
         };
-        let mut message = message;
+        let (mut done, mut message) = (done, message);
+        if let Some(problem) = not_ended {
+            message += &format!(", but {problem}");
+            done = false;
+        }
         if ended && !done {
             message += ". Its go-ahead is over all the same";
         }

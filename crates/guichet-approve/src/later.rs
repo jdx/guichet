@@ -444,9 +444,10 @@ impl Desk {
                 std::thread::sleep(self.pace);
             }
             let _turn = self.turn();
-            let saved = match pending::get(&self.config.dir, repository, number) {
-                Err(_) if pending.marked.is_some() => Some(pending.clone()),
-                saved => saved?,
+            // No later round looks at one that can't be read, so all is done now.
+            let (saved, lost) = match pending::get(&self.config.dir, repository, number) {
+                Err(e) if pending.marked.is_some() => (Some(pending.clone()), Some(e)),
+                saved => (saved?, None),
             };
             let Some(commit) = saved
                 .filter(|now| now.confirmation == pending.confirmation)
@@ -459,15 +460,27 @@ impl Desk {
                 (self.github).mark(repository, &commit, Conclusion::Failure, Why::GoAhead, id);
             match result {
                 Ok(run) => {
-                    self.change(pending, |now| now.taken_back = true)?;
+                    if lost.is_none() {
+                        self.change(pending, |now| now.taken_back = true)?;
+                    }
                     self.log(pending, Event::Withdrawn, &commit, Some(run), None)?;
                     // GitHub may have been faster. If that isn't known, the next round
                     // looks again, because the mark is only forgotten below.
-                    let pull = self.github.pull(repository, number)?;
-                    let merged = pull.merged_at.is_some();
+                    let mut pull = self.github.pull(repository, number);
+                    for _ in 1..TRIES {
+                        if pull.is_ok() || lost.is_none() {
+                            break;
+                        }
+                        std::thread::sleep(self.pace);
+                        pull = self.github.pull(repository, number);
+                    }
+                    let merged = pull?.merged_at.is_some();
                     if merged {
                         let detail = Some(TOO_LATE.into());
                         self.log(pending, Event::Merged, &commit, None, detail)?;
+                    }
+                    if let Some(e) = lost {
+                        return Err(e);
                     }
                     self.change(pending, |now| {
                         now.marked = None;
