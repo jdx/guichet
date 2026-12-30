@@ -1,5 +1,5 @@
 # Starts a release from the newest commit on main that passed CI, on a branch of
-# its own. release.yml then tests it, publishes it and merges it back.
+# its own, and then release.yml, which tests, publishes and merges it back.
 name: start-release
 
 on:
@@ -16,6 +16,7 @@ permissions: {}
 concurrency:
   group: release-branch
   cancel-in-progress: false
+  queue: max
 
 env:
   MBX_DISABLE: "1"
@@ -27,6 +28,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      branch: ${{ steps.start.outputs.branch }}
+      status: ${{ steps.start.outputs.status }}
     steps:
       # GitHub starts no workflows for what the built-in token pushes.
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
@@ -46,6 +50,23 @@ jobs:
         with:
           cache: false
       - uses: jdx/communique/release-start@dd02d6a4bfed3d703be1490f5b63f1dca68d43b8 # v1.14.0
+        id: start
         with:
           token: ${{ steps.app.outputs.token }}
           replace: ${{ inputs.replace }}
+
+  # A run on main, for the commit on the release branch. If the release exists
+  # already, an earlier run may have stopped before this.
+  publish:
+    needs: start
+    if: contains(fromJSON('["started", "replaced", "exists"]'), needs.start.outputs.status)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run release.yml --ref main --field "branch=$BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.start.outputs.branch }}

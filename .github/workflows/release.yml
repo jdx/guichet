@@ -1,42 +1,56 @@
-# Tests a release branch, publishes its commit and merges it back into main.
-# start-release.yml makes the branch.
+# Tests the commit of a release branch, publishes it and merges it back into main.
+# start-release.yml makes the branch and starts this.
 #
-# Keep the name of this file. The packslip is signed with it, and installers such
-# as mise refuse a release that another workflow has signed.
+# This runs on main, not on the release branch, and has to keep its file name. The
+# packslip is signed with both, and installers such as mise can refuse a release
+# with another signer. A workflow changed on another branch can't sign one then.
 #
 # If a run stops halfway, repeat its failed jobs. Nothing is public before the last
-# step of `publish`. Once the tag exists, a run only merges the release back.
+# step of `publish`. After a push to the release branch, start a new run. Once the
+# tag exists, a run only merges the release back.
 name: release
 
 on:
-  push:
-    branches: ["release/**"]
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Release branch, such as release/1.2.3
+        required: true
+        type: string
 
 permissions: {}
 
 # ci.yml has its own group, made of this workflow's name and the branch.
 concurrency:
-  group: release-caller-${{ github.ref }}
+  group: publish-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   # Resolving a conflict pushes to the branch again, after the release is out.
-  # That push only runs the tests and then merges the release back.
+  # A run for that only runs the tests and then merges the release back.
   plan:
-    if: github.repository == 'jdx/guichet'
+    if: github.repository == 'jdx/guichet' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
         run: |
-          tag="v${GITHUB_REF_NAME#release/}"
+          if [[ ! $BRANCH =~ ^release/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::not a release branch: $BRANCH"
+            exit 1
+          fi
+          tag="v${BRANCH#release/}"
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)
           publish=true
           tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
           if grep -qxF "refs/tags/$tag" <<<"$tags"; then
@@ -44,19 +58,21 @@ jobs:
           else
             # Only publish what `communique release start` made. It couldn't be
             # merged back otherwise.
-            message=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.message)
+            message=$(gh api "repos/$GITHUB_REPOSITORY/commits/$commit" --jq .commit.message)
             if ! grep -q '^Release-source: ' <<<"$message"; then
-              echo "::error::$GITHUB_SHA wasn't made by start-release. Merge the change into main and start the release again, with replace"
+              echo "::error::$commit wasn't made by start-release. Merge the change into main and start the release again, with replace"
               exit 1
             fi
           fi
-          printf 'tag=%s\npublish=%s\n' "$tag" "$publish" | tee -a "$GITHUB_OUTPUT"
+          printf 'tag=%s\ncommit=%s\npublish=%s\n' "$tag" "$commit" "$publish" | tee -a "$GITHUB_OUTPUT"
 
   test:
     needs: plan
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.commit }}
 
   build:
     needs: plan
@@ -64,6 +80,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/release-build.yml
+    with:
+      ref: ${{ needs.plan.outputs.commit }}
 
   publish:
     needs: [plan, test, build]
@@ -74,6 +92,7 @@ jobs:
     concurrency:
       group: release-branch
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       id-token: write
@@ -82,13 +101,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.plan.outputs.tag }}
+      BRANCH: ${{ inputs.branch }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
     steps:
       # Building took a while. The branch may be another one by now.
       - name: Check that this is still the release
         run: |
-          head=$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
-          if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "::error::$GITHUB_REF_NAME is now at $head, so $GITHUB_SHA isn't published"
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          if [[ "$head" != "$COMMIT" ]]; then
+            echo "::error::$BRANCH is now at $head, so $COMMIT isn't published"
             exit 1
           fi
           tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
@@ -99,6 +120,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
@@ -119,13 +141,14 @@ jobs:
           drafts=$(gh api --paginate "repos/$GH_REPO/releases" \
             --jq '.[] | select(.draft and .tag_name == env.TAG) | .id')
           for id in $drafts; do gh api --method DELETE "repos/$GH_REPO/releases/$id"; done
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" \
+          gh release create "$TAG" --draft --target "$COMMIT" --title "$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" dist/*
       # The signed list of what belongs to the release. mise installs the program
       # and the skill from it, so both always have the same version.
       - uses: jdx/packslip@0143771ed20a611e46ce3df90b8a60655a75af0b # v1.12.2
         with:
           tag: ${{ needs.plan.outputs.tag }}
+          commit: ${{ needs.plan.outputs.commit }}
           artifacts: dist/guichet-*.tar.gz
           bin: guichet
           resources: |
@@ -135,6 +158,17 @@ jobs:
             completion/fish=asset:dist/guichet.fish
             completion/powershell=asset:dist/guichet.powershell
             skill/guichet=repo:skills/guichet
+      - name: Check who signed the packslip
+        run: |
+          set -o pipefail
+          expected="URI:https://github.com/$GH_REPO/.github/workflows/release.yml@refs/heads/main"
+          signer=$(gh release download "$TAG" --pattern packslip.sigstore.json --output - |
+            jq -r .verificationMaterial.certificate.rawBytes | base64 -d |
+            openssl x509 -inform DER -noout -ext subjectAltName | tail -n 1 | tr -d ' ')
+          if [[ "$signer" != "$expected" ]]; then
+            echo "::error::the packslip is signed by $signer, not by $expected"
+            exit 1
+          fi
       - name: Publish the release
         run: gh release edit "$TAG" --draft=false
 
@@ -162,21 +196,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       # With a conflict, GitHub starts no checks on the pull request, so look for
-      # one before waiting. The action only merges the commit of this run. A newer
-      # one has its own run.
+      # one before waiting. Only the tested commit is merged. A newer one needs a
+      # run of its own.
       - uses: jdx/communique/release-finish@dd02d6a4bfed3d703be1490f5b63f1dca68d43b8 # v1.14.0
         with:
           token: ${{ steps.app.outputs.token }}
+          release: ${{ needs.plan.outputs.tag }}
+          tested-commit: ${{ needs.plan.outputs.commit }}
           dry-run: true
       # The pull request runs CI too, and main requires it.
       - name: Wait for the check that main requires
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           for _ in $(seq 60); do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=final" \
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/check-runs?check_name=final" \
               --jq '.check_runs[0] | .conclusion // .status // "missing"')
             echo "final: $result"
             case $result in
@@ -190,3 +228,5 @@ jobs:
       - uses: jdx/communique/release-finish@dd02d6a4bfed3d703be1490f5b63f1dca68d43b8 # v1.14.0
         with:
           token: ${{ steps.app.outputs.token }}
+          release: ${{ needs.plan.outputs.tag }}
+          tested-commit: ${{ needs.plan.outputs.commit }}
