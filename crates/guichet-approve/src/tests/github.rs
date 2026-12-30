@@ -74,6 +74,8 @@ pub struct World {
     pub query_errors: Vec<Value>,
     /// Give the pull request this commit once GraphQL has answered.
     pub push_after_query: Option<String>,
+    /// Change this about the pull request then, in the same second.
+    pub change_after_query: Option<(&'static str, Value)>,
     /// The app may not read issues.
     pub no_issues: bool,
     /// How often GraphQL was asked.
@@ -150,6 +152,11 @@ fn graphql(world: &mut World, body: &Value) -> Value {
     if let Some(new) = world.push_after_query.take() {
         for pull in world.pulls.values_mut() {
             pull["head"]["sha"] = new.clone().into();
+        }
+    }
+    if let Some((name, value)) = world.change_after_query.take() {
+        for pull in world.pulls.values_mut() {
+            pull[name] = value.clone();
         }
     }
     // Only with a mark that still counts.

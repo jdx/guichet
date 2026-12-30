@@ -36,6 +36,8 @@ pub struct Listing {
     pub log_problem: Option<String>,
     /// Repositories whose list is missing or incomplete.
     pub incomplete: Vec<Refused>,
+    /// Go-aheads that are over and need the owner, in repositories that can't be read.
+    pub stopped: Vec<Stopped>,
     /// Whether no repository could be read.
     pub down: bool,
     pub choices: Vec<Choice>,
@@ -127,6 +129,15 @@ pub struct Approved {
     pub target: Target,
     pub pull: Pull,
     pub state: State,
+    /// Why its go-ahead ended, although its mark is still there.
+    pub ended: Option<String>,
+}
+
+/// A go-ahead that is over, as far as that is known without GitHub.
+pub struct Stopped {
+    pub repository: String,
+    pub number: u64,
+    pub why: String,
 }
 
 /// Something that can't be approved, and why.

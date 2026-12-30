@@ -52,6 +52,19 @@ fn merged(dir: &Path, now: Timestamp) -> Result<Vec<Merged>> {
     Ok(found)
 }
 
+/// Those of one repository.
+fn stopped(dir: &Path, repository: &str) -> Result<Vec<Stopped>> {
+    let all = pending::all(dir)?.into_iter().flatten();
+    Ok(all
+        .filter(|one| one.repository == repository && !one.asks.is_empty() && !one.over)
+        .map(|one| Stopped {
+            repository: one.repository,
+            number: one.number,
+            why: one.asks.join(", "),
+        })
+        .collect())
+}
+
 #[derive(Default)]
 pub struct Cache {
     /// Held while GitHub is asked.
@@ -170,6 +183,10 @@ fn list(desk: &Desk) -> Listing {
             }
             Err(e) => {
                 incomplete(format!("Could not read this repository: {e:#}"));
+                match stopped(&desk.config.dir, repository) {
+                    Ok(stopped) => listing.stopped.extend(stopped),
+                    Err(e) => incomplete(format!("Could not read its go-aheads: {e:#}")),
+                }
                 continue;
             }
         };
@@ -222,10 +239,17 @@ fn row(
         ..Refused::new(repository, pull.number, &reason)
     };
     if state.approved() {
+        let ended = match pending::get(&desk.config.dir, repository, pull.number) {
+            Ok(pending) => pending
+                .filter(|pending| !pending.over && !pending.asks.is_empty())
+                .map(|pending| pending.asks.join(", ")),
+            Err(e) => Some(format!("it can't be read: {e:#}")),
+        };
         return Row::Approved(Box::new(Approved {
             target: Target::of(repository, pull),
             pull: pull.clone(),
             state,
+            ended,
         }));
     }
     let asks = match pending::get(&desk.config.dir, repository, pull.number) {
@@ -239,6 +263,7 @@ fn row(
                     target: Target::of(repository, pull),
                     pull: pull.clone(),
                     state,
+                    ended: None,
                 },
                 since: pending.go.commit,
                 waits: known.waits,
