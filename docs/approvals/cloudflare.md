@@ -228,3 +228,26 @@ passkey verification. It requests a separate deployment token restricted to
 one repository. The Durable Object records the attempt in `previews` before
 sending the callback. A row still marked `sending` has an unknown outcome.
 Check GitHub before trying again. Remove `PREVIEW` to disable the feature.
+
+### If GitHub hides Subscribe to events
+
+In the App's **General** settings, enable **Webhook → Active** and save a
+webhook URL before returning to **Permissions & events**. The Events read
+permission is unrelated. If you have no receiver, create a separate empty
+Worker with a public workers.dev address, no secrets and no bindings. This
+example acknowledges POSTs at `/github` without reading the payload.
+
+```js
+export default {
+  fetch(request) {
+    const delivery = request.method === "POST" && new URL(request.url).pathname === "/github";
+    return new Response(null, { status: delivery ? 204 : 404 });
+  },
+};
+```
+
+Use that Worker's HTTPS address with `/github` appended. Leave SSL verification
+enabled. Anyone can get a 204 here. It never means approval. This endpoint
+must stay independent of the approval Worker. If you ever process deliveries,
+[verify their signatures](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+before acting on any data.
