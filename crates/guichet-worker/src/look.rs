@@ -44,18 +44,23 @@ pub async fn run(
         }
         match look(github, at, &people, now).await {
             Ok(look) => {
+                // Someone may have claimed it during the look, and their claim can't end
+                // before it began.
+                let now = clock();
                 let again = match at.was_notified() {
                     _ if at.waits(&look) => Some(now + AGAIN),
                     true => Some(now + SETTLED),
                     false => None,
                 };
-                store.looked(at, &look, again).await?;
+                store.looked(at, &look, again, now).await?;
             }
             // Most likely, GitHub fails or refuses. So this doesn't ask for the next one
             // right away.
             Err(err) => {
                 let failed = Look::Failed(format!("{err:#}"));
-                store.looked(at, &failed, Some(now + AFTER_FAILURE)).await?;
+                store
+                    .looked(at, &failed, Some(now + AFTER_FAILURE), now)
+                    .await?;
                 return Err(err);
             }
         }
@@ -172,7 +177,7 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>, now: Timestam
             .is_some_and(|user| people.is_my_name(&user.login)),
         ..State::default()
     };
-    let closed_at = thing.closed_at.filter(|_| state.closed);
+    state.closed_at = thing.closed_at.filter(|_| state.closed);
     let opening = thing.created_at;
     // GitHub doesn't say when a discussion was closed, only that it was after this.
     state.open_at = if state.closed {
@@ -208,7 +213,7 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>, now: Timestam
     };
     if let Some(word) = words.into_iter().max_by_key(|word| word.at) {
         state.waiting = !people.is_me(&word)
-            && match closed_at {
+            && match state.closed_at {
                 Some(closed) => word.at > closed,
                 // If this can't tell, it is better to show too much.
                 None => !state.closed || word.at > state.open_at.unwrap_or(opening),
@@ -273,7 +278,7 @@ pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guichet_core::Kind;
+    use guichet_core::{Kind, Link, Start, Subject, Worker};
     use guichet_store::ready;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -407,6 +412,154 @@ mod tests {
             .iter()
             .map(|(by, at)| format!(r#"{{"user":{},"{name}":"{}"}}"#, user(by), time(*at)));
         format!("[{}]", posts.collect::<Vec<_>>().join(","))
+    }
+
+    #[test]
+    fn closing_something_ends_the_claim_on_it() {
+        for (kind, path) in [("Issue", "issues/7"), ("Discussion", "discussions/7")] {
+            let world = World::new();
+            let claim = |second| {
+                let link = Link::parse("example/widget#7").unwrap();
+                let item = ready(world.store.find(&link)).unwrap().unwrap();
+                let who = Worker {
+                    agent: "claude".into(),
+                    session: "one".into(),
+                };
+                let start = world.store.start(item.id, &who, false, time(second));
+                assert_eq!(ready(start).unwrap(), Start::Started, "{kind}");
+            };
+            let claims = || ready(world.store.in_progress()).unwrap().len();
+            let run = |second| !world.run(second).unwrap().is_empty();
+
+            world.thing(path, "someone", None, &[]);
+            world.notify(kind, 7, 1000);
+            run(1000);
+            run(1120);
+            claim(1200);
+            assert!(world.waiting().is_empty());
+            // Nothing tells guichet that the user has closed it, so it looks by itself.
+            world.thing(path, "someone", Some(2000), &[]);
+            assert!(run(4000), "{kind}");
+            assert_eq!((claims(), world.waiting().len()), (0, 0), "{kind}");
+            assert!(
+                !run(9000),
+                "{kind}: nobody works on it, so nothing is left to see"
+            );
+
+            // Someone asks for more.
+            world.thing(path, "someone", Some(2000), &[("someone", 9500)]);
+            world.notify(kind, 7, 9500);
+            run(9500);
+            assert_eq!(world.waiting().len(), 1, "{kind}");
+            // Whoever works on that keeps it, also when something else is written.
+            claim(9600);
+            assert!(world.waiting().is_empty(), "{kind}");
+            let more = [("someone", 9500), ("other", 9700)];
+            world.thing(path, "someone", Some(2000), &more);
+            assert!(run(12000), "{kind}");
+            assert_eq!(claims(), 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_claim_without_a_notification_ends_too() {
+        // Also where the issue was moved to a place that guichet didn't know.
+        for moved in [false, true] {
+            let world = World::new();
+            let store = &world.store;
+            let item = |number| {
+                let subject = Subject {
+                    repo_id: 5,
+                    repo: "example/widget".into(),
+                    private: false,
+                    kind: "Issue".into(),
+                    number,
+                };
+                ready(store.item(&subject, time(1000))).unwrap().id
+            };
+            let mut claimed = item(7);
+            if moved {
+                claimed = item(8);
+                let old = Link::parse("example/widget#7").unwrap();
+                ready(store.moved(&old, claimed, time(1000))).unwrap();
+            }
+            let who = Worker {
+                agent: "claude".into(),
+                session: "one".into(),
+            };
+            ready(store.start(claimed, &who, false, time(1200))).unwrap();
+            let path = if moved { "issues/8" } else { "issues/7" };
+            world.thing(path, "someone", Some(2000), &[]);
+            world.run(3000).unwrap();
+            assert!(ready(store.in_progress()).unwrap().is_empty(), "{moved}");
+        }
+    }
+
+    #[test]
+    fn a_claim_ends_on_what_github_didnt_show_before() {
+        let world = World::new();
+        world.notify("Issue", 7, 1000);
+        world.run(1000).unwrap();
+        world.run(1120).unwrap();
+        assert!(world.run(5000).unwrap().is_empty());
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap();
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        ready(world.store.start(item.id, &who, false, time(5000))).unwrap();
+        world.thing("issues/7", "someone", Some(6000), &[]);
+        world.run(6800).unwrap();
+        assert!(ready(world.store.in_progress()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_claim_ends_if_a_look_saw_the_closing_before_the_claim_was_saved() {
+        let world = World::new();
+        world.thing("issues/7", "me", Some(1100), &[]);
+        world.notify("Issue", 7, 1101);
+        world.run(1101).unwrap();
+        world.run(1221).unwrap();
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap();
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        // This request began before the closing.
+        ready(world.store.start(item.id, &who, false, time(1099))).unwrap();
+        world.run(1222).unwrap();
+        assert!(ready(world.store.in_progress()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_open_item_stays_claimed_and_is_looked_at_again() {
+        let world = World::new();
+        world.thing("issues/7", "me", None, &[]);
+        world.notify("Issue", 7, 1000);
+        world.run(1000).unwrap();
+        world.run(1120).unwrap();
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap();
+        let who = Worker {
+            agent: "codex".into(),
+            session: String::new(),
+        };
+        ready(world.store.start(item.id, &who, false, time(1200))).unwrap();
+        for (second, looks) in [
+            (1200, true),
+            (2900, false),
+            (3000, true),
+            (4700, false),
+            (4800, true),
+        ] {
+            assert_eq!(!world.run(second).unwrap().is_empty(), looks, "{second}");
+            assert_eq!(ready(world.store.in_progress()).unwrap().len(), 1);
+        }
+        ready(world.store.stop(item.id, None, time(4900))).unwrap();
+        assert!(!world.run(6600).unwrap().is_empty());
+        assert!(world.run(9000).unwrap().is_empty());
     }
 
     #[test]

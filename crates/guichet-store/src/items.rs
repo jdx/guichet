@@ -34,7 +34,7 @@ struct ClaimRow {
     started_at: i64,
 }
 
-fn claim(row: &Row) -> Result<Claim> {
+pub(crate) fn claim(row: &Row) -> Result<Claim> {
     let row: ClaimRow = parse(row)?;
     Ok(Claim {
         by: Worker {
@@ -128,6 +128,21 @@ impl Store {
                 now.as_second(),
             ));
         }
+        // Look at it right away, and then from time to time, to see when it is closed. When
+        // a discussion is closed, guichet has to know that it was open before.
+        statements.push(sql!(
+            // What never sent a notification has no state yet.
+            "INSERT INTO states (subject_id, due_at)
+             SELECT s.id, ?2 FROM items i JOIN subjects s ON s.id = i.subject_id
+             WHERE i.id = (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1)
+               AND s.type IN ('Issue', 'PullRequest', 'Discussion')
+             -- Also if GitHub didn't show it before. It may now.
+             ON CONFLICT (subject_id) DO UPDATE SET due_at = coalesce(due_at, excluded.due_at),
+               -- It may have been closed since `now`, and a look may have seen that already.
+               etag = NULL",
+            item,
+            now.as_second(),
+        ));
         // The index on open claims decides who is first.
         statements.push(sql!(
             "INSERT INTO claims (item_id, agent, session, started_at)

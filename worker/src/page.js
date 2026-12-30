@@ -150,11 +150,12 @@ function kind({ closed, mine, answered, url }) {
 }
 
 function waitingView(item, now) {
-  const { id, name, url, by, since, closed, ignored = false } = item;
+  const { id, name, url, by, since, closed, claim, ignored = false } = item;
   // Both are only there for Undo.
   const done = item.done || ignored;
-  const meta = `${name} · ${by}, ${ago(seconds(since), now)}`;
-  return { id, done, ignored, why: kind(item), title: item.title ?? name, name, url, by, since, closed, meta };
+  const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
+  const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
+  return { id, done, ignored, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
 }
 
 const itemForm = (path, label, id, title, more = "") =>

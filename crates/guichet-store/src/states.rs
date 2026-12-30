@@ -2,11 +2,13 @@
 //! notifications, and who is waiting for the user.
 
 use crate::database::sql;
-use crate::{Store, one, parse};
-use guichet_core::Item;
+use crate::items::claim;
+use crate::{Row, Store, one, parse};
+use guichet_core::{Claim, Item};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Something to look at on GitHub.
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +74,8 @@ pub enum Look {
 pub struct State {
     pub etag: Option<String>,
     pub closed: bool,
+    /// GitHub doesn't say this about discussions.
+    pub closed_at: Option<Timestamp>,
     /// The user has written something there. `None` if guichet can't tell.
     pub answered: Option<bool>,
     /// Who had the last word, and when. Machines don't count.
@@ -150,10 +154,20 @@ pub struct WaitingItem {
     pub closed: bool,
     pub answered: Option<bool>,
     pub mine: Option<bool>,
+    /// Who works on it, although it was written to since they began.
+    pub claim: Option<Claim>,
 }
+
+/// For so long after someone began to work on something, what is written there is left to
+/// them. After that, the user sees it too.
+const UNSEEN: SignedDuration = SignedDuration::from_hours(4);
 
 /// For so long, something without anything to do stays on the page.
 const UNDO: SignedDuration = SignedDuration::from_mins(10);
+
+/// Nothing tells guichet that the user has closed something, so it looks again at what is
+/// claimed.
+const WHILE_CLAIMED: SignedDuration = SignedDuration::from_mins(30);
 
 /// The subjects of item `?1`: a moved issue has one for each place it has been in. A page
 /// from before guichet knew about the move still has the old item.
@@ -206,7 +220,16 @@ impl Store {
 
     /// Save what a look found, and when to look again. This does nothing if there was a
     /// notification or another look meanwhile, because then this one may be outdated.
-    pub async fn looked(&self, at: &Due, look: &Look, again: Option<Timestamp>) -> Result<()> {
+    ///
+    /// Closing something ends the claim on it. One that began after that stays, because
+    /// then someone works on what was written since.
+    pub async fn looked(
+        &self,
+        at: &Due,
+        look: &Look,
+        again: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<()> {
         let id = at.subject_id;
         let again = again.map(Timestamp::as_second);
         let save = match look {
@@ -251,7 +274,37 @@ impl Store {
                 i64::from(state.mine),
             ),
         };
-        self.db.batch(&[save]).await?;
+        let mut statements = Vec::new();
+        if let Look::Seen(state) = look
+            && state.closed
+        {
+            // This needs what the last look saw, so it comes first.
+            statements.push(sql!(
+                "UPDATE claims SET ended_at = ?4
+                 WHERE item_id = (SELECT coalesce(moved_to, id) FROM items WHERE subject_id = ?1)
+                   AND ended_at IS NULL
+                   AND EXISTS (SELECT 1 FROM states st WHERE st.subject_id = ?1 AND st.due_at = ?2
+                     AND iif(?3 IS NULL,
+                       -- It was closed after `open_at`, and after the last look if it was open then.
+                       st.open_at IS NOT NULL AND (NOT st.closed OR claims.started_at <= st.open_at),
+                       claims.started_at <= ?3))",
+                id,
+                at.due_at,
+                state.closed_at.map(Timestamp::as_second),
+                now.as_second(),
+            ));
+        }
+        statements.push(save);
+        if again.is_none() && !matches!(look, Look::Hidden) {
+            statements.push(sql!(
+                "UPDATE states SET due_at = ?2 WHERE subject_id = ?1 AND due_at IS NULL
+                   AND EXISTS (SELECT 1 FROM claims WHERE ended_at IS NULL AND item_id =
+                     (SELECT coalesce(moved_to, id) FROM items WHERE subject_id = ?1))",
+                id,
+                (now + WHILE_CLAIMED).as_second(),
+            ));
+        }
+        self.db.batch(&statements).await?;
         Ok(())
     }
 
@@ -368,7 +421,8 @@ impl Store {
         Ok(())
     }
 
-    /// Where someone else had the last word and nobody works on it, newest first.
+    /// Where someone else had the last word, newest first. What someone works on is left out,
+    /// unless they began longer than [`UNSEEN`] ago and it was written to since.
     pub async fn waiting(&self, now: Timestamp) -> Result<Waiting> {
         #[derive(Deserialize)]
         struct ItemRow {
@@ -423,6 +477,7 @@ impl Store {
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
                        st.mine, NOT st.waiting AS done, here.ignored_at IS NOT NULL AS ignored,
+                       c.agent, c.session, c.started_at,
                        (SELECT a.payload ->> '$.subject.title'
                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                         WHERE t.subject_id = s.id ORDER BY a.id DESC LIMIT 1) AS title
@@ -434,15 +489,17 @@ impl Store {
                        JOIN subjects s ON s.id = st.subject_id
                        JOIN items i ON i.subject_id = s.id
                        JOIN items here ON here.id = coalesce(i.moved_to, i.id)
+                       LEFT JOIN claims c ON c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL
                      -- What is done stays for Undo, also if someone starts to work on it.
-                     WHERE (NOT st.waiting OR NOT EXISTS (SELECT 1 FROM claims c
-                         WHERE c.item_id = coalesce(i.moved_to, i.id) AND c.ended_at IS NULL))
+                     WHERE (NOT st.waiting OR c.id IS NULL
+                       OR (st.word_at > c.started_at AND c.started_at <= ?2))
                        AND (here.ignored_at IS NULL OR here.ignored_at > ?1)
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
                      ORDER BY word_at DESC",
                     (now - UNDO).as_second(),
+                    (now - UNSEEN).as_second(),
                 ),
                 sql!(
                     "SELECT behind,
@@ -487,7 +544,11 @@ impl Store {
                 ),
             ])
             .await?;
-        let item = |row| -> Result<WaitingItem> {
+        let item = |row: &Row| -> Result<WaitingItem> {
+            let claim = match row.get("agent") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(claim(row)?),
+            };
             let row: ItemRow = parse(row)?;
             let item = Item {
                 id: row.id,
@@ -507,6 +568,7 @@ impl Store {
                 closed: row.closed != 0,
                 answered: row.answered.map(|answered| answered != 0),
                 mine: row.mine.map(|mine| mine != 0),
+                claim,
             })
         };
         let unseen = |row| -> Result<Unseen> {
@@ -609,7 +671,7 @@ mod tests {
 
         let look = |look: Look, again: Option<i64>| {
             let due = due(300, 1).remove(0);
-            ready(store.looked(&due, &look, again.map(at))).unwrap();
+            ready(store.looked(&due, &look, again.map(at), at(1000))).unwrap();
         };
         look(waits(150), Some(900));
         assert_eq!(numbers(899, 9), [1]);
@@ -629,7 +691,7 @@ mod tests {
         notify(&store, 1, 100);
         let due = ready(store.due(at(110), 1)).unwrap().remove(0);
         notify(&store, 1, 111);
-        ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
+        ready(store.looked(&due, &Look::Seen(State::default()), None, at(1000))).unwrap();
         assert_eq!(ready(store.due(at(111), 1)).unwrap().len(), 1);
     }
 
@@ -638,8 +700,8 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 100);
         let due = ready(store.due(at(110), 1)).unwrap().remove(0);
-        ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
-        ready(store.looked(&due, &waits(90), Some(at(900)))).unwrap();
+        ready(store.looked(&due, &Look::Seen(State::default()), None, at(1000))).unwrap();
+        ready(store.looked(&due, &waits(90), Some(at(900)), at(1000))).unwrap();
         assert!(ready(store.waiting(at(0))).unwrap().items.is_empty());
         assert!(ready(store.due(at(999), 1)).unwrap().is_empty());
     }
@@ -663,11 +725,11 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 90);
         let due = ready(store.due(at(90), 1)).unwrap().remove(0);
-        ready(store.looked(&due, &waits(80), Some(at(100)))).unwrap();
+        ready(store.looked(&due, &waits(80), Some(at(100)), at(1000))).unwrap();
         let due = ready(store.due(at(100), 1)).unwrap().remove(0);
         for arrivals in 1..=3 {
             notify_at(&store, 1, 100 + arrivals, 100);
-            ready(store.looked(&due, &Look::Seen(State::default()), None)).unwrap();
+            ready(store.looked(&due, &Look::Seen(State::default()), None, at(1000))).unwrap();
             assert_eq!(ready(store.due(at(100), 1)).unwrap().len(), 1, "{arrivals}");
         }
     }
@@ -723,7 +785,7 @@ mod tests {
         notify(&store, 1, 100);
         let look = |look: &Look, now, again: Option<i64>| {
             let due = ready(store.due(at(now), 1)).unwrap().remove(0);
-            ready(store.looked(&due, look, again.map(at))).unwrap();
+            ready(store.looked(&due, look, again.map(at), at(1000))).unwrap();
             due.waits(look)
         };
         assert!(look(&waits(50), 100, Some(700)));
@@ -757,7 +819,7 @@ mod tests {
             let due = ready(store.due(at(second), 1)).unwrap().remove(0);
             let look = waits(second);
             let again = due.waits(&look).then(|| at(second + 600));
-            ready(store.looked(&due, &look, again)).unwrap();
+            ready(store.looked(&due, &look, again, at(second))).unwrap();
             again.is_some()
         };
         let ignored = || {
@@ -805,7 +867,7 @@ mod tests {
             notify(&store, number, 100);
         }
         for due in ready(store.due(at(100), 2)).unwrap() {
-            ready(store.looked(&due, &waits(50), None)).unwrap();
+            ready(store.looked(&due, &waits(50), None, at(100))).unwrap();
         }
         let find = |number| {
             let link = Link::parse(&format!("example/widget#{number}")).unwrap();
@@ -829,11 +891,11 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 100);
         let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
-        ready(store.looked(&due(100), &waits(50), Some(at(700)))).unwrap();
+        ready(store.looked(&due(100), &waits(50), Some(at(700)), at(1000))).unwrap();
         let slow = due(700);
         let id = ready(store.waiting(at(700))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(701))).unwrap();
-        ready(store.looked(&slow, &waits(50), Some(at(1300)))).unwrap();
+        ready(store.looked(&slow, &waits(50), Some(at(1300)), at(1000))).unwrap();
         assert_eq!(listed(&store, 701)[0].1, true);
     }
 
@@ -846,7 +908,7 @@ mod tests {
         if let Look::Seen(state) = &mut seen {
             state.etag = Some("one".into());
         }
-        ready(store.looked(&due, &seen, None)).unwrap();
+        ready(store.looked(&due, &seen, None, at(1000))).unwrap();
         let id = ready(store.waiting(at(100))).unwrap().items[0].id;
         // There is nothing to take back yet.
         ready(store.undo(id, at(100))).unwrap();
@@ -865,13 +927,13 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 100);
         let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
-        ready(store.looked(&due(100), &waits(50), Some(at(700)))).unwrap();
+        ready(store.looked(&due(100), &waits(50), Some(at(700)), at(1000))).unwrap();
         let id = ready(store.waiting(at(700))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(690))).unwrap();
         // This one doesn't want to look again, because there is nothing to do.
         let slow = due(700);
         ready(store.undo(id, at(701))).unwrap();
-        ready(store.looked(&slow, &Look::Unchanged, None)).unwrap();
+        ready(store.looked(&slow, &Look::Unchanged, None, at(1000))).unwrap();
         assert_eq!(listed(&store, 701)[0].1, false);
         assert_eq!(due(701).etag, None);
     }
@@ -881,10 +943,10 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 100);
         let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
-        ready(store.looked(&due(100), &waits(50), Some(at(200)))).unwrap();
+        ready(store.looked(&due(100), &waits(50), Some(at(200)), at(1000))).unwrap();
         let id = ready(store.waiting(at(200))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
-        ready(store.looked(&due(200), &Look::Hidden, None)).unwrap();
+        ready(store.looked(&due(200), &Look::Hidden, None, at(1000))).unwrap();
         assert!(listed(&store, 201).is_empty());
     }
 
@@ -894,10 +956,10 @@ mod tests {
             let store = Store::in_memory().unwrap();
             notify(&store, 1, 100);
             let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
-            ready(store.looked(&due(100), &waits(50), Some(at(200)))).unwrap();
+            ready(store.looked(&due(100), &waits(50), Some(at(200)), at(1000))).unwrap();
             let id = ready(store.waiting(at(200))).unwrap().items[0].id;
             ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
-            ready(store.looked(&due(200), &gone, None)).unwrap();
+            ready(store.looked(&due(200), &gone, None, at(1000))).unwrap();
             ready(store.undo(id, at(201))).unwrap();
             assert!(listed(&store, 201).is_empty(), "{gone:?}");
             assert_eq!(due(201).number, 1);
@@ -909,7 +971,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 100);
         let due = ready(store.due(at(100), 1)).unwrap().remove(0);
-        ready(store.looked(&due, &waits(50), None)).unwrap();
+        ready(store.looked(&due, &waits(50), None, at(1000))).unwrap();
         let id = ready(store.waiting(at(100))).unwrap().items[0].id;
         let who = Worker {
             agent: "claude".into(),
@@ -934,7 +996,7 @@ mod tests {
             let due = ready(store.due(at(100), 9)).unwrap();
             due.into_iter().find(|d| d.number == number).unwrap()
         };
-        ready(store.looked(&due(2), &waits(50), None)).unwrap();
+        ready(store.looked(&due(2), &waits(50), None, at(1000))).unwrap();
         let link = |text| guichet_core::Link::parse(text).unwrap();
         let id = ready(store.waiting(at(100))).unwrap().items[0].id;
         ready(store.moved(&link("example/widget#1"), id, at(100))).unwrap();
@@ -943,7 +1005,7 @@ mod tests {
         // GitHub leads from the old place to the new one, so this finds the same word.
         let old = due(1);
         assert!(!old.waits(&waits(50)));
-        ready(store.looked(&old, &waits(50), None)).unwrap();
+        ready(store.looked(&old, &waits(50), None, at(1000))).unwrap();
         assert!(listed(&store, 9000).is_empty());
         // Undo counts in both places too.
         ready(store.undo(id, at(200))).unwrap();
@@ -959,7 +1021,7 @@ mod tests {
         let look = |number, look: &Look| {
             let due = ready(store.due(at(200), 9)).unwrap();
             let due = due.into_iter().find(|d| d.number == number).unwrap();
-            ready(store.looked(&due, look, None)).unwrap();
+            ready(store.looked(&due, look, None, at(1000))).unwrap();
         };
         let answered = |second| {
             Look::Seen(State {
@@ -988,7 +1050,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         notify(&store, 1, 100);
         let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
-        ready(store.looked(&due(100), &waits(50), Some(at(200)))).unwrap();
+        ready(store.looked(&due(100), &waits(50), Some(at(200)), at(1000))).unwrap();
         let id = ready(store.waiting(at(200))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
         // The last word is the same, but closing it has answered that.
@@ -997,12 +1059,12 @@ mod tests {
             closed: true,
             ..State::default()
         });
-        ready(store.looked(&due(200), &closed, Some(at(900)))).unwrap();
+        ready(store.looked(&due(200), &closed, Some(at(900)), at(1000))).unwrap();
         assert!(listed(&store, 201).is_empty());
         ready(store.undo(id, at(201))).unwrap();
         assert!(listed(&store, 201).is_empty());
         // It still looks again, and what is written after that counts.
-        ready(store.looked(&due(201), &waits(60), None)).unwrap();
+        ready(store.looked(&due(201), &waits(60), None, at(1000))).unwrap();
         assert_eq!(listed(&store, 201)[0].1, false);
     }
 
@@ -1012,7 +1074,7 @@ mod tests {
         for number in [1, 2] {
             notify(&store, number, 100);
             let due = ready(store.due(at(100), 1)).unwrap().remove(0);
-            ready(store.looked(&due, &waits(50), None)).unwrap();
+            ready(store.looked(&due, &waits(50), None, at(1000))).unwrap();
         }
         let items = ready(store.waiting(at(100))).unwrap().items;
         let id = |name: &str| items.iter().find(|item| item.name == name).unwrap().id;
@@ -1053,7 +1115,7 @@ mod tests {
             let look = |second| {
                 notify(&store, 2, 160 + second);
                 let due = ready(store.due(at(9000), 1)).unwrap().remove(0);
-                ready(store.looked(&due, &waits(second), None)).unwrap();
+                ready(store.looked(&due, &waits(second), None, at(1000))).unwrap();
             };
             look(50);
             assert!(listed(&store, 9000).is_empty());
@@ -1067,7 +1129,7 @@ mod tests {
         let (store, old, new) = two_places();
         notify(&store, 2, 130);
         let due = ready(store.due(at(130), 1)).unwrap().remove(0);
-        ready(store.looked(&due, &waits(60), None)).unwrap();
+        ready(store.looked(&due, &waits(60), None, at(1000))).unwrap();
         ready(store.nothing_to_do(old, at(50), at(140))).unwrap();
         moves(&store, new);
         assert!(!listed(&store, 9000)[0].1);
@@ -1096,7 +1158,8 @@ mod tests {
             notify(&store, number, 100);
             let due = ready(store.due(at(100), 9)).unwrap();
             let due = due.iter().find(|d| d.number == u64::from(number)).unwrap();
-            ready(store.looked(due, &waits(50 + i64::from(number)), Some(at(900)))).unwrap();
+            ready(store.looked(due, &waits(50 + i64::from(number)), Some(at(900)), at(1000)))
+                .unwrap();
         }
         let link = |text| guichet_core::Link::parse(text).unwrap();
         let new = ready(store.find(&link("example/widget#2")))
@@ -1116,13 +1179,47 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_a_worker_leaves_for_hours_is_shown() {
+        const HOUR: i64 = 3600;
+        // When it was claimed and written to, and when the user looks.
+        for (word, looked, shown) in [
+            (HOUR + 1, 5 * HOUR, true),
+            (HOUR + 1, 5 * HOUR - 1, false),
+            // They have seen it when they began.
+            (HOUR, 9 * HOUR, false),
+        ] {
+            let store = Store::in_memory().unwrap();
+            notify(&store, 7, 10);
+            let due = ready(store.due(at(10), 1)).unwrap().remove(0);
+            ready(store.looked(&due, &waits(word), None, at(10))).unwrap();
+            let link = guichet_core::Link::parse("example/widget#7").unwrap();
+            let item = ready(store.find(&link)).unwrap().unwrap();
+            let who = Worker {
+                agent: "claude".into(),
+                session: "one".into(),
+            };
+            ready(store.start(item.id, &who, false, at(HOUR))).unwrap();
+            let items = ready(store.waiting(at(looked))).unwrap().items;
+            assert_eq!(items.len(), usize::from(shown), "{word} {looked}");
+            if shown {
+                let claim = items[0].claim.as_ref().unwrap();
+                assert_eq!((&claim.by, claim.since), (&who, at(HOUR)));
+            }
+            // Without the claim, it is there as always.
+            ready(store.stop(item.id, None, at(looked))).unwrap();
+            let items = ready(store.waiting(at(looked))).unwrap().items;
+            assert!(items.len() == 1 && items[0].claim.is_none());
+        }
+    }
+
+    #[test]
     fn what_someone_works_on_waits_for_nobody() {
         let store = Store::in_memory().unwrap();
         for number in 1..=3 {
             notify(&store, number, 100);
             let due = ready(store.due(at(100), 9)).unwrap();
             let due = due.iter().find(|d| d.number == u64::from(number)).unwrap();
-            ready(store.looked(due, &waits(i64::from(number)), Some(at(900)))).unwrap();
+            ready(store.looked(due, &waits(i64::from(number)), Some(at(900)), at(1000))).unwrap();
         }
         let waiting = |now| ready(store.waiting(at(now))).unwrap();
         let names = || {
@@ -1162,7 +1259,7 @@ mod tests {
             (Look::Hidden, 0, 1),
         ] {
             let due = ready(store.due(at(900), 1)).unwrap().remove(0);
-            ready(store.looked(&due, &look, Some(at(900)))).unwrap();
+            ready(store.looked(&due, &look, Some(at(900)), at(1000))).unwrap();
             assert_eq!(unsure(900), (0, failed, unseen), "{look:?}");
         }
         let unseen = waiting(900).unseen.remove(0);
