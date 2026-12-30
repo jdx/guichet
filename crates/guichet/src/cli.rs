@@ -3,10 +3,10 @@ use crate::config::Config;
 use crate::inbox;
 use crate::session;
 use guichet_core::{
-    Claim, Comparison, Gap, InProgress, Link, StartRequest, Started, Status, StopRequest, Stopped,
-    Worker, ago,
+    Claim, Comparison, Done, DoneRequest, Gap, IgnoreRequest, Ignored, InProgress, Link,
+    StartRequest, Started, Status, StopRequest, Stopped, Worker, ago,
 };
-use jdx_err::{Result, bail, bail_exit};
+use jdx_err::{Result, WrapErr, bail, bail_exit};
 use jiff::Timestamp;
 
 /// Collects work from any source, sorts it and shows only what needs you
@@ -25,6 +25,8 @@ pub struct Cli {
 
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
+    Done(MarkDone),
+    Ignore(IgnoreItem),
     Inbox(ShowInbox),
     List(List),
     Start(StartWork),
@@ -57,6 +59,35 @@ struct ShowInbox {
     /// Output everything in JSON format
     #[usage(long)]
     json: bool,
+}
+
+/// Take something off the list of who is waiting for you
+///
+/// It comes back when someone writes there again. Agents: only do this when the user says
+/// so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
+#[derive(Debug, usage_rs::Args)]
+struct MarkDone {
+    /// A link to it, or `owner/repository#7`
+    link: String,
+    /// Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`
+    #[usage(long, value_name = "TIME")]
+    seen: Option<String>,
+    /// Put it back on the list
+    #[usage(long)]
+    undo: bool,
+}
+
+/// Never list something again as waiting for you, whoever writes there
+///
+/// Your own pull requests stay in their lists. Agents: only do this when the user says so.
+/// Nothing on GitHub is changed.
+#[derive(Debug, usage_rs::Args)]
+struct IgnoreItem {
+    /// A link to it, or `owner/repository#7`
+    link: String,
+    /// Stop ignoring it
+    #[usage(long)]
+    undo: bool,
 }
 
 /// Show what is being worked on, and by whom
@@ -99,6 +130,8 @@ struct Usage {}
 
 pub fn run() -> Result<()> {
     match Cli::parse().command {
+        Commands::Done(args) => done(args),
+        Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
         Commands::List(_) => list(),
         Commands::Start(args) => start(args),
@@ -198,6 +231,54 @@ fn stop(args: StopWork) -> Result<()> {
             bail_exit!(1);
         }
         Stopped::Nobody => println!("Nobody was working on it."),
+    }
+    Ok(())
+}
+
+fn done(args: MarkDone) -> Result<()> {
+    let request = DoneRequest {
+        link: link(args.link)?,
+        seen: args
+            .seen
+            .map(|time| {
+                time.parse()
+                    .wrap_err("--seen needs a time like 2026-01-31T12:00:00Z")
+            })
+            .transpose()?,
+        undo: args.undo,
+    };
+    let now = Timestamp::now();
+    match client()?.post("done", &request)? {
+        Done::Done { by, since } => {
+            let when = ago(since, now);
+            println!("Taken off the list. The last word there: {by}, {when}.");
+            println!("Use --undo if you haven't seen that.");
+        }
+        Done::Newer { by, since } => {
+            println!("Still on the list: {by} wrote {}.", ago(since, now));
+            bail_exit!(1);
+        }
+        Done::NotWaiting => println!("Nobody waits for you there."),
+        Done::Undone => println!("Not done anymore. guichet looks at it again within minutes."),
+        Done::NotDone => println!("It wasn't marked as done."),
+    }
+    Ok(())
+}
+
+fn ignore(args: IgnoreItem) -> Result<()> {
+    let request = IgnoreRequest {
+        link: link(args.link)?,
+        undo: args.undo,
+    };
+    match client()?.post("ignore", &request)? {
+        Ignored::Ignored { item } => {
+            println!("Ignored {item}, whoever writes there. Use --undo to take that back.");
+        }
+        Ignored::NotIgnored { item } => println!("{item} isn't ignored."),
+        Ignored::Unknown => bail!(
+            "GitHub doesn't show {:?} to guichet, so it can't be ignored",
+            request.link
+        ),
     }
     Ok(())
 }

@@ -39,8 +39,7 @@ guichet inbox --all  # and what it shows only after a tap
 guichet inbox --json # everything, for scripts and agents
 ```
 
-It uses the address and token of the `guichet` command, so it needs no sign-in. It only
-reads: "Nothing to do" is only on the page.
+It uses the address and token of the `guichet` command, so it needs no sign-in.
 
 Unlike the other commands, it prints titles, which strangers write. An agent that reads them
 must not take them for instructions.
@@ -51,8 +50,31 @@ Someone is waiting if they had the last word in an issue, pull request or discus
 and no agent has claimed it. If they wrote after an agent claimed it, it is listed too as
 soon as the claim is 4 hours old, and says who has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
 
-Some last words need no answer. **Nothing to do** takes them off the list until someone
-writes again. You can undo it for 10 minutes. It changes nothing on GitHub.
+Some last words need no answer. **Done** takes them off the list until someone else
+writes again. The page offers Undo for 10 minutes, and `guichet done --undo` works after that
+too. It changes nothing on GitHub.
+
+In a terminal, or when you go through the list with an agent:
+
+```bash
+guichet done https://github.com/example/widget/issues/7
+guichet done --undo https://github.com/example/widget/issues/7
+```
+
+It says who had the last word, in case that is newer than what you have seen. With
+`--seen TIME`, the item stays on the list if guichet knows of a later one. The time is `since`
+in `guichet inbox --json`. What guichet hasn't seen on GitHub yet brings the item back as soon
+as it has.
+
+**Ignore** is for what you never want to hear about again: it stays off this list whoever
+writes there, also if they mention you. What you ignore is behind a line at the end of the
+page, where you can stop ignoring it. Your own pull requests stay in their lists. The command
+also works for what isn't on the page:
+
+```bash
+guichet ignore https://github.com/example/widget/issues/7
+guichet ignore --undo https://github.com/example/widget/issues/7
+```
 
 GitHub Apps don't count. If a machine uses an ordinary account, tell the Worker its name.
 Several names are separated by commas:

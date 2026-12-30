@@ -304,7 +304,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.down = false;
     await until(`!(${visible("old")})`);
     assert.equal(await run(visible("state")), true);
-    assert.equal(await run(`document.querySelector("#w1 button").textContent`), "Nothing to do");
+    assert.equal(await run(`document.querySelector("#w1 button").textContent`), "Done");
   });
 
   test("nothing jumps when the page recovers", async (t) => {

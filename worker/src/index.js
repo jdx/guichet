@@ -5,7 +5,8 @@
 // They change guichet's own database and nothing on GitHub.
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
-// page. It is the only one of them that shows titles.
+// page. It is the only one of them that shows titles. `/done` and `/ignore` do what the
+// buttons do.
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, initSync, report, tapped } from "../build/guichet_worker.js";
@@ -15,11 +16,11 @@ import { errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["GET /status", "GET /list", "POST /saved", "POST /compared", "POST /start", "POST /stop"];
+const API = ["GET /status", "GET /list", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo" };
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore" };
 
 export default {
   async scheduled(_controller, env) {

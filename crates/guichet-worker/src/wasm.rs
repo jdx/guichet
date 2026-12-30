@@ -130,6 +130,12 @@ enum Tap {
     Undo {
         item: i64,
     },
+    Ignore {
+        item: i64,
+    },
+    Unignore {
+        item: i64,
+    },
 }
 
 /// Do what the user tapped on the page. This only changes guichet's own database.
@@ -140,10 +146,15 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
         match request(&tap)? {
             Tap::NothingToDo { item, until } => {
                 let until = Timestamp::from_second(until)?;
-                store.nothing_to_do(item, until, clock()).await
+                store.nothing_to_do(item, until, clock()).await?;
             }
-            Tap::Undo { item } => store.undo(item, clock()).await,
+            Tap::Undo { item } => {
+                store.undo(item, clock()).await?;
+            }
+            Tap::Ignore { item } => store.ignore(item, clock()).await?,
+            Tap::Unignore { item } => store.unignore(item, clock()).await?,
         }
+        Ok(())
     };
     run.await.map_err(thrown)
 }
@@ -166,6 +177,8 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
             "/compared" => json(&store.compared(request(&body)?, clock()).await?),
             "/start" => json(&work::start(&host, &store, &request(&body)?, clock()).await?),
             "/stop" => json(&work::stop(&host, &store, &request(&body)?, clock()).await?),
+            "/done" => json(&work::done(&host, &store, &request(&body)?, clock()).await?),
+            "/ignore" => json(&work::ignore(&host, &store, &request(&body)?, clock()).await?),
             _ => bail!("there is no {path}"),
         }
     };

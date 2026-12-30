@@ -75,11 +75,19 @@ the user. No AI is involved:
   ending its claim, or not see what is written meanwhile. So if someone writes after the claim
   began, the item is back on the list once the claim is 4 hours old, with the name of
   whoever has it.
-- **"Nothing to do" takes it off the list,** until someone writes again. The button on the
-  page is for a last word that needs no answer, such as "thanks". It covers only what the
-  page showed: if someone has written since, the item stays, or is back as soon as guichet
-  has seen that on GitHub. The page offers Undo for 10 minutes. This only changes guichet's
-  own database.
+- **"Done" takes it off the list,** until someone writes again. The button on the page
+  and `guichet done` are for a last word that needs no answer, such as "thanks". The button
+  covers only what the page showed, and the command the latest that guichet knows about.
+  With `--seen`, the command does nothing if guichet knows of something later than that time.
+  If someone has written since, the item stays, or is back as soon as guichet has seen that
+  on GitHub. The page offers Undo for 10 minutes, the command without a limit. This only
+  changes guichet's own database.
+- **"Ignore" takes it off the list for good.** New notifications are saved and looked at as
+  before, but nothing brings it back until the user stops ignoring it. The page has the
+  number of ignored items and lists them behind it, so they aren't dropped silently. It
+  belongs to the item, so a moved issue stays ignored. If guichet can't look into it, that
+  doesn't make the page unsure, because nobody waits for the user there. It has no
+  effect on the lists of the user's pull requests.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some

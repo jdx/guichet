@@ -79,7 +79,7 @@ test("each row says why someone waits", () => {
   for (const [change, kind] of kinds) {
     const page = part(html(row({ waiting: waiting([item(7, change)]) })), "w7");
     assert.ok(text(page).includes(`|${kind}|`), kind);
-    assert.match(page, /name="item" value="7"><input type="hidden" name="until" value="1799996400"><button aria-label="Nothing to do: Example 7">/);
+    assert.match(page, /name="item" value="7"><input type="hidden" name="until" value="1799996400"><button aria-label="Done: Example 7">/);
   }
   const named = part(html(row({ waiting: waiting([item(7, { title: null })]) })), "w7");
   assert.match(named, /href="https:\/\/github\.com\/example\/widget\/issues\/7">example\/widget#7</);
@@ -106,6 +106,20 @@ test("what has nothing to do can be taken back and isn't counted", () => {
   const last = html(row({ waiting: waiting([item(1, { done: true })]) }));
   assert.equal(headline(last), "Nothing needs you");
   assert.match(last, /Undo</);
+});
+
+test("what is ignored isn't counted, and is behind a line at the end", () => {
+  const page = html(row({ waiting: waiting([item(1, { ignored: true }), item(2)], { ignored: STATES.normal.waiting.ignored }) }));
+  assert.equal(headline(page), "1 waiting for you");
+  assert.match(part(page, "w1"), /Ignored: Example 1<.*action="\/unignore".*Undo</);
+  assert.match(part(page, "w2"), /action="\/ignore"><input type="hidden" name="item" value="2"><button aria-label="Ignore: Example 2">/);
+  const fold = page.slice(page.indexOf('id="ignored"'), page.indexOf('id="proof"'));
+  assert.match(fold, /<summary>1 ignored<.*issues\/70">Yet another &#60;idea&#62;<.*ignored 3 days ago.*action="\/unignore".*value="70".*Stop ignoring</);
+  assert.doesNotMatch(html(row()), /id="ignored"/);
+
+  const items = Array.from({ length: 9 }, (_, i) => item(i + 1, { age: i * 86400 }));
+  items.push(item(10, { ignored: true, age: 20 * 86400 }));
+  assert.match(html(row({ waiting: waiting(items) })), /<summary>3 more, the oldest from 8 days ago</);
 });
 
 test("what guichet can't see is said, and has no button", () => {

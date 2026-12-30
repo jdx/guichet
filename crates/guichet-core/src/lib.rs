@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 pub use pulls::{Around, Blocker, CHANGE_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge};
 pub use runs::{RunCheck, WorkflowRun, WorkflowRuns, replaced, workflow_runs_of};
 pub use work::{
-    Claim, InProgress, Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject,
-    Worker,
+    Claim, Done, DoneRequest, IgnoreRequest, Ignored, InProgress, Item, Link, Start, StartRequest,
+    Started, StopRequest, Stopped, Subject, Worker,
 };
 
 /// How often the whole list is read.

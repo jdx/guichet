@@ -1,6 +1,9 @@
-//! What `guichet start`, `stop` and `list` ask for.
+//! What `guichet start`, `stop`, `list`, `done` and `ignore` ask for.
 
-use guichet_core::{Item, Link, Start, StartRequest, Started, StopRequest, Stopped, Subject};
+use guichet_core::{
+    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, Start, StartRequest, Started,
+    StopRequest, Stopped, Subject,
+};
 use guichet_github::{GitHub, Response};
 use guichet_store::Store;
 use jdx_err::{Result, WrapErr, bail};
@@ -35,6 +38,60 @@ pub async fn stop(
         Some(item) => store.stop(item.id, request.by.as_ref(), now).await,
         None => Ok(Stopped::Nobody),
     }
+}
+
+/// Do what "Done" and "Undo" on the page do.
+pub async fn done(
+    github: &impl GitHub,
+    store: &Store,
+    request: &DoneRequest,
+    now: Timestamp,
+) -> Result<Done> {
+    let link = link(&request.link)?;
+    // What waits is in the database. Only a new name of a repository may not be there yet.
+    let item = match store.find(&link).await? {
+        Some(item) => Some(item),
+        None => item(github, store, &link, now).await?,
+    };
+    if request.undo {
+        return Ok(match item {
+            Some(item) if store.undo(item.id, now).await? => Done::Undone,
+            _ => Done::NotDone,
+        });
+    }
+    let Some(item) = item else {
+        return Ok(Done::NotWaiting);
+    };
+    let Some((by, since)) = store.last_word(item.id).await? else {
+        return Ok(Done::NotWaiting);
+    };
+    if request.seen.is_some_and(|seen| since > seen) {
+        return Ok(Done::Newer { by, since });
+    }
+    store.nothing_to_do(item.id, since, now).await?;
+    // Someone can have written since the first question to the database.
+    Ok(match store.last_word(item.id).await? {
+        Some((by, since)) => Done::Newer { by, since },
+        None => Done::Done { by, since },
+    })
+}
+
+/// Do what "Ignore" on the page does, also for what isn't on the page now.
+pub async fn ignore(
+    github: &impl GitHub,
+    store: &Store,
+    request: &IgnoreRequest,
+    now: Timestamp,
+) -> Result<Ignored> {
+    let Some(item) = item(github, store, &link(&request.link)?, now).await? else {
+        return Ok(Ignored::Unknown);
+    };
+    if request.undo {
+        store.unignore(item.id, now).await?;
+        return Ok(Ignored::NotIgnored { item });
+    }
+    store.ignore(item.id, now).await?;
+    Ok(Ignored::Ignored { item })
 }
 
 fn link(text: &str) -> Result<Link> {
@@ -154,8 +211,8 @@ async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guichet_core::Worker;
-    use guichet_store::ready;
+    use guichet_core::{Kind, Worker};
+    use guichet_store::{Look, State, ready};
     use std::cell::RefCell;
 
     /// Answers with these bodies, and with 404 to everything else.
@@ -192,6 +249,72 @@ mod tests {
         assert_eq!((subject.repo_id, subject.private), (5, true));
         assert_eq!(subject.repo, "example/widget");
         (subject.kind, subject.number)
+    }
+
+    /// Someone wrote last in this issue, at `since`.
+    fn waits(store: &Store, number: u64, since: Timestamp) {
+        let check = ready(store.begin_check(Kind::Quick, since)).unwrap();
+        let body = format!(
+            r#"[{{"id":"{number}","updated_at":"{since}","reason":"mention","subject":{{
+              "title":"x","type":"Issue",
+              "url":"https://api.github.com/repos/example/widget/issues/{number}"}},
+              "repository":{{"id":5,"full_name":"example/widget"}}}}]"#
+        );
+        ready(store.save_page(check, &body, since)).unwrap();
+        let due = ready(store.due(since, 1)).unwrap().remove(0);
+        let look = Look::Seen(State {
+            word: Some(("someone".into(), since)),
+            waiting: true,
+            ..State::default()
+        });
+        ready(store.looked(&due, &look, None, since)).unwrap();
+    }
+
+    #[test]
+    fn done_covers_only_what_the_user_has_seen() {
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let store = Store::in_memory().unwrap();
+        // The repository has a new name now.
+        let renamed = (
+            "repos/example/renamed/issues/7",
+            r#"{"html_url":"https://github.com/example/renamed/issues/7"}"#,
+        );
+        let repo = (
+            "repos/example/renamed",
+            r#"{"id":5,"full_name":"example/renamed","private":false}"#,
+        );
+        let github = Fake(vec![renamed, repo], Default::default());
+        let ask = |link: &str, seen: Option<i64>, undo| {
+            let request = DoneRequest {
+                link: link.into(),
+                seen: seen.map(at),
+                undo,
+            };
+            ready(done(&github, &store, &request, at(900))).unwrap()
+        };
+        let widget = "example/widget#7";
+        assert_eq!(ask(widget, None, false), Done::NotWaiting);
+        assert_eq!(ask(widget, None, true), Done::NotDone);
+        waits(&store, 7, at(500));
+        let (by, since) = ("someone".to_string(), at(500));
+        let newer = Done::Newer {
+            by: by.clone(),
+            since,
+        };
+        assert_eq!(ask(widget, Some(499), false), newer);
+        assert_eq!(ask("example/widget#8", None, false), Done::NotWaiting);
+        assert_eq!(ask(widget, None, true), Done::NotDone);
+        for seen in [Some(500), None] {
+            let off = Done::Done {
+                by: by.clone(),
+                since,
+            };
+            assert_eq!(ask(widget, seen, false), off);
+            assert_eq!(ask(widget, seen, false), Done::NotWaiting);
+            assert_eq!(ask(widget, None, true), Done::Undone);
+        }
+        let asked = |link| matches!(ask(link, None, false), Done::Done { .. });
+        assert!(asked("example/renamed#7"));
     }
 
     #[test]
