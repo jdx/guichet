@@ -130,10 +130,11 @@ out of reach of agents. Use a browser they don't control.
 
 The first page lists what is open in the repositories. It names the PRs at once
 and then reads what each one changes, which takes a few seconds. To stay quick,
-it reads 30 of them, shared between the repositories: the newest first, each
-with the rest of its stack, because it can't be approved without that. The
-others are listed too, and each can be approved on its own page. PRs that are
-approved but not merged yet have a **Withdraw** link.
+it reads at most 30 of them. Each repository gets a share of these, and its
+newest PRs come first. A stack counts as one with its newest PR and is read from
+the lowest one up, so if the share ends within a stack, its upper PRs aren't
+read. What isn't read is listed too, and each can be approved on its own page.
+PRs that are approved but not merged yet have a **Withdraw** link.
 
 A link to `/confirm` names the PRs, each as `pr=` with its GitHub URL. With
 `action=withdraw`, it is about taking approvals back. The Worker takes only the
