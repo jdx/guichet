@@ -2,7 +2,7 @@
 
 use crate::Url;
 use crate::desk::{MAX_TARGETS, Target};
-use crate::github::{ChangedFile, Conclusion, Pull};
+use crate::github::{Behind, ChangedFile, Conclusion, Pull};
 use crate::risk::Risk;
 use crate::text::plain;
 use crate::view::{
@@ -162,10 +162,13 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
         return down(&listing.incomplete, from_log);
     }
     let (ready, later): (Vec<_>, Vec<_>) = listing.choices.iter().partition(|c| c.ready);
-    let doubts = !listing.incomplete.is_empty() || !listing.refused.is_empty();
+    let (behind, refused) = behind(&listing.refused);
+    let doubts = !listing.incomplete.is_empty() || !refused.is_empty();
     let sure = !doubts && listing.unread.is_empty();
     let title = match ready.len() {
-        0 if sure && later.is_empty() => "Nothing waits for your approval".into(),
+        0 if sure && later.is_empty() && behind.is_empty() => {
+            "Nothing waits for your approval".into()
+        }
         0 if sure => "Nothing is ready for your approval".into(),
         0 => "It isn't certain what waits for your approval".into(),
         n => format!(
@@ -177,6 +180,7 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
     };
     let nothing = sure
         && listing.choices.is_empty()
+        && behind.is_empty()
         && listing.approved.is_empty()
         && listing.going.is_empty()
         && listing.merged.is_empty()
@@ -186,7 +190,7 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
         html! {
             (from_log)
             @if doubts {
-                (doubt("This isn't everything", listing.incomplete.iter().chain(&listing.refused)))
+                (doubt("This isn't everything", listing.incomplete.iter().chain(refused)))
             }
             @if nothing {
                 p { "No pull request is open in the repositories that this page is for." }
@@ -220,6 +224,12 @@ pub fn list(listing: &Listing, site: &Site) -> Markup {
                     summary { (later.len()) " that " (are(later.len())) "n't ready" }
                     p.why { "You can approve them already. They merge only if CI passes." }
                     ul { @for choice in &later { (entry(choice, Pick::No, true, false)) } }
+                }
+            }
+            @if !behind.is_empty() {
+                details.fold open[ready.is_empty()] {
+                    summary { (behind.len()) " that " (are(behind.len())) "n't up to date yet" }
+                    (waiting(&behind))
                 }
             }
             @if !listing.unread.is_empty() {
@@ -259,13 +269,16 @@ pub fn confirm(asked: &Asked, single: bool, site: &Site) -> Markup {
         return down(refused, html! {});
     }
     let shown: Vec<_> = choices.iter().collect();
-    let title = match (choices.len(), approved.len(), refused.len()) {
+    let all = refused.len();
+    let (behind, refused) = behind(refused);
+    let title = match (choices.len(), approved.len(), all) {
         (0, _, 0) => "Already approved",
+        (0, ..) if refused.is_empty() => "Not ready for your approval yet",
         (0, ..) => "Nothing can be approved here",
         (1, ..) => "Approve this pull request?",
         _ => "Approve these pull requests?",
     };
-    let total = choices.len() + approved.len() + refused.len();
+    let total = choices.len() + approved.len() + all;
     let left = match (refused.len(), total) {
         (1, 1) => "It isn't included".to_string(),
         (n, _) => format!("{n} of these {total} {}n't included", are(n)),
@@ -274,7 +287,8 @@ pub fn confirm(asked: &Asked, single: bool, site: &Site) -> Markup {
     main(
         title,
         html! {
-            @if !refused.is_empty() { (doubt(&left, refused.iter())) }
+            @if !refused.is_empty() { (doubt(&left, refused.into_iter())) }
+            @if !behind.is_empty() { section { (waiting(&behind)) } }
             @if !approved.is_empty() {
                 p.under {
                     "Already approved, so nothing is left to do: "
@@ -336,6 +350,45 @@ fn doubt<'a>(title: &str, refused: impl Iterator<Item = &'a Refused>) -> Markup 
                 }
             }
             p { (try_again()) }
+        }
+    }
+}
+
+/// Those that only wait for an update after a push below, and the others.
+fn behind(refused: &[Refused]) -> (Vec<(&Refused, &Behind)>, Vec<&Refused>) {
+    let others = refused.iter().filter(|one| one.behind.is_none()).collect();
+    let behind = (refused.iter())
+        .filter_map(|one| Some((one, one.behind.as_ref()?)))
+        .collect();
+    (behind, others)
+}
+
+fn waiting(all: &[(&Refused, &Behind)]) -> Markup {
+    // The one that is behind says why, if it is here too.
+    let is_here = |one: &Refused, number: u64| {
+        let repository = |other: &Refused| other.pull.as_ref().map(|(name, _)| name.clone());
+        (all.iter()).any(|(other, b)| {
+            b.number == number && b.upper == number && repository(other) == repository(one)
+        })
+    };
+    html! {
+        p.why { "They can be approved once they contain the newest commits of what they are on top of." }
+        ul {
+            @for (one, behind) in all {
+                li.result data-left=(one.what) data-why="It wasn't up to date yet" {
+                    span.what { (one.what) }
+                    span.meta { "Its title says: " bdi { (plain(&behind.title, MAX)) } }
+                    span.meta {
+                        @if behind.number == behind.upper { "Not ready: " (behind) "." }
+                        @else if is_here(one, behind.upper) { "Waits for #" (behind.upper) "." }
+                        @else { (behind) "." }
+                    }
+                    @if one.standing.is_some() { span.careful { (standing(one)) } }
+                    @if let Some((repository, number)) = &one.pull {
+                        span { a href=(link(repository, *number)) target="_blank" rel="noreferrer" { "Open on GitHub" } }
+                    }
+                }
+            }
         }
     }
 }

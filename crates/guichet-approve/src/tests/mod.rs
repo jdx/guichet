@@ -1396,14 +1396,14 @@ fn a_stack_has_to_show_everything_it_contains() {
             github.world().parents.insert(9, commit('d'));
         }),
         // #8 has a commit that #9 wasn't made on top of.
-        ("isn't up to date with #8", |github| {
+        ("doesn't have the newest commits of #8 yet", |github| {
             github.change(8, |p| p["head"]["sha"] = commit('d').into());
             github.change(9, |p| p["base"]["sha"] = commit('d').into());
             github.world().parents.insert(9, commit('b'));
         }),
         // GitHub still compares #9 with an older commit of #8. What only that one
         // has isn't shown.
-        ("isn't up to date with #8", |github| {
+        ("doesn't have the newest commits of #8 yet", |github| {
             github.change(9, |p| p["base"]["sha"] = commit('d').into());
             github.world().parents.insert(9, commit('b'));
         }),
@@ -1439,6 +1439,49 @@ fn a_stack_has_to_show_everything_it_contains() {
         assert!(message.contains(reason), "{message}");
         assert_eq!(setup.github.marks().len(), 2);
     }
+}
+
+/// That is normal for a while after a push, and nothing that needs the owner.
+#[test]
+fn what_is_behind_after_a_push_below_calmly_waits() {
+    let setup = stack();
+    setup
+        .github
+        .change(7, |p| p["head"]["sha"] = commit('d').into());
+    let page = setup.get("/").text;
+    let behind = "Not ready: #8 doesn't have the newest commits of #7 yet.";
+    let text = |text: &str| maud::html! { (text) }.into_string();
+    assert!(page.contains(&text(behind)), "{page}");
+    assert!(page.contains("Waits for #8."), "{page}");
+    assert_eq!(page.matches("the newest commits of #7").count(), 1);
+    // It is known what waits, so there is no warning. Only #7 can be approved.
+    assert!(page.contains("1 pull request waits for your"), "{page}");
+    assert!(!page.contains("class=\"doubt\""), "{page}");
+    let seven = json!([target(7, &commit('d'))]);
+    assert_eq!(ticked(&page), seven);
+    assert_eq!((offered(&page), boxes(&page).len()), (vec![seven], 1));
+
+    // Its own page says all of it.
+    let page = setup
+        .get("/confirm?pr=https://github.com/example/widget/pull/9")
+        .text;
+    assert!(page.contains("Not ready for your approval yet"), "{page}");
+    let why = "#9 waits for #8, which doesn't have the newest commits of #7 yet.";
+    assert!(page.contains(&text(why)), "{page}");
+    assert!(!page.contains("class=\"doubt\""), "{page}");
+    assert!(offered(&page).is_empty(), "{page}");
+
+    let targets = json!([
+        target(7, &commit('d')),
+        target(8, &commit('b')),
+        target(9, &commit('c')),
+    ]);
+    let answer = setup.confirm("approve", &targets).json();
+    let done: Vec<_> = (answer["outcomes"].as_array().unwrap().iter())
+        .map(|o| o["done"] == true)
+        .collect();
+    assert_eq!(done, [true, false, false], "{answer}");
+    assert_eq!(setup.github.marks().len(), 1);
 }
 
 #[test]

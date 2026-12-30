@@ -1,7 +1,9 @@
 //! What the pages show, all of it read from GitHub, and what can be approved together.
 
 use crate::desk::{MAX_TARGETS, Target};
-use crate::github::{Api, ChangedFile, Checks, Conclusion, Host, Pull, Reviews, UNAVAILABLE};
+use crate::github::{
+    Api, Behind, ChangedFile, Checks, Conclusion, Host, Pull, Reviews, UNAVAILABLE,
+};
 use crate::journal::{self, Entry};
 use crate::risk::{Risk, risks};
 use futures_util::stream::{self, StreamExt};
@@ -157,6 +159,8 @@ pub struct Refused {
     pub standing: Option<&'static str>,
     /// Whether GitHub couldn't be reached.
     pub unavailable: bool,
+    /// Set if it only has to be updated after a push below. Nothing is wrong then.
+    pub behind: Option<Behind>,
 }
 
 impl Refused {
@@ -167,6 +171,7 @@ impl Refused {
             pull: Some((repository.to_string(), number)),
             standing: None,
             unavailable: reason.has_code(UNAVAILABLE),
+            behind: reason.downcast_ref().cloned(),
         }
     }
 }

@@ -121,7 +121,7 @@ impl World {
                     "author_association": "OWNER", "mergeable": true, "mergeable_state": merge,
                     "additions": 5, "deletions": 2, "labels": [],
                     "head": { "sha": format!("{number}x{commit}") },
-                    "base": { "ref": "main",
+                    "base": { "ref": "main", "sha": "low",
                         "repo": { "id": repo(number) + 1, "full_name": parts[1..3].join("/"), "default_branch": "main" } } })
             }
             ["commits", sha, "check-runs", _] => {
