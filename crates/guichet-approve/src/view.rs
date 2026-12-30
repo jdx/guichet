@@ -25,6 +25,8 @@ pub struct Listing {
     pub log_problem: Option<String>,
     /// Repositories whose list is missing or incomplete.
     pub incomplete: Vec<Refused>,
+    /// Go-aheads that are over and need the owner, in repositories that can't be read.
+    pub stopped: Vec<Stopped>,
     /// Whether no repository could be read.
     pub down: bool,
     pub choices: Vec<Choice>,
@@ -149,6 +151,28 @@ pub struct Approved {
     pub target: Target,
     pub pull: Pull,
     pub state: State,
+    /// Why its go-ahead ended, although its mark is still there.
+    pub ended: Option<String>,
+}
+
+/// A go-ahead that is over, as far as that is known without GitHub.
+pub struct Stopped {
+    pub repository: String,
+    pub number: u64,
+    pub why: String,
+}
+
+/// Those of one repository.
+fn stopped(dir: &Path, repository: &str) -> Result<Vec<Stopped>> {
+    let all = pending::all(dir)?.into_iter().flatten();
+    Ok(all
+        .filter(|one| one.repository == repository && !one.asks.is_empty() && !one.over)
+        .map(|one| Stopped {
+            repository: one.repository,
+            number: one.number,
+            why: one.asks.join(", "),
+        })
+        .collect())
 }
 
 /// Something that can't be approved, and why.
@@ -381,6 +405,10 @@ fn list(desk: &Desk) -> Listing {
             }
             Err(e) => {
                 incomplete(format!("Could not read this repository: {e:#}"));
+                match stopped(&desk.config.dir, repository) {
+                    Ok(stopped) => listing.stopped.extend(stopped),
+                    Err(e) => incomplete(format!("Could not read its go-aheads: {e:#}")),
+                }
                 continue;
             }
         };
@@ -433,10 +461,17 @@ fn row(
         ..Refused::new(repository, pull.number, &reason)
     };
     if state.approved() {
+        let ended = match pending::get(&desk.config.dir, repository, pull.number) {
+            Ok(pending) => pending
+                .filter(|pending| !pending.over && !pending.asks.is_empty())
+                .map(|pending| pending.asks.join(", ")),
+            Err(e) => Some(format!("it can't be read: {e:#}")),
+        };
         return Row::Approved(Box::new(Approved {
             target: Target::of(repository, pull),
             pull: pull.clone(),
             state,
+            ended,
         }));
     }
     let asks = match pending::get(&desk.config.dir, repository, pull.number) {
@@ -450,6 +485,7 @@ fn row(
                     target: Target::of(repository, pull),
                     pull: pull.clone(),
                     state,
+                    ended: None,
                 },
                 since: pending.go.commit,
                 waits: known.waits,
