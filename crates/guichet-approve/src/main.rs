@@ -12,7 +12,6 @@ mod files;
 mod github;
 mod journal;
 mod later;
-mod look;
 mod passkeys;
 mod pending;
 mod view;

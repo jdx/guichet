@@ -140,6 +140,11 @@ impl Host for Program {
             .map_err(|e| problem(e).0)
     }
 
+    async fn query(&self, _: &str, _: &Value) -> Result<Answer> {
+        // Only "merge it when it's done" needs it, and this program can't do that yet.
+        Err(err!("this program doesn't ask with GraphQL"))
+    }
+
     async fn send_mark(&self, repository: &str, body: &Value) -> Result<Answer, MarkError> {
         (self.outside.mark(repository, &body.to_string()).await)
             .map(Answer::from)

@@ -1,16 +1,16 @@
 //! Reading everything that decides whether a pull request is done.
 //!
-//! [`guichet_approval::done`] judges what this finds. If something was read only partly,
+//! [`crate::done`] judges what this finds. If something was read only partly,
 //! it says so in [`Seen::unread`]. An error means that nothing is known, and is never a
 //! reason to merge.
 
-use crate::github::{GitHub, Host, Pull};
-use guichet_approval::done::{Account, Change, Check, Post, Seen, Thread};
+use crate::done::{Account, Change, Check, Post, Seen, Thread};
+use crate::github::{Api, Host, Pull};
 use guichet_core::RunCheck;
 use jdx_err::{Result, ensure, err};
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Pages of 100 to read of each list.
@@ -60,6 +60,24 @@ query($owner: String!, $name: String!, $number: Int!,
 pub struct Look {
     pub pull: Pull,
     pub seen: Seen,
+}
+
+/// What the next look can use again. A program that forgets it only reads more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Before {
+    commit: String,
+    /// When the commit was first there, as far as the program knows.
+    since: Timestamp,
+    /// Missing unless all of them are known.
+    files: Option<Files>,
+}
+
+/// What GitHub shows as changed depends on the branch and its commit too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Files {
+    into: String,
+    base: String,
+    changes: Vec<Change>,
 }
 
 #[derive(Deserialize)]
@@ -229,30 +247,30 @@ struct Remarks {
 
 /// Look at an open pull request.
 ///
-/// `before` is an earlier look. The files are only read again if they can be different.
-pub fn look(
-    github: &GitHub,
+/// `before` is from an earlier look. The files are only read again if they can be different.
+pub async fn look<H: Host>(
+    api: Api<'_, H>,
     repository: &str,
     number: u64,
     owner: &str,
-    before: Option<&Look>,
+    before: Option<&Before>,
     now: Timestamp,
 ) -> Result<Look> {
-    let pull = github.pull(repository, number)?;
+    let pull = api.pull(repository, number).await?;
     ensure!(
         pull.state == "open" && pull.merged_at.is_none(),
         "it is already merged or closed"
     );
-    look_at(github, repository, pull, owner, before, now)
+    look_at(api, repository, pull, owner, before, now).await
 }
 
 /// Like [`look`], for a pull request that was just read. It can also be merged.
-pub fn look_at(
-    github: &GitHub,
+pub async fn look_at<H: Host>(
+    api: Api<'_, H>,
     repository: &str,
     pull: Pull,
     owner: &str,
-    before: Option<&Look>,
+    before: Option<&Before>,
     now: Timestamp,
 ) -> Result<Look> {
     let number = pull.number;
@@ -260,18 +278,18 @@ pub fn look_at(
         Some(_) => "MERGED",
         None => "OPEN",
     };
-    let before = before.filter(|b| b.pull.head.sha == pull.head.sha);
+    let before = before.filter(|before| before.commit == pull.head.sha);
     let default = pull.base.repo.as_ref().map(|r| r.default_branch.as_str());
     let into_default = default == Some(&pull.base.branch) && pull.stack.is_none();
     let mut unread = Vec::new();
 
-    let same_base = |b: &&Look| {
-        b.pull.base.branch == pull.base.branch && b.pull.base.sha == pull.base.sha && b.read_files()
-    };
-    let changes = match before.filter(same_base) {
-        Some(before) => before.seen.changes.clone(),
+    let known = (before.and_then(|before| before.files.as_ref())).filter(|files| {
+        into_default && files.into == pull.base.branch && files.base == pull.base.sha
+    });
+    let changes = match known {
+        Some(files) => files.changes.clone(),
         None if into_default => {
-            let (files, complete) = github.files(repository, &pull, &[])?;
+            let (files, complete) = api.files(repository, &pull, &[], true).await?;
             if !complete {
                 unread.push(FILES.into());
             }
@@ -285,9 +303,9 @@ pub fn look_at(
         // It can't go on anyway.
         None => Vec::new(),
     };
-    let threads_block = github.threads_block(repository, &pull.base.branch)?;
+    let threads_block = api.threads_block(repository, &pull.base.branch).await?;
 
-    let mut answer = read(github, repository, number, &mut unread)?;
+    let mut answer = read(api, repository, number, &mut unread).await?;
     // Otherwise the files and the rest would be about different commits.
     ensure!(
         answer.head_ref_oid == pull.head.sha
@@ -304,11 +322,11 @@ pub fn look_at(
         );
         let contexts = (commit.status_check_rollup).map_or(Vec::new(), |r| r.contexts.nodes);
         let known: Vec<_> = contexts.iter().map(run_check).collect();
-        let replaced = github.replaced(repository, &commit.oid, &known);
+        let replaced = api.replaced(repository, &commit.oid, &known).await;
         checks.extend(
             (contexts.into_iter().zip(replaced))
                 .filter(|(_, replaced)| !replaced)
-                .filter_map(|(context, _)| check(context, github.own_check())),
+                .filter_map(|(context, _)| check(context, api.0.own_check())),
         );
     }
     let threads = (answer.review_threads.nodes.into_iter())
@@ -337,7 +355,7 @@ pub fn look_at(
         now,
         unread,
         commit: pull.head.sha.clone(),
-        commit_since: before.map_or(now, |before| before.seen.commit_since),
+        commit_since: before.map_or(now, |before| before.since),
         updated_at: answer.updated_at,
         draft: answer.is_draft,
         auto_merge: answer.auto_merge_request.is_some(),
@@ -361,35 +379,45 @@ const FILES: &str = "the list of files";
 const CONTENT: &str = "what is in a file";
 
 impl Look {
-    /// Whether its list of files can be used again.
-    fn read_files(&self) -> bool {
-        self.seen.into_default
-            && !(self.seen.unread.iter()).any(|what| [FILES, CONTENT].contains(&&**what))
+    /// What to give to the next look.
+    pub fn before(&self) -> Before {
+        let Self { pull, seen } = self;
+        let all = seen.into_default
+            && !(seen.unread.iter()).any(|what| [FILES, CONTENT].contains(&&**what));
+        Before {
+            commit: seen.commit.clone(),
+            since: seen.commit_since,
+            files: all.then(|| Files {
+                into: pull.base.branch.clone(),
+                base: pull.base.sha.clone(),
+                changes: seen.changes.clone(),
+            }),
+        }
     }
 }
 
 /// Everything about a pull request that GraphQL has.
-fn read(
-    github: &GitHub,
+async fn read<H: Host>(
+    api: Api<'_, H>,
     repository: &str,
     number: u64,
     unread: &mut Vec<String>,
 ) -> Result<PullData> {
     let (owner, name) = (repository.split_once('/'))
         .ok_or_else(|| err!("{repository:?} isn't a repository like owner/name"))?;
-    let page = |cursors: &Cursors| -> Result<PullData> {
+    let page = async |cursors: &Cursors| -> Result<PullData> {
         let variables = json!({
             "owner": owner, "name": name, "number": number,
             "comments": cursors.comments, "reviews": cursors.reviews,
             "threads": cursors.threads, "checks": cursors.checks,
         });
         let data: Data =
-            github.query(repository, QUERY, &variables, &["closingIssuesReferences"])?;
+            (api.query(repository, QUERY, &variables, &["closingIssuesReferences"])).await?;
         (data.repository.and_then(|r| r.pull_request))
             .ok_or_else(|| err!("GitHub doesn't show the pull request"))
     };
     let mut cursors = Cursors::default();
-    let mut all = page(&cursors)?;
+    let mut all = page(&cursors).await?;
     let mut more = cursors.advance(&all);
     let mut pages = 1;
     while more {
@@ -398,7 +426,7 @@ fn read(
             break;
         }
         pages += 1;
-        let next = page(&cursors)?;
+        let next = page(&cursors).await?;
         ensure!(
             next.head_ref_oid == all.head_ref_oid
                 && next.updated_at == all.updated_at
