@@ -98,8 +98,8 @@ export function holes(row, now) {
  * `https://machine.example.ts.net example/widget example/gadget`: the address of
  * `guichet-approve`, and the repositories it is for. guichet only links there.
  *
- * With `single` between them, it is the one for Cloudflare. That has no list, and takes one
- * pull request at a time, only into the default branch.
+ * With `cloudflare` between them, it is the one for Cloudflare, which has no list. The word
+ * was `single` when that one took one pull request at a time.
  */
 export function approvalPage(setting) {
   const [address, ...names] = (setting ?? "").split(/[\s,]+/).filter(Boolean);
@@ -110,11 +110,11 @@ export function approvalPage(setting) {
     return { ...none, problem: "The setting APPROVALS doesn't start with an https address." };
   }
   const repos = new Set(names.map((name) => name.toLowerCase()));
-  const single = repos.delete("single");
+  const hosted = ["cloudflare", "single"].filter((word) => repos.delete(word)).length > 0;
   const wrong = [...repos].find((name) => !name.includes("/"));
   return {
-    single,
-    list: single ? undefined : `${url.origin}/`,
+    list: hosted ? undefined : `${url.origin}/`,
+    needs: hosted ? "your sign-in" : "your private network",
     problem: wrong && `The setting APPROVALS has "${wrong}", which isn't a repository.`,
     /** This is a pull request in one of the repositories. */
     has(link) {
@@ -176,8 +176,7 @@ function readyRow(pull, approvals, now) {
   parts.push(ago(seconds(updated), now));
   const links = approvals.has(url) ? unapproved(pull) : [];
   const label = ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`;
-  const button = approvals.single && onto && links.length
-    // What it goes into has to be merged first.
+  const button = links.length > MOST_APPROVALS && !approvals.list
     ? `<a class="button" href="${escape(url)}" aria-label="Open on GitHub: ${escape(title)}">Open on GitHub</a>`
     : links.length > MOST_APPROVALS
     ? `<a class="button" href="${escape(approvals.list)}" aria-label="Approval page: ${escape(title)}">Approval page</a>`
@@ -196,7 +195,6 @@ const pullId = (name) => `pr-${escape(name)}`;
 
 /** The large button: approve what can be approved, as far as it fits. */
 function approveAll(ready, approvals) {
-  if (approvals.single) return "";
   const [links, wanted] = [new Set(), new Set()];
   for (const pull of ready) {
     if (!approvals.has(pull.url)) continue;
@@ -209,7 +207,7 @@ function approveAll(ready, approvals) {
   if (links.size < 2) return "";
   const isAll = links.size === ready.length && ready.every(({ url }) => links.has(url));
   const which = links.size < wanted.size ? `${links.size} of ${number(wanted.size)}` : `${isAll ? "all" : "these"} ${links.size}`;
-  return `<a class="button main all" href="${escape(approvals.confirm([...links]))}">Look at ${which} and approve</a><p class="note">Opens the approval page. It needs your private network and your passkey.</p>`;
+  return `<a class="button main all" href="${escape(approvals.confirm([...links]))}">Look at ${which} and approve</a><p class="note">Opens the approval page. It needs ${approvals.needs} and your passkey.</p>`;
 }
 
 /** Everything after the first `shown` rows is behind a line that says how many there are. */
