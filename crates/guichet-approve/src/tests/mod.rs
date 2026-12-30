@@ -2,6 +2,7 @@
 //! in software. Whatever goes wrong, no commit may be marked.
 
 mod github;
+mod later;
 mod look;
 mod passkey;
 mod when_done;
@@ -117,8 +118,10 @@ impl Setup {
                 Timestamp::now() + jiff::SignedDuration::from_secs(ahead.load(Ordering::SeqCst))
             })
         };
+        let mut desk = Desk::new(config, &test_key(), clock.clone()).unwrap();
+        desk.pace = Duration::from_millis(1);
         let app = Arc::new(App {
-            desk: Desk::new(config, &test_key(), clock.clone()).unwrap(),
+            desk,
             clock,
             listing: Cache::default(),
         });
@@ -1475,6 +1478,24 @@ fn withdrawing_includes_what_is_on_top() {
     // Once it is withdrawn, it isn't offered again.
     setup.confirm("withdraw", &json!([target(9, &commit('c'))]));
     assert_eq!(offered(&page(7)), [lowest(2)]);
+}
+
+#[test]
+fn withdrawing_says_that_even_if_the_go_ahead_stays() {
+    let setup = stack();
+    setup.confirm("approve", &lowest(1));
+    let start = setup.start("withdraw", &lowest(1)).json();
+    setup.confirm("approve", &lowest(3));
+    // It can neither be read nor removed.
+    let go_ahead = setup.dir.path().join("when-done/example+widget+7.json");
+    std::fs::create_dir_all(go_ahead).unwrap();
+    let credential = setup.passkey.get(&start["options"]);
+    let answer = setup.finish(&start, &lowest(1), credential).json();
+    let outcome = &answer["outcomes"][0];
+    assert_eq!(outcome["done"], false, "{answer}");
+    let message = outcome["message"].as_str().unwrap();
+    assert!(message.contains("couldn't be ended"), "{answer}");
+    assert!(message.contains("Withdraw these too: #8, #9"), "{answer}");
 }
 
 #[test]

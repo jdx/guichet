@@ -69,7 +69,7 @@ impl Setup {
         )
     }
 
-    fn talk(&self, name: &'static str, value: Value) {
+    pub fn talk(&self, name: &'static str, value: Value) {
         self.github.world().talk.insert(name, value);
     }
 
@@ -278,6 +278,30 @@ fn nothing_is_known_if_it_changes_meanwhile() {
     setup.github.world().push_after_query = Some(commit('c'));
     let e = setup.look(None, Timestamp::now()).unwrap_err();
     assert!(e.to_string().contains("changed while"), "{e}");
+    for change in [
+        ("base", json!({ "ref": "other", "sha": commit('0') })),
+        ("merged_at", "2026-12-01T00:00:00Z".into()),
+    ] {
+        setup.look(None, Timestamp::now()).unwrap();
+        let before = setup.github.world().pulls[&7].clone();
+        setup.github.world().change_after_query = Some(change);
+        let e = setup.look(None, Timestamp::now()).unwrap_err();
+        assert!(e.to_string().contains("changed while"), "{e}");
+        setup.github.change(7, |pull| *pull = before.clone());
+    }
+}
+
+#[test]
+fn capital_letters_in_a_login_do_not_matter() {
+    let setup = setup();
+    let github = &setup.app.desk.github;
+    let seen = |owner| {
+        let look = look(github, REPOSITORY, 7, owner, None, Timestamp::now());
+        look.unwrap().seen
+    };
+    assert!(!seen("octo-agent").for_others);
+    assert!(!seen("Octo-Agent").for_others);
+    assert!(seen("octo").for_others);
 }
 
 #[test]

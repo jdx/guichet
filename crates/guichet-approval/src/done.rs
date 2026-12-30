@@ -35,6 +35,14 @@ pub struct Rules {
     pub patience: SignedDuration,
 }
 
+impl Rules {
+    /// Whether this is the owner's account. A bot can have the same name.
+    fn is_owner(&self, by: &Account) -> bool {
+        // GitHub doesn't care about capital letters in a login.
+        !by.bot && by.login.eq_ignore_ascii_case(&self.owner)
+    }
+}
+
 /// What the owner confirmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoAhead {
@@ -119,7 +127,7 @@ impl Post {
     }
 
     /// When it got the text that it has now.
-    fn written(&self) -> Timestamp {
+    pub fn written(&self) -> Timestamp {
         self.edited_at.unwrap_or(self.at).max(self.at)
     }
 
@@ -335,7 +343,7 @@ fn words(go: &GoAhead, seen: &Seen, rules: &Rules, ask: &mut Vec<String>) {
             if !post.by_bot(&rules.reviewers) && !post.by_bot(&rules.quiet_bots) {
                 ask.push(format!("{}, an unknown bot, wrote something", author.login));
             }
-        } else if author.login != rules.owner {
+        } else if !rules.is_owner(author) {
             ask.push(format!("{} wrote something", author.login));
         }
     }
@@ -471,7 +479,7 @@ fn is_minor(path: &str) -> bool {
 fn word(go: &GoAhead, seen: &Seen, rules: &Rules) -> Option<Word> {
     let mut found = None;
     for post in seen.posts.iter().filter(|post| !post.review) {
-        let by_owner = (post.author.as_ref()).is_some_and(|by| !by.bot && by.login == rules.owner);
+        let by_owner = (post.author.as_ref()).is_some_and(|by| rules.is_owner(by));
         if !by_owner || go.posts.contains(&post.key()) {
             continue;
         }
@@ -517,8 +525,7 @@ fn findings(
     ask: &mut Vec<String>,
     wait: &mut Vec<String>,
 ) {
-    let by_owner =
-        |post: &Post| (post.author.as_ref()).is_some_and(|by| !by.bot && by.login == rules.owner);
+    let by_owner = |post: &Post| (post.author.as_ref()).is_some_and(|by| rules.is_owner(by));
     let mut open = 0;
     for thread in &seen.threads {
         let known = thread
@@ -574,7 +581,7 @@ fn links_to(text: &str, anchor: &str) -> bool {
 
 /// Whether a resolved thread is done without the owner. An agent can resolve any of them.
 fn is_settled(thread: &Thread, seen: &Seen, rules: &Rules) -> bool {
-    let is_owner = |by: &Account| !by.bot && by.login == rules.owner;
+    let is_owner = |by: &Account| rules.is_owner(by);
     let others = |post: &&Post| !post.author.as_ref().is_some_and(is_owner);
     // Whoever began it, and any review bot, because one can write a finding into the thread
     // of someone else or of the owner. Words of others there are looked for in `words`.
@@ -594,7 +601,7 @@ fn is_settled_for(author: &Account, thread: &Thread, seen: &Seen, rules: &Rules)
     if !(author.bot && rules.reviewers.contains(&author.login)) {
         return false;
     }
-    let is_owner = |by: &Account| !by.bot && by.login == rules.owner;
+    let is_owner = |by: &Account| rules.is_owner(by);
     let by_author = || (thread.posts.iter()).filter(|post| post.author.as_ref() == Some(author));
     // CodeRabbit writes these into its own comments. What it said last counts, because it
     // can change its mind.

@@ -28,6 +28,12 @@ pub enum Event {
     Unconfirmed,
     /// The owner said "merge it when it's done". That marks nothing by itself.
     GoAhead,
+    /// A go-ahead doesn't cover the pull request anymore. The detail says why.
+    Asked,
+    /// A go-ahead is over, because the pull request was closed or merged without it.
+    Ended,
+    /// GitHub merged it because of a go-ahead. The detail is what came too late to stop it.
+    Merged,
     PasskeyAdded,
     PasskeyRemoved,
 }
@@ -104,6 +110,45 @@ pub fn read(dir: &Path) -> Result<Vec<Result<Entry, String>>> {
         .collect())
 }
 
+/// Why the go-ahead that was given with `confirmation` is over, even if its file couldn't
+/// be changed: the owner approved or withdrew anything of this pull request after it, or
+/// has to look at it. One that isn't in the log doesn't count either.
+pub fn over(
+    dir: &Path,
+    repository: &str,
+    number: u64,
+    confirmation: &str,
+) -> Result<Option<String>> {
+    let mut given = false;
+    let mut reasons: Vec<String> = Vec::new();
+    for entry in read(dir)?.into_iter().flatten() {
+        if entry.repository.as_deref() != Some(repository) || entry.number != Some(number) {
+            continue;
+        }
+        let own = entry.confirmation.as_deref() == Some(confirmation);
+        let reason = match entry.event {
+            Event::GoAhead if own => {
+                given = true;
+                // What came before it doesn't matter.
+                reasons.clear();
+                continue;
+            }
+            Event::Asked if own => entry.detail.unwrap_or("you had to look at it".into()),
+            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => {
+                "you approved or withdrew it after the go-ahead".into()
+            }
+            _ => continue,
+        };
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    if !given {
+        return Ok(Some("the log doesn't have it".into()));
+    }
+    Ok((!reasons.is_empty()).then(|| reasons.join(", ")))
+}
+
 /// The commits of each pull request that have an approval, or may have one.
 ///
 /// An approval stays on its commit when a newer one arrives, and counts again if
@@ -145,7 +190,8 @@ pub fn approved(dir: &Path) -> Result<HashMap<(String, u64), BTreeSet<String>>> 
                 state.open.remove(&entry.confirmation);
             }
             Event::Withdrawn => *state = State::default(),
-            Event::GoAhead | Event::PasskeyAdded | Event::PasskeyRemoved => {}
+            Event::GoAhead | Event::Asked | Event::Ended | Event::Merged => {}
+            Event::PasskeyAdded | Event::PasskeyRemoved => {}
         }
     }
     let mut approved: HashMap<_, BTreeSet<_>> = HashMap::new();

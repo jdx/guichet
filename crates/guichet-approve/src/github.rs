@@ -19,10 +19,13 @@ use rustls_pki_types::pem::PemObject;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+/// How long a request may take.
+const TIMEOUT: Duration = Duration::from_secs(20);
 /// Entries on a page of a list.
 const PAGE: usize = 100;
 /// Pages to read before giving up on a complete list.
@@ -70,6 +73,33 @@ struct Token {
 pub enum Conclusion {
     Success,
     Failure,
+}
+
+thread_local! {
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Do something whose requests all have to end by then. What is left of them fails.
+pub fn until<T>(deadline: Instant, work: impl FnOnce() -> T) -> T {
+    /// Also if `work` panics.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEADLINE.set(None);
+        }
+    }
+    DEADLINE.set(Some(deadline));
+    let _reset = Reset;
+    work()
+}
+
+/// What a check run is because of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The owner confirmed this commit.
+    Passkey,
+    /// The owner said "merge it when it's done" earlier.
+    GoAhead,
 }
 
 /// Why a check run may not be there.
@@ -327,7 +357,7 @@ impl GitHub {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .https_only(config.api.starts_with("https://"))
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(TIMEOUT))
             .user_agent("guichet-approve")
             .build()
             .into();
@@ -679,15 +709,26 @@ impl GitHub {
         repository: &str,
         commit: &str,
         conclusion: Conclusion,
+        why: Why,
         confirmation: &str,
     ) -> Result<u64, MarkError> {
-        let (result, title, summary) = match conclusion {
-            Conclusion::Success => (
+        let (result, title, summary) = match (conclusion, why) {
+            (Conclusion::Success, Why::GoAhead) => (
+                "success",
+                "Approved",
+                "The owner said \"merge it when it's done\" with a passkey, and everything is done.",
+            ),
+            (Conclusion::Failure, Why::GoAhead) => (
+                "failure",
+                "Not approved anymore",
+                "Something came up before it was merged, or the owner withdrew the approval.",
+            ),
+            (Conclusion::Success, Why::Passkey) => (
                 "success",
                 "Approved",
                 "The owner confirmed exactly this commit with a passkey. A new commit needs a new approval.",
             ),
-            Conclusion::Failure => (
+            (Conclusion::Failure, Why::Passkey) => (
                 "failure",
                 "Approval withdrawn",
                 "The owner took back the approval of this commit.",
@@ -833,6 +874,11 @@ impl GitHub {
 
     /// Send a request. An `Err` means that no whole answer arrived.
     fn send(&self, method: &str, path: &str, login: &str, body: Option<&Value>) -> Result<Answer> {
+        let left = DEADLINE.get().map_or(TIMEOUT, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        ensure!(!left.is_zero(), "there is no time left to ask GitHub");
+        let limit = Some(left.min(TIMEOUT));
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.api))
@@ -840,12 +886,17 @@ impl GitHub {
             .header("authorization", format!("Bearer {login}"))
             .header("x-github-api-version", "2022-11-28");
         let answer = match body {
-            Some(body) => self.agent.run(
-                request
+            Some(body) => {
+                let request = request
                     .header("content-type", "application/json")
-                    .body(serde_json::to_vec(body)?)?,
-            ),
-            None => self.agent.run(request.body(())?),
+                    .body(serde_json::to_vec(body)?)?;
+                let request = self.agent.configure_request(request);
+                self.agent.run(request.timeout_global(limit).build())
+            }
+            None => {
+                let request = self.agent.configure_request(request.body(())?);
+                self.agent.run(request.timeout_global(limit).build())
+            }
         };
         let mut answer =
             (answer.wrap_err("GitHub can't be reached")).map_err(|e| e.code(UNAVAILABLE))?;

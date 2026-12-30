@@ -46,6 +46,10 @@ pub struct World {
     /// Check runs that are being answered now, and the most there ever were.
     pub marking: usize,
     pub most_marking: usize,
+    /// Don't answer GraphQL while there is an approval.
+    pub hold_queries: bool,
+    /// Whether an approval was still there after a long time of that.
+    pub held_too_long: bool,
     /// Seconds that GitHub's clock is ahead.
     pub ahead: i64,
     /// Don't answer which files this one changes.
@@ -74,10 +78,18 @@ pub struct World {
     pub query_errors: Vec<Value>,
     /// Give the pull request this commit once GraphQL has answered.
     pub push_after_query: Option<String>,
+    /// Change this about the pull request then, in the same second.
+    pub change_after_query: Option<(&'static str, Value)>,
     /// The app may not read issues.
     pub no_issues: bool,
     /// How often GraphQL was asked.
     pub queries: usize,
+    /// Merge after this many answers of GraphQL about a pull request that is marked.
+    pub merges_after: Option<usize>,
+    /// Put this into `talk` as soon as a pull request is marked.
+    pub after_mark: Option<(&'static str, Value)>,
+    /// Give the pull request this commit as soon as it is marked.
+    pub push_after_mark: Option<String>,
     /// Don't require review threads to be resolved.
     pub threads_are_free: bool,
 }
@@ -92,6 +104,13 @@ fn list(all: &Value, after: &Value) -> Value {
         "pageInfo": { "hasNextPage": end < all.len(), "endCursor": (end > 0).then(|| end.to_string()) },
         "nodes": nodes,
     })
+}
+
+fn merge(world: &mut World) {
+    for pull in world.pulls.values_mut() {
+        pull["state"] = "closed".into();
+        pull["merged_at"] = Timestamp::now().to_string().into();
+    }
 }
 
 fn graphql(world: &mut World, body: &Value) -> Value {
@@ -111,7 +130,7 @@ fn graphql(world: &mut World, body: &Value) -> Value {
         "baseRefName": pull["base"]["ref"],
         "updatedAt": pull["updated_at"],
         "isDraft": pull["draft"],
-        "state": "OPEN",
+        "state": if pull["merged_at"].is_null() { "OPEN" } else { "MERGED" },
         "mergeable": "MERGEABLE",
         "body": "",
         "autoMergeRequest": { "enabledAt": "2026-01-01T00:00:00Z" },
@@ -137,6 +156,19 @@ fn graphql(world: &mut World, body: &Value) -> Value {
     if let Some(new) = world.push_after_query.take() {
         for pull in world.pulls.values_mut() {
             pull["head"]["sha"] = new.clone().into();
+        }
+    }
+    if let Some((name, value)) = world.change_after_query.take() {
+        for pull in world.pulls.values_mut() {
+            pull[name] = value.clone();
+        }
+    }
+    // Only with a mark that still counts.
+    let marked = (world.check_runs.last()).is_some_and(|run| run["conclusion"] == "success");
+    if marked && let Some(left) = world.merges_after {
+        world.merges_after = Some(left.saturating_sub(1));
+        if left == 0 {
+            merge(world);
         }
     }
     let mut reply = json!({ "data": { "repository": { "pullRequest": answer } } });
@@ -377,7 +409,10 @@ fn respond(
             let own = world.files_of.get(&number);
             let mut files = own.unwrap_or(&world.files).clone();
             if files.is_empty() {
-                files.push(json!({ "filename": "src/lib.rs", "status": "modified" }));
+                let patch = "@@ -1 +1 @@\n-one\n+two";
+                files.push(
+                    json!({ "filename": "src/lib.rs", "status": "modified", "patch": patch }),
+                );
             }
             for file in &mut files {
                 if file.get("sha").is_none() {
@@ -435,6 +470,16 @@ fn respond(
             if let Some(status) = world.broken_marks {
                 return (StatusCode::from_u16(status).unwrap(), "late").into_response();
             }
+            if run["conclusion"] == "success"
+                && let Some((name, value)) = world.after_mark.take()
+            {
+                world.talk.insert(name, value);
+            }
+            if let Some(new) = world.push_after_mark.take() {
+                for pull in world.pulls.values_mut() {
+                    pull["head"]["sha"] = new.clone().into();
+                }
+            }
             marking = true;
             world.marking += 1;
             world.most_marking = world.most_marking.max(world.marking);
@@ -452,7 +497,21 @@ fn respond(
         let now = Timestamp::now() + SignedDuration::from_secs(world.ahead);
         now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
     };
+    let hold_query = world.hold_queries && parts.last() == Some(&"graphql");
     drop(world);
+    if hold_query {
+        let until = Instant::now() + Duration::from_secs(15);
+        let approved = |world: &World| {
+            (world.check_runs.last()).is_some_and(|run| run["conclusion"] == "success")
+        };
+        while approved(&github.world()) {
+            if Instant::now() >= until {
+                github.world().held_too_long = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     if late {
         std::thread::sleep(Duration::from_millis(50));
     }

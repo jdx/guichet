@@ -240,6 +240,23 @@ pub fn look(
         pull.state == "open" && pull.merged_at.is_none(),
         "it is already merged or closed"
     );
+    look_at(github, repository, pull, owner, before, now)
+}
+
+/// Like [`look`], for a pull request that was just read. It can also be merged.
+pub fn look_at(
+    github: &GitHub,
+    repository: &str,
+    pull: Pull,
+    owner: &str,
+    before: Option<&Look>,
+    now: Timestamp,
+) -> Result<Look> {
+    let number = pull.number;
+    let state = match pull.merged_at {
+        Some(_) => "MERGED",
+        None => "OPEN",
+    };
     let before = before.filter(|b| b.pull.head.sha == pull.head.sha);
     let default = pull.base.repo.as_ref().map(|r| r.default_branch.as_str());
     let into_default = default == Some(&pull.base.branch) && pull.stack.is_none();
@@ -273,7 +290,7 @@ pub fn look(
         answer.head_ref_oid == pull.head.sha
             && answer.base_ref_name == pull.base.branch
             && answer.updated_at == pull.updated_at()
-            && answer.state == "OPEN",
+            && answer.state == state,
         "it changed while it was being read"
     );
     let mut checks = Vec::new();
@@ -303,7 +320,7 @@ pub fn look(
         .collect();
     let comments = answer.comments.nodes.into_iter().map(|c| post(c, false));
     let reviews = answer.reviews.nodes.into_iter().map(|r| post(r, true));
-    let for_others = pull.author() != owner
+    let for_others = !pull.author().eq_ignore_ascii_case(owner)
         || pull.fork().is_some()
         || !answer
             .closing_issues_references
@@ -375,7 +392,11 @@ fn read(
         pages += 1;
         let next = page(&cursors)?;
         ensure!(
-            next.head_ref_oid == all.head_ref_oid && next.updated_at == all.updated_at,
+            next.head_ref_oid == all.head_ref_oid
+                && next.updated_at == all.updated_at
+                // They can change in the same second.
+                && next.state == all.state
+                && next.base_ref_name == all.base_ref_name,
             "it changed while it was being read"
         );
         more = cursors.advance(&next);
@@ -551,7 +572,7 @@ fn are_own(issues: &Issues, body: &str, owner: &str) -> bool {
             Some(Issue {
                 url,
                 author: Some(author),
-            }) if author.login == owner => own.push(url.as_str()),
+            }) if author.login.eq_ignore_ascii_case(owner) => own.push(url.as_str()),
             _ => return false,
         }
     }
@@ -615,6 +636,7 @@ mod tests {
             vec![issue(5, Some("owner"))],
             "Fixes https://github.com/Example/widget/issues/5. Also https://github.com/example/widget/issues/new"
         ));
+        assert!(own(vec![issue(5, Some("Owner"))], ""));
         assert!(!own(vec![issue(5, Some("someone"))], ""));
         assert!(!own(vec![issue(5, None)], ""));
         assert!(!own(vec![None], ""));

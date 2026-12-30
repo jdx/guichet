@@ -4,8 +4,9 @@
 //! two minutes, and only as long as the program runs.
 
 use crate::config::Config;
-use crate::github::{Conclusion, GitHub, MarkError, Pull, is_commit};
+use crate::github::{Conclusion, GitHub, MarkError, Pull, Why, is_commit};
 use crate::journal::{self, Entry, Event};
+use crate::later::Progress;
 use crate::look::look;
 use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::pending::{self, Pending};
@@ -20,6 +21,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 const CHALLENGE_TIME: SignedDuration = SignedDuration::from_secs(CHALLENGE_SECONDS as i64);
 /// Pull requests in one confirmation.
@@ -65,6 +67,9 @@ pub struct Outcome {
     pub done: bool,
     /// Whether GitHub gave no clear answer, so that it may be done.
     pub unclear: bool,
+    /// Whether GitHub has the mark, also if something else is left to do.
+    #[serde(skip)]
+    marked: bool,
     pub message: String,
 }
 
@@ -73,12 +78,23 @@ pub struct Desk {
     pub github: GitHub,
     pub passkeys: Passkeys,
     webauthn: Webauthn,
-    clock: Clock,
+    pub clock: Clock,
+    /// When the program started.
+    pub started: Timestamp,
+    /// What is known about the go-aheads.
+    pub progress: Progress,
+    /// Between two looks at a pull request that was just marked.
+    pub pace: Duration,
+    /// How long GitHub gets to merge after a mark.
+    pub to_merge: Duration,
     confirmations: Waiting<Confirmation>,
     registrations: Waiting<Registration>,
     /// Held while a confirmation is carried out, so that the log has the same
     /// order as the check runs on GitHub.
     one_at_a_time: Mutex<()>,
+    /// How often the go-ahead of a pull request was ended here, also if the log couldn't
+    /// be written. A restart forgets the open confirmations too.
+    ended: Mutex<HashMap<(String, u64), usize>>,
     /// Confirmations that asked for their turn so far.
     #[cfg(test)]
     pub asked_for_turn: std::sync::atomic::AtomicUsize,
@@ -115,10 +131,15 @@ impl Desk {
             github: GitHub::new(&config, key_pem, clock.clone())?,
             passkeys: Passkeys::new(&config.dir, clock.clone()),
             webauthn,
+            started: clock(),
             clock,
+            progress: Progress::default(),
+            pace: Duration::from_secs(1),
+            to_merge: crate::later::TO_MERGE,
             confirmations: Waiting::default(),
             registrations: Waiting::default(),
             one_at_a_time: Mutex::default(),
+            ended: Mutex::default(),
             #[cfg(test)]
             asked_for_turn: Default::default(),
             config,
@@ -176,16 +197,20 @@ impl Desk {
         })
     }
 
-    /// How many entries the log has about a pull request. An approval, a withdrawal or
-    /// another go-ahead adds one.
+    /// How much was decided about a pull request. An approval, a withdrawal or another
+    /// go-ahead adds to it.
     fn decided(&self, target: &Target) -> Result<usize> {
         let entries = journal::read(&self.config.dir)?;
-        Ok((entries.iter().flatten())
-            .filter(|entry| {
-                entry.repository.as_ref() == Some(&target.repository)
-                    && entry.number == Some(target.number)
-            })
-            .count())
+        let ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (target.repository.clone(), target.number);
+        let ended = ended.get(&key).copied().unwrap_or_default();
+        Ok(ended
+            + (entries.iter().flatten())
+                .filter(|entry| {
+                    entry.repository.as_ref() == Some(&target.repository)
+                        && entry.number == Some(target.number)
+                })
+                .count())
     }
 
     /// What a go-ahead for `target` would be, and what it excuses.
@@ -253,7 +278,7 @@ impl Desk {
 
     /// Remember a go-ahead. This marks nothing on GitHub.
     fn keep(&self, target: &Target, go: GoAhead, id: &str, by: &Named) -> Outcome {
-        let pending = Pending {
+        let mut pending = Pending {
             repository: target.repository.clone(),
             number: target.number,
             go,
@@ -261,6 +286,9 @@ impl Desk {
             passkey_id: by.id(),
             confirmation: id.to_string(),
             asks: Vec::new(),
+            marked: None,
+            taken_back: false,
+            over: false,
         };
         let entry = Entry {
             at: (self.clock)(),
@@ -275,8 +303,11 @@ impl Desk {
             check_run: None,
             detail: None,
         };
-        let keep = || {
+        let mut keep = || {
             let _lock = files::lock(&self.config.dir)?;
+            // An earlier one can still have a mark to take back.
+            let earlier = pending::get(&self.config.dir, &target.repository, target.number)?;
+            pending.marked = earlier.and_then(|earlier| earlier.marked);
             // Without the log, it doesn't count.
             journal::append(&self.config.dir, &entry)?;
             pending::save(&self.config.dir, &pending)
@@ -297,14 +328,48 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked: false,
             message,
         }
     }
 
-    /// End the go-ahead of a pull request, if it has one.
-    fn drop_go_ahead(&self, target: &Target) -> Result<()> {
-        let _lock = files::lock(&self.config.dir)?;
-        pending::remove(&self.config.dir, &target.repository, target.number)
+    /// End the go-ahead of a pull request, if it has one. A mark that it left is taken
+    /// back by the next look, unless it is on the commit in `keeps`. `all` is everything
+    /// that is confirmed together with it.
+    fn drop_go_ahead(&self, target: &Target, keeps: Option<&str>, all: &[Target]) -> Result<()> {
+        let key = (target.repository.clone(), target.number);
+        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+        *ended.entry(key).or_default() += 1;
+        drop(ended);
+        let dir = &self.config.dir;
+        let _lock = files::lock(dir)?;
+        let pending = match pending::get(dir, &target.repository, target.number) {
+            Ok(pending) => pending,
+            // It can't be carried out, but only it knows about a mark that it left. So it
+            // stays if the log has an approval that isn't dealt with here.
+            Err(e) => {
+                let key = (target.repository.clone(), target.number);
+                let approved = journal::approved(dir)?.remove(&key).unwrap_or_default();
+                let here = |commit: &String| {
+                    (all.iter()).any(|t| {
+                        (&t.repository, t.number) == (&key.0, key.1) && t.commit == *commit
+                    })
+                };
+                if !approved.iter().all(here) {
+                    return Err(e.wrap_err(
+                        "another commit still has an approval. Load the page again and withdraw all of them",
+                    ));
+                }
+                None
+            }
+        };
+        match pending {
+            Some(mut pending) if pending.marked.as_deref().is_some_and(|c| Some(c) != keeps) => {
+                pending.over = true;
+                pending::save(dir, &pending)
+            }
+            _ => pending::remove(dir, &target.repository, target.number),
+        }
     }
 
     /// Mark everything in one confirmation. Something that is on top of another one
@@ -344,20 +409,21 @@ impl Desk {
                 target: target.clone(),
                 done: false,
                 unclear: false,
+                marked: false,
                 message: "Not sent to GitHub: its stack changed meanwhile".into(),
             });
         }
         let mut outcomes: Vec<_> = outcomes.into_iter().flatten().collect();
         if action == Action::Withdraw {
             // Now the log knows which ones on top were taken back too.
-            for outcome in outcomes.iter_mut().filter(|outcome| outcome.done) {
+            for outcome in outcomes.iter_mut().filter(|outcome| outcome.marked) {
                 outcome.message += &self.still_covered(&outcome.target);
             }
         }
         outcomes
     }
 
-    fn turn(&self) -> MutexGuard<'_, ()> {
+    pub fn turn(&self) -> MutexGuard<'_, ()> {
         #[cfg(test)]
         (self.asked_for_turn).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         (self.one_at_a_time.lock()).unwrap_or_else(|e| e.into_inner())
@@ -381,16 +447,18 @@ impl Desk {
         // What can't be read is one too.
         let saved = pending::get(&self.config.dir, &target.repository, target.number);
         let mut ended = false;
+        let mut not_ended = None;
         let valid = match action {
             Action::Approve => self.can_approve(target, all, settled)?,
-            Action::Withdraw => match self.drop_go_ahead(target) {
-                // Whether GitHub can be asked doesn't matter for that.
-                Ok(()) => {
-                    ended = !matches!(saved, Ok(None));
-                    self.can_withdraw(target)
+            Action::Withdraw => {
+                // Neither waits for the other: the mark goes even if this fails, and this
+                // is done even if GitHub can't be asked.
+                match self.drop_go_ahead(target, None, all) {
+                    Ok(()) => ended = !matches!(saved, Ok(None)),
+                    Err(e) => not_ended = Some(format!("its go-ahead couldn't be ended: {e:#}")),
                 }
-                Err(e) => Err(format!("its go-ahead couldn't be ended: {e:#}")),
-            },
+                self.can_withdraw(target)
+            }
             Action::WhenDone => Err("a go-ahead doesn't mark anything".into()),
         };
         let log = |event, check_run, detail: Option<&str>| {
@@ -435,7 +503,13 @@ impl Desk {
         } else if let Err(reason) = &valid {
             refused(format!("Not sent to GitHub: {reason}"))
         } else {
-            match (self.github).mark(&target.repository, &target.commit, conclusion, id) {
+            match (self.github).mark(
+                &target.repository,
+                &target.commit,
+                conclusion,
+                Why::Passkey,
+                id,
+            ) {
                 Ok(run) => match log(event, Some(run), None) {
                     Ok(()) => (true, done.to_string()),
                     Err(e) => (true, format!("{done}, but the log failed: {e:#}")),
@@ -455,13 +529,18 @@ impl Desk {
                 }
             }
         };
-        let mut message = message;
+        let marked = done;
+        let (mut done, mut message) = (done, message);
+        if let Some(problem) = not_ended {
+            message += &format!(", but {problem}");
+            done = false;
+        }
         if ended && !done {
             message += ". Its go-ahead is over all the same";
         }
-        if done && action == Action::Approve {
-            // The approval takes its place.
-            if let Err(e) = self.drop_go_ahead(target) {
+        if (done || unclear) && action == Action::Approve {
+            // The approval takes its place. If it may be there, nothing else may take it back.
+            if let Err(e) = self.drop_go_ahead(target, Some(&target.commit), all) {
                 message += &format!(", but its go-ahead couldn't be ended: {e:#}");
             }
         }
@@ -469,6 +548,7 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked,
             message,
         })
     }

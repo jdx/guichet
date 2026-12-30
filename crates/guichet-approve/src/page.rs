@@ -5,7 +5,10 @@ use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
 use crate::pending::Pending;
 use crate::text::plain;
-use crate::view::{Approvals, Approved, Asked, Changes, Choice, Details, Listing, Refused, State};
+use crate::view::{
+    Approvals, Approved, Asked, Changes, Choice, Details, Going, Listing, Merged, Refused, State,
+    Stopped,
+};
 use guichet_approval::risk::Risk;
 use maud::{DOCTYPE, Html as Markup, html};
 use std::collections::BTreeSet;
@@ -109,8 +112,33 @@ fn count(n: usize, what: &str) -> String {
 
 /// Everything that is open.
 pub fn list(listing: &Listing, config: &Config) -> Markup {
+    let (slipped, fine): (Vec<_>, Vec<_>) =
+        (listing.merged.iter()).partition(|one| one.slipped.is_some());
+    // Shown even if GitHub can't be read.
+    let from_log = html! {
+        @if let Some(problem) = &listing.log_problem {
+            div.doubt role="status" {
+                strong { "Some approvals may not be shown" }
+                p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
+            }
+        }
+        @if !listing.stopped.is_empty() {
+            section {
+                h2 { "These need you" }
+                p.why { "Your go-ahead for them ended. More is shown once GitHub can be read." }
+                ul { @for one in &listing.stopped { (stopped(one)) } }
+            }
+        }
+        @if !slipped.is_empty() {
+            section {
+                h2 { "Look at these again" }
+                p.why { "They were merged with your go-ahead, but something came too late to stop that." }
+                ul { @for one in &slipped { (merged(one)) } }
+            }
+        }
+    };
     if listing.down {
-        return down(&listing.incomplete);
+        return down(&listing.incomplete, from_log);
     }
     let (ready, later): (Vec<_>, Vec<_>) = listing.choices.iter().partition(|c| c.ready);
     let doubts = !listing.incomplete.is_empty() || !listing.refused.is_empty();
@@ -130,16 +158,12 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
         && listing.choices.is_empty()
         && listing.approved.is_empty()
         && listing.going.is_empty()
+        && listing.merged.is_empty()
         && listing.elsewhere.is_empty();
     main(
         &title,
         html! {
-            @if let Some(problem) = &listing.log_problem {
-                div.doubt role="status" {
-                    strong { "Some approvals may not be shown" }
-                    p { "Earlier commits can have approvals that aren't known here: " (plain(problem, MAX_PATH)) }
-                }
-            }
+            (from_log)
             @if doubts {
                 (doubt("This isn't everything", listing.incomplete.iter().chain(&listing.refused)))
             }
@@ -161,7 +185,13 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
                 section {
                     h2 { "Merge when they're done" }
                     p.why { "You gave your go-ahead. If something needs you, they come back up." }
-                    ul { @for one in &listing.going { (approved(one)) } }
+                    ul { @for one in &listing.going { (going(one)) } }
+                }
+            }
+            @if !fine.is_empty() {
+                details.fold {
+                    summary { (fine.len()) " merged when done, in the last week" }
+                    ul { @for one in &fine { (merged(one)) } }
                 }
             }
             @if !later.is_empty() {
@@ -205,7 +235,7 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
         refused,
     } = asked;
     if choices.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
-        return down(refused);
+        return down(refused, html! {});
     }
     let shown: Vec<_> = choices.iter().collect();
     let title = match (choices.len(), approved.len(), refused.len()) {
@@ -252,7 +282,8 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
     )
 }
 
-fn down(refused: &[Refused]) -> Markup {
+/// `known` is what can be said without GitHub.
+fn down(refused: &[Refused], known: Markup) -> Markup {
     main(
         "GitHub can't be read now",
         html! {
@@ -261,6 +292,7 @@ fn down(refused: &[Refused]) -> Markup {
                 "What you already approved still counts."
             }
             p.buttons { a.button.main href="" { "Try again" } }
+            (known)
             details.fold {
                 summary { "What exactly failed" }
                 ul { @for one in refused { (reason(one)) } }
@@ -516,11 +548,21 @@ fn more(details: &Details) -> Markup {
     }
 }
 
-fn approved(one: &Approved) -> Markup {
-    let Approved {
-        target,
-        pull,
-        state,
+/// One that has a go-ahead, and what it waits for.
+fn going(one: &Going) -> Markup {
+    let Going {
+        one:
+            Approved {
+                target,
+                pull,
+                state,
+                ended: _,
+                stuck,
+            },
+        since,
+        waits,
+        marked,
+        standing,
     } = one;
     let link = link(&target.repository, target.number);
     html! {
@@ -529,6 +571,111 @@ fn approved(one: &Approved) -> Markup {
                 span.what { (name(target)) } " "
                 span.meta { "commit " (short(&target.commit)) }
                 p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                @if *stuck {
+                    p.bad {
+                        "Nothing has looked at it for more than 10 minutes"
+                        @if *marked {
+                            ". It may still count as approved, so it can merge. Withdraw it to stop that"
+                        }
+                    }
+                }
+                @if let Some(standing) = standing { p.careful { (standing) } }
+                @if !waits.is_empty() {
+                    p.meta { "Waits for: " bdi { (plain(&waits.join(", "), MAX_PATH)) } }
+                }
+                (facts(pull, state))
+                div.links {
+                    a href=(format!("/confirm?pr={link}")) { "Approve it right away" }
+                    (withdraw_link(&link))
+                    (changes_on_github(&link))
+                    (since_then(target, since))
+                }
+            }
+        }
+    }
+}
+
+/// One whose go-ahead ended, without anything from GitHub.
+fn stopped(one: &Stopped) -> Markup {
+    let link = link(&one.repository, one.number);
+    html! {
+        li.pull {
+            div {
+                span.what { (one.repository) " #" (one.number) }
+                p.careful { bdi { (plain(&one.why, MAX_PATH)) } }
+                @if one.marked {
+                    p.bad {
+                        "It may still count as approved, so GitHub can merge it. "
+                        "Turn off auto-merge on GitHub to stop that"
+                    }
+                }
+                div.links { (changes_on_github(&link)) }
+            }
+        }
+    }
+}
+
+/// One that was merged because of a go-ahead.
+fn merged(one: &Merged) -> Markup {
+    let Merged {
+        target,
+        at,
+        since,
+        slipped,
+    } = one;
+    html! {
+        li.pull {
+            div {
+                span.what { (name(target)) } " "
+                span.meta { "commit " (short(&target.commit)) ", " (at.strftime("%Y-%m-%d %H:%M UTC")) }
+                @if let Some(slipped) = slipped { p.careful { (plain(slipped, MAX_PATH)) } }
+                div.links {
+                    (changes_on_github(&link(&target.repository, target.number)))
+                    @if let Some(since) = since { (since_then(target, since)) }
+                }
+            }
+        }
+    }
+}
+
+/// A link to the changes after the go-ahead, if there are any.
+fn since_then(target: &Target, since: &str) -> Markup {
+    let commit = &target.commit;
+    html! {
+        @if since != commit {
+            a href=(format!("https://github.com/{}/compare/{since}..{commit}", target.repository))
+                target="_blank" rel="noreferrer" { "What changed since" }
+        }
+    }
+}
+
+fn approved(one: &Approved) -> Markup {
+    let Approved {
+        target,
+        pull,
+        state,
+        ended,
+        stuck,
+    } = one;
+    let link = link(&target.repository, target.number);
+    html! {
+        li.pull {
+            div {
+                span.what { (name(target)) } " "
+                span.meta { "commit " (short(&target.commit)) }
+                p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
+                @if let Some(why) = ended {
+                    p.bad {
+                        "Your go-ahead ended: " bdi { (plain(why, MAX_PATH)) }
+                        ". It still counts as approved, so it can merge. Withdraw it to stop that"
+                    }
+                }
+                @if *stuck {
+                    p.bad {
+                        "Nothing has looked at it for more than 10 minutes, but it can still merge. "
+                        "Withdraw it to stop that"
+                    }
+                }
                 @if passed(state) { p.meta { "CI has passed" } }
                 (facts(pull, state))
                 div.links { (withdraw_link(&link)) (changes_on_github(&link)) }
@@ -670,16 +817,11 @@ fn when_done(targets: &[Target], class: &str) -> Markup {
 
 /// Why an earlier go-ahead is over.
 fn needs_you(pending: &Pending, target: &Target) -> Markup {
-    let (old, new) = (&pending.go.commit, &target.commit);
     html! {
         p.careful {
             strong { "Your go-ahead doesn't cover it anymore: " }
             bdi { (plain(&pending.asks.join(", "), MAX_PATH)) }
-            @if old != new {
-                ". "
-                a href=(format!("https://github.com/{}/compare/{old}..{new}", target.repository))
-                    target="_blank" rel="noreferrer" { "What changed since" }
-            }
+            ". " (since_then(target, &pending.go.commit))
         }
     }
 }
@@ -697,7 +839,7 @@ fn button(action: &str, targets: &[Target], text: &str) -> Markup {
 pub fn withdraw(found: &[Approvals], left: usize, refused: &[Refused]) -> Markup {
     let targets: Vec<_> = (found.iter()).flat_map(|a| a.targets.clone()).collect();
     if targets.is_empty() && !refused.is_empty() && refused.iter().all(|r| r.unavailable) {
-        return down(refused);
+        return down(refused, html! {});
     }
     let title = match targets.len() {
         0 => "There is nothing to withdraw",

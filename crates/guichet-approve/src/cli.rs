@@ -140,6 +140,11 @@ fn serve(desk: Desk, clock: Clock) -> Result<()> {
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .wrap_err_with(|| format!("could not listen on {listen}"))?;
+        // After that, because only one server can listen, and only one may look.
+        let looking = app.clone();
+        std::thread::Builder::new()
+            .name("when-done".into())
+            .spawn(move || looking.desk.keep_looking(|| looking.listing.clear()))?;
         println!("Serving {url} on {listen}");
         axum::serve(listener, web::router(app)).await?;
         Ok(())

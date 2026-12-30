@@ -2,12 +2,14 @@
 
 use crate::desk::{Desk, Target};
 use crate::github::{ChangedFile, Checks, Conclusion, Pull, Reviews, UNAVAILABLE};
+use crate::journal::{self, Event};
+use crate::parallel;
 use crate::pending::{self, Pending};
-use crate::{journal, parallel};
 use guichet_approval::risk::{Risk, risks};
 use jdx_err::{Report, Result, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Loading the page again within this time doesn't ask GitHub again.
@@ -23,12 +25,16 @@ pub struct Listing {
     pub log_problem: Option<String>,
     /// Repositories whose list is missing or incomplete.
     pub incomplete: Vec<Refused>,
+    /// Go-aheads that are over and need the owner, in repositories that can't be read.
+    pub stopped: Vec<Stopped>,
     /// Whether no repository could be read.
     pub down: bool,
     pub choices: Vec<Choice>,
     pub approved: Vec<Approved>,
     /// Those that merge when they are done.
-    pub going: Vec<Approved>,
+    pub going: Vec<Going>,
+    /// Those that were merged this way lately, the newest one first.
+    pub merged: Vec<Merged>,
     /// What can't be shown completely, and so can't be approved.
     pub refused: Vec<Refused>,
     /// Those whose files weren't read, because many newer ones are open, and what is
@@ -84,11 +90,118 @@ impl Choice {
     }
 }
 
+/// A pull request with a go-ahead that still counts.
+pub struct Going {
+    pub one: Approved,
+    /// The commit that the go-ahead was given for.
+    pub since: String,
+    /// What it still waits for.
+    pub waits: Vec<String>,
+    /// Whether it may still count as approved because of an earlier look.
+    pub marked: bool,
+    /// Why it may have an approval to take back.
+    pub standing: Option<&'static str>,
+}
+
+/// A pull request that GitHub merged because of a go-ahead.
+pub struct Merged {
+    pub target: Target,
+    pub at: Timestamp,
+    /// The commit that the go-ahead was given for.
+    pub since: Option<String>,
+    /// What came too late to stop it.
+    pub slipped: Option<String>,
+}
+
+/// What was merged in the last week. The log knows that.
+fn merged(dir: &Path, now: Timestamp) -> Result<Vec<Merged>> {
+    let mut given = HashMap::new();
+    let mut found = Vec::new();
+    for entry in journal::read(dir)?.into_iter().flatten() {
+        let (Some(repository), Some(number), Some(commit)) =
+            (entry.repository, entry.number, entry.commit)
+        else {
+            continue;
+        };
+        match entry.event {
+            Event::GoAhead => {
+                given.insert(entry.confirmation, commit);
+            }
+            Event::Merged if now.duration_since(entry.at) < SignedDuration::from_hours(7 * 24) => {
+                found.push(Merged {
+                    target: Target {
+                        repository,
+                        number,
+                        commit,
+                    },
+                    at: entry.at,
+                    since: given.get(&entry.confirmation).cloned(),
+                    slipped: entry.detail,
+                });
+            }
+            _ => {}
+        }
+    }
+    found.reverse();
+    Ok(found)
+}
+
 /// An approved pull request that isn't merged yet.
 pub struct Approved {
     pub target: Target,
     pub pull: Pull,
     pub state: State,
+    /// Why its go-ahead ended, although its mark is still there.
+    pub ended: Option<String>,
+    /// Whether nothing looks at its go-ahead anymore.
+    pub stuck: bool,
+}
+
+/// A go-ahead that is over, as far as that is known without GitHub.
+pub struct Stopped {
+    pub repository: String,
+    pub number: u64,
+    pub why: String,
+    /// Whether it may still count as approved.
+    pub marked: bool,
+}
+
+/// The go-ahead of a pull request, with everything that is known about why it is over.
+fn go_ahead(desk: &Desk, repository: &str, number: u64) -> Result<Option<Pending>> {
+    let found = pending::get(&desk.config.dir, repository, number)?;
+    Ok(found.map(|pending| desk.with_reasons(pending)))
+}
+
+/// Whether nothing has looked at a go-ahead for a while.
+fn stuck(desk: &Desk, pending: &Pending) -> bool {
+    // A restart forgets the looks, and the first one may still be on its way.
+    let since = (desk.progress.of(pending).looked_at).unwrap_or(pending.go.at.max(desk.started));
+    (desk.clock)().duration_since(since) > SignedDuration::from_mins(10)
+}
+
+/// Those of one repository.
+fn stopped(desk: &Desk, repository: &str) -> Result<Vec<Stopped>> {
+    let all = pending::all(&desk.config.dir)?.into_iter().flatten();
+    Ok(all
+        .map(|one| desk.with_reasons(one))
+        .filter(|one| one.repository == repository)
+        .filter(|one| {
+            if one.over {
+                one.marked.is_some()
+            } else {
+                !one.asks.is_empty()
+            }
+        })
+        .map(|one| Stopped {
+            repository: one.repository,
+            number: one.number,
+            why: match one.over {
+                true => "it was withdrawn or replaced".into(),
+                false => one.asks.join(", "),
+            },
+            marked: one.marked.is_some(),
+        })
+        .collect())
 }
 
 /// Something that can't be approved, and why.
@@ -129,7 +242,9 @@ fn choices(found: Vec<Details>, approved: &[Target]) -> (Vec<Choice>, Vec<Refuse
     let known: Vec<_> = (found.iter())
         .map(|d| {
             let careful = !d.changes.risks().is_empty() || d.asks.is_some();
-            (d.target.clone(), careful, d.state.ready() && !d.pull.draft)
+            // What needs the owner isn't put behind a line.
+            let ready = d.asks.is_some() || (d.state.ready() && !d.pull.draft);
+            (d.target.clone(), careful, ready)
         })
         .collect();
     let mut choices = Vec::new();
@@ -274,7 +389,7 @@ impl Cache {
 enum Row {
     Open(Box<Details>),
     Approved(Box<Approved>),
-    Going(Box<Approved>),
+    Going(Box<Going>),
     Refused(Refused),
     Unread(Refused),
     Elsewhere(Refused),
@@ -297,6 +412,8 @@ fn list(desk: &Desk) -> Listing {
     });
     let mut listing = Listing {
         log_problem,
+        // If the log can't be read, that is said already.
+        merged: merged(&desk.config.dir, (desk.clock)()).unwrap_or_default(),
         down: repositories.iter().all(Result::is_err),
         ..Default::default()
     };
@@ -317,6 +434,10 @@ fn list(desk: &Desk) -> Listing {
             }
             Err(e) => {
                 incomplete(format!("Could not read this repository: {e:#}"));
+                match stopped(desk, repository) {
+                    Ok(stopped) => listing.stopped.extend(stopped),
+                    Err(e) => incomplete(format!("Could not read its go-aheads: {e:#}")),
+                }
                 continue;
             }
         };
@@ -369,21 +490,41 @@ fn row(
         ..Refused::new(repository, pull.number, &reason)
     };
     if state.approved() {
+        let pending = go_ahead(desk, repository, pull.number);
+        let (ended, stuck) = match pending.map(|found| found.filter(|pending| !pending.over)) {
+            Ok(Some(pending)) if pending.asks.is_empty() => (None, stuck(desk, &pending)),
+            Ok(Some(pending)) => (Some(pending.asks.join(", ")), false),
+            Ok(None) => (None, false),
+            Err(e) => (Some(format!("it can't be read: {e:#}")), false),
+        };
         return Row::Approved(Box::new(Approved {
             target: Target::of(repository, pull),
             pull: pull.clone(),
             state,
+            ended,
+            stuck,
         }));
     }
-    let asks = match pending::get(&desk.config.dir, repository, pull.number) {
-        Ok(Some(pending)) if pending.asks.is_empty() => {
-            return Row::Going(Box::new(Approved {
-                target: Target::of(repository, pull),
-                pull: pull.clone(),
-                state,
+    let asks = match go_ahead(desk, repository, pull.number) {
+        Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
+            let known = desk.progress.of(&pending);
+            let stuck = stuck(desk, &pending);
+            let standing = state.standing(approved_before);
+            return Row::Going(Box::new(Going {
+                one: Approved {
+                    target: Target::of(repository, pull),
+                    pull: pull.clone(),
+                    state,
+                    ended: None,
+                    stuck,
+                },
+                marked: pending.marked.is_some(),
+                since: pending.go.commit,
+                waits: known.waits,
+                standing,
             }));
         }
-        Ok(asks) => asks,
+        Ok(asks) => asks.filter(|pending| !pending.over),
         Err(e) => {
             let mut refused = refused(e);
             // Withdrawing removes it.
@@ -479,8 +620,8 @@ fn look(desk: &Desk, repository: &str, number: u64) -> Result<Result<Details, Ta
     Ok(Ok(Details {
         target,
         can_wait: can_wait(desk, repository, &pull),
-        asks: pending::get(&desk.config.dir, repository, number)?
-            .filter(|pending| !pending.asks.is_empty()),
+        asks: go_ahead(desk, repository, number)?
+            .filter(|pending| !pending.asks.is_empty() && !pending.over),
         pull,
         below,
         changes,
@@ -554,7 +695,7 @@ pub fn approvals(desk: &Desk, repository: &str, number: u64) -> Result<Approvals
         "it is already merged or closed"
     );
     // Withdrawing ends its go-ahead too. If that can't be read, it may have one.
-    let going = !matches!(pending::get(&desk.config.dir, repository, number), Ok(None));
+    let going = !matches!(go_ahead(desk, repository, number), Ok(None));
     let mut commits = match journal::approved(&desk.config.dir) {
         Ok(mut all) => (all.remove(&(repository.to_string(), number))).unwrap_or_default(),
         // Ending the go-ahead doesn't need the log.
