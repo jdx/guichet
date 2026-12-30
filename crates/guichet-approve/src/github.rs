@@ -1,13 +1,14 @@
 //! How the program talks to GitHub, as a GitHub App.
 //!
 //! There is one operation that changes anything: [`GitHub::mark`] adds a check
-//! run to a commit. Every token is limited to one repository and to what it is
+//! run to a commit. [`GitHub::query`] uses `POST` too, but its token can only read. Every token is limited to one repository and to what it is
 //! for, and only `mark` asks for one that can write.
 
 use crate::Clock;
 use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use guichet_approval::done::Change;
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::fmt::rfc2822::DateTimeParser;
 use jiff::{SignedDuration, Timestamp};
@@ -44,6 +45,8 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
     ("pull_requests", "read"),
     ("statuses", "read"),
 ];
+/// What it also needs for "merge when it's done".
+pub const ISSUES: (&str, &str) = ("issues", "read");
 
 pub struct GitHub {
     agent: ureq::Agent,
@@ -52,7 +55,8 @@ pub struct GitHub {
     check_name: String,
     key: RsaKeyPair,
     clock: Clock,
-    read_tokens: Mutex<HashMap<String, Token>>,
+    /// By repository, and whether they can read issues.
+    read_tokens: Mutex<HashMap<(String, bool), Token>>,
 }
 
 /// Has no `Debug`, so that it can't end up in a message.
@@ -165,6 +169,10 @@ impl Pull {
         }
     }
 
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+
     /// Whether it goes into the branch of another pull request, and with that one
     /// into the default branch.
     fn on_top(&self) -> bool {
@@ -220,6 +228,23 @@ pub struct ChangedFile {
     #[serde(default)]
     pub deletions: u64,
     contents_url: Option<String>,
+    /// The id of its content.
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    patch: Option<String>,
+}
+
+impl From<ChangedFile> for Change {
+    fn from(file: ChangedFile) -> Self {
+        Self {
+            path: file.filename,
+            previous: file.previous_filename,
+            status: file.status,
+            blob: file.sha.unwrap_or_default(),
+            patch: file.patch,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -338,7 +363,7 @@ impl GitHub {
     }
 
     pub fn pull(&self, repository: &str, number: u64) -> Result<Pull> {
-        let token = self.read_token(repository)?;
+        let token = self.read_token(repository, false)?;
         let path = format!("/repos/{repository}/pulls/{number}");
         let answer = self.send("GET", &path, &token, None)?;
         let mut pull = answer.parse::<Pull>()?.validate(repository, Some(number))?;
@@ -584,6 +609,70 @@ impl GitHub {
         Ok(reviews)
     }
 
+    /// The name of the mark, and the app that it is from.
+    pub fn own_check(&self) -> (&str, u64) {
+        (&self.check_name, self.app_id)
+    }
+
+    /// Whether a rule refuses to merge into `branch` while a review thread is open.
+    pub fn threads_block(&self, repository: &str, branch: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Rule {
+            #[serde(default)]
+            parameters: Option<Parameters>,
+        }
+        #[derive(Deserialize)]
+        struct Parameters {
+            #[serde(default)]
+            required_review_thread_resolution: bool,
+        }
+        let mut url = url::Url::parse("https://api.github.com")?;
+        url.path_segments_mut()
+            .map_err(|()| err!("it has no path"))?
+            .extend(["rules", "branches", branch]);
+        let path = format!("/repos/{repository}{}", url.path());
+        let (rules, _) = self.pages::<Rule>(repository, &path)?;
+        Ok((rules.into_iter().filter_map(|rule| rule.parameters))
+            .any(|parameters| parameters.required_review_thread_resolution))
+    }
+
+    /// Ask with GraphQL. Fields named in `optional` can be missing in the answer, if
+    /// the app may not read them. Anything else that is missing is an error.
+    pub fn query<T: DeserializeOwned>(
+        &self,
+        repository: &str,
+        query: &str,
+        variables: &Value,
+        optional: &[&str],
+    ) -> Result<T> {
+        #[derive(Deserialize)]
+        struct Reply {
+            data: Option<Value>,
+            #[serde(default)]
+            errors: Vec<Problem>,
+        }
+        #[derive(Deserialize)]
+        struct Problem {
+            message: String,
+            #[serde(default)]
+            path: Vec<Value>,
+        }
+        // Without the permission, the list of issues could be empty and look complete.
+        let token = self.read_token(repository, true)?;
+        let body = json!({ "query": query, "variables": variables });
+        let reply: Reply = self
+            .send("POST", "/graphql", &token, Some(&body))?
+            .parse()?;
+        let is_optional = |problem: &Problem| {
+            (problem.path.iter().filter_map(Value::as_str)).any(|part| optional.contains(&part))
+        };
+        if let Some(problem) = reply.errors.iter().find(|problem| !is_optional(problem)) {
+            bail!("GitHub answered: {}", problem.message);
+        }
+        let data = reply.data.ok_or_else(|| err!("GitHub's answer is empty"))?;
+        serde_json::from_value(data).wrap_err("GitHub's answer has an unexpected form")
+    }
+
     /// Add the check run to a commit. Returns its id.
     pub fn mark(
         &self,
@@ -638,7 +727,7 @@ impl GitHub {
     }
 
     fn read<T: DeserializeOwned>(&self, repository: &str, path: &str) -> Result<T> {
-        let token = self.read_token(repository)?;
+        let token = self.read_token(repository, false)?;
         self.send("GET", path, &token, None)?.parse()
     }
 
@@ -658,11 +747,12 @@ impl GitHub {
         Ok((all, false))
     }
 
-    fn read_token(&self, repository: &str) -> Result<String> {
-        let cached = |tokens: &HashMap<String, Token>| {
+    fn read_token(&self, repository: &str, issues: bool) -> Result<String> {
+        let key = (repository.to_string(), issues);
+        let cached = |tokens: &HashMap<(String, bool), Token>| {
             let soon = (self.clock)() + SignedDuration::from_mins(5);
             tokens
-                .get(repository)
+                .get(&key)
                 .filter(|t| t.expires_at > soon)
                 .map(|t| t.token.clone())
         };
@@ -671,15 +761,23 @@ impl GitHub {
         if let Some(token) = cached(&tokens) {
             return Ok(token);
         }
-        let token = self.token(
-            repository,
-            &[
-                ("checks", "read"),
-                ("pull_requests", "read"),
-                ("statuses", "read"),
-            ],
-        )?;
-        tokens.insert(repository.to_string(), token.clone());
+        let mut permissions = vec![
+            ("checks", "read"),
+            ("pull_requests", "read"),
+            ("statuses", "read"),
+        ];
+        if issues {
+            permissions.push(ISSUES);
+        }
+        let token = self.token(repository, &permissions);
+        let token = if issues {
+            token.wrap_err(
+                "the app needs the permission to read issues for \"merge when it's done\"",
+            )?
+        } else {
+            token?
+        };
+        tokens.insert(key, token.clone());
         Ok(token.token)
     }
 

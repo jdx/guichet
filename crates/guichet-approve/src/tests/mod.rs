@@ -2,6 +2,7 @@
 //! in software. Whatever goes wrong, no commit may be marked.
 
 mod github;
+mod look;
 mod passkey;
 
 use crate::Clock;
@@ -97,6 +98,7 @@ impl Setup {
             repositories: vec![REPOSITORY.into()],
             check_name: "owner-approval".into(),
             guichet: Some("https://guichet.example/".parse().unwrap()),
+            when_done: None,
             api: serve(github.router()),
         };
         let ahead = Arc::new(AtomicI64::new(0));

@@ -1,8 +1,11 @@
 //! What the program needs to know, from `config.toml` in its directory.
 
 use crate::files::require_private;
+use guichet_approval::done::Rules;
 use jdx_err::{Result, WrapErr, bail, ensure};
+use jiff::SignedDuration;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use url::{Host, Url};
@@ -28,9 +31,44 @@ pub struct Config {
     pub check_name: String,
     /// The address of guichet's own page, to go back to. It is only a link.
     pub guichet: Option<Url>,
+    /// Where a go-ahead can be given for "merge it when it's done".
+    pub when_done: Option<WhenDone>,
     /// Only tests use another one.
     #[serde(skip, default = "default_api")]
     pub api: String,
+}
+
+/// The rules of [`guichet_approval::done`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenDone {
+    /// The login of the owner, which their agents use too.
+    pub owner: String,
+    #[serde(default = "default_lasts")]
+    lasts_hours: u16,
+    #[serde(default = "default_patience")]
+    patience_hours: u16,
+    repositories: BTreeMap<String, Done>,
+}
+
+/// `ci` and `reviewers` can be empty, but not left out: nothing would be waited for.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Done {
+    ci: Vec<String>,
+    reviewers: Vec<String>,
+    #[serde(default)]
+    quiet_bots: Vec<String>,
+    #[serde(default)]
+    careful: Vec<String>,
+}
+
+fn default_lasts() -> u16 {
+    72
+}
+
+fn default_patience() -> u16 {
+    2
 }
 
 fn default_listen() -> SocketAddr {
@@ -103,6 +141,28 @@ impl Config {
             !self.check_name.trim().is_empty(),
             "check_name can't be empty"
         );
+        if let Some(when_done) = &self.when_done {
+            ensure!(!when_done.owner.is_empty(), "when_done.owner is empty");
+            ensure!(
+                (1..=24 * 30).contains(&when_done.lasts_hours)
+                    && (1..=when_done.lasts_hours).contains(&when_done.patience_hours),
+                "lasts_hours can be up to 720, and patience_hours can't be longer than that"
+            );
+            for (name, done) in &when_done.repositories {
+                ensure!(
+                    self.repositories.contains(name),
+                    "when_done has {name:?}, which isn't in repositories"
+                );
+                for check in &done.ci {
+                    ensure!(
+                        check
+                            .split_once(':')
+                            .is_some_and(|(app, name)| !app.is_empty() && !name.is_empty()),
+                        "{check:?} isn't a check like github-actions:final"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -117,6 +177,21 @@ impl Config {
             .iter()
             .find(|r| r.eq_ignore_ascii_case(name))
             .map(String::as_str)
+    }
+
+    /// The rules for "merge it when it's done", if it is on for this repository.
+    pub fn rules(&self, repository: &str) -> Option<Rules> {
+        let when_done = self.when_done.as_ref()?;
+        let done = when_done.repositories.get(repository)?.clone();
+        Some(Rules {
+            owner: when_done.owner.clone(),
+            ci: done.ci,
+            reviewers: done.reviewers,
+            quiet_bots: done.quiet_bots,
+            careful: done.careful,
+            lasts: SignedDuration::from_hours(when_done.lasts_hours.into()),
+            patience: SignedDuration::from_hours(when_done.patience_hours.into()),
+        })
     }
 
     /// The pull request that a link is about. Links come from outside, so only
@@ -167,6 +242,7 @@ mod tests {
         assert_eq!(config.listen.to_string(), "127.0.0.1:8765");
         assert_eq!(config.check_name, "owner-approval");
         assert_eq!(config.guichet, None);
+        assert!(config.rules("example/widget").is_none());
         assert_eq!(config.api, "https://api.github.com");
         assert_eq!(config.origin(), "https://approve.example");
     }
@@ -194,6 +270,38 @@ mod tests {
         assert!(
             config(|text| text.replace("https://approve.example", "http://localhost:1")).is_ok()
         );
+    }
+
+    #[test]
+    fn says_what_a_go_ahead_waits_for() {
+        let with = |rest: &str| {
+            let rest = rest.to_string();
+            config(move |text| format!("{text}[when_done]\nowner = 'owner'\n{rest}"))
+        };
+        let done = "[when_done.repositories.'example/widget']\nreviewers = ['coderabbitai']\n";
+        let config = with(&format!("{done}ci = ['github-actions:final']")).unwrap();
+        let rules = config.rules("example/widget").unwrap();
+        assert_eq!(rules.owner, "owner");
+        assert_eq!(rules.ci, ["github-actions:final"]);
+        assert_eq!(rules.reviewers, ["coderabbitai"]);
+        assert_eq!(rules.lasts, SignedDuration::from_hours(72));
+        assert_eq!(rules.patience, SignedDuration::from_hours(2));
+        assert!(config.rules("example/other").is_none());
+
+        let other = done.replace("widget", "other");
+        for wrong in [
+            done.to_string(),
+            format!("{done}ci = ['final']"),
+            format!("{done}ci = [':final']"),
+            format!("{done}ci = []\nreviewer = []"),
+            format!("{other}ci = []"),
+            format!("lasts_hours = 0\n{done}ci = []"),
+            format!("lasts_hours = 1\n{done}ci = []"),
+            format!("lasts_hours = 1000\n{done}ci = []"),
+            format!("patience_hours = 0\n{done}ci = []"),
+        ] {
+            assert!(with(&wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

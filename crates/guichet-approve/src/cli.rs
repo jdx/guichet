@@ -1,13 +1,15 @@
 use crate::config::{Config, KEY_FILE};
 use crate::desk::Desk;
-use crate::github::PERMISSIONS;
+use crate::github::{ISSUES, PERMISSIONS};
 use crate::journal;
+use crate::look::look;
 use crate::passkeys::{INVITATION_TIME, Passkeys, grouped};
 use crate::text::plain;
 use crate::view::Cache;
 use crate::web::{self, App};
 use crate::{Clock, files};
-use jdx_err::{Result, WrapErr, bail, bail_exit};
+use guichet_approval::done::{GoAhead, Verdict, judge};
+use jdx_err::{Result, WrapErr, bail, bail_exit, err};
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,6 +33,7 @@ enum Commands {
     Serve(Serve),
     EnrollWorker(EnrollWorker),
     Check(Check),
+    Look(LookAt),
     AddPasskey(AddPasskey),
     RemovePasskey(RemovePasskey),
     Passkeys(ListPasskeys),
@@ -53,6 +56,15 @@ struct Serve {}
 /// Exits with 1 if something is wrong.
 #[derive(Debug, usage_rs::Args)]
 struct Check {}
+
+/// Show what "merge it when it's done" would wait for
+///
+/// It only reads. What it shows is for a go-ahead that is given now.
+#[derive(Debug, usage_rs::Args)]
+struct LookAt {
+    /// The link to the pull request
+    link: String,
+}
 
 /// Allow one passkey to be added on the page
 ///
@@ -89,6 +101,7 @@ pub fn run() -> Result<()> {
         Commands::EnrollWorker(_) => unreachable!(),
         Commands::Serve(_) => serve(desk(config, &clock)?, clock)?,
         Commands::Check(_) => return check(&desk(config, &clock)?),
+        Commands::Look(args) => look_at(&desk(config, &clock)?, &args.link, clock())?,
         Commands::AddPasskey(args) => add_passkey(&config, &passkeys, &args.name)?,
         Commands::RemovePasskey(args) => {
             passkeys.remove(&args.name)?;
@@ -145,11 +158,12 @@ fn check(desk: &Desk) -> Result<()> {
         }
     };
     let failed = |e: jdx_err::Report| vec![format!("{e:#}")];
+    let issues = desk.config.when_done.is_some();
     match desk.github.app() {
         Ok(app) if app.id == desk.config.app_id => {
             report(
                 &format!("app {:?}", app.name),
-                permissions(&app.permissions),
+                permissions(&app.permissions, issues),
             );
         }
         Ok(app) => report("app", vec![format!("GitHub says its id is {}", app.id)]),
@@ -161,7 +175,11 @@ fn check(desk: &Desk) -> Result<()> {
             .installation(repository)
             .and_then(|installation| {
                 desk.github.open_pulls(repository)?;
-                Ok(permissions(&installation.permissions))
+                // Another repository of the same installation can need it.
+                let actual = &installation.permissions;
+                let needed = desk.config.rules(repository).is_some();
+                let issues = issues && (needed || actual.contains_key(ISSUES.0));
+                Ok(permissions(actual, issues))
             });
         report(repository, problems.unwrap_or_else(failed));
     }
@@ -175,9 +193,42 @@ fn check(desk: &Desk) -> Result<()> {
     Ok(())
 }
 
-/// How what the app may do differs from [`PERMISSIONS`].
-fn permissions(actual: &BTreeMap<String, String>) -> Vec<String> {
-    let expected: BTreeMap<_, _> = PERMISSIONS.iter().copied().collect();
+fn look_at(desk: &Desk, link: &str, now: Timestamp) -> Result<()> {
+    let (repository, number) = (desk.config.pull(link))
+        .ok_or_else(|| err!("this isn't a link to a pull request of a configured repository"))?;
+    let rules = (desk.config.rules(&repository))
+        .ok_or_else(|| err!("when_done isn't set for {repository}"))?;
+    let mut look = look(&desk.github, &repository, number, &rules.owner, None, now)?;
+    // Nobody looked before, but the commit can't be newer than the last change.
+    look.seen.commit_since = look.seen.updated_at;
+    let seen = &look.seen;
+    println!(
+        "{repository}#{number} at {}: {} files, {} checks, {} comments and reviews, {} threads",
+        &seen.commit[..10],
+        seen.changes.len(),
+        seen.checks.len(),
+        seen.posts.len(),
+        seen.threads.len()
+    );
+    if seen.for_others {
+        println!("It is someone else's work or for their issue, or that isn't known");
+    }
+    let (what, reasons) = match judge(&GoAhead::new(seen), seen, &rules) {
+        Verdict::Mark => ("It would be approved", vec![]),
+        Verdict::Wait(reasons) => ("It would wait", reasons),
+        Verdict::Ask(reasons) => ("It would ask you again", reasons),
+    };
+    println!("{what}");
+    for reason in reasons {
+        println!("- {}", plain(&reason, 1000));
+    }
+    Ok(())
+}
+
+/// How what the app may do differs from [`PERMISSIONS`], with [`ISSUES`] if they are read.
+fn permissions(actual: &BTreeMap<String, String>, issues: bool) -> Vec<String> {
+    let issues = issues.then_some(ISSUES);
+    let expected: BTreeMap<_, _> = PERMISSIONS.iter().copied().chain(issues).collect();
     let mut problems = Vec::new();
     for (name, level) in actual {
         match expected.get(name.as_str()) {
@@ -337,14 +388,20 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        assert!(permissions(&map(PERMISSIONS)).is_empty());
+        assert!(permissions(&map(PERMISSIONS), false).is_empty());
+        let lacks = ["it lacks a permission: issues: read"];
+        assert_eq!(permissions(&map(PERMISSIONS), true), lacks);
+        let all: Vec<_> = PERMISSIONS.iter().copied().chain([ISSUES]).collect();
+        assert!(permissions(&map(&all), true).is_empty());
+        let more = ["it may do more than it needs: issues: read"];
+        assert_eq!(permissions(&map(&all), false), more);
         let actual = map(&[
             ("checks", "write"),
             ("contents", "write"),
             ("pull_requests", "write"),
         ]);
         assert_eq!(
-            permissions(&actual),
+            permissions(&actual, false),
             [
                 "it may do more than it needs: contents: write",
                 "it may do more than it needs: pull_requests: write",
