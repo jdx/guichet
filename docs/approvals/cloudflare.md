@@ -155,8 +155,9 @@ an operational log.
 
 ## Automatic updates
 
-The optional `deploy-approvals` workflow tests and packages changes to the
-approval Worker and its build inputs on pushes to `main`. A fresh runner
+The optional `deploy-approvals` workflow builds changes to the approval Worker
+and its build inputs on pushes to `main`. It doesn't run the tests again: they
+are part of the CI that every pull request has to pass. A fresh runner
 uploads the bundle to the existing `guichet-approve` Worker. It leaves the
 domain, Access setup and secrets in place.
 
