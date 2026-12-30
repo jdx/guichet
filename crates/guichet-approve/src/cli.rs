@@ -12,6 +12,7 @@ use guichet_approval::text::plain;
 use jdx_err::{Result, WrapErr, bail, bail_exit, err};
 use jiff::Timestamp;
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -290,10 +291,22 @@ fn show_log(config: &Config) -> Result<()> {
     Ok(())
 }
 
+// Each Worker has one owner. Keep the opaque WebAuthn user handle stable
+// across retries, even when enrolling from another computer. This identifies
+// the account to the authenticator, never the challenge or the trusted key.
+fn worker_owner(origin: &str) -> guichet_approval::Uuid {
+    use ring::digest::{SHA256, digest};
+    let name = format!("guichet-approve/owner/{origin}");
+    let hash = digest(&SHA256, name.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash.as_ref()[..16]);
+    guichet_approval::Uuid::from_bytes(bytes)
+}
+
 /// Registration happens on the operator's computer. The Worker never accepts
 /// enrollment or replacement of a credential through an HTTP request.
 fn enroll_worker(origin: &str) -> Result<()> {
-    use guichet_approval::{Url, Uuid, register, relying_party};
+    use guichet_approval::{Url, register, relying_party};
     let url = Url::parse(origin)?;
     if url.origin().ascii_serialization() != origin
         || !(url.scheme() == "https"
@@ -303,8 +316,12 @@ fn enroll_worker(origin: &str) -> Result<()> {
     }
     let party = relying_party(&url)?;
     let account = format!("Guichet Approvals ({})", url.host_str().unwrap_or_default());
-    let (options, state) =
-        party.start_passkey_registration(Uuid::new_v4(), &account, "Guichet Approvals", None)?;
+    let (options, state) = party.start_passkey_registration(
+        worker_owner(origin),
+        &account,
+        "Guichet Approvals",
+        None,
+    )?;
     let start = std::time::Instant::now();
     // Keep registration state in this process. The fragment never goes in
     // the HTTP request to the Worker.
@@ -314,35 +331,29 @@ fn enroll_worker(origin: &str) -> Result<()> {
     eprintln!("Open this private link on your device within two minutes:");
     eprintln!("{origin}/enroll#{fragment}");
     let stdin = std::io::stdin();
-    let clipboard = cfg!(target_os = "macos") && std::io::IsTerminal::is_terminal(&stdin);
-    if clipboard {
+    let line = if stdin.is_terminal() {
+        // Canonical input can lose a long WebAuthn response (1024 bytes
+        // on macOS). Read directly from the terminal, including over SSH.
         eprintln!(
-            "Click Copy response on this Mac, then press Enter here to read the clipboard. Do not paste."
+            "Click Copy response in your browser. Paste here and press Enter (input hidden)."
         );
+        rpassword::read_password()?
     } else {
         eprintln!("Paste the response from that page here and press Enter.");
-    }
-    let expired = || start.elapsed().as_secs() >= guichet_approval::CHALLENGE_SECONDS;
-    let line = enrollment_response(stdin.lock(), clipboard, || {
-        if expired() {
-            bail!("enrollment expired");
-        }
-        let output = std::process::Command::new("/usr/bin/pbpaste").output()?;
-        if !output.status.success() || output.stdout.is_empty() {
-            bail!("could not read the response from the clipboard");
-        }
-        Ok(String::from_utf8(output.stdout)?)
-    })?;
-    if expired() {
+        let mut line = String::new();
+        stdin.read_line(&mut line)?;
+        line
+    };
+    if start.elapsed().as_secs() >= guichet_approval::CHALLENGE_SECONDS {
         bail!("enrollment expired");
     }
-    // A parse error can quote arbitrary clipboard contents.
+    // A parse error can quote unrelated pasted text.
     let credential = serde_json::from_str(&line)
         .map_err(|_| jdx_err::err!("expected the response from Create passkey. Start again"))?;
     let key = register(&party, &credential, &state)?;
     let credential = serde_json::to_string(&key)?;
     eprintln!("Passkey verified locally for {origin}.");
-    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+    if std::io::stdout().is_terminal() {
         eprintln!("One step left. This command has not updated Cloudflare.");
         eprintln!("1. Copy the entire JSON line below, including the outer braces.");
         eprintln!("2. In Cloudflare, open guichet-approve → Settings → Variables and Secrets.");
@@ -353,37 +364,16 @@ fn enroll_worker(origin: &str) -> Result<()> {
     Ok(())
 }
 
-// A macOS terminal can discard the newline of a paste over 1023 bytes.
-// Only an explicit blank line at the interactive prompt requests clipboard
-// access. Never consult it on EOF or when reading from a pipe.
-fn enrollment_response(
-    mut input: impl std::io::BufRead,
-    clipboard: bool,
-    read_clipboard: impl FnOnce() -> Result<String>,
-) -> Result<String> {
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    if clipboard && matches!(line.as_str(), "\n" | "\r\n") {
-        return read_clipboard();
-    }
-    Ok(line)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn reads_a_long_clipboard_response_only_on_interactive_enter() {
-        let long = "x".repeat(4096);
-        let read = |s: &str, interactive| {
-            enrollment_response(s.as_bytes(), interactive, || Ok(long.clone())).unwrap()
-        };
-        assert_eq!(read("\n", true), long);
-        assert_eq!(read("", true), "");
-        assert_eq!(read("\n", false), "\n");
-        assert_eq!(read("response\n", true), "response\n");
-        assert_eq!(read(&long, false), long);
+    fn worker_owners_are_scoped_to_their_origin() {
+        assert_ne!(
+            worker_owner("https://approve.example.org"),
+            worker_owner("https://other.example.org")
+        );
     }
 
     #[test]
