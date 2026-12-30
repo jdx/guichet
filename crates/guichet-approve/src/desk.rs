@@ -272,6 +272,7 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked: false,
             message,
         }
     }
