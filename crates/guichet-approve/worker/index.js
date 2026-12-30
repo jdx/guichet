@@ -131,11 +131,26 @@ export class ApprovalDesk {
 
   // Refresh on each page and before starting a confirmation. Do not
   // keep a removed repository alive via a cached read token.
-  async refresh() {
+  async refresh(alarm = false) {
     if (this.env.REPOSITORIES !== undefined) return;
+    let lookup = this.lookup = {};
+    lookup.done = this.discover(lookup);
+    // An alarm can use a newer validated selection. A stale interactive
+    // request must stop before starting a confirmation.
+    for (;;) {
+      try {
+        await lookup.done;
+      } catch (error) {
+        if (!alarm || lookup === this.lookup) throw error;
+      }
+      if (lookup === this.lookup) return;
+      asked(alarm, "Another repository lookup started. Reload the page.");
+      lookup = this.lookup;
+    }
+  }
+
+  async discover(lookup) {
     const github = new GitHub(this.env);
-    // Even a failed newer lookup supersedes this one.
-    const lookup = this.lookup = Symbol();
     try {
       await github.discover();
     } catch {
@@ -240,16 +255,19 @@ export class ApprovalDesk {
       await this.ctx.storage.setAlarm(Date.now() + this.every);
       await this.ctx.storage.sync();
       try {
-        await this.refresh();
+        await this.refresh(true);
       } catch {
         // The previous object may have stopped after sending a success check.
         // Use the saved IDs for withdrawal only. Keep the retry alarm above.
         const github = new GitHub(this.env);
-        for (const { name, id } of this.sql.exec("SELECT name, id FROM repository_pins")) {
-          if (name === "installation") github.installationId = id;
-          else github.repositories[name] = id;
-        }
-        if (github.installationId) await this.build("", github).round(true);
+        const [app] = this.sql.exec("SELECT id FROM repository_pins WHERE name = 'installation'");
+        if (!app) return;
+        github.installationId = app.id;
+        // Match the pin case-insensitively but use each pending PR's spelling.
+        for (const { repository, id } of this.sql.exec(
+          "SELECT DISTINCT p.repository, r.id FROM pending p JOIN repository_pins r ON r.name = p.repository"
+        )) github.repositories[repository] = id;
+        if (Object.keys(github.repositories).length) await this.build("", github).round(true);
         return;
       }
       await this.looker().round(false);

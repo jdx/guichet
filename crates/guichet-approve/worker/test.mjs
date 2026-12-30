@@ -936,8 +936,16 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     await round();
     assert.deepEqual(await marks(), []);
     assert.ok(await row());
-    await hub(h => { delete h.selected; h.merges = 1; });
-    await round();
+    await hub(h => { delete h.selected; h.merges = 1; h.pauseList = true; });
+    const alarm = round();
+    try {
+      for (let i = 0; i < 100 && !(await hub()).paused; i++) await delay(10);
+      assert.ok((await hub()).paused);
+      await open([7]);
+    } finally {
+      await hub(h => { h.resumeList = true; });
+    }
+    await alarm;
     assert.deepEqual(await marks(), ["success"]);
   });
 
@@ -1151,6 +1159,7 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     // The alarm was set before the work began.
     assert.notEqual(await post("/alarm", null), null);
     await hub((now) => { now.marks = [["d", "success"]]; Object.assign(now, { statuses: true }, talk()); });
+    await post("/sql", ["UPDATE repository_pins SET name = 'Example/Widget' WHERE name = 'example/widget'"]);
     // Cold start with no in-memory client and discovery now unavailable.
     await request("/settings", { REPOSITORIES: null });
     await hub(h => { h.installs = []; });
