@@ -5,11 +5,15 @@
 
 use crate::desk::Target;
 use crate::github::{Api, Host, Pull};
-use crate::journal::{self, Entry};
+use crate::journal;
+use crate::later::{can_wait, go_ahead, with_reasons};
+use crate::pending::{Memory, Pending};
 use crate::view::{
-    Approved, Details, Listing, Refused, changes, choices, stacked, state, together,
+    Approved, Details, Going, Listing, Refused, Stopped, asks, changes, choices, merged, stacked,
+    state, together,
 };
 use jdx_err::{Report, Result, ensure, err};
+use jiff::SignedDuration;
 use std::collections::BTreeSet;
 
 /// The list reads this many pull requests, the newest ones of each repository. The others
@@ -33,6 +37,16 @@ impl Opened {
         let all = self.repositories.iter().all(failed);
         let first = self.repositories.first().filter(|_| all)?;
         first.1.as_ref().err()
+    }
+
+    /// Whether a pull request is known not to be open.
+    pub fn is_closed(&self, repository: &str, number: u64) -> bool {
+        (self.repositories.iter()).any(|(name, result)| {
+            name == repository
+                && (result.as_ref()).is_ok_and(|(pulls, complete)| {
+                    *complete && !pulls.iter().any(|pull| pull.number == number)
+                })
+        })
     }
 
     /// How many of each repository can be read, so that a busy one doesn't use up the
@@ -82,22 +96,26 @@ pub async fn opened<H: Host>(api: Api<'_, H>, repositories: &[String]) -> Opened
 enum Row {
     Open(Box<Details>),
     Approved(Box<Approved>),
+    Going(Box<Going>),
     Refused(Refused),
     Unread(Refused),
     Elsewhere(Refused),
 }
 
-/// Read everything about what is open. `entries` is the log, which knows every commit
-/// that was approved here.
-pub async fn list<H: Host>(
+/// Read everything about what is open. `pending` are all go-aheads that can be read.
+pub async fn list<H: Host, M: Memory>(
     api: Api<'_, H>,
+    memory: &M,
     opened: &Opened,
-    entries: Result<Vec<Entry>>,
+    pending: Vec<Pending>,
 ) -> Listing {
-    // The list is still useful without it.
-    let (log, log_problem) = match entries {
-        Ok(entries) => (Some(journal::approved(&entries)), None),
-        Err(e) => (None, Some(format!("{e:#}"))),
+    // The log knows every commit that was approved here. The list is still useful without.
+    let (log, merged, log_problem) = match memory.entries() {
+        Ok(entries) => {
+            let approved = journal::approved(&entries);
+            (Some(approved), merged(entries, memory.now()), None)
+        }
+        Err(e) => (None, Vec::new(), Some(format!("{e:#}"))),
     };
     let pulls = opened.pulls();
     // All in one line, because only a few connections can be open at a time.
@@ -106,12 +124,13 @@ pub async fn list<H: Host>(
             Some(log) => Marks::Known(log.get(&(repository.to_string(), pull.number))),
             None => Marks::Unknown,
         };
-        row(api, repository, pull, marks, *read).await
+        row(api, memory, repository, pull, marks, *read).await
     });
     let mut rows = rows.await.into_iter();
 
     let mut listing = Listing {
         log_problem,
+        merged,
         down: opened
             .repositories
             .iter()
@@ -141,6 +160,10 @@ pub async fn list<H: Host>(
                     format!("Could not read this repository: {e:#}"),
                     unavailable,
                 );
+                let stopped = (pending.iter())
+                    .filter(|one| one.repository == *repository)
+                    .filter_map(|one| Stopped::of(with_reasons(memory, one.clone())));
+                listing.stopped.extend(stopped);
                 continue;
             }
         };
@@ -161,6 +184,7 @@ fn add(listing: &mut Listing, repository: &str, rows: impl Iterator<Item = Row>)
                 approved.push(one.target.clone());
                 listing.approved.push(*one);
             }
+            Row::Going(one) => listing.going.push(*one),
             Row::Refused(refused) => listing.refused.push(refused),
             Row::Unread(refused) => {
                 unread.extend(refused.pull.as_ref().map(|(_, number)| *number));
@@ -190,13 +214,23 @@ enum Marks<'a> {
     Unknown,
 }
 
-async fn row<H: Host>(
+/// Whether nothing has looked at a go-ahead for a while.
+fn stuck(memory: &impl Memory, pending: &Pending) -> bool {
+    let since = (memory.known(pending).looked_at).unwrap_or(pending.go.at);
+    memory.now().duration_since(since) > SignedDuration::from_mins(10)
+}
+
+async fn row<H: Host, M: Memory>(
     api: Api<'_, H>,
+    memory: &M,
     repository: &str,
     pull: &Pull,
     marks: Marks<'_>,
     read: bool,
 ) -> Row {
+    let pending = go_ahead(memory, repository, pull.number);
+    // Whatever needs the owner is read, however many newer ones there are.
+    let read = read || matches!(&pending, Ok(Some(pending)) if !pending.asks.is_empty());
     let outside = |standing| {
         let refused = |reason: Report| Refused {
             standing,
@@ -213,6 +247,7 @@ async fn row<H: Host>(
     };
     // Without an approval in the log, there is nothing to ask GitHub about these.
     let early = match marks {
+        _ if !matches!(pending, Ok(None)) => None,
         Marks::Known(Some(_)) => None,
         Marks::Known(None) => outside(None),
         Marks::Unknown => outside(Some("It may already be approved")),
@@ -222,12 +257,18 @@ async fn row<H: Host>(
     }
     let state = state(api, repository, pull).await;
     if state.approved() {
+        let (ended, stuck) = match pending.map(|found| found.filter(|pending| !pending.over)) {
+            Ok(Some(pending)) if pending.asks.is_empty() => (None, stuck(memory, &pending)),
+            Ok(Some(pending)) => (Some(pending.asks.join(", ")), false),
+            Ok(None) => (None, false),
+            Err(e) => (Some(format!("it can't be read: {e:#}")), false),
+        };
         return Row::Approved(Box::new(Approved {
             target: Target::of(repository, pull),
             pull: pull.clone(),
             state,
-            ended: None,
-            stuck: false,
+            ended,
+            stuck,
         }));
     }
     let approved_before = matches!(
@@ -235,6 +276,31 @@ async fn row<H: Host>(
         Marks::Known(Some(commits)) if commits.iter().any(|commit| *commit != pull.head.sha)
     );
     let standing = state.standing(approved_before);
+    let asks = match pending {
+        Ok(Some(pending)) if pending.asks.is_empty() && !pending.over => {
+            return Row::Going(Box::new(Going {
+                one: Approved {
+                    target: Target::of(repository, pull),
+                    pull: pull.clone(),
+                    state,
+                    ended: None,
+                    stuck: stuck(memory, &pending),
+                },
+                marked: pending.marked.is_some(),
+                waits: memory.known(&pending).waits,
+                since: pending.go.commit,
+                standing,
+            }));
+        }
+        Ok(pending) => pending.and_then(asks),
+        Err(e) => {
+            return Row::Refused(Refused {
+                // Withdrawing removes it.
+                standing: Some(standing.unwrap_or("It may have a go-ahead")),
+                ..Refused::new(repository, pull.number, &e)
+            });
+        }
+    };
     if let Some(row) = outside(standing) {
         return row;
     }
@@ -255,8 +321,8 @@ async fn row<H: Host>(
     match read.await {
         Ok((pull, below, changes)) => Row::Open(Box::new(Details {
             target: Target::of(repository, &pull),
-            can_wait: false,
-            asks: None,
+            can_wait: can_wait(memory, repository, &pull),
+            asks,
             pull,
             below,
             changes,

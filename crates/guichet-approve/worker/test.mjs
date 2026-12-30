@@ -1058,6 +1058,44 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     await asks("a-person wrote something");
   });
 
+  await t.test("the list shows what waits, what needs the owner and what was merged", async () => {
+    await given();
+    const { html, targets } = await look("/");
+    assert.match(html, /Merge when they're done.*Waits for: <bdi>final is still running/s);
+    assert.ok(!targets.some((target) => target.number === 7));
+    assert.doesNotMatch(html, /Nothing has looked at it/);
+    await post("/set", { ahead: 20 * 60_000 });
+    assert.match((await look("/")).html, /Nothing has looked at it for more than 10 minutes/);
+
+    // Something comes up.
+    await happen(talk({ comments: [comment("a-person")] }));
+    await round();
+    const stopped = await look("/");
+    assert.match(stopped.html, /doesn't cover it anymore: <\/strong><bdi>a-person wrote something/);
+    assert.ok(stopped.targets.some((target) => target.number === 7));
+    assert.match((await open([7])).html, /doesn't cover it anymore/);
+    await hub((now) => { now.down = true; });
+    assert.match((await look("/")).html, /These need you.*a-person wrote something/s);
+    // It isn't kept once the pull request is closed.
+    await hub((now) => { now.down = false; now.pulls[7].state = "closed"; });
+    await look("/");
+    assert.equal(await row(), undefined);
+
+    // One that was merged, and one where something came too late.
+    for (const [comments, title] of [[[], /1 merged when done, in the last week/], [[comment("a-person")], /Look at these again.*a-person wrote/s]]) {
+      await given();
+      await happen(talk());
+      await hub((now) => { now.then = { ...talk({ comments }), merges: 0 }; });
+      await round();
+      assert.match((await look("/")).html, title);
+    }
+
+    // One that can't be read has a way to remove it.
+    await given();
+    await post("/sql", ["UPDATE pending SET text = '{'"]);
+    assert.match((await look("/")).html, /its go-ahead can't be read.*action=withdraw&amp;pr=[^"]*\/pull\/7"/s);
+  });
+
   await t.test("at most 15 are looked at", async () => {
     await given();
     const text = JSON.stringify(await row());

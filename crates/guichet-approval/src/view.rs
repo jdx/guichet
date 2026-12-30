@@ -4,11 +4,12 @@ use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{
     Api, Behind, ChangedFile, Checks, Conclusion, Host, Pull, Reviews, UNAVAILABLE,
 };
-use crate::journal::{self, Entry};
+use crate::journal::{self, Entry, Event};
+use crate::pending::Pending;
 use crate::risk::{Risk, risks};
 use futures_util::stream::{self, StreamExt};
 use jdx_err::{Report, Result, ensure, err};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How many are read at the same time. A Worker can't have more than six connections
@@ -30,6 +31,47 @@ pub struct Asks {
     pub why: Vec<String>,
     /// The commit that it was given for.
     pub commit: String,
+}
+
+/// Why a go-ahead needs the owner again, unless it is over altogether.
+pub fn asks(pending: Pending) -> Option<Asks> {
+    (!pending.asks.is_empty() && !pending.over).then_some(Asks {
+        why: pending.asks,
+        commit: pending.go.commit,
+    })
+}
+
+/// What was merged with a go-ahead in the last week, the newest one first.
+pub fn merged(entries: Vec<Entry>, now: Timestamp) -> Vec<Merged> {
+    let mut given = HashMap::new();
+    let mut found = Vec::new();
+    for entry in entries {
+        let (Some(repository), Some(number), Some(commit)) =
+            (entry.repository, entry.number, entry.commit)
+        else {
+            continue;
+        };
+        match entry.event {
+            Event::GoAhead => {
+                given.insert(entry.confirmation, commit);
+            }
+            Event::Merged if now.duration_since(entry.at) < SignedDuration::from_hours(7 * 24) => {
+                found.push(Merged {
+                    target: Target {
+                        repository,
+                        number,
+                        commit,
+                    },
+                    at: entry.at,
+                    since: given.get(&entry.confirmation).cloned(),
+                    slipped: entry.detail,
+                });
+            }
+            _ => {}
+        }
+    }
+    found.reverse();
+    found
 }
 
 /// The open pull requests of every configured repository.
@@ -173,6 +215,25 @@ impl Refused {
             unavailable: reason.has_code(UNAVAILABLE),
             behind: reason.downcast_ref().cloned(),
         }
+    }
+}
+
+impl Stopped {
+    /// A go-ahead that needs the owner, or left a mark, if it is one.
+    pub fn of(one: Pending) -> Option<Self> {
+        let stopped = match one.over {
+            true => one.marked.is_some(),
+            false => !one.asks.is_empty(),
+        };
+        stopped.then(|| Self {
+            repository: one.repository,
+            number: one.number,
+            why: match one.over {
+                true => "it was withdrawn or replaced".into(),
+                false => one.asks.join(", "),
+            },
+            marked: one.marked.is_some(),
+        })
     }
 }
 
