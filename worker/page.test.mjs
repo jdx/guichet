@@ -56,7 +56,7 @@ test("the page never claims more than it knows", () => {
 });
 
 test("the headline leads to each list and leaves out what is empty", () => {
-  assert.equal(headline(html(STATES.normal)), "5 waiting for you, 6 ready to merge and 1 stuck");
+  assert.equal(headline(html(STATES.normal)), "5 waiting for you, 5 ready to merge and 1 stuck");
   assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#waiting", "#ready", "#stuck"]);
   for (const id of ["waiting", "ready", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
   const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
@@ -123,7 +123,7 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
     pull(3, { below: [[2, false], [1, false]], onto: "two" }),
     pull(4, { below: [[5, true]], onto: "five" }),
     pull(5, { approved: true }),
-    pull(6, { repo: "example/other", onto: "<i>", size: null, release: true }),
+    pull(6, { repo: "example/other", onto: "<i>", size: null }),
   ];
   const page = html(row({ pulls: pulls({ ready }) }));
   const button = (number, repo = "widget") => /class="button" href="([^"]+)"[^>]*>([^<]+)</.exec(part(page, `pr-example/${repo}#${number}`)).slice(1);
@@ -134,7 +134,7 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   assert.deepEqual(button(5), ["https://github.com/example/widget/pull/5", "Merge on GitHub"]);
   assert.deepEqual(button(6, "other"), ["https://github.com/example/other/pull/6", "Merge on GitHub"]);
   assert.match(part(page, "pr-example/widget#2"), /#2 · \+41 −9 · on top of #1 · 1 h ago/);
-  assert.match(part(page, "pr-example/other#6"), /#6 · release · goes into &#60;i&#62; · 1 h ago/);
+  assert.match(part(page, "pr-example/other#6"), /#6 · goes into &#60;i&#62; · 1 h ago/);
   assert.ok(page.includes(`<a class="button main all" href="${confirm(1, 2, 3, 4)}">Look at these 4 and approve<`));
 
   // Without the setting, everything leads to GitHub, and a wrong one is said.
@@ -148,6 +148,20 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   for (const link of ["https://github.com/example/widget/issues/7", "https://github.com/example/other/pull/7", "https://example.com/example/widget/pull/7"]) {
     assert.ok(!has(link), link);
   }
+});
+
+test("releases aren't listed, but counted", () => {
+  const release = (number) => pull(number, { release: true, why: ["made up"] });
+  const only = html(row({ pulls: pulls({ ready: [release(1), release(2)], stuck: [release(3)], rest: [release(4)] }) }));
+  assert.equal(headline(only), "Nothing needs you");
+  assert.doesNotMatch(only, /pull\/\d|not ready yet|class="button main all"/);
+  assert.match(text(only), /4 release pull requests of yours aren't listed/);
+
+  const mixed = html(row({ pulls: pulls({ ready: [release(1), pull(5), pull(6)] }) }));
+  assert.equal(headline(mixed), "2 ready to merge");
+  assert.ok(mixed.includes(`href="${confirm(5, 6)}">Look at all 2 and approve<`));
+  assert.match(text(mixed), /1 release pull request of yours isn't listed/);
+  assert.doesNotMatch(html(row()), /release pull request/);
 });
 
 test("the approval page on Cloudflare works the same, but needs a sign-in", () => {

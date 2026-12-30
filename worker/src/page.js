@@ -184,15 +184,21 @@ function reportsRow({ why, title, repos, meta }) {
   return `<div class="row wait reports" id="reports"><span class="kind">${why}</span><span class="title">${escape(title)}</span><span class="meta">${links.join(", ")} · ${meta}</span></div>`;
 }
 
+/** The lists without the pull requests that release a new version, and how many those are. */
+function withoutReleases({ ready = [], stuck = [], rest = [] } = {}) {
+  const releases = [...ready, ...stuck, ...rest].filter(({ release }) => release).length;
+  const [others, halted, unready] = [ready, stuck, rest].map((pulls) => pulls.filter(({ release }) => !release));
+  return { releases, ready: others, stuck: halted, rest: unready };
+}
+
 /** The pull requests that have to be approved for this one, with those below it. */
 const unapproved = ({ url, approved, below }) =>
   approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
 
 function readyView(pull, approvals, now) {
-  const { name, url, title, updated, approved, onto, below, size, release } = pull;
+  const { name, url, title, updated, approved, onto, below, size } = pull;
   const parts = [name];
   if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
-  if (release) parts.push("release");
   if (below.length) parts.push(`on top of #${below[0].number}`);
   else if (onto) parts.push(`goes into ${onto}`);
   if (approved) parts.push("approved");
@@ -203,16 +209,16 @@ function readyView(pull, approvals, now) {
     : links.length
     ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
     : { label: "Merge on GitHub", url };
-  return { title, name, url, updated, release, approved, meta: parts.join(" · "), next };
+  return { title, name, url, updated, approved, meta: parts.join(" · "), next };
 }
 
 function readyRow({ title, name, url, meta, next }) {
   return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a></div>`;
 }
 
-function stuckView({ name, url, title, why, updated, release }, now) {
+function stuckView({ name, url, title, why, updated }, now) {
   const since = ago(seconds(updated), now).replace(/ ago$/, "");
-  return { title, name, url, updated, release, why: `${why.join(", ")}, and nobody has worked on it for ${since}` };
+  return { title, name, url, updated, why: `${why.join(", ")}, and nobody has worked on it for ${since}` };
 }
 
 function stuckRow({ name, url, title, why }) {
@@ -276,7 +282,7 @@ function found({ missing, late, unread }) {
 }
 
 /** How guichet knows that nothing is missing. */
-function proof(row, now, time) {
+function proof(row, now, time, releases) {
   const { status, longest_without_comparison } = row.report ? JSON.parse(row.report) : {};
   const facts = [];
   const fact = (text, bad = false) => facts.push({ text, bad });
@@ -311,6 +317,7 @@ function proof(row, now, time) {
   fact(row.last_check ? `The last successful check was ${ago(row.last_check, now)}` : "No check was successful yet");
   if (row.error) fact(`The latest check failed: ${row.error}`, true);
   fact("guichet can't see your pull requests in private repositories");
+  if (releases) fact(`${count(releases, "release pull request")} of yours ${releases === 1 ? "isn't" : "aren't"} listed`);
   return { facts, overdue };
 }
 
@@ -343,7 +350,8 @@ export function view(row, now, timeZone, settings = {}) {
   const unsure = [...missed, ...holes(row, now)];
   const sure = !unsure.length;
   const { items = [], behind = 0, unseen = [], security = [] } = row.waiting ?? {};
-  const { ready = [], stuck = [], rest = [] } = row.pulls ?? {};
+  // The user releases when they choose, so a release never needs them here.
+  const { releases, ready, stuck, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
 
   const isFirst = !row.report || behind >= FIRST_START;
@@ -365,7 +373,7 @@ export function view(row, now, timeZone, settings = {}) {
     stuck: listView(stuck.map((pull) => stuckView(pull, now)), ROWS.stuck, more),
   };
   const isEmpty = !lists.waiting.count && !lists.ready.count && !lists.stuck.count;
-  const { facts, overdue } = proof(row, now, time);
+  const { facts, overdue } = proof(row, now, time, releases);
   const said = { sure, blind: unseen.length + security.length > 0, ...lists };
   return {
     at: new Date(now * 1000).toISOString(),
@@ -389,7 +397,7 @@ export function view(row, now, timeZone, settings = {}) {
     rest: rest.length
       ? {
           text: `${count(rest.length, "other pull request")} of yours, not ready yet`,
-          rows: rest.map(({ name, url, title, why, updated, release }) => ({ title, name, url, updated, release, why, meta: [name, ...why].join(" · ") })),
+          rows: rest.map(({ name, url, title, why, updated }) => ({ title, name, url, updated, why, meta: [name, ...why].join(" · ") })),
           approvals: approvals.list ?? null,
         }
       : null,
