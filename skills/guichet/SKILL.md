@@ -21,10 +21,11 @@ guichet stop https://github.com/example/widget/issues/7
 Run `start` before you begin, also before you only investigate. `example/widget#7`
 works too. The session is recognized in Claude Code and Codex. Elsewhere, use
 `start --agent NAME`, and `stop --force` for your own claim. guichet can't tell two agents
-of the same name apart, so a second `start` says `is taken` even if the claim is yours. If
-you claimed the item earlier in this conversation, go on.
+of the same name apart, so a second `start` says `is taken` even if the claim is yours. Go
+on only if the name and the time that it shows fit your own claim. Someone else may have
+taken the item over since.
 
-- **If `start` says `is taken`** and you didn't claim it yourself, don't work on the item.
+- **If `start` says `is taken`** and the claim isn't clearly yours, don't work on the item.
   Tell the user who has it and since when.
 - **If it fails with anything else,** that says nothing about the item. Tell the user, and
   go on. Both exit with 1, so read the message.
