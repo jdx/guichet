@@ -856,6 +856,52 @@ fn a_merge_is_reported_once_with_the_reason_to_stop() {
 }
 
 #[test]
+fn a_late_merge_names_the_commit_that_was_merged() {
+    let setup = setup();
+    setup.pass();
+    during_mark(&setup, || {
+        // Nothing that the program looks at right after the mark can be read, so it only
+        // sees the merge once it has taken the mark back.
+        let file = setup.dir.path().join("when-done/example+widget+7.json");
+        std::fs::write(file, "{").unwrap();
+        setup.github.change(7, |pull| {
+            pull["head"]["sha"] = commit('b').into();
+            pull["state"] = "closed".into();
+            pull["merged_at"] = Timestamp::now().to_string().into();
+        });
+    });
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    assert_eq!(entry.commit, Some(commit('b')));
+    let detail = entry.detail.unwrap();
+    assert!(
+        detail.contains("another commit than the marked one"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_merge_is_reported_with_a_reason_that_only_the_log_has() {
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let mut entry = setup.last_entry();
+    entry.event = Event::Asked;
+    entry.detail = Some("someone wrote something".into());
+    journal::append(setup.dir.path(), &entry).unwrap();
+    setup.github.change(7, |pull| {
+        pull["state"] = "closed".into();
+        pull["merged_at"] = Timestamp::now().to_string().into();
+    });
+    setup.round();
+    let entry = setup.last_entry();
+    assert_eq!(entry.event, Event::Merged);
+    let detail = entry.detail.unwrap();
+    assert!(detail.contains("someone wrote something"), "{detail}");
+}
+
+#[test]
 fn slow_answers_do_not_keep_a_mark_longer() {
     let setup = setup();
     setup.pass();
