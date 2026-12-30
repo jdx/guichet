@@ -155,6 +155,8 @@ export class ApprovalDesk {
       pace: this.pace,
       toMerge: this.toMerge,
       all: (table) => this.sql.exec("SELECT text FROM " + table).toArray().map(({ text }) => text),
+      keys: (table) => this.sql.exec("SELECT repository, number FROM " + table).toArray()
+        .map(({ repository, number }) => JSON.stringify([repository, number])),
       get: (table, repository, number) => {
         const [found] = this.sql.exec(
           "SELECT text FROM " + table + " WHERE repository = ? AND number = ?", repository, number);

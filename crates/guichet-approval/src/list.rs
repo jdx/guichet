@@ -6,7 +6,7 @@
 use crate::desk::Target;
 use crate::github::{Api, Host, Pull};
 use crate::journal;
-use crate::later::{can_wait, go_ahead, with_reasons};
+use crate::later::{can_wait, go_ahead};
 use crate::pending::{Memory, Pending};
 use crate::view::{
     Approved, Details, Going, Listing, Refused, Stopped, asks, changes, choices, merged, stacked,
@@ -102,12 +102,13 @@ enum Row {
     Elsewhere(Refused),
 }
 
-/// Read everything about what is open. `pending` are all go-aheads that can be read.
+/// Read everything about what is open. `given` are the pull requests that
+/// have a go-ahead.
 pub async fn list<H: Host, M: Memory>(
     api: Api<'_, H>,
     memory: &M,
     opened: &Opened,
-    pending: Vec<Pending>,
+    given: Result<Vec<(String, u64)>>,
 ) -> Listing {
     // The log knows every commit that was approved here. The list is still useful without.
     let (log, merged, log_problem) = match memory.entries() {
@@ -160,16 +161,35 @@ pub async fn list<H: Host, M: Memory>(
                     format!("Could not read this repository: {e:#}"),
                     unavailable,
                 );
-                let stopped = (pending.iter())
-                    .filter(|one| one.repository == *repository)
-                    .filter_map(|one| Stopped::of(with_reasons(memory, one.clone())));
-                listing.stopped.extend(stopped);
+                match &given {
+                    Ok(given) => {
+                        let stopped = (given.iter())
+                            .filter(|(name, _)| name == repository)
+                            .filter_map(|(_, number)| stopped(memory, repository, *number));
+                        listing.stopped.extend(stopped);
+                    }
+                    Err(e) => incomplete(format!("Could not read its go-aheads: {e:#}"), false),
+                }
                 continue;
             }
         };
         add(&mut listing, repository, rows.by_ref().take(count));
     }
     listing
+}
+
+/// What is known without GitHub about a go-ahead that needs the owner.
+fn stopped(memory: &impl Memory, repository: &str, number: u64) -> Option<Stopped> {
+    match go_ahead(memory, repository, number) {
+        Ok(pending) => pending.and_then(Stopped::of),
+        Err(e) => Some(Stopped {
+            repository: repository.into(),
+            number,
+            why: format!("{e:#}"),
+            // Nobody knows, so say so.
+            marked: true,
+        }),
+    }
 }
 
 /// Sort out the rows of one repository.
@@ -196,8 +216,20 @@ fn add(listing: &mut Listing, repository: &str, rows: impl Iterator<Item = Row>)
     let (above, found): (Vec<_>, Vec<_>) = (found.into_iter())
         .partition(|d| d.below.iter().any(|lower| unread.contains(&lower.number)));
     for details in above {
-        let reason = err!("it is on top of one that wasn't read for this page");
-        listing.unread.push(Refused {
+        let on_top = "it is on top of one that wasn't read for this page";
+        let (to, reason) = match &details.asks {
+            // This needs the owner, so it isn't among those that the page only counts.
+            Some(asks) => (
+                &mut listing.refused,
+                err!(
+                    "your go-ahead for {} doesn't cover it anymore: {}. Also, {on_top}",
+                    crate::page::short(&asks.commit),
+                    asks.why.join(", ")
+                ),
+            ),
+            None => (&mut listing.unread, err!(on_top)),
+        };
+        to.push(Refused {
             standing: details.state.standing(details.approved_before),
             ..Refused::new(repository, details.target.number, &reason)
         });

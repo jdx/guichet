@@ -1156,6 +1156,6 @@ fn link(repository: &str, number: u64) -> String {
     format!("https://github.com/{repository}/pull/{number}")
 }
 
-fn short(commit: &str) -> &str {
+pub fn short(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
 }

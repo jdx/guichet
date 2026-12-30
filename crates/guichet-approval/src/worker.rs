@@ -106,6 +106,10 @@ extern "C" {
     /// The go-aheads, each as text. `table` is "pending" or "known".
     #[wasm_bindgen(method, catch)]
     fn all(this: &Outside, table: &str) -> Result<Vec<String>, JsValue>;
+    /// The pull request of each go-ahead, as `[repository, number]` in JSON. This works even
+    /// if a go-ahead itself can't be read.
+    #[wasm_bindgen(method, catch)]
+    fn keys(this: &Outside, table: &str) -> Result<Vec<String>, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn get(
         this: &Outside,
@@ -366,6 +370,14 @@ impl Program {
         Ok(all.iter().map(|text| read_pending(text)).collect())
     }
 
+    /// The pull requests that have a go-ahead, also those whose go-ahead can't be read.
+    fn with_go_ahead(&self) -> Result<Vec<(String, u64)>> {
+        let keys = self.outside.keys(PENDING).map_err(|e| problem(e).0)?;
+        keys.iter()
+            .map(|key| serde_json::from_str(key).wrap_err("a go-ahead has no pull request"))
+            .collect()
+    }
+
     /// Remove the go-aheads that needed the owner and whose pull request isn't open
     /// anymore. Nothing looks at them.
     async fn tidy(&self, opened: &list::Opened) {
@@ -512,9 +524,7 @@ impl Program {
             page::setup(&setup)
         } else {
             self.tidy(&opened.0).await;
-            let pending = self.all_pending().unwrap_or_default();
-            let pending = pending.into_iter().flatten().collect();
-            let listing = list::list(Api(self), self, &opened.0, pending).await;
+            let listing = list::list(Api(self), self, &opened.0, self.with_go_ahead()).await;
             shown.extend((listing.choices.iter()).map(|choice| Shown::from(&choice.details)));
             maud::html! {
                 (page::list(&listing, &self.site))

@@ -1076,8 +1076,24 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     assert.match((await open([7])).html, /doesn't cover it anymore/);
     await hub((now) => { now.down = true; });
     assert.match((await look("/")).html, /These need you.*a-person wrote something/s);
+    // The reason stays if it is now on top of one that is too old to be read.
+    const { pulls } = await hub();
+    await hub((now) => {
+      now.down = false;
+      now.stack = [6, 7];
+      for (const number of [1, 2, 3]) delete now.pulls[number];
+      const stack = (position) => ({ number: 5, position, base: { ref: "main" } });
+      now.pulls[6] = { ...now.pulls[8], number: 6, stack: stack(1), head: { ...now.pulls[8].head, ref: "part-6", sha: "6".repeat(40) } };
+      Object.assign(now.pulls[7], { stack: stack(2), base: { ...now.pulls[7].base, ref: "part-6", sha: "6".repeat(40) } });
+      for (let number = 100; number < 140; number++) {
+        now.pulls[number] = { ...now.pulls[8], number, head: { ...now.pulls[8].head, sha: number.toString(16).padStart(40, "0") } };
+      }
+    });
+    const top = await look("/");
+    assert.match(top.html, /#7<.{0,400}your go-ahead for ddddddd[^<]* doesn't cover it anymore: a-person wrote something/s);
+    assert.ok(!top.targets.some((target) => target.number === 7));
     // It isn't kept once the pull request is closed.
-    await hub((now) => { now.down = false; now.pulls[7].state = "closed"; });
+    await hub((now) => { now.pulls = structuredClone(pulls); now.stack = [1, 2, 3]; now.pulls[7].state = "closed"; });
     await look("/");
     assert.equal(await row(), undefined);
 
@@ -1094,6 +1110,9 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     await given();
     await post("/sql", ["UPDATE pending SET text = '{'"]);
     assert.match((await look("/")).html, /its go-ahead can't be read.*action=withdraw&amp;pr=[^"]*\/pull\/7"/s);
+    // Without GitHub, it is still named, and may have left a mark.
+    await hub((now) => { now.down = true; });
+    assert.match((await look("/")).html, /These need you.*#7.*its go-ahead can't be read.*may still count as approved/s);
   });
 
   await t.test("at most 15 are looked at", async () => {
