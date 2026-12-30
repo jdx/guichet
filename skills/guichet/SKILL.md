@@ -56,6 +56,23 @@ complete then. Even without such a warning, it never has the user's pull request
 private repositories, and it leaves out their release pull requests. Say so when you report
 which pull requests are ready or stuck. `--all` shows these limits at the end.
 
+### Take something off the waiting list
+
+```bash
+guichet done example/widget#7 --seen TIME   # until someone writes there again
+guichet ignore example/widget#7             # for good, whoever writes there
+```
+
+Only do either if the user says so. That you finished your work on an item, or answered
+there, isn't a reason. `--undo` takes back both.
+
+TIME is the item's `since` from the `guichet inbox --json` that the user's answer is about. If
+guichet knows of anything newer, the item stays on the list and `done` exits with 1. A reply
+that it only hears of later puts the item back. Without `--seen`, a reply that the user hasn't
+seen is taken off too. Always pass on what `done` prints.
+
+Both only change who is waiting. The user's own pull requests stay in the ready and stuck lists.
+
 ## Is anything missing?
 
 `guichet status` compares what was saved with what GitHub lists. It exits with 1 and
