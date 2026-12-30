@@ -169,7 +169,10 @@ async function serve(t, settings = {}) {
           return Response.json(this.sql.exec(...await request.json()).toArray());
         }
         if (pathname === "/alarm") {
-          if (await request.json() === "delete") await this.ctx.storage.deleteAlarm();
+          const what = await request.json();
+          if (what === "delete") await this.ctx.storage.deleteAlarm();
+          if (what === "break") this.ctx.storage.setAlarm = async () => { throw Error("no alarm"); };
+          if (what === "repair") delete this.ctx.storage.setAlarm;
           return Response.json(await this.ctx.storage.getAlarm());
         }
         if (pathname === "/log") return Response.json(this.entries().map((entry) => JSON.parse(entry)));
@@ -755,9 +758,16 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     const refused = await start(shown.page, shown.targets, "when-done");
     assert.equal(refused.status, 422);
     assert.match((await refused.json()).error, /isn't on for example\/widget/);
-    for (const [wrong, why] of [["{", "has to be JSON"], [settings().replace("widget", "other"), "isn't in repositories"]]) {
+    const wrongs = [
+      ["{", "has to be JSON"], [settings().replace("widget", "a-secret"), "isn't in repositories"],
+      [settings({ ci: ["a-secret"] }), "isn't like github-actions:final"],
+    ];
+    for (const [wrong, why] of wrongs) {
       await request("/settings", { WHEN_DONE: wrong });
-      assert.match((await look("/")).html, new RegExp("WHEN_DONE can't be used: .*" + why, "s"));
+      const { html } = await look("/");
+      assert.match(html, new RegExp("WHEN_DONE can't be used: .*" + why, "s"));
+      // The page names the problem, but not what the setting has.
+      assert.doesNotMatch(html, /a-secret/);
     }
     await request("/settings", {});
     assert.equal((await post("/alarm", null)), null);
@@ -807,8 +817,10 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
       await happen({ ...talk(), ...change });
       await round();
       await asks(why);
+      assert.deepEqual(await marks(), [], what);
       // The reason stays, also when it is gone.
-      await happen({ ...fresh(), statuses: true, ...talk() });
+      const { marks: before } = await hub();
+      await happen({ ...fresh(), statuses: true, marks: before, ...talk() });
       for (let i = 0; i < 3; i++) await round();
       await asks(why);
       assert.deepEqual(await marks(), [], what);
@@ -1058,10 +1070,25 @@ test("a pull request is merged when it's done", { timeout: 180000 }, async (t) =
     await asks("a-person wrote something");
   });
 
+  await t.test("without an alarm, there is no go-ahead", async () => {
+    await given();
+    await approve(await open([7], "withdraw"), "withdraw");
+    await post("/alarm", "delete");
+    const body = await confirm(await open([7]), "when-done");
+    await post("/alarm", "break");
+    const answer = await request("/api/confirm/finish", body);
+    assert.notEqual(answer.status, 200);
+    assert.equal(await row(), undefined);
+    await post("/alarm", "repair");
+    assert.deepEqual(done(await approve(await open([7]), "when-done")), { 7: true });
+    assert.notEqual(await post("/alarm", null), null);
+  });
+
   await t.test("at most 15 are looked at", async () => {
     await given();
     const text = JSON.stringify(await row());
-    for (let number = 100; number < 115; number++) {
+    // One of the 15 is there already.
+    for (let number = 100; number < 114; number++) {
       const one = text.replace('"number":7', '"number":' + number);
       await post("/sql", ["INSERT INTO pending VALUES ('example/widget', ?, ?)", number, one]);
     }

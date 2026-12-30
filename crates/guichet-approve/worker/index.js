@@ -415,6 +415,10 @@ export class ApprovalDesk {
     const carryOut = async () => {
       const { release } = await this.takeTurn();
       try {
+        // Without an alarm, nothing would look at a go-ahead, so there is none then.
+        if (go && await this.ctx.storage.getAlarm() === null) {
+          await this.ctx.storage.setAlarm(Date.now() + this.every);
+        }
         const outcomes = go ? await program.give(started, go, id) : await program.carry_out(started, page, id);
         this.sql.exec("UPDATE results SET outcomes = ? WHERE id = ?", outcomes, id);
         return { outcomes: JSON.parse(outcomes) };
