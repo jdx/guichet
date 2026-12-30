@@ -67,7 +67,10 @@ the user. No AI is involved:
 - **Closing is an answer.** Something closed is only on the list if someone wrote
   afterwards. GitHub doesn't say when a discussion was closed. So guichet compares with
   its last look, and shows the discussion if that doesn't tell.
-- **A claim takes it off the list,** until the claim ends.
+- **A claim takes it off the list,** until the claim ends. But an agent can stop without
+  ending its claim, or not see what is written meanwhile. So if someone writes after the claim
+  began, the item is back on the list once the claim is 4 hours old, with the name of
+  whoever has it.
 - **"Nothing to do" takes it off the list,** until someone writes again. The button on the
   page is for a last word that needs no answer, such as "thanks". It covers only what the
   page showed: if someone has written since, the item stays, or is back as soon as guichet

@@ -85,6 +85,13 @@ test("each row says why someone waits", () => {
   assert.match(named, /href="https:\/\/github\.com\/example\/widget\/issues\/7">example\/widget#7</);
 });
 
+test("a reply on something that is claimed says who has it", () => {
+  const claim = { by: { agent: "<claude>", session: "0b5c" }, since: at(NOW - 2 * 86400) };
+  const page = part(html(row({ waiting: waiting([item(7, { claim }), item(8)]) })), "w7");
+  assert.match(page, /example\/widget#7 · someone, 1 h ago · claimed by &#60;claude&#62; 2 days ago, but not answered</);
+  assert.doesNotMatch(part(html(row({ waiting: waiting([item(8)]) })), "w8"), /claimed/);
+});
+
 test("what has nothing to do can be taken back and isn't counted", () => {
   const items = [item(1, { done: true }), ...Array.from({ length: 9 }, (_, i) => item(i + 2, { age: i * 86400 }))];
   const page = html(row({ waiting: waiting(items) }));
