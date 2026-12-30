@@ -16,6 +16,7 @@ so until the record that shows it is removed.
 """
 
 import collections
+import functools
 import json
 import os
 import re
@@ -231,6 +232,13 @@ def look_up(path):
         return None
 
 
+@functools.cache
+def is_ignored(repo):
+    """The user told GitHub to ignore this repository, so it sends no notifications
+    about it. Without a clear answer, it isn't ignored."""
+    return (look_up(f"repositories/{repo}/subscription") or {}).get("ignored") is True
+
+
 def describe(thing):
     """Say what is missing, without its title: a thread, or a call for the user."""
     if isinstance(thing, str):
@@ -313,13 +321,15 @@ def compare(folder, config):
                 day["LATE"] += 1
                 found["late"].add(call)
                 problems.add(f"{call} was saved {min(later) - data['at']} seconds after {name}")
+            elif not later and is_ignored(repo):
+                day["ignored"] += 1
             elif not later and now >= due:
                 day["NO NOTICE"] += 1
                 found["missing"].add((repo, kind, number, at, what))
                 problems.add(f"{call} isn't saved")
             elif not later:
                 day["not due"] += 1
-    columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "NO NOTICE", "UNREAD"]
+    columns = ["records", "entries", "replaced", "not due", "LATE", "MISSING", "called", "ignored", "NO NOTICE", "UNREAD"]
     print("day     " + "".join(f"{c:>11}" for c in columns))
     for day, counts in sorted(days.items()):
         print(day + "".join(f"{counts[c]:>11}" for c in columns))

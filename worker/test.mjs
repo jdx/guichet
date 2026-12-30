@@ -212,6 +212,12 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual([doubted(), now.comparison], [true, { ...found, missing: 2, unread: 1, names }]);
   const call = `the mention of ${at(first)} in example/widget#999`;
   assert.deepEqual(names.toSorted(), ["example/widget#999", call]);
+  // GitHub sends nothing about a repository that the user ignores. The list still counts.
+  for (const [ignored, missing] of [[true, 1], [false, 2]]) {
+    const answers = { "repositories/1/subscription": { subscribed: false, ignored } };
+    await compare({ ...record, answers });
+    assert.equal((await status()).comparison.missing, missing, `ignored: ${ignored}`);
+  }
   // Without an answer from GitHub, the names say less.
   assert.equal((await compare({ ...record, answers: {} })).code, 1);
   assert.ok((await status()).comparison.names.includes("notification 999"));
