@@ -2,6 +2,7 @@
 
 use crate::files::require_private;
 use guichet_approval::done::Rules;
+use guichet_approval::page::Site;
 use jdx_err::{Result, WrapErr, bail, ensure};
 use jiff::SignedDuration;
 use serde::Deserialize;
@@ -169,6 +170,14 @@ impl Config {
     /// The origin that browsers send, such as `https://approve.example`.
     pub fn origin(&self) -> String {
         self.url.origin().ascii_serialization()
+    }
+
+    /// What the pages say about this program.
+    pub fn site(&self) -> Site {
+        Site {
+            guichet: self.guichet.clone(),
+            repositories: self.repositories.clone(),
+        }
     }
 
     /// The name of a repository as it is configured, if it is.

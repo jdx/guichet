@@ -15,16 +15,16 @@ axum = { version = "0.8", default-features = false, features = [
   "tokio",
 ] }
 base64 = "0.22"
+futures-executor = "0.3"
 futures-util = { version = "0.3", default-features = false }
 jdx-err = { workspace = true, features = ["cli"] }
 jiff.workspace = true
-maud = "0.28"
 ring = "0.17"
 rpassword = "7.5.5"
 rustls-pki-types = "1"
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["net", "rt-multi-thread"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }
 toml.workspace = true
 ureq.workspace = true
 url = { version = "2", features = ["serde"] }
@@ -32,6 +32,7 @@ usage-rs.workspace = true
 guichet-approval = { path = "../guichet-approval" }
 
 [dev-dependencies]
+maud = "0.28"
 tempfile.workspace = true
 
 [lints]

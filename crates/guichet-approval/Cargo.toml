@@ -13,7 +13,12 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jdx-err.workspace = true
+futures-util = { version = "0.3", default-features = false, features = [
+  "alloc",
+  "async-await",
+] }
 jiff.workspace = true
+maud = "0.28"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { version = "0.11", default-features = false }

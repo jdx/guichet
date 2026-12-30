@@ -13,10 +13,8 @@ mod github;
 mod journal;
 mod later;
 mod look;
-mod page;
 mod passkeys;
 mod pending;
-mod text;
 mod view;
 mod web;
 

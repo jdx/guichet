@@ -793,7 +793,9 @@ fn a_reason_that_could_not_be_kept_is_kept_later_and_shown() {
     assert!(setup.app.desk.ask(&pending, vec![why.into()]).is_err());
     setup.talk("comments", json!([]));
     assert!(setup.pending().unwrap().asks.is_empty());
-    // The page knows it, also without GitHub.
+    // The pages know it, and the list also without GitHub.
+    let page = setup.get(CONFIRM_SEVEN).text;
+    assert!(page.contains(why), "{page}");
     let list = setup.list();
     assert!(list.contains(why), "{list}");
     setup.github.world().broken = Some(503);
@@ -961,6 +963,18 @@ fn slow_answers_do_not_keep_a_mark_longer() {
     assert_eq!(setup.conclusions(), ["success", "failure"]);
     // It didn't wait for the answer.
     assert!(!setup.github.world().held_too_long);
+}
+
+/// Each of these is sent from a thread of its own.
+#[test]
+fn no_request_starts_after_the_deadline() {
+    let setup = setup();
+    let github = &setup.app.desk.github;
+    let pull = || github.pull("example/widget", 7);
+    assert!(pull().is_ok());
+    let late = crate::github::until(Instant::now(), pull).unwrap_err();
+    assert!(format!("{late:#}").contains("no time left"), "{late:#}");
+    assert!(pull().is_ok());
 }
 
 #[test]

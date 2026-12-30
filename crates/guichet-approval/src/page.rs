@@ -1,18 +1,29 @@
 //! The pages. `maud` escapes everything that is put into them.
 
-use crate::config::Config;
+use crate::Url;
 use crate::desk::{MAX_TARGETS, Target};
 use crate::github::{ChangedFile, Conclusion, Pull};
-use crate::pending::Pending;
+use crate::risk::Risk;
 use crate::text::plain;
 use crate::view::{
-    Approvals, Approved, Asked, Changes, Choice, Details, Going, Listing, Merged, Refused, State,
-    Stopped,
+    Approvals, Approved, Asked, Asks, Changes, Choice, Details, Going, Listing, Merged, Refused,
+    State, Stopped,
 };
-use guichet_approval::risk::Risk;
-use maud::{DOCTYPE, Html as Markup, html};
+pub use maud::Html as Markup;
+use maud::{DOCTYPE, html};
 use std::collections::BTreeSet;
-use url::Url;
+
+pub const SCRIPT: &str = include_str!("page.js");
+pub const CHOICE: &str = include_str!("choice.js");
+pub const STYLE: &str = include_str!("page.css");
+
+/// What the pages say about the program itself.
+pub struct Site {
+    /// The address of guichet's own page, to go back to. It is only a link.
+    pub guichet: Option<Url>,
+    /// The repositories that it is for.
+    pub repositories: Vec<String>,
+}
 
 /// Longer titles and names are cut off.
 const MAX: usize = 200;
@@ -111,7 +122,7 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// Everything that is open.
-pub fn list(listing: &Listing, config: &Config) -> Markup {
+pub fn list(listing: &Listing, site: &Site) -> Markup {
     let (slipped, fine): (Vec<_>, Vec<_>) =
         (listing.merged.iter()).partition(|one| one.slipped.is_some());
     // Shown even if GitHub can't be read.
@@ -169,7 +180,7 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
             }
             @if nothing {
                 p { "No pull request is open in the repositories that this page is for." }
-                @if let Some(guichet) = &config.guichet {
+                @if let Some(guichet) = &site.guichet {
                     p.buttons { a.button href=(guichet) { "Back to guichet" } }
                 }
             }
@@ -219,7 +230,7 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
             }
             details.fold {
                 summary { "Which repositories" }
-                ul { @for repository in &config.repositories { li.result { (repository) } } }
+                ul { @for repository in &site.repositories { li.result { (repository) } } }
             }
             @if !listing.choices.is_empty() { (dock(ticked(&ready))) }
         },
@@ -228,7 +239,7 @@ pub fn list(listing: &Listing, config: &Config) -> Markup {
 
 /// Only what was asked for, and what that is on top of. `single` is whether that
 /// was exactly one, so that there is nothing to choose.
-pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
+pub fn confirm(asked: &Asked, single: bool, site: &Site) -> Markup {
     let Asked {
         choices,
         approved,
@@ -262,7 +273,7 @@ pub fn confirm(asked: &Asked, single: bool, config: &Config) -> Markup {
             }
             (summary(&shown))
             @if choices.is_empty() {
-                (back(config.guichet.as_ref()))
+                (back(site.guichet.as_ref()))
             } @else if single {
                 section {
                     ul { @for choice in choices { (entry(choice, Pick::No, false, true)) } }
@@ -488,7 +499,7 @@ fn entry(choice: &Choice, pick: Pick, alone: bool, open: bool) -> Markup {
                     }
                 }
                 p.meta { "Its title says: " bdi { (plain(&pull.title, MAX)) } }
-                @if let Some(pending) = asks { (needs_you(pending, target)) }
+                @if let Some(asks) = asks { (needs_you(asks, target)) }
                 (on_top(below, with))
                 @if choice.careful && risks.is_empty() && asks.is_none() {
                     p.careful { "What it is on top of deserves a closer look too" }
@@ -816,12 +827,12 @@ fn when_done(targets: &[Target], class: &str) -> Markup {
 }
 
 /// Why an earlier go-ahead is over.
-fn needs_you(pending: &Pending, target: &Target) -> Markup {
+fn needs_you(asks: &Asks, target: &Target) -> Markup {
     html! {
         p.careful {
             strong { "Your go-ahead doesn't cover it anymore: " }
-            bdi { (plain(&pending.asks.join(", "), MAX_PATH)) }
-            ". " (since_then(target, &pending.go.commit))
+            bdi { (plain(&asks.why.join(", "), MAX_PATH)) }
+            ". " (since_then(target, &asks.commit))
         }
     }
 }
