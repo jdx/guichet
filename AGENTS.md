@@ -27,6 +27,8 @@ how notifications are read or stored, and
   version before it.
 - **Don't use `since` or `before`** on the notification list. They filter by a
   time that isn't in the response and leave entries out.
+- **`skills/guichet` tells agents how to use the commands.** Change it in the same pull
+  request as a command. It is for everyone, so nothing about one user's setup belongs there.
 
 ## Commands
 
