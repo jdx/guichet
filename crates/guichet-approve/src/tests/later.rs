@@ -716,10 +716,149 @@ fn the_page_says_why_it_ended() {
 
     // And if GitHub can't be read.
     setup.github.world().broken = Some(503);
+    let can_merge = "It may still count as approved, so GitHub can merge it";
     let list = setup.list();
+    assert!(list.contains(can_merge), "{list}");
     assert!(list.contains("GitHub can't be read now"), "{list}");
     assert!(list.contains("These need you"), "{list}");
     assert!(list.contains("someone wrote something"), "{list}");
+}
+
+#[test]
+fn the_reason_to_stop_is_never_forgotten() {
+    let why = "someone wrote something";
+    for (log_works, restart) in [(true, false), (false, false), (true, true)] {
+        let setup = setup();
+        setup.pass();
+        let log = setup.dir.path().join(journal::FILE);
+        let new = (setup.dir.path()).join("when-done/example+widget+7.new");
+        let mut text = Vec::new();
+        during_mark(&setup, || {
+            setup.talk("comments", json!([comment(1, "User", "someone")]));
+            // Nothing can be saved, and perhaps not logged either.
+            std::fs::create_dir(&new).unwrap();
+            if !log_works {
+                text = std::fs::read(&log).unwrap();
+                std::fs::remove_file(&log).unwrap();
+                std::fs::create_dir(&log).unwrap();
+            }
+        });
+        assert_eq!(setup.conclusions(), ["success", "failure"]);
+        assert!(setup.pending().unwrap().asks.is_empty());
+        // All of it works again, and the comment is gone.
+        std::fs::remove_dir(&new).unwrap();
+        if !log_works {
+            std::fs::remove_dir(&log).unwrap();
+            std::fs::write(&log, text).unwrap();
+        }
+        setup.talk("comments", json!([]));
+        if restart {
+            let config = setup.app.desk.config.clone();
+            let mut desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
+            desk.pace = Duration::from_millis(1);
+            for _ in 0..3 {
+                setup.later(SignedDuration::from_mins(3));
+                desk.round();
+            }
+        } else {
+            for _ in 0..3 {
+                setup.round();
+            }
+        }
+        assert!(setup.asks(why), "{log_works} {restart}");
+        let approvals = setup
+            .conclusions()
+            .iter()
+            .filter(|c| *c == "success")
+            .count();
+        assert_eq!(approvals, 1, "{log_works} {restart}");
+    }
+}
+
+#[test]
+fn a_merge_is_reported_once_with_the_reason_to_stop() {
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    pending.asks = vec!["someone wrote something".into()];
+    pending.marked = Some(commit('a'));
+    pending::save(setup.dir.path(), &pending).unwrap();
+    setup.github.change(7, |pull| {
+        pull["state"] = "closed".into();
+        pull["merged_at"] = Timestamp::now().to_string().into();
+    });
+    // The go-ahead can't be removed at first.
+    let dir = setup.dir.path().join("when-done");
+    let mode = |mode| std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o500);
+    setup.round();
+    setup.round();
+    mode(0o700);
+    assert!(setup.pending().is_some());
+    setup.round();
+    assert_eq!(setup.pending(), None);
+    let merges: Vec<_> = (journal::read(setup.dir.path())
+        .unwrap()
+        .into_iter()
+        .flatten())
+    .filter(|entry| entry.event == Event::Merged)
+    .collect();
+    assert_eq!(merges.len(), 1);
+    let detail = merges[0].detail.as_ref().unwrap();
+    assert!(detail.contains("someone wrote something"), "{detail}");
+}
+
+#[test]
+fn slow_answers_do_not_keep_a_mark_longer() {
+    let setup = setup();
+    setup.pass();
+    setup.github.world().slow_queries = true;
+    let config = setup.app.desk.config.clone();
+    let mut desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
+    desk.pace = Duration::from_millis(1);
+    desk.to_merge = Duration::from_millis(300);
+    desk.round();
+    assert!(setup.github.marks().is_empty());
+    setup.later(SignedDuration::from_mins(3));
+    let start = Instant::now();
+    desk.round();
+    let took = start.elapsed();
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert!(took < Duration::from_millis(2500), "{took:?}");
+}
+
+/// Each of these is sent from a thread of its own.
+#[test]
+fn no_request_starts_after_the_deadline() {
+    let setup = setup();
+    let github = &setup.app.desk.github;
+    let pull = || github.pull("example/widget", 7);
+    assert!(pull().is_ok());
+    let late = crate::github::until(Instant::now(), pull).unwrap_err();
+    assert!(format!("{late:#}").contains("no time left"), "{late:#}");
+    assert!(pull().is_ok());
+}
+
+#[test]
+fn the_page_says_if_nothing_looks_at_an_approved_one() {
+    let setup = setup();
+    let mut pending = setup.pending().unwrap();
+    pending.marked = Some(commit('a'));
+    setup.confirm("approve", &seven());
+    pending::save(setup.dir.path(), &pending).unwrap();
+    let warning = "Nothing has looked at it for more than 10 minutes, but it can still merge";
+    assert!(!setup.list().contains(warning));
+    setup.later(SignedDuration::from_mins(11));
+    let list = setup.list();
+    assert!(list.contains(warning), "{list}");
+
+    // If it isn't known whether it is approved, the page doesn't say that it can't merge.
+    setup.github.world().broken_checks = true;
+    setup.later(SignedDuration::from_mins(11));
+    let list = setup.list();
+    assert!(
+        list.contains("It may still count as approved, so it can merge"),
+        "{list}"
+    );
 }
 
 #[test]
@@ -763,7 +902,7 @@ fn the_page_says_if_nothing_looks() {
     let desk = Desk::new(config, &test_key(), setup.app.clock.clone()).unwrap();
     let stuck = || {
         let now = (setup.app.clock)();
-        Cache::default().get(&desk, now).going[0].stuck
+        Cache::default().get(&desk, now).going[0].one.stuck
     };
     assert!(!stuck());
     setup.later(SignedDuration::from_mins(11));
