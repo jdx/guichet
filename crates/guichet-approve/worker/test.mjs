@@ -131,8 +131,15 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
       },
     };
     let reads = 0;
-    globalThis.fetch = async (url, { body, headers, signal }) => {
+    globalThis.fetch = async (url, init) => {
+      // Exercise workerd's request validation before simulating GitHub.
+      const request = new Request(url, init);
+      if (request.redirect === "follow") throw Error("must not forward credentials");
+      const { body, headers, signal } = init;
       if (!(signal instanceof AbortSignal)) throw Error("missing GitHub deadline");
+      if (url.endsWith("/redirect/installation")) {
+        return Response.json({ id: 10 }, { status: 302, headers: { Location: "https://example.org/" } });
+      }
       if (url.endsWith("/installation")) return Response.json({ id: 10 });
       if (url.endsWith("/access_tokens")) {
         const {repository_ids, permissions} = JSON.parse(body);
@@ -157,7 +164,7 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   const { passkey, enrollmentLink, enrollmentOptions } = await enroll();
   const vars = {
     ORIGIN: origin, OWNER: "owner@example.org", APP_ID: "8",
-    REPOSITORIES: JSON.stringify({ "example/widget": 9 }),
+    REPOSITORIES: JSON.stringify({ "example/widget": 9, "example/redirect": 10 }),
     APP_KEY: app.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
     INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey,
   };
@@ -241,6 +248,7 @@ test("only a signed-in owner and a fresh passkey can mark the exact PR", { timeo
   for (const [url, stage, message] of [
     [pr + "/files", "link", /URL/],
     [pr.replace("widget", "other"), "repository", /REPOSITORIES/],
+    [pr.replace("widget", "redirect"), "installation", /installation/],
     [pr.replace("/7", "/8"), "read", /Cannot read/],
   ]) {
     elements = {};
