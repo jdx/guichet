@@ -25,6 +25,7 @@ const EVERY: Duration = Duration::from_secs(60);
 pub const TO_MERGE: Duration = Duration::from_secs(60);
 const LOOKS: usize = 60;
 const TOO_LATE: &str = "it was merged while the mark was taken back";
+const ANOTHER: &str = "it was merged with another commit than the marked one";
 /// How often it tries to take a mark back before it goes on with the others.
 const TRIES: usize = 5;
 
@@ -179,10 +180,10 @@ impl Desk {
 
     /// The go-ahead with why it is over, also if only the log or this process knows that.
     pub fn with_reasons(&self, mut pending: Pending) -> Pending {
-        if pending.asks.is_empty() && !pending.over {
+        if pending.asks.is_empty() {
             pending.asks = self.progress.of(&pending).asked;
         }
-        if pending.asks.is_empty() && !pending.over {
+        if pending.asks.is_empty() {
             // The page says elsewhere if the log can't be read.
             pending.asks.extend(self.over(&pending).unwrap_or_default());
         }
@@ -524,9 +525,14 @@ impl Desk {
                         std::thread::sleep(self.pace);
                         pull = self.github.pull(repository, number);
                     }
-                    let merged = pull?.merged_at.is_some();
+                    let pull = pull?;
+                    let merged = pull.merged_at.is_some();
                     if merged {
-                        self.log_merge(pending, &commit, vec![TOO_LATE.into()])?;
+                        let mut slipped = vec![TOO_LATE.into()];
+                        if pull.head.sha != commit {
+                            slipped.push(ANOTHER.into());
+                        }
+                        self.log_merge(pending, &pull.head.sha, slipped)?;
                     }
                     if let Some(e) = lost {
                         return Err(e);
@@ -584,7 +590,7 @@ impl Desk {
             return Ok(());
         }
         // Why it should have stopped, even if that is gone by now.
-        for reason in pending.asks.iter().chain(&self.progress.of(pending).asked) {
+        for reason in &self.with_reasons(pending.clone()).asks {
             if !slipped.contains(reason) {
                 slipped.push(reason.clone());
             }
@@ -596,7 +602,7 @@ impl Desk {
     fn slipped(&self, pending: &Pending, pull: Pull) -> Result<Vec<String>> {
         let mut slipped = Vec::new();
         if pending.marked.as_ref().is_some_and(|c| *c != pull.head.sha) {
-            slipped.push("it was merged with another commit than the marked one".into());
+            slipped.push(ANOTHER.into());
         }
         let Some(rules) = self.config.rules(&pending.repository) else {
             return Ok(slipped);
