@@ -184,7 +184,7 @@ macro_rules! places {
 macro_rules! ignored {
     () => {
         "(SELECT subject_id FROM items INDEXED BY items_ignored
-          WHERE ignored_at IS NOT NULL AND subject_id IS NOT NULL
+          WHERE ignored_at IS NOT NULL AND moved_to IS NULL AND subject_id IS NOT NULL
           UNION ALL SELECT i.subject_id FROM items here INDEXED BY items_ignored
             CROSS JOIN items i INDEXED BY items_by_new_place ON i.moved_to = here.id
           WHERE here.ignored_at IS NOT NULL AND i.subject_id IS NOT NULL)"
@@ -937,6 +937,11 @@ mod tests {
         ready(store.unignore(old, at(900))).unwrap();
         assert_eq!(waiting(900).items.len(), 1);
         assert!(names(waiting(900)).is_empty());
+        // The old place counts again too.
+        for due in ready(store.due(at(900), 2)).unwrap() {
+            ready(store.looked(&due, &Look::Hidden, None, at(900))).unwrap();
+        }
+        assert_eq!(waiting(900).unseen.len(), 2);
     }
 
     #[test]
