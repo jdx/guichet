@@ -1,7 +1,7 @@
 //! How the program talks to GitHub, as a GitHub App.
 //!
 //! There is one operation that changes anything: [`GitHub::mark`] adds a check
-//! run to a commit. [`GitHub::query`] uses `POST` too, but its token can only read.
+//! run to a commit. `query` uses `POST` too, but its token can only read.
 //! Every token is limited to one repository and to what it is for, and only `mark` asks
 //! for one that can write. What the answers mean is in [`guichet_approval::github`].
 
@@ -10,14 +10,12 @@ use crate::config::Config;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 pub use guichet_approval::github::*;
-use guichet_core::RunCheck;
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use rustls_pki_types::PrivateKeyDer;
 use rustls_pki_types::pem::PemObject;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -130,26 +128,9 @@ impl GitHub {
         wait(Api(self).pull(repository, number))
     }
 
-    pub fn files(
-        &self,
-        repository: &str,
-        pull: &Pull,
-        below: &[Pull],
-    ) -> Result<(Vec<ChangedFile>, bool)> {
-        wait(Api(self).files(repository, pull, below, true))
-    }
-
     #[cfg(test)]
     pub fn checks(&self, repository: &str, commit: &str) -> Result<Checks> {
         wait(Api(self).checks(repository, commit))
-    }
-
-    pub fn replaced(&self, repository: &str, commit: &str, checks: &[RunCheck<'_>]) -> Vec<bool> {
-        wait(Api(self).replaced(repository, commit, checks))
-    }
-
-    pub fn threads_block(&self, repository: &str, branch: &str) -> Result<bool> {
-        wait(Api(self).threads_block(repository, branch))
     }
 
     /// Add the check run to a commit. Returns its id.
@@ -173,43 +154,6 @@ impl Connection {
     pub fn installation(&self, repository: &str) -> Result<Installation> {
         let path = format!("/repos/{repository}/installation");
         self.send("GET", &path, &self.app_login()?, None)?.parse()
-    }
-
-    /// Ask with GraphQL. Fields named in `optional` can be missing in the answer, if
-    /// the app may not read them. Anything else that is missing is an error.
-    pub fn query<T: DeserializeOwned>(
-        &self,
-        repository: &str,
-        query: &str,
-        variables: &Value,
-        optional: &[&str],
-    ) -> Result<T> {
-        #[derive(Deserialize)]
-        struct Reply {
-            data: Option<Value>,
-            #[serde(default)]
-            errors: Vec<Problem>,
-        }
-        #[derive(Deserialize)]
-        struct Problem {
-            message: String,
-            #[serde(default)]
-            path: Vec<Value>,
-        }
-        // Without the permission, the list of issues could be empty and look complete.
-        let token = self.read_token(repository, true)?;
-        let body = json!({ "query": query, "variables": variables });
-        let reply: Reply = self
-            .send("POST", "/graphql", &token, Some(&body))?
-            .parse()?;
-        let is_optional = |problem: &Problem| {
-            (problem.path.iter().filter_map(Value::as_str)).any(|part| optional.contains(&part))
-        };
-        if let Some(problem) = reply.errors.iter().find(|problem| !is_optional(problem)) {
-            bail!("GitHub answered: {}", problem.message);
-        }
-        let data = reply.data.ok_or_else(|| err!("GitHub's answer is empty"))?;
-        serde_json::from_value(data).wrap_err("GitHub's answer has an unexpected form")
     }
 
     fn read_token(&self, repository: &str, issues: bool) -> Result<String> {
@@ -347,6 +291,16 @@ impl Host for GitHub {
         answer
             .await
             .unwrap_or_else(|| Err(err!("the program failed")))
+    }
+
+    async fn query(&self, repository: &str, body: &Value) -> Result<Answer> {
+        let (connection, repository, body) = (self.0.clone(), repository.to_string(), body.clone());
+        let answer = on_a_thread(move || {
+            // Without the permission, the list of issues could be empty and look complete.
+            let token = connection.read_token(&repository, true)?;
+            connection.send("POST", "/graphql", &token, Some(&body))
+        });
+        (answer.await).unwrap_or_else(|| Err(err!("the program failed")))
     }
 
     async fn send_mark(&self, repository: &str, body: &Value) -> Result<Answer, MarkError> {

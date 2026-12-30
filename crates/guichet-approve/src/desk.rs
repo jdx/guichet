@@ -7,7 +7,6 @@ use crate::config::Config;
 use crate::github::{Api, GitHub, wait};
 use crate::journal::{self, Entry, Event};
 use crate::later::Progress;
-use crate::look::look;
 use crate::passkeys::{Invitation, Named, Passkeys};
 use crate::pending::{self, Pending};
 use crate::{Clock, files};
@@ -15,6 +14,7 @@ use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 pub use guichet_approval::desk::*;
 use guichet_approval::done::{GoAhead, Verdict, excused, judge};
+use guichet_approval::look::look;
 use guichet_approval::*;
 use jdx_err::{Result, WrapErr, bail, ensure, err};
 use jiff::{SignedDuration, Timestamp};
@@ -156,7 +156,15 @@ impl Desk {
         let rules = (self.config.rules(repository))
             .ok_or_else(|| err!("\"merge when it's done\" isn't on for {repository}"))?;
         let now = (self.clock)();
-        let seen = look(&self.github, repository, *number, &rules.owner, None, now)?.seen;
+        let look = look(
+            Api(&self.github),
+            repository,
+            *number,
+            &rules.owner,
+            None,
+            now,
+        );
+        let seen = wait(look)?.seen;
         ensure!(
             seen.commit == target.commit,
             "it has a new commit. Load the page again"

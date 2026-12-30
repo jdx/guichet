@@ -7,11 +7,11 @@
 
 use crate::desk::Desk;
 use crate::files;
-use crate::github::{Conclusion, MarkError, Pull, Why, until};
+use crate::github::{Api, Conclusion, MarkError, Pull, Why, until, wait};
 use crate::journal::{self, Entry, Event};
-use crate::look::{Look, look, look_at};
 use crate::pending::{self, Pending};
 use guichet_approval::done::{Rules, Verdict, judge};
+use guichet_approval::look::{Before, Look, look, look_at};
 use guichet_approval::text::plain;
 use jdx_err::{Result, ensure};
 use jiff::Timestamp;
@@ -37,7 +37,7 @@ pub struct Progress(Mutex<HashMap<(String, u64), Known>>);
 #[derive(Clone, Default)]
 pub struct Known {
     confirmation: String,
-    look: Option<Look>,
+    before: Option<Before>,
     pub waits: Vec<String>,
     /// When the last look worked.
     pub looked_at: Option<Timestamp>,
@@ -162,7 +162,7 @@ impl Desk {
             return self.end(pending, "it was closed");
         }
         let known = self.progress.of(pending);
-        let look = self.look_again(pending, pull, &rules, known.look.as_ref())?;
+        let look = self.look_again(pending, pull, &rules, known.before.as_ref())?;
         match judge(&pending.go, &look.seen, &rules) {
             Verdict::Ask(reasons) => self.ask(pending, reasons),
             Verdict::Wait(waits) => {
@@ -226,23 +226,24 @@ impl Desk {
         pending: &Pending,
         pull: Pull,
         rules: &Rules,
-        before: Option<&Look>,
+        before: Option<&Before>,
     ) -> Result<Look> {
         let now = (self.clock)();
-        look_at(
-            &self.github,
+        let api = Api(&self.github);
+        wait(look_at(
+            api,
             &pending.repository,
             pull,
             &rules.owner,
             before,
             now,
-        )
+        ))
     }
 
     fn saw(&self, pending: &Pending, look: Look, waits: Vec<String>) {
         self.progress.change(pending, |known| {
             known.looked_at = Some(look.seen.now);
-            known.look = Some(look);
+            known.before = Some(look.before());
             known.waits = waits;
             known.failing_since = None;
         });
@@ -373,14 +374,14 @@ impl Desk {
         }
         let now = (self.clock)();
         let (repository, number) = (&pending.repository, pending.number);
-        let last = look(
-            &self.github,
+        let last = wait(look(
+            Api(&self.github),
             repository,
             number,
             &rules.owner,
-            Some(before),
+            Some(&before.before()),
             now,
-        )?;
+        ))?;
         match judge(&pending.go, &last.seen, rules) {
             Verdict::Mark => {}
             Verdict::Wait(_) => return Ok(None),
@@ -463,7 +464,7 @@ impl Desk {
         if pull.state != "open" || pull.head.sha != before.seen.commit {
             return Ok(After::TakeBack(Vec::new()));
         }
-        let mut look = self.look_again(pending, pull, rules, Some(before))?;
+        let mut look = self.look_again(pending, pull, rules, Some(&before.before()))?;
         // GitHub works that out again whenever the base moves, and doesn't merge what has
         // a conflict.
         look.seen.mergeable.get_or_insert(true);
@@ -615,7 +616,7 @@ impl Desk {
             if attempt > 0 {
                 std::thread::sleep(self.pace);
             }
-            let before = self.progress.of(pending).look;
+            let before = self.progress.of(pending).before;
             match self.look_again(pending, pull.clone(), &rules, before.as_ref()) {
                 Ok(found) => {
                     look = Some(found);

@@ -35,6 +35,10 @@ pub trait Host {
     /// arrived.
     fn read(&self, repository: &str, path: &str) -> impl Future<Output = Result<Answer>>;
 
+    /// Send a query to GraphQL, with a token that can only read, but issues too. An `Err`
+    /// means that no whole answer arrived, or that the app may not read issues.
+    fn query(&self, repository: &str, body: &Value) -> impl Future<Output = Result<Answer>>;
+
     /// Send a new check run, with a token that can only write those. It is
     /// [`MarkError::Refused`] only if it certainly wasn't sent.
     fn send_mark(
@@ -676,6 +680,39 @@ impl<H: Host> Api<'_, H> {
         let (rules, _) = self.pages::<Rule>(repository, &path).await?;
         Ok((rules.into_iter().filter_map(|rule| rule.parameters))
             .any(|parameters| parameters.required_review_thread_resolution))
+    }
+
+    /// Ask with GraphQL. Fields named in `optional` can be missing in the answer, if
+    /// the app may not read them. Anything else that is missing is an error.
+    pub async fn query<T: DeserializeOwned>(
+        &self,
+        repository: &str,
+        query: &str,
+        variables: &Value,
+        optional: &[&str],
+    ) -> Result<T> {
+        #[derive(Deserialize)]
+        struct Reply {
+            data: Option<Value>,
+            #[serde(default)]
+            errors: Vec<Problem>,
+        }
+        #[derive(Deserialize)]
+        struct Problem {
+            message: String,
+            #[serde(default)]
+            path: Vec<Value>,
+        }
+        let body = json!({ "query": query, "variables": variables });
+        let reply: Reply = self.0.query(repository, &body).await?.parse()?;
+        let is_optional = |problem: &Problem| {
+            (problem.path.iter().filter_map(Value::as_str)).any(|part| optional.contains(&part))
+        };
+        if let Some(problem) = reply.errors.iter().find(|problem| !is_optional(problem)) {
+            bail!("GitHub answered: {}", problem.message);
+        }
+        let data = reply.data.ok_or_else(|| err!("GitHub's answer is empty"))?;
+        serde_json::from_value(data).wrap_err("GitHub's answer has an unexpected form")
     }
 
     /// Every entry of a list, and whether there can't be more.

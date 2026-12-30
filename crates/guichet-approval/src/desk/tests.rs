@@ -109,6 +109,10 @@ fn done(outcomes: &[Outcome]) -> Vec<bool> {
 }
 
 impl Host for Hub {
+    async fn query(&self, _: &str, _: &Value) -> Result<Answer> {
+        unreachable!("an approval doesn't need it")
+    }
+
     async fn read(&self, _: &str, path: &str) -> Result<Answer> {
         let path = path.strip_prefix("/repos/example/app/").unwrap();
         let path = path.split('?').next().unwrap();
