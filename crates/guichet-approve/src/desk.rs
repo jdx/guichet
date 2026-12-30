@@ -67,6 +67,9 @@ pub struct Outcome {
     pub done: bool,
     /// Whether GitHub gave no clear answer, so that it may be done.
     pub unclear: bool,
+    /// Whether GitHub has the mark, also if something else is left to do.
+    #[serde(skip)]
+    marked: bool,
     pub message: String,
 }
 
@@ -322,6 +325,7 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked: false,
             message,
         }
     }
@@ -402,13 +406,14 @@ impl Desk {
                 target: target.clone(),
                 done: false,
                 unclear: false,
+                marked: false,
                 message: "Not sent to GitHub: its stack changed meanwhile".into(),
             });
         }
         let mut outcomes: Vec<_> = outcomes.into_iter().flatten().collect();
         if action == Action::Withdraw {
             // Now the log knows which ones on top were taken back too.
-            for outcome in outcomes.iter_mut().filter(|outcome| outcome.done) {
+            for outcome in outcomes.iter_mut().filter(|outcome| outcome.marked) {
                 outcome.message += &self.still_covered(&outcome.target);
             }
         }
@@ -521,6 +526,7 @@ impl Desk {
                 }
             }
         };
+        let marked = done;
         let (mut done, mut message) = (done, message);
         if let Some(problem) = not_ended {
             message += &format!(", but {problem}");
@@ -539,6 +545,7 @@ impl Desk {
             target: target.clone(),
             done,
             unclear,
+            marked,
             message,
         })
     }

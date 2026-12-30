@@ -25,6 +25,7 @@ const EVERY: Duration = Duration::from_secs(60);
 const TO_MERGE: SignedDuration = SignedDuration::from_mins(1);
 const LOOKS: usize = 60;
 const TOO_LATE: &str = "it was merged while the mark was taken back";
+const OVER: &str = "you approved or withdrew it after the go-ahead";
 /// How often it tries to take a mark back before it goes on with the others.
 const TRIES: usize = 5;
 
@@ -135,7 +136,10 @@ impl Desk {
         if !pending.asks.is_empty() {
             return Ok(());
         }
-        let (rules, reasons) = self.standing(pending)?;
+        let (rules, mut reasons) = self.standing(pending)?;
+        if self.is_over(pending)? {
+            reasons.push(OVER.into());
+        }
         let Some(rules) = rules.filter(|_| reasons.is_empty()) else {
             return self.ask(pending, reasons);
         };
@@ -162,6 +166,15 @@ impl Desk {
                 Ok(())
             }
         }
+    }
+
+    fn is_over(&self, pending: &Pending) -> Result<bool> {
+        journal::is_over(
+            &self.config.dir,
+            &pending.repository,
+            pending.number,
+            &pending.confirmation,
+        )
     }
 
     /// The rules, and why the go-ahead doesn't count anymore, whatever GitHub says.
@@ -324,7 +337,7 @@ impl Desk {
         let saved = pending::get(&self.config.dir, &pending.repository, pending.number)?;
         let (_, reasons) = self.standing(pending)?;
         // The next round says why.
-        if saved.as_ref() != Some(pending) || !reasons.is_empty() {
+        if saved.as_ref() != Some(pending) || !reasons.is_empty() || self.is_over(pending)? {
             return Ok(None);
         }
         let now = (self.clock)();
@@ -405,7 +418,11 @@ impl Desk {
         if !same {
             return Ok(After::TakeBack(Vec::new()));
         }
-        let (_, reasons) = self.standing(pending)?;
+        let (_, mut reasons) = self.standing(pending)?;
+        // If the log can't be read now, the rest still has to be looked at.
+        if self.is_over(pending).unwrap_or_default() {
+            reasons.push(OVER.into());
+        }
         if !reasons.is_empty() {
             return Ok(After::TakeBack(reasons));
         }

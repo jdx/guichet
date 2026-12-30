@@ -572,6 +572,65 @@ fn a_withdrawal_reaches_github_even_if_its_go_ahead_stays() {
         message.contains("Approval withdrawn, but its go-ahead couldn't be ended"),
         "{message}"
     );
+
+    // Once the file can be written again, it doesn't count anymore.
+    std::fs::remove_dir(file.with_extension("new")).unwrap();
+    setup.pass();
+    let before = setup.github.marks().len();
+    for _ in 0..3 {
+        setup.round();
+    }
+    let new = setup.github.marks().split_off(before);
+    assert!(new.iter().all(|m| m["conclusion"] == "failure"), "{new:?}");
+    assert!(setup.asks("you approved or withdrew it after the go-ahead"));
+}
+
+#[test]
+fn what_the_owner_does_later_ends_it() {
+    let later = |event| {
+        let mut entry = setup().last_entry();
+        assert_eq!(entry.event, Event::GoAhead);
+        entry.event = event;
+        entry.confirmation = Some("another".into());
+        entry
+    };
+    for (event, over) in [
+        (Event::Withdrawing, true),
+        (Event::Approved, true),
+        (Event::Unconfirmed, true),
+        // GitHub didn't take it.
+        (Event::Refused, false),
+    ] {
+        // Before a mark.
+        let setup = setup();
+        setup.pass();
+        setup.github.world().merges_after = Some(0);
+        journal::append(setup.dir.path(), &later(event)).unwrap();
+        setup.round();
+        assert_eq!(setup.github.marks().is_empty(), over, "{event:?}");
+    }
+
+    // Right before it, and right after it.
+    let setup = setup();
+    setup.pass();
+    between_looks(&setup, || {
+        journal::append(setup.dir.path(), &later(Event::Withdrawing)).unwrap();
+    });
+    assert!(setup.github.marks().is_empty());
+    let setup = self::setup();
+    setup.pass();
+    during_mark(&setup, || {
+        journal::append(setup.dir.path(), &later(Event::Withdrawing)).unwrap();
+    });
+    assert_eq!(setup.conclusions(), ["success", "failure"]);
+    assert!(setup.asks("you approved or withdrew it"));
+
+    // One that the log doesn't have isn't sure either.
+    let setup = self::setup();
+    setup.pass();
+    std::fs::write(setup.dir.path().join(journal::FILE), "").unwrap();
+    setup.round();
+    assert!(setup.github.marks().is_empty());
 }
 
 #[test]

@@ -110,6 +110,25 @@ pub fn read(dir: &Path) -> Result<Vec<Result<Entry, String>>> {
         .collect())
 }
 
+/// Whether the owner approved or withdrew anything of this pull request after the go-ahead
+/// that was given with `confirmation`. That ends it, even if its file couldn't be changed.
+/// One that isn't in the log doesn't count either.
+pub fn is_over(dir: &Path, repository: &str, number: u64, confirmation: &str) -> Result<bool> {
+    let mut over = true;
+    for entry in read(dir)?.into_iter().flatten() {
+        if entry.repository.as_deref() != Some(repository) || entry.number != Some(number) {
+            continue;
+        }
+        let own = entry.confirmation.as_deref() == Some(confirmation);
+        match entry.event {
+            Event::GoAhead if own => over = false,
+            Event::Approved | Event::Unconfirmed | Event::Withdrawing if !own => over = true,
+            _ => {}
+        }
+    }
+    Ok(over)
+}
+
 /// The commits of each pull request that have an approval, or may have one.
 ///
 /// An approval stays on its commit when a newer one arrives, and counts again if

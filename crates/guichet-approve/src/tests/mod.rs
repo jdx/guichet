@@ -1481,6 +1481,24 @@ fn withdrawing_includes_what_is_on_top() {
 }
 
 #[test]
+fn withdrawing_says_that_even_if_the_go_ahead_stays() {
+    let setup = stack();
+    setup.confirm("approve", &lowest(1));
+    let start = setup.start("withdraw", &lowest(1)).json();
+    setup.confirm("approve", &lowest(3));
+    // It can neither be read nor removed.
+    let go_ahead = setup.dir.path().join("when-done/example+widget+7.json");
+    std::fs::create_dir_all(go_ahead).unwrap();
+    let credential = setup.passkey.get(&start["options"]);
+    let answer = setup.finish(&start, &lowest(1), credential).json();
+    let outcome = &answer["outcomes"][0];
+    assert_eq!(outcome["done"], false, "{answer}");
+    let message = outcome["message"].as_str().unwrap();
+    assert!(message.contains("couldn't be ended"), "{answer}");
+    assert!(message.contains("Withdraw these too: #8, #9"), "{answer}");
+}
+
+#[test]
 fn withdrawing_says_what_still_covers_it() {
     let setup = stack();
     setup.confirm("approve", &lowest(1));
