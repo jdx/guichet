@@ -292,8 +292,11 @@ pub fn confirm(asked: &Asked, single: bool, site: &Site) -> Markup {
             @if !approved.is_empty() {
                 p.under {
                     "Already approved, so nothing is left to do: "
-                    (approved.iter().map(name).collect::<Vec<_>>().join(", ")) ". "
-                    (withdraw_link(&approved.iter().map(|one| link(&one.repository, one.number)).collect::<Vec<_>>().join("&pr=")))
+                    @for (i, one) in approved.iter().enumerate() {
+                        @if i > 0 { ", " }
+                        (name(one)) " (" (withdraw_link(&link(&one.repository, one.number))) ")"
+                    }
+                    "."
                 }
             }
             (summary(&shown))
