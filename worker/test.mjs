@@ -425,7 +425,7 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
   /** Title and address of each row on the page, in its order. */
   const onPage = (html) =>
-    [...html.matchAll(/<(?:a class="title"|li><a) href="([^"]*)">([^<]*)</g)]
+    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)</g)]
       .map(([, link, title]) => `${unescape(title)} ${unescape(link)}`)
       .filter((row) => !row.startsWith("Everything on the approval page"));
   /** The same of what the command printed. */
@@ -451,6 +451,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   const get = async (base, path, headers) => (await fetch(base + path, { headers })).status;
   for (const headers of [{}, { authorization }, { "cf-access-jwt-assertion": "x.y.z" }]) {
     assert.equal(await get(url, "/", headers), 401);
+    assert.equal(await get(url, "/preview/report", headers), 401);
   }
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
@@ -498,4 +499,21 @@ test("the buttons work in a browser", { skip: !url || noBrowser }, async (t) => 
   await run(`${undo}.click()`);
   await until(`document.querySelector(".row button")?.textContent === "Done"`);
   assert.equal(await run("window.same"), true, "the page wasn't loaded again");
+});
+
+test("the sample report fills its own page and simulates a new push", { skip: !url || noBrowser }, async (t) => {
+  const browser = await open(program);
+  t.after(() => browser.close());
+  const { run, until } = await browser.tab(signedIn, { width: 1440 });
+  await run(`document.querySelector('[href="/preview/report"]').click()`);
+  await until('document.querySelector("#push")?.hidden === false');
+  assert.equal(await run('document.querySelector("main").offsetWidth'), await run("document.documentElement.clientWidth"));
+  assert.equal(await run('document.querySelector("dialog, form")'), null);
+  await run('document.querySelector("[data-merge]").click()');
+  assert.equal(await run('document.querySelector("#confirm:disabled").checkVisibility()'), true);
+  await run('document.getElementById("push").click()');
+  assert.equal(await run('document.querySelectorAll("[data-merge]:disabled").length'), 2);
+  assert.match(await run('document.getElementById("simulation").textContent'), /out of date/);
+  await run('document.getElementById("push").click()');
+  assert.equal(await run('document.querySelectorAll("[data-merge]:enabled").length'), 2);
 });

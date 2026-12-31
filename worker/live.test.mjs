@@ -36,7 +36,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], ignored: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], work: [], ignored: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -61,7 +61,7 @@ async function visit(t, items, size) {
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -90,6 +90,96 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("filtering and selection follow the subject through a refresh", async (t) => {
+    const world = await visit(t, many(12));
+    const { run, until } = world.tab;
+    const title = 'document.querySelector("#detail h3")?.textContent';
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "J", bubbles: true }))`);
+    assert.equal(await run(title), "Example 2");
+    await run('document.querySelector("#w11 .inspect").click()');
+    world.items = [item(20), ...world.items.map((it) => it.id === 11 ? item(11, { title: "<new>" }) : it)];
+    await until(`${title} === "<new>"`);
+    assert.equal(await run('document.querySelector("#detail new")'), null);
+    world.items = world.items.map((it) => it.id === 11 ? { ...it, id: 31 } : it);
+    await until('document.querySelector("#w31.selected") !== null');
+    await run(`const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true }))`);
+    assert.equal(await run(title), "Example 12");
+    world.items.unshift(item(120));
+    world.ready = [pull(5)];
+    world.work = [{ name: "example/widget#7", url: item(7).url, by: { agent: "helper", session: "abc" }, since: at(NOW) }];
+    await until('!!document.querySelector("#work .inspect")');
+    assert.equal(await run(title), "Example 12");
+    await run(`document.querySelector('nav a[href="#ship"]').click()`);
+    await until(`${title} === "Example 5"`);
+    assert.equal(await run('document.getElementById("filter").value'), "");
+    await run('location.hash = "agents"');
+    await until(`${title} === "example/widget#7"`);
+    assert.match(await run('document.getElementById("detail").textContent'), /helper.*abc.*Placeholder/);
+    assert.equal(await run('document.querySelector("#detail button").disabled'), true);
+  });
+
+  test("Enter follows the selected match and a filtered dismissal keeps Undo", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    await run(`document.querySelector("#w2 .inspect").click();
+      const search = document.getElementById("filter");
+      search.focus();
+      search.value = "Never answered";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+    assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
+    await run(`document.querySelector("#w2 button").click();
+      document.getElementById("filter").value = "answered";
+      document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))`);
+    await until('document.querySelector("#done button")?.checkVisibility()');
+    assert.equal(await run('document.querySelector("#done button").textContent'), "Undo");
+    world.down = true;
+    await run('document.querySelector("#done button").click()');
+    await until(`document.querySelector("#done button").textContent.includes("Try again")`);
+    await run('document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))');
+    assert.equal(await run('document.querySelector("#done button").checkVisibility()'), true);
+  });
+
+  test("a bookmarked pull can arrive after the first load", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    await run('location.hash = "pr-example/widget%237"');
+    await until('!document.getElementById("ship").hidden');
+    world.ready = [pull(1), pull(7)];
+    await until('document.querySelector("#detail h3")?.textContent === "Example 7"');
+  });
+
+  test("old list links open the right view and keyboard focus follows an agent claim", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    const claim = (n) => ({ name: item(n).name, url: item(n).url, by: { agent: "agent" }, since: at(NOW) });
+    world.work = [claim(1), claim(2)];
+    world.ready = Array.from({ length: 12 }, (_, i) => pull(i + 1));
+    await run('location.hash = "more-ready"');
+    await until('document.getElementById("more-ready")?.checkVisibility()');
+    await run('location.hash = "s-ready"');
+    await until('Math.abs(document.getElementById("s-ready").getBoundingClientRect().top) < 2');
+    for (const hash of ["pr-example/widget#7", "pr-example/widget%238"]) {
+      await run(`location.hash = "${hash}"`);
+      await until(`document.querySelector(".selected")?.id === "${decodeURIComponent(hash)}"`);
+      assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example " + hash.at(-1));
+    }
+    await run(`document.getElementById("pr-example/widget#9").querySelector(".inspect").click();
+      const filterRows = value => {
+        const field = document.getElementById("filter");
+        field.value = value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      filterRows("no results"); filterRows("")`);
+    assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example 9");
+    await run('location.hash = "work"');
+    await until('document.querySelector("#work li")?.checkVisibility()');
+    await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
+    world.work.unshift(claim(3));
+    await until('document.querySelectorAll("#work li").length === 3');
+    assert.equal(await run('document.activeElement.textContent'), item(2).name);
+  });
+
   test("an update keeps what is open and where the user is", async (t) => {
     const world = await visit(t, many(20));
     const { run, until } = world.tab;
@@ -116,6 +206,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
     world.ready = ready;
     const first = "pr-example/widget#1";
+    await run(`location.hash = "ship"`);
     await until(`!!document.getElementById("${first}")`);
     await run(`document.getElementById("more-ready").open = true; document.getElementById("ready").scrollIntoView()`);
     const before = await run(top(first));
@@ -124,12 +215,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.ok(Math.abs((await run(top(first))) - before) < 1.5, "the row stays in its place");
   });
 
-  test("with two columns, the row under the pointer stays", async (t) => {
+  test("on Ship, the row under the pointer stays", async (t) => {
     const world = await visit(t, many(30), { width: 1200 });
     const { run, until, point } = world.tab;
     const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
     world.ready = ready;
     const read = "pr-example/widget#9";
+    await run(`location.hash = "ship"`);
     await until(`!!document.getElementById("${read}")`);
     await run(`for (const id of ["more-waiting", "more-ready"]) document.getElementById(id).open = true; document.getElementById("${read}").scrollIntoView({ block: "center" })`);
     const left = await run(`document.getElementById("${read}").getBoundingClientRect().left`);
@@ -293,23 +385,23 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.activeElement.closest("[id]").id`), "done");
   });
 
-  test("after a tap, the focus isn't lost behind a closed line", async (t) => {
+  test("after a tap, focus follows the next row into the expanded list", async (t) => {
     const world = await visit(t, many(10));
     const { run, until } = world.tab;
     world.slow = 200;
     await run(`document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()`);
-    // It takes the place of the next row, which is behind the line now.
+    // The enhanced view expands the rest of the list.
     world.items = [item(100), ...world.items];
     await until(`!!document.querySelector("#more-waiting #w7") && !!document.getElementById("w100")`);
-    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w5");
-    assert.equal(await run(`document.getElementById("more-waiting").open`), false);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w7");
+    assert.equal(await run(`document.getElementById("more-waiting").open`), true);
   });
 
   test("after the last row, the focus is on the line where the tap can be taken back", async (t) => {
     const world = await visit(t, many(1));
     const { run, until } = world.tab;
     world.ready = [pull(1)];
-    await until(`!!document.querySelector("#right .row")`);
+    await until(`!!document.querySelector("#ship .row")`);
     await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
     await until(`!document.getElementById("w1")`);
     assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");

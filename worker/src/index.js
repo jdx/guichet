@@ -15,6 +15,7 @@ import { api, check, happened, initSync, report, tapped } from "../build/guichet
 import { signed } from "./events.js";
 import { Host } from "./host.js";
 import LIVE from "./live.js";
+import { reportPreview } from "./report-preview.js";
 import { errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
@@ -36,6 +37,7 @@ export default {
     const { pathname } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
+      if (route === "GET /preview/report" && (await isSignedIn(ctx))) return reportPreview();
       if (route === "GET /" && (await isSignedIn(ctx))) {
         try {
           return page(await lists(env), request.cf?.timezone, env);

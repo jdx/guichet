@@ -58,7 +58,7 @@ test("the page never claims more than it knows", () => {
 
 test("the headline leads to each list and leaves out what is empty", () => {
   assert.equal(headline(html(STATES.normal)), "5 waiting for you, 5 ready to merge and 1 stuck");
-  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#waiting", "#ready", "#stuck"]);
+  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#waiting", "#ready", "#stuck"]);
   for (const id of ["waiting", "ready", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
   const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
   assert.equal(headline(page), "1 stuck");
@@ -168,7 +168,7 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   // Without the setting, everything leads to GitHub, and a wrong one is said.
   for (const none of [undefined, "", " ", "example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
     const page = html(row({ pulls: pulls({ ready }) }), { APPROVALS: none });
-    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/$)/.test(link)), none);
+    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/preview\/report$|\/$)/.test(link)), none);
     assert.equal(page.includes("APPROVALS doesn&#39;t start with an https address"), Boolean(none?.trim()));
   }
   const { has } = approvalPage(SETTINGS.APPROVALS);
