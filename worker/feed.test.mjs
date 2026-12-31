@@ -39,6 +39,14 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(response.status, 200);
     return response.json();
   };
+  // A failed login is still evidence that the scheduler ran.
+  github.down = true;
+  await fetch(`${url}/__scheduled`);
+  const denied = await (await fetch(`${url}/sync`)).text();
+  assert.match(denied, /GitHub App login has failed/);
+  assert.doesNotMatch(denied, /No scheduled run recorded/);
+  github.down = false;
+  github.requests = [];
   const check = await fetch(`${url}/__scheduled`);
   assert.equal(check.status, 200, await check.text());
   const { feeds: initial } = await status();
