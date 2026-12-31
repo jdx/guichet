@@ -11,6 +11,7 @@ mod pulls;
 mod states;
 mod status;
 mod turn;
+mod workflows;
 
 use database::sql;
 use guichet_core::{Comparison, InProgress, Kind, Outcome, Report, Totals};
@@ -32,6 +33,7 @@ pub use pulls::{DuePull, Found, Pull, Pulls};
 pub use states::{Due, Look, Reports, State, Unseen, Waiting, WaitingItem};
 pub use status::status;
 pub use turn::Turn;
+pub use workflows::Completion;
 
 /// The clocks of two computers may differ by this much.
 const CLOCKS: SignedDuration = SignedDuration::from_mins(5);
@@ -44,7 +46,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 20] = [
+const MIGRATIONS: [&str; 21] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -65,6 +67,7 @@ const MIGRATIONS: [&str; 20] = [
     include_str!("deploys.sql"),
     include_str!("unified.sql"),
     include_str!("event_times.sql"),
+    include_str!("workflows.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -344,6 +347,7 @@ impl Store {
         row.insert("pulls".into(), pulls);
         let deploys = serde_json::to_value(self.deploys(now).await?)?;
         row.insert("deploys".into(), deploys);
+        row.insert("failures".into(), json!(self.workflow_failures(now).await?));
         Ok(row)
     }
 

@@ -113,5 +113,28 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.match(html, /1 of 999 repositories included/);
   assert.match(html, /example\/widget\/issues\/1/);
   assert.doesNotMatch(html, /example\/widget\/discussions/);
+  const complete = async (run_attempt, conclusion) => {
+    const body = JSON.stringify({ action: "completed",
+      repository: { id: 1000, full_name: "example/widget", private: false },
+      workflow_run: { id: 987, head_branch: "main", head_repository: { id: 1000 }, name: "<Build>",
+        event: "push", status: "completed", workflow_id: 5, run_number: 11, run_attempt, conclusion, updated_at: new Date() } });
+    const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
+    const response = await fetch(`${url}/events`, {
+      method: "POST", body, headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${signature}` },
+    });
+    assert.equal(response.status, 204);
+  };
+  const inbox = async () => (await fetch(`${url}/inbox`, {
+    headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
+  })).json();
+  await complete(1, "failure");
+  const failed = await inbox();
+  assert.match(failed.headline, /1 failed workflow on main/);
+  assert.equal(failed.failures.rows[0].url, "https://github.com/example/widget/actions/runs/987/attempts/1");
+  const home = await (await fetch(url)).text();
+  assert.match(home, /Failed workflows on main/);
+  assert.match(home, /&#60;Build&#62;/);
+  await complete(2, "success");
+  assert.equal((await inbox()).failures.count, 0);
   assert.equal(github.requests.length, 16);
 });

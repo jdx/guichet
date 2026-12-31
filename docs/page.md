@@ -136,6 +136,21 @@ More settings are for these lists, and are set the same way:
 | `APPROVAL_CHECK` | The check that says that you have approved a commit | `owner-approval` |
 | `STUCK_HOURS` | After how many hours without a change one is stuck, if it needs work and nobody has claimed it | `4` |
 
+## Failed workflows on main
+
+With [Workflow run events](start.md#events) enabled, the inbox links to failed
+GitHub Actions runs on `main` in public repositories selected for the GitHub App.
+It covers pushes, scheduled runs and manual runs. The list includes timeouts,
+startup failures and runs requiring action. In `guichet inbox --json`, see
+`failures.rows`. When a repository access check hides results, `failures` is `null`.
+
+For each workflow, guichet uses the highest completed run number it has seen
+and the highest completed attempt of that run. A successful retry of that run
+clears the failure. Retrying an older run does not. A newer cancelled or skipped run also replaces the old result.
+Failures disappear seven days after GitHub's update time for the run. This list relies on webhook deliveries
+after guichet discovers the repository. A missed event can leave a failure
+missing or out of date. Check GitHub Actions to confirm the current state.
+
 ## Deployments to approve
 
 A workflow run on GitHub can wait until someone approves its deployment to an environment. The first

@@ -209,6 +209,10 @@ guichet inbox --json
 The text in quotes, `text` in the JSON, is how the last thing that someone wrote there begins: a
 comment, a review or the opening post. Read the whole thread with `guichet read` or `guichet pr` before you say what it asks for.
 
+**Failed workflows on main** (`failures.rows`) links to failed attempts updated on GitHub in the
+last seven days, using the run's `updated_at`. If `failures` is null, access checks hide the list. Check the linked run before acting. Missed webhook
+deliveries can leave this list incomplete or outdated.
+
 **"Only CI is left"** has pull requests whose reviews and findings are settled, while checks are still
 running. They aren't ready yet. In the JSON, this list is `ci`, and each pull request has a `state`:
 `working`, `settling`, `settled` or `ready`. `settled` can also mean a conflict, a failed check or a
