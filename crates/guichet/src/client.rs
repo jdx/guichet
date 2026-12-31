@@ -27,13 +27,17 @@ impl Client {
         if !url.starts_with("https://") && !local.iter().any(|l| url.starts_with(l)) {
             bail!("the address of the Worker has to start with https://");
         }
-        let settings = ureq::Agent::config_builder()
+        let mut settings = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             // A redirect leads to a login page or to another server.
             .max_redirects(0)
             .max_redirects_will_error(false)
-            .http_status_as_error(false)
-            .build();
+            .http_status_as_error(false);
+        if config.socket.is_some() {
+            // One from the environment, such as `HTTPS_PROXY`, would change the requests.
+            settings = settings.proxy(None);
+        }
+        let settings = settings.build();
         let mut url = url.trim_end_matches('/').to_string();
         let agent = match &config.socket {
             Some(socket) => {
@@ -182,6 +186,23 @@ mod tests {
         ] {
             assert!(request.contains(&format!("\r\n{header}\r\n")), "{request}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_in_the_environment_doesnt_change_what_goes_through_the_socket() {
+        // The environment can only be set for another process.
+        let test = "client::tests::a_proxy_gets_the_placeholder_and_the_name_of_the_worker";
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env("ALL_PROXY", "http://127.0.0.1:1")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{output}");
+        assert!(output.contains("1 passed"), "{output}");
     }
 
     #[cfg(unix)]
