@@ -69,7 +69,7 @@ function places() {
   const rank = ([element, { top }]) => {
     // Something new can come between a heading or a list and the row that they read.
     if (outer.has(element)) return 4;
-    if (!element.matches(".row, .fold")) return 3;
+    if (!element.matches(".row, .fold, li[id]")) return 3;
     if (points && element.matches(":hover")) return 0;
     return top >= 0 ? 1 : 2;
   };
@@ -178,8 +178,11 @@ function workspace() {
   const filter = get("filter");
   if (!filter) return;
   document.documentElement.classList.add("enhanced");
-  const shipping = ["#ship", "#ready", "#stuck", "#rest"].includes(location.hash);
-  const view = shipping ? "ship" : location.hash === "#agents" ? "agents" : "inbox";
+  // Old bookmarks can name a list even while it is empty.
+  const fragment = location.hash.slice(1);
+  const shipping = /^(ship|rest|(?:more-|s-)?(?:ready|stuck)|pr-.+)$/.test(fragment);
+  const claims = /^(agents|work|claim-.+)$/.test(fragment);
+  const view = shipping ? "ship" : claims ? "agents" : "inbox";
   for (const tab of root().querySelectorAll("nav a")) {
     if (tab.hash === "#" + view) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -199,7 +202,7 @@ function workspace() {
       if (fold.matches("details") && (!secondary || query)) fold.open = true;
     }
     for (const row of group.querySelectorAll(".row, li")) {
-      row.hidden = !!query && !`${row.textContent} ${row.dataset.search ?? ""}`.toLowerCase().includes(query);
+      row.hidden = !!query && !row.textContent.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
       const button = row.querySelector(".inspect");
@@ -216,7 +219,7 @@ function navigate() {
   selected = undefined;
   workspace();
   const target = get(location.hash.slice(1));
-  if (target?.matches("h2")) target.scrollIntoView();
+  if (target?.matches("#lists :is(h2, details, li, .row)")) target.scrollIntoView();
   else scrollTo(0, 0);
 }
 
@@ -266,6 +269,9 @@ document.addEventListener("keydown", (event) => {
   }
 });
 workspace();
+addEventListener("load", () => {
+  if (location.hash && !touched) navigate();
+}, { once: true });
 
 function show({ page, title, at }) {
   inPlace(() => inFocus(() => {

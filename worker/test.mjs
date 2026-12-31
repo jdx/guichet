@@ -425,7 +425,7 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
   /** Title and address of each row on the page, in its order. */
   const onPage = (html) =>
-    [...html.matchAll(/<(?:a class="title"|li><a) href="([^"]*)">([^<]*)</g)]
+    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)</g)]
       .map(([, link, title]) => `${unescape(title)} ${unescape(link)}`)
       .filter((row) => !row.startsWith("Everything on the approval page"));
   /** The same of what the command printed. */

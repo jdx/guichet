@@ -279,7 +279,10 @@ function listRows(id, { rows, more }, row) {
 const fold = (id, summary, body, open = false) =>
   `<details class="fold" id="${id}"${open ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
 
-const list = (rows) => `<ul class="day">${rows.map((row) => `<li>${row}</li>`).join("")}</ul>`;
+const list = (rows, key) => `<ul class="day">${rows.map((row, i) => {
+  const id = key?.(i);
+  return `<li${id ? ` id="${escape(id)}"` : ""}>${row}</li>`;
+}).join("")}</ul>`;
 
 /** What the independent check found, in a few words. */
 function found({ missing, late, unread }) {
@@ -476,12 +479,12 @@ export function render(row, now, timeZone, nonce, settings = {}) {
       return link + inspect(title, "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
     });
     if (rest.approvals) rows.push(`<a href="${escape(rest.approvals)}">Everything on the approval page</a>`);
-    pending = fold("rest", rest.text, list(rows));
+    pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));
   }
   const agents = work ? fold("work", work.text, list(links(work.rows).map((link, i) => {
     const { name, by, since } = work.rows[i];
     return link + inspect(name, "Claimed", { Item: name, Agent: by.agent, Session: by.session, Since: since });
-  })), work.open) : `<p class="empty" id="work">Nothing is being worked on.</p>`;
+  }), (i) => `claim-${work.rows[i].name}`), work.open) : `<p class="empty" id="work">Nothing is being worked on.</p>`;
   const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
   const checks = fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts));
 

@@ -125,8 +125,24 @@ describe("in a browser", { concurrency: true, skip }, () => {
       search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
     assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
     await run('document.querySelector("#w2 button").click()');
-    await until('document.querySelector("#w2.gone button")?.checkVisibility()');
-    assert.equal(await run('document.querySelector("#w2 button").textContent'), "Undo");
+    await until('document.querySelector("#done button")?.checkVisibility()');
+    assert.equal(await run('document.querySelector("#done button").textContent'), "Undo");
+  });
+
+  test("old list links open the right view and keyboard focus follows an agent claim", async (t) => {
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
+    const claim = (n) => ({ name: item(n).name, url: item(n).url, by: { agent: "agent" }, since: at(NOW) });
+    world.work = [claim(1), claim(2)];
+    world.ready = Array.from({ length: 12 }, (_, i) => pull(i + 1));
+    await run('location.hash = "more-ready"');
+    await until('document.getElementById("more-ready")?.checkVisibility()');
+    await run('location.hash = "work"');
+    await until('document.querySelector("#work li")?.checkVisibility()');
+    await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
+    world.work.unshift(claim(3));
+    await until('document.querySelectorAll("#work li").length === 3');
+    assert.equal(await run('document.activeElement.textContent'), item(2).name);
   });
 
   test("an update keeps what is open and where the user is", async (t) => {
