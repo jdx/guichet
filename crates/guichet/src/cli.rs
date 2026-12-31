@@ -413,11 +413,7 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         approval: Approval::default(),
     };
     if args.until_needed {
-        let ids = args.shown.as_deref().unwrap_or_default().split(',');
-        let start = Start {
-            since: shown.since,
-            shown: ids.map(Into::into).collect(),
-        };
+        let start = Start::new(shown.since, args.shown.as_deref());
         let watched = watch::watch(&mut world, &args.except, &start, timeout)?;
         shown.since = Some(watched.since);
         return print_watched(&watched, &world.approval, shown, args.json);

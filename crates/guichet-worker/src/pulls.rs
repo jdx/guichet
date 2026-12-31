@@ -1141,12 +1141,17 @@ fn answers(text: &Text, reviewers: &BTreeMap<String, Timestamp>) -> bool {
 /// How many findings CodeRabbit wrote into the beginning of a thread. It puts those about the
 /// same lines into one. Code in a finding can quote such a mark.
 pub(crate) fn marked(body: &str) -> usize {
+    let is_mark = |line: &&str| line.starts_with("<!-- cr-comment:");
+    hidden_lines(body).filter(is_mark).count()
+}
+
+/// What a bot writes for itself, and not what it quotes in code.
+pub(crate) fn hidden_lines(body: &str) -> impl Iterator<Item = &str> {
     let mut in_code = false;
-    let is_mark = |line: &&str| {
+    body.lines().map(str::trim).filter(move |line| {
         in_code ^= line.starts_with("```");
-        !in_code && line.starts_with("<!-- cr-comment:") && is_hidden_line(line)
-    };
-    body.lines().map(str::trim).filter(is_mark).count()
+        !in_code && is_hidden_line(line)
+    })
 }
 
 /// How many findings with a thread CodeRabbit announces in a review.

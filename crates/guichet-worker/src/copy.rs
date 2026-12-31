@@ -37,7 +37,8 @@ const LATE: SignedDuration = SignedDuration::from_secs(12);
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
     headRefName baseRefName updatedAt mergeCommit{oid} \
     baseRepository{defaultBranchRef{name}}";
-pub(crate) const POST: &str = "databaseId author{login __typename} body url createdAt lastEditedAt";
+pub(crate) const POST: &str = "databaseId author{login __typename} body url createdAt publishedAt \
+    lastEditedAt";
 pub(crate) const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
 
 /// The lists of a pull request.
@@ -260,6 +261,7 @@ impl Context {
                         false => status,
                     },
                     ended,
+                    started_at,
                     ended_at: completed_at.or(started_at).filter(|_| ended),
                     required: is_required,
                     url: details_url,
@@ -274,6 +276,7 @@ impl Context {
                 is_required,
             } => Check {
                 name: context,
+                started_at: Some(created_at),
                 ended_at: is_over(&state).then_some(created_at),
                 ended: is_over(&state),
                 state,
@@ -305,6 +308,8 @@ pub(crate) struct PostNode {
     body: String,
     url: String,
     created_at: Timestamp,
+    /// A comment on the code can be a draft for hours before anyone else sees it.
+    published_at: Option<Timestamp>,
     last_edited_at: Option<Timestamp>,
 }
 
@@ -323,7 +328,7 @@ impl From<PostNode> for Post {
                 name: by.login,
                 kind: by.kind,
             }),
-            at: node.created_at,
+            at: node.published_at.unwrap_or(node.created_at),
             edited_at: node.last_edited_at,
             url: node.url,
             body: node.body,
@@ -1030,6 +1035,8 @@ mod tests {
         comment["isMinimized"] = true.into();
         comment["lastEditedAt"] = "2027-01-15T06:30:00Z".into();
         let mut deleted = post("", "", "Hm");
+        // It was a draft until its review was submitted.
+        deleted["publishedAt"] = "2027-01-15T06:40:00Z".into();
         deleted["author"] = Value::Null;
         let status = json!({ "__typename": "StatusContext", "context": "deploy", "state": "PENDING",
             "createdAt": "2027-01-15T06:00:00Z", "targetUrl": null, "isRequired": false });
@@ -1057,6 +1064,8 @@ mod tests {
         assert_eq!((thread.resolved, thread.line), (false, Some(3)));
         let words: Vec<_> = thread.posts.iter().map(|p| (p.who(), &*p.body)).collect();
         assert_eq!(words, [("ghost", "Hm"), ("me", "Fixed")]);
+        let times: Vec<_> = thread.posts.iter().map(|p| p.at.to_string()).collect();
+        assert_eq!(times, ["2027-01-15T06:40:00Z", "2027-01-15T06:10:00Z"]);
         let review = &copy.reviews[0];
         assert_eq!(review.commit.as_deref(), Some("old"));
         assert_eq!(review.post.at.to_string(), "2027-01-15T06:20:00Z");

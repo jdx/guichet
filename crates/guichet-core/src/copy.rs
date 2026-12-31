@@ -74,6 +74,8 @@ pub struct Check {
     /// Its result, or how far it is.
     pub state: String,
     pub ended: bool,
+    #[serde(default)]
+    pub started_at: Option<Timestamp>,
     /// When it ended. For a commit status, when it was set. A copy from an older guichet has none.
     #[serde(default)]
     pub ended_at: Option<Timestamp>,
@@ -509,6 +511,7 @@ mod tests {
             name: "test".into(),
             state: state.into(),
             ended,
+            started_at: None,
             ended_at: None,
             required: false,
             url: None,

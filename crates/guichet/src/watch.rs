@@ -36,6 +36,18 @@ pub struct Start {
     pub shown: Vec<String>,
 }
 
+impl Start {
+    /// `shown` is what [`Again`] printed.
+    pub fn new(since: Option<Timestamp>, shown: Option<&str>) -> Self {
+        let ids = shown.unwrap_or_default().split(',');
+        let ids = ids.filter(|id| !id.is_empty());
+        Self {
+            since,
+            shown: ids.map(Into::into).collect(),
+        }
+    }
+}
+
 /// How to start it again, so that nothing is missed or repeated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Again {
@@ -557,6 +569,17 @@ mod tests {
         // It was edited, or there is a conflict with another commit.
         assert_eq!(run(&[need(Findings, "bot", 5)]).0, 0);
         assert_eq!(run(&[need(Conflict, "other", 0)]).0, 0);
+    }
+
+    #[test]
+    fn without_anything_shown_there_is_nothing_to_repeat() {
+        // GitHub never says whether there is a conflict.
+        let answers = vec![read(0, "OPEN", "UNKNOWN", &[])];
+        let (_, watched) = run_from(&Start::new(Some(at(0)), None), answers);
+        let again = watched.unwrap().again;
+        assert_eq!(again.to_string(), format!("--since {}", again.since));
+        let start = Start::new(None, Some("0a,0b"));
+        assert_eq!(start.shown, ["0a", "0b"]);
     }
 
     #[test]

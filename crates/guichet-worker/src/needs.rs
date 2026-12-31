@@ -3,7 +3,7 @@
 //! in here. When it isn't clear, something counts: a needless look is better than a missed finding.
 
 use crate::look::People;
-use crate::pulls::{SAME_REVIEW, announced, has_findings, marked};
+use crate::pulls::{SAME_REVIEW, announced, has_findings, hidden_lines, marked};
 use guichet_core::{Check, Need, NeedKind, Post, PullCopy};
 
 /// What GitHub says about it.
@@ -32,12 +32,15 @@ pub(crate) fn state(pull: &PullCopy, approval_check: &str) -> Vec<Need> {
     conflict.into_iter().chain(checks).collect()
 }
 
-/// It was cancelled, and the same check runs again or has ended later.
+/// It was cancelled, and the same check was started again. An older run can end later than this one.
 fn is_replaced(old: &Check, checks: &[Check]) -> bool {
     old.state == "CANCELLED"
         && (checks.iter())
             .filter(|new| new.name == old.name && new.app == old.app)
-            .any(|new| !new.ended || old.ended_at.is_some() && new.ended_at > old.ended_at)
+            .any(|new| match (new.started_at, old.started_at) {
+                (Some(new), Some(old)) if new != old => new > old,
+                _ => !new.ended || old.ended_at.is_some() && new.ended_at > old.ended_at,
+            })
 }
 
 /// What people and bots wrote. The texts have to be as GitHub has them, with what bots hide there.
@@ -115,9 +118,12 @@ fn who(post: &Post, people: &People<'_>) -> Who {
 /// CodeRabbit takes a finding back, or adds to it that it was fixed. It closes the thread too,
 /// but a bit later.
 fn is_settled(post: &Post) -> bool {
-    let marks = ["<review_comment_addressed>", "<review_comment_withdrawn>"];
+    let marks = [
+        "<!-- <review_comment_addressed> -->",
+        "<!-- <review_comment_withdrawn> -->",
+    ];
     let last = post.body.trim_end().lines().last().unwrap_or_default();
-    marks.iter().any(|mark| post.body.contains(mark))
+    hidden_lines(&post.body).any(|line| marks.contains(&line))
         || post.edited_at.is_some() && last.starts_with("✅ Addressed in commit")
 }
 
@@ -217,6 +223,17 @@ mod tests {
         ] {
             assert_eq!(names(json!([cancelled(), new])).len(), expected);
         }
+        // An older run doesn't replace it, whenever that ends.
+        let started = |check: Value, at: &str| with(check, json!({ "started_at": at }));
+        let (first, second) = ("2027-01-15T06:00:00Z", "2027-01-15T06:30:00Z");
+        for new in [
+            check("test", "IN_PROGRESS", None),
+            check("test", "SUCCESS", late),
+        ] {
+            let pair = |old, other| json!([started(cancelled(), old), started(new.clone(), other)]);
+            assert_eq!(names(pair(second, first)), ["test"]);
+            assert!(names(pair(first, second)).is_empty());
+        }
         let mut other_app = check("test", "QUEUED", None);
         other_app["app"] = "other".into();
         assert_eq!(names(json!([cancelled(), other_app])), ["test"]);
@@ -310,6 +327,12 @@ mod tests {
         assert_eq!(thread(false, posts), found("bot"));
         let withdrawn = post("bot", "Right.\n<!-- <review_comment_withdrawn> -->");
         assert_eq!(thread(false, json!([finding(), me, withdrawn])), []);
+        for quote in [
+            "`<review_comment_addressed>` is a mark",
+            "```\n<!-- <review_comment_addressed> -->\n```",
+        ] {
+            assert_eq!(thread(false, json!([post("bot", quote)])), found("bot"));
+        }
         let body = "This is wrong\n\n✅ Addressed in commit abcdef0\n";
         let edited = json!({ "edited_at": "2027-01-15T07:30:00Z" });
         let addressed = post("bot", body);
