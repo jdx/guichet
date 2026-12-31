@@ -22,6 +22,8 @@ It comes back when someone writes there again. Agents: only do this when the use
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
 cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
+    flag --unread help="Only activity not yet marked read in guichet"
+    flag --mark-read help="Mark the returned page as read in guichet, leaving GitHub untouched"
     flag --repository help="Filter cached results by owner/repository. Prefix with ! to exclude" {
         arg <REPOSITORY>
     }

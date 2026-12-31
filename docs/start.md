@@ -198,6 +198,12 @@ Older entries need a refresh or a new pull request event. The app requests
 up to 20 labels and 20 assignees per issue and 20 labels per discussion.
 A truncated list counts as unknown.
 
+Use `guichet feed --kind all --unread` to catch up. Add `--mark-read` to mark
+the returned page in guichet. This is shared by everyone using the same Worker.
+Only displayed updates are marked, and a later update becomes unread again.
+JSON describes the page before marking it. Reading a feed without `--mark-read`
+leaves the marks alone. GitHub notifications and the inbox are independent.
+
 For common filters, try `guichet feed --view unanswered` for open issues with
 no comments, `--view discussions` for discussions updated in the last 168 hours,
 or `--view failures` for failed workflows on main. Omit the repository.

@@ -27,6 +27,11 @@ with `!` to exclude it, as in `--label '!triaged'`. Check `missing_metadata`
 on every page. Unknown fields skip entries even for exclusions. Workflows
 lack these fields except repository. Discussions lack assignees.
 
+Use `guichet feed --kind all --unread` for activity the user has yet to mark
+read. Only add `--mark-read` if the user asks. It marks the returned page in
+guichet for all clients of this Worker. GitHub notifications are unaffected.
+A new timestamp makes an item unread again. Follow `next` even on empty pages.
+
 Use `guichet feed --view unanswered` for open issues without comments,
 `--view discussions` for discussions updated in the last 168 hours and
 `--view failures` for failed workflows on main. Use these without a repository.

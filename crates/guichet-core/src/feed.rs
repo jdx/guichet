@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeedRequest {
+    pub unread: bool,
     #[serde(flatten)]
     pub filters: Filters,
     pub repo: Option<String>,
@@ -21,6 +22,8 @@ pub struct FeedRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Feed {
+    #[serde(default)]
+    pub tracks_reads: bool,
     /// Absent on Workers predating metadata filters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_metadata: Option<usize>,
@@ -56,8 +59,21 @@ pub struct Freshness {
     pub unchecked: usize,
 }
 
+/// Only the displayed revision of this item in this repository can be marked.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Receipt {
+    pub repo: String,
+    pub id: u64,
+    pub kind: EntryKind,
+    pub number: u64,
+    pub updated: i64,
+    pub read: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     pub repo: String,

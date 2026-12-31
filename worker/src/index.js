@@ -31,7 +31,7 @@ import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["POST /report-revision", "POST /report", "POST /feed", "GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["POST /report-revision", "POST /report", "POST /feed", "POST /feed-read", "GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 
@@ -71,6 +71,14 @@ export default {
         return await activity(searchParams, request.cf?.timezone, async (filters) =>
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
+      }
+      if (route === "POST /activity/read" && (await isSignedIn(ctx))) {
+        if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
+        const form = new URLSearchParams(await request.text());
+        const marks = form.get("marks");
+        if (!marks || marks.length > 65536) return answer(400, { error: "invalid read request" });
+        await api(new Host(env), "/feed-read", marks, settings(env));
+        return new Response(null, { status: 303, headers: { location: "/activity?" + searchParams, "cache-control": "no-store" } });
       }
       if (pathname.startsWith("/merge/") && (await isSignedIn(ctx))) return shipMerge(request, env, ctx);
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);

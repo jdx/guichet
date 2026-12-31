@@ -221,6 +221,30 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   await pull("After review", 20000);
   assert.deepEqual(await unanswered(), []);
   assert.equal((await timeline({ kind: "pull_request" }))[0].comments, null);
+  const mark = async (marks) => (await fetch(`${url}/feed-read`, {
+    method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
+    body: JSON.stringify(marks),
+  })).json();
+  const receipts = (await timeline({ unread: true })).map(e => e.receipt);
+  assert.equal(receipts.length, 4);
+  assert.equal(await mark(receipts.map(r => ({ ...r, id: 99 }))), 0);
+  assert.equal(await mark(receipts), 4);
+  assert.equal(await mark(receipts), 0);
+  assert.deepEqual(await timeline({ unread: true }), []);
+  assert.ok((await timeline()).every(e => e.receipt.read));
+  await pull("Newer revision", 10000);
+  assert.equal(await mark(receipts), 0);
+  const fresh = await timeline({ unread: true });
+  assert.deepEqual(fresh.map(e => e.title), ["Newer revision"]);
+  const submit = (origin) => fetch(`${url}/activity/read?unread=1`, {
+    method: "POST", redirect: "manual", headers: { origin },
+    body: new URLSearchParams({ marks: JSON.stringify([fresh[0].receipt]) }),
+  });
+  assert.equal((await submit("https://other.example")).status, 403);
+  const accepted = await submit(url);
+  assert.equal(accepted.status, 303);
+  assert.equal(accepted.headers.get("location"), "/activity?unread=1");
+  assert.deepEqual(await timeline({ unread: true }), []);
   await complete(2, "success");
   assert.deepEqual(await timeline({ kind: "workflow" }), []);
   assert.equal((await inbox()).failures.count, 0);
