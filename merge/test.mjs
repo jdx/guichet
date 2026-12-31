@@ -87,10 +87,36 @@ for (const stacked of [false, true]) {
   });
 }
 
+test("the open part of a stack can merge after a lower PR landed", async () => {
+  const world = desk(true);
+  const stack = world.repo.pullRequest.stack;
+  stack.entries.totalCount = stack.size = 4;
+  world.nodes.unshift({ position: 0, pullRequest: { ...member(4), state: "MERGED" } });
+  const plan = await world.plan();
+  assert.deepEqual(plan.members.map((p) => p.number), [1, 2, 3]);
+  assert.equal((await world.ask("auto", plan)).status, 200);
+  assert.equal(world.writes[0].body.variables.input.pullRequestId, "PR_3");
+});
+
+test("the top PR's permission and existing auto-merge request are checked again", async () => {
+  const world = desk(true);
+  const plan = await world.plan();
+  const top = world.nodes.at(-1).pullRequest;
+  top.canStack = false;
+  assert.equal((await world.plan()).canEnable, false);
+  assert.equal((await world.ask("auto", plan)).status, 409);
+  top.canStack = true;
+  top.covered = { mergeMethod: "SQUASH" };
+  assert.equal((await world.plan()).automatic, true);
+  assert.equal((await world.ask("auto", plan)).status, 409);
+  assert.deepEqual(world.writes, []);
+});
+
 test("stale confirmations, partial stacks and blocked members cannot merge", async () => {
   for (const change of [
     ({ nodes }) => { nodes[1].pullRequest.headRefOid = "different"; nodes[2].pullRequest.baseRefOid = "different"; },
     ({ nodes }) => nodes.pop(),
+    ({ repo }) => { repo.pullRequest.stack.size++; },
     ({ nodes }) => { nodes[0].pullRequest.isDraft = true; },
     ({ nodes }) => { nodes[1].pullRequest.baseRefName = "elsewhere"; },
     ({ nodes }) => { nodes[2].pullRequest.labels.nodes.push({ name: "release" }); },

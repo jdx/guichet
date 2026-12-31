@@ -71,11 +71,13 @@ function scope(repo, request) {
   let members = [selected];
   if (stack) {
     const { nodes, totalCount } = stack.entries;
-    if (nodes.length !== totalCount || !nodes.length || stack.baseRefName !== branch) return changed();
+    // GitHub retains merged entries. Check completeness before selecting
+    // the remaining open members, whose base must now be the default branch.
+    if (nodes.length !== totalCount || totalCount !== stack.size || !nodes.length || stack.baseRefName !== branch) return changed();
     const entries = nodes.slice().sort((a, b) => a.position - b.position);
     if (entries.some((e, i) => !e.pullRequest || (i && e.position <= entries[i - 1].position))) return changed();
     members = entries.map((entry) => entry.pullRequest).filter((p) => p.state === "OPEN");
-    if (members.length !== stack.size || new Set(members.map((p) => p.id)).size !== members.length ||
+    if (new Set(members.map((p) => p.id)).size !== members.length ||
         !members.some((p) => p.id === selected.id && p.headRefOid === request.head && p.baseRefOid === request.base)) return changed();
   }
   const top = members.at(-1);
