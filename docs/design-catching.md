@@ -186,6 +186,9 @@ once, with the directory of your `config.toml`. guichet then forgets its last re
 otherwise stay a doubt or be overdue for good. The page follows with the next full read, as it does
 for each result.
 
+`stop` needs the `token` file. Run it before you delete that file to
+[keep the token on another computer](start.md#keep-the-token-on-another-computer).
+
 ## Access to GitHub
 
 GitHub only lets classic tokens read notifications. The `notifications` scope is
