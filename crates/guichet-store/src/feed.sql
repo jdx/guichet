@@ -1,3 +1,24 @@
+-- Membership comes from a complete listing of the app's installations.
+CREATE TABLE feed_catalog (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  checked INTEGER,
+  dirty INTEGER
+) STRICT;
+INSERT INTO feed_catalog(singleton) VALUES(1);
+
+CREATE TABLE feed_repositories (
+  repo TEXT PRIMARY KEY,
+  github_id INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- A webhook can arrive before the first installation listing.
+CREATE TABLE feed_wakes (
+  repo TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  dirty INTEGER NOT NULL,
+  PRIMARY KEY(repo,kind)
+) STRICT, WITHOUT ROWID;
+
 -- One resumable scan per public repository and kind. Times are milliseconds.
 CREATE TABLE feeds (
   repo TEXT NOT NULL,
@@ -10,7 +31,8 @@ CREATE TABLE feeds (
   total INTEGER,
   dirty INTEGER,
   failed INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (repo, kind)
+  PRIMARY KEY (repo, kind),
+  FOREIGN KEY (repo) REFERENCES feed_repositories(repo) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE feed_entries (

@@ -11,26 +11,10 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-fn repositories(setting: &str) -> Result<Vec<String>> {
-    let mut repos = Vec::new();
-    for repo in setting.split_whitespace() {
-        if Link::parse(&format!("{repo}#1")).is_none_or(|link| link.repo != repo) {
-            bail!("FEED_REPOS needs space-separated owner/repository names");
-        }
-        repos.push(repo.to_ascii_lowercase());
-    }
-    Ok(repos)
-}
-
-pub async fn answer(
-    store: &Store,
-    setting: &str,
-    mut request: FeedRequest,
-    now: Timestamp,
-) -> Result<Feed> {
+pub async fn answer(store: &Store, mut request: FeedRequest, now: Timestamp) -> Result<Feed> {
     request.repo.make_ascii_lowercase();
-    if !repositories(setting)?.contains(&request.repo) {
-        bail!("that repository isn't in the Worker's FEED_REPOS");
+    if Link::parse(&format!("{}#1", request.repo)).is_none_or(|link| link.repo != request.repo) {
+        bail!("name an owner/repository");
     }
     store.feed(&request, now).await
 }
@@ -194,13 +178,11 @@ async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> 
         .await
 }
 
-pub async fn sync(
-    github: &impl GitHub,
-    store: &Store,
-    setting: &str,
-    now: Timestamp,
-) -> Result<()> {
-    let scans = store.due_feeds(&repositories(setting)?, now).await?;
+pub async fn sync(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
+    if store.needs_catalog(now).await? {
+        store.catalog(&github.repositories().await?, now).await?;
+    }
+    let scans = store.due_feeds(now).await?;
     let mut result = Ok(());
     for scan in scans {
         if let Err(error) = update(github, store, &scan).await {
@@ -227,6 +209,9 @@ mod tests {
         calls: Cell<usize>,
     }
     impl GitHub for App {
+        async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+            Ok(vec![(REPO.to_owned(), 1)])
+        }
         async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
             panic!("only GraphQL")
         }
@@ -284,11 +269,10 @@ mod tests {
             calls: Cell::new(0),
         };
         let at = |minute: i64| Timestamp::from_second(1_800_000_000 + 60 * minute).unwrap();
-        let run = |minute| ready(sync(&app, &store, REPO, at(minute))).unwrap();
+        let run = |minute| ready(sync(&app, &store, at(minute))).unwrap();
         let get = |minute, open, after| {
             ready(answer(
                 &store,
-                REPO,
                 FeedRequest {
                     repo: REPO.to_uppercase(),
                     open,
@@ -297,11 +281,13 @@ mod tests {
                 at(minute),
             ))
         };
+        run(0);
+        assert_eq!(app.calls.get(), 0);
         assert!(get(0, false, None).unwrap().checked.is_none());
         run(0);
         assert!(get(0, false, None).unwrap().scanning);
         app.timeout.set(true);
-        assert!(ready(sync(&app, &store, REPO, at(1))).is_err());
+        assert!(ready(sync(&app, &store, at(1))).is_err());
         assert!(get(1, false, None).is_err());
         app.timeout.set(false);
         run(2);
@@ -323,18 +309,17 @@ mod tests {
         run(3);
         assert_eq!(app.calls.get(), 4);
         assert_eq!(get(3, true, None).unwrap().entries.len(), 1);
-        assert!(get(20, false, None).is_err());
+        assert!(get(8, false, None).unwrap().scanning);
         app.discussions_off.set(true);
         run(9);
         let issues = get(9, false, None).unwrap();
         assert_eq!(issues.entries.len(), 1);
         assert_eq!(issues.entries[0].kind, TopicKind::Issue);
         app.private.set(true);
+        assert!(get(14, false, None).unwrap().scanning);
         run(15);
         assert!(get(15, false, None).is_err());
-        ready(sync(&app, &store, "", at(16))).unwrap();
-        assert!(get(16, false, None).unwrap().checked.is_none());
-        assert!(repositories("example/widget other/tool").is_ok());
-        assert!(repositories("example/widget/foo").is_err());
+        ready(store.catalog(&[], at(16))).unwrap();
+        assert!(get(16, false, None).is_err());
     }
 }

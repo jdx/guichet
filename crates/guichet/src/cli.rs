@@ -652,7 +652,7 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
-    /// A repository configured on the Worker, such as example/widget
+    /// A public repository selected in the GitHub App, such as example/widget
     repo: String,
     /// Only open issues and discussions
     #[usage(long)]
@@ -678,7 +678,7 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         return Ok(());
     }
     let Some(checked) = feed.checked else {
-        println!("Waiting for the first repository check");
+        println!("Repository refresh queued. Try again after the next scheduled check.");
         return Ok(());
     };
     println!("Checked {checked}");

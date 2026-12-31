@@ -11,6 +11,15 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     if (path === "/app/installations/5/access_tokens") {
       return [201, { token: "feed-app", expires_at: new Date(Date.now() + 3600000).toISOString() }];
     }
+    if (path === "/installation/repositories") {
+      const page = Number(new URL(request.url, "http://localhost").searchParams.get("page"));
+      const repositories = Array.from({ length: 100 }, (_, n) => {
+        const id = (page - 1) * 100 + n + 1;
+        return { id, full_name: id === 1000 ? "example/widget" : `example/r${id}`,
+          private: id === 1, visibility: id === 1 ? "private" : "public" };
+      });
+      return [200, { total_count: 1000, repositories }];
+    }
     assert.equal(path, "/graphql");
     assert.equal(authorization, "Bearer feed-app");
     const { query } = await new Response(request).json();
@@ -23,6 +32,17 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   t.after(() => server.close());
   const check = await fetch(`${url}/__scheduled`);
   assert.equal(check.status, 200, await check.text());
+  // Ten pages of membership, no per-repository queries until a reader asks.
+  assert.equal(github.requests.length, 12);
+  const feedFor = (repo) => fetch(`${url}/feed`, {
+    method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
+    body: JSON.stringify({ repo, open: false }),
+  });
+  assert.equal((await feedFor("example/r1")).ok, false);
+  assert.equal((await feedFor("example/uninstalled")).ok, false);
+  assert.equal((await (await feedFor("example/widget")).json()).checked, null);
+  const refresh = await fetch(`${url}/__scheduled`);
+  assert.equal(refresh.status, 200, await refresh.text());
   github.down = true;
   for (const open of [true, false]) {
     const response = await fetch(`${url}/feed`, {
@@ -35,5 +55,5 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(feed.scanning, false);
     assert.deepEqual(feed.entries.map((e) => e.number), open ? [1] : [2, 1]);
   }
-  assert.equal(github.requests.length, 4);
+  assert.equal(github.requests.length, 14);
 });

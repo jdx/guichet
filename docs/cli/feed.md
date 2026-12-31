@@ -6,7 +6,7 @@
 List public issues and discussions by last update, including ones you never heard about
 
 ## Arguments
-- **`<REPO>`** — A repository configured on the Worker, such as example/widget
+- **`<REPO>`** — A public repository selected in the GitHub App, such as example/widget
 
 ## Flags
 - **`--open`** — Only open issues and discussions

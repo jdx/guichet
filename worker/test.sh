@@ -58,7 +58,7 @@ start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUIC
   --var GITHUB_TOKEN:made-up-github-token --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
 export GUICHET_TEST_FEED_URL=http://127.0.0.1:$((port + 5)) GUICHET_TEST_FEED_PORT=$((port + 6))
 start worker/wrangler.jsonc $((port + 5)) "$GUICHET_TEST_FEED_PORT" "$dir/feed" \
-  --var FEED_REPOS:example/widget --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
+  --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
 node --test worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))"
   exit 1

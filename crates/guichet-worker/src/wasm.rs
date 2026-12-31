@@ -32,6 +32,9 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
+    async fn repositories(this: &Host) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
     async fn query(this: &Host, body: String) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
@@ -105,6 +108,13 @@ impl GitHub for Login {
             .wrap_err("no answer from GitHub")
     }
 
+    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+        if !self.as_app {
+            bail!("only the app can list repositories")
+        }
+        answer(self.host.repositories().await)
+    }
+
     async fn query(&self, body: &str) -> Result<Response> {
         if !self.as_app {
             bail!("only guichet's GitHub App may ask this");
@@ -135,7 +145,6 @@ fn thrown(err: jdx_err::Report) -> JsError {
 #[derive(Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 struct Env {
-    feed_repos: Option<String>,
     machines: Option<String>,
     reviewers: Option<String>,
     approval_check: Option<String>,
@@ -158,9 +167,6 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
             approval_check: approval_check(&env),
         };
         let store = store(&host).await?;
-        if env.feed_repos.is_none() {
-            store.clear_feeds().await?;
-        }
         let app = Login::app(&host);
         // `None` if another check is running, or GitHub asked for a pause.
         let report = catch::run(Login::user(&host), &store, clock).await?;
@@ -265,15 +271,7 @@ pub async fn api(
         match path.as_str() {
             "/feed" => {
                 needed_app(&host)?;
-                json(
-                    &crate::feed::answer(
-                        &store,
-                        env.feed_repos.as_deref().unwrap_or_default(),
-                        request(&body)?,
-                        clock(),
-                    )
-                    .await?,
-                )
+                json(&crate::feed::answer(&store, request(&body)?, clock()).await?)
             }
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
@@ -320,16 +318,13 @@ fn request<T: DeserializeOwned>(body: &str) -> Result<T> {
 
 /// Repository collection runs independently of notification checks.
 #[wasm_bindgen]
-pub async fn collect(host: Host, repos: String, standalone: bool) -> Result<(), JsError> {
+pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
     let run = async {
         let store = store(&host).await?;
         if standalone {
             store.forget_events(clock()).await?;
         }
-        if repos.trim().is_empty() {
-            return store.clear_feeds().await;
-        }
-        crate::feed::sync(&needed_app(&host)?, &store, &repos, clock()).await
+        crate::feed::sync(&needed_app(&host)?, &store, clock()).await
     };
     run.await.map_err(thrown)
 }

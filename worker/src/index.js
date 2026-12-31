@@ -36,11 +36,11 @@ export default {
     // What went wrong with the check is in the database. This marks the run in
     // Cloudflare too.
     const host = new Host(env);
-    if (!host.hasUser()) return collect(host, env.FEED_REPOS ?? "", true);
+    if (!host.hasUser()) return collect(host, true);
     try {
       if (!(await check(host, settings(env)))) throw new Error("the check failed; see the status page");
     } finally {
-      if (env.FEED_REPOS !== undefined) await collect(host, env.FEED_REPOS, false);
+      if (host.hasApp()) await collect(host, false);
     }
   },
 
@@ -98,8 +98,8 @@ export default {
 };
 
 /** The settings that the code in Rust needs. */
-function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK, FEED_REPOS }) {
-  return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK, FEED_REPOS });
+function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK }) {
+  return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
 }
 
 /** What the page and `guichet inbox` are made of. */

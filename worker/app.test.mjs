@@ -41,6 +41,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const app = { tokens: 0, lasts: 60 * MINUTE, installed: [{ id: 5 }], refuses: false, ended: undefined };
   github.app = ({ method, path, authorization }, request) => {
     if (authorization === app.ended) return Promise.resolve([401, {}]);
+    if (path === "/installation/repositories") return Promise.resolve([200, { total_count: 0, repositories: [] }]);
     if (!path.startsWith("/app/")) return undefined;
     return (async () => {
       const [head, claims, signature] = authorization.split(" ")[1].split(".");
@@ -76,7 +77,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   let seen = await check();
   assert.ok(seen.ok);
   assert.deepEqual([...seen.user].toSorted(), ["/notifications", "/user"]);
-  assert.equal(seen.logins, 2);
+  assert.equal(seen.logins, 3);
   assert.ok(seen.app.includes("/search/issues") && seen.app.includes("/repos/example/widget/issues/1"), seen.app);
   const others = github.requests.filter((r) => r.method !== "GET").map((r) => r.path);
   assert.deepEqual(others, [LOGIN[1]]);

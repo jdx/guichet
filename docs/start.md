@@ -85,16 +85,10 @@ but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
 
 ### Repository feeds
 
-With the app above you can follow every issue and discussion in a public repository,
-including ones you never got a notification about. Set `FEED_REPOS` on the Worker.
-Enter names separated by spaces, for example `example/widget example/tool`.
-
-```bash
-mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put FEED_REPOS --name guichet
-```
-
-The next scheduled run starts reading the repositories. Each reader shares the same
-copy in D1. Reading a feed makes no requests to GitHub.
+Choose repositories when installing the GitHub App. **All repositories** includes
+future repositories too. guichet follows public repositories across all active
+installations of the app. It ignores private and internal repositories. There is
+no second list to maintain.
 
 ```bash
 guichet feed example/widget
@@ -102,24 +96,35 @@ guichet feed example/widget --open --json
 guichet read example/widget#7
 ```
 
+The Worker lists the app's repositories about every ten minutes and after
+installation events. For 1,000 repositories in one installation, that takes
+ten pages. It removes a repository's feed when it leaves the list. A failed
+listing leaves the last one intact. After 20 minutes without a complete list,
+feed reads fail until discovery succeeds.
+
+Set up [events](#events) for issues, discussions and their comments to start
+collecting a repository as soon as activity arrives. The first reader also
+starts collection, so events are optional. Quiet repositories that nobody has
+asked for cost no individual reads. A feed request only goes to D1. When it
+says a refresh is queued, try again after the next scheduled run.
+
 The feed shows up to 100 summaries per page, most recently updated first. Pass
 `--after` the cursor it prints for the next page. Entries can move between reads.
 Use `guichet read` for the whole conversation. The [inbox](page.md) and
 [notification status](status.md) still describe personal notifications.
 
-The Worker checks up to four lists each minute. Issues and discussions count
-separately. It reads the latest 100 of each about every five minutes, sooner
-when [events](#events) arrive. A full scan starts on the first check, when the
-count changes and every six hours. Each check advances it by one page and reads
-the latest updates too. Only a scan that agrees with GitHub's count removes
-missing entries. A missed event can leave an old entry until the next full scan.
+Each minute the Worker checks up to four lists, prioritizing events and readers.
+Issues and discussions count separately. Each check reads the most recent 100
+and advances any full scan by a page. It starts a full scan on the first check,
+when the count changes and on the first check after six hours. Only a scan
+matching GitHub's count removes missing entries. Active feeds get another check
+after 12 hours even without events or readers. A missed event can leave an old
+entry until the next full scan. Large backlogs take longer.
 
 The feed shows the older of the two check times and when both lists last had
-a full scan. It warns while still collecting and refuses to show results if
-a check failed or is over 15 minutes old. Start with a few repositories so
-all lists can be checked in time. Removing a name from the setting denies
-access immediately and removes its feed rows on the next run. To clear all
-feeds, remove the setting.
+a full scan. It warns while collecting. Reading a feed over five minutes old
+queues a refresh. After 15 minutes the summaries wait for that refresh. If a
+check failed the command says so.
 
 ### Events
 

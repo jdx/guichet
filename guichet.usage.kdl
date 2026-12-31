@@ -28,7 +28,7 @@ cmd feed help="List public issues and discussions by last update, including ones
     }
     flag --json help="Output in JSON format"
     flag "-h --help" help="Print help" action=help builtin=#true
-    arg <REPO> help="A repository configured on the Worker, such as example/widget"
+    arg <REPO> help="A public repository selected in the GitHub App, such as example/widget"
 }
 cmd ignore help="Never list something again as waiting for you, whoever writes there" {
     long_help #"""

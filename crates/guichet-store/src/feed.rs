@@ -20,25 +20,62 @@ pub struct Scan {
 }
 
 impl Store {
-    pub async fn clear_feeds(&self) -> Result<()> {
-        self.db.batch(&[sql!("DELETE FROM feeds")]).await?;
+    pub async fn needs_catalog(&self, now: Timestamp) -> Result<bool> {
+        let rows = self.db.batch(&[sql!(
+            "SELECT 1 FROM feed_catalog WHERE dirty IS NOT NULL OR checked IS NULL OR checked<=?1-600000",
+            now.as_millisecond()
+        )]).await?;
+        Ok(!rows[0].is_empty())
+    }
+
+    /// Replace membership atomically. A reused repository name starts with no history.
+    pub async fn catalog(&self, repos: &[(String, u64)], now: Timestamp) -> Result<()> {
+        let at = now.as_millisecond();
+        let list = serde_json::to_string(repos)?;
+        self.db
+            .batch(&[
+                sql!(
+                    "UPDATE feed_catalog SET checked=?1,dirty=iif(dirty>=?1,dirty,NULL)
+                  WHERE checked IS NULL OR checked<?1",
+                    at
+                ),
+                sql!(
+                    "DELETE FROM feed_repositories WHERE (SELECT checked FROM feed_catalog)=?2
+                     AND (repo NOT IN (SELECT value->>0 FROM json_each(?1))
+                     OR repo IN (SELECT f.repo FROM json_each(?1) j JOIN feed_repositories f
+                       ON f.repo=(j.value->>0) WHERE f.github_id<>(j.value->>1)))",
+                    list,
+                    at
+                ),
+                sql!(
+                    "INSERT OR IGNORE INTO feed_repositories(repo,github_id)
+                  SELECT value->>0,value->>1 FROM json_each(?1)
+                  WHERE (SELECT checked FROM feed_catalog)=?2",
+                    list,
+                    at
+                ),
+            ])
+            .await?;
         Ok(())
     }
 
-    /// Remove subscriptions that left the allowlist. Oldest attempts first so a broken
-    /// repository cannot hold up the other ones.
-    pub async fn due_feeds(&self, repos: &[String], now: Timestamp) -> Result<Vec<Scan>> {
-        let list = serde_json::to_string(repos)?;
+    /// Only repositories with activity or a reader have scan rows. Give webhooks
+    /// and readers priority over advancing backfills and routine reconciliation.
+    pub async fn due_feeds(&self, now: Timestamp) -> Result<Vec<Scan>> {
         let at = now.as_millisecond();
         let rows = self.db.batch(&[
-            sql!("DELETE FROM feeds WHERE repo NOT IN (SELECT value FROM json_each(?1))",list),
-            sql!("INSERT OR IGNORE INTO feeds(repo,kind)
-                  SELECT value,kind FROM json_each(?1) CROSS JOIN
-                  (SELECT 'issue' AS kind UNION ALL SELECT 'discussion')",list),
+            sql!("INSERT INTO feeds(repo,kind,dirty)
+                  SELECT w.repo,k.kind,iif(w.kind=k.kind,w.dirty,NULL)
+                  FROM feed_wakes w JOIN feed_repositories USING(repo)
+                  CROSS JOIN (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') k
+                  WHERE true
+                  ON CONFLICT(repo,kind) DO UPDATE SET dirty=max(coalesce(dirty,0),excluded.dirty)
+                  WHERE excluded.dirty IS NOT NULL"),
+            sql!("DELETE FROM feed_wakes WHERE repo IN (SELECT repo FROM feed_repositories) OR dirty<?1-3600000",at),
             sql!("UPDATE feeds SET attempted=?1 WHERE (repo,kind) IN (
                     SELECT repo,kind FROM feeds WHERE attempted < ?1-45000 AND
-                    (checked IS NULL OR failed OR started IS NOT NULL OR dirty IS NOT NULL OR checked <= ?1-300000)
-                    ORDER BY attempted,repo,kind LIMIT 4)
+                    (checked IS NULL OR failed OR started IS NOT NULL OR dirty IS NOT NULL OR checked<=?1-43200000)
+                    ORDER BY ((dirty IS NOT NULL OR checked IS NULL) AND NOT failed) DESC,attempted,repo,kind LIMIT 4)
                   RETURNING repo,kind,attempted,started,cursor,total,reconciled",at),
         ]).await?;
         rows[2].iter().map(parse).collect()
@@ -140,9 +177,20 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT CASE WHEN count(checked)=2 THEN min(checked) END AS checked,
+                    "INSERT INTO feeds(repo,kind,dirty)
+                      SELECT repo,kind,0 FROM feed_repositories CROSS JOIN
+                        (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') WHERE repo=?1
+                      ON CONFLICT(repo,kind) DO UPDATE SET dirty=0
+                      WHERE checked<=?2-300000 AND dirty IS NULL",
+                    request.repo,
+                    now.as_millisecond()
+                ),
+                sql!(
+                    "SELECT count(*) AS lists,(SELECT checked FROM feed_catalog) AS catalog,
+                  CASE WHEN count(checked)=2 THEN min(checked) END AS checked,
                   CASE WHEN count(reconciled)=2 THEN min(reconciled) END AS reconciled,
-                  coalesce(max(started IS NOT NULL OR dirty IS NOT NULL),0) AS scanning,
+                  (coalesce(max(started IS NOT NULL OR dirty IS NOT NULL),0)
+                   OR EXISTS(SELECT 1 FROM feed_wakes WHERE repo=?1)) AS scanning,
                   coalesce(max(failed),0) AS failed FROM feeds WHERE repo=?1",
                     request.repo
                 ),
@@ -165,24 +213,36 @@ impl Store {
             .await?;
         #[derive(Deserialize)]
         struct State {
+            lists: i64,
+            catalog: Option<i64>,
             checked: Option<i64>,
             reconciled: Option<i64>,
             scanning: i64,
             failed: i64,
         }
-        let state: State = one(&rows[0])?;
-        let checked = state.checked.map(Timestamp::from_millisecond).transpose()?;
-        if state.failed != 0
-            || state
-                .checked
-                .is_some_and(|t| now.as_millisecond() - t > 900_000)
+        let state: State = one(&rows[1])?;
+        if state
+            .catalog
+            .is_none_or(|at| now.as_millisecond() - at > 1_200_000)
         {
+            bail!("the GitHub App repository list is unavailable or overdue");
+        }
+        if state.lists != 2 {
+            bail!("the GitHub App hasn't listed this public repository")
+        }
+
+        let checked = state
+            .checked
+            .filter(|t| now.as_millisecond() - t <= 900_000)
+            .map(Timestamp::from_millisecond)
+            .transpose()?;
+        if state.failed != 0 {
             bail!("the repository check failed or is overdue. Check the Worker and its GitHub App");
         }
         let mut entries = Vec::new();
         let mut next = None;
         if checked.is_some() {
-            for row in rows[1].iter().take(100) {
+            for row in rows[2].iter().take(100) {
                 #[derive(Deserialize)]
                 struct Item {
                     kind: TopicKind,
@@ -199,7 +259,7 @@ impl Store {
                     closed: item.closed != 0,
                     updated: Timestamp::from_millisecond(item.updated)?,
                 });
-                if entries.len() == 100 && rows[1].len() > 100 {
+                if entries.len() == 100 && rows[2].len() > 100 {
                     next = Some(format!(
                         "{}.{}.{}",
                         item.updated,
@@ -219,5 +279,60 @@ impl Store {
             entries,
             next,
         })
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::{Ring, ready};
+
+    #[test]
+    fn a_thousand_grants_only_wake_active_feeds() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let later = now + jiff::SignedDuration::from_mins(1);
+        let mut repos = (1..=1000)
+            .map(|id| (format!("example/repo{id}"), id))
+            .collect::<Vec<_>>();
+        let ring = Ring {
+            repo: "example/repo999".into(),
+            numbers: vec![1],
+            commit: None,
+        };
+        // A delivery before discovery survives until we know the repository.
+        ready(store.event("discussion_comment", Some(&[ring]), now)).unwrap();
+        assert!(ready(store.due_feeds(now)).unwrap().is_empty());
+        ready(store.catalog(&repos, later)).unwrap();
+        let jobs = ready(store.due_feeds(later)).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|job| job.repo == "example/repo999"));
+        for job in &jobs {
+            ready(store.save_feed(job, &[], 0, Some(job.attempted), None)).unwrap();
+        }
+        let request = FeedRequest {
+            repo: "example/repo999".into(),
+            open: false,
+            after: None,
+        };
+        let refresh = later + jiff::SignedDuration::from_mins(1);
+        ready(store.catalog(&repos, refresh)).unwrap();
+        assert!(
+            ready(store.feed(&request, refresh))
+                .unwrap()
+                .checked
+                .is_some()
+        );
+        repos[998].1 = 1001;
+        let replaced = refresh + jiff::SignedDuration::from_mins(1);
+        ready(store.catalog(&repos, replaced)).unwrap();
+        assert!(
+            ready(store.feed(&request, replaced))
+                .unwrap()
+                .checked
+                .is_none()
+        );
+        ready(store.catalog(&[], replaced + jiff::SignedDuration::from_mins(1))).unwrap();
+        assert!(ready(store.feed(&request, replaced)).is_err());
     }
 }
