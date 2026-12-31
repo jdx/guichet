@@ -55,6 +55,12 @@ pub struct PullCopy {
     pub head: String,
     pub head_at: Timestamp,
     pub updated_at: Timestamp,
+    /// The commit that it became, if it is merged. A copy from an older guichet has none.
+    #[serde(default)]
+    pub merge_commit: Option<String>,
+    /// Whether it goes into the default branch, so that it isn't on top of another one.
+    #[serde(default)]
+    pub into_default: bool,
     pub checks: Vec<Check>,
     pub threads: Vec<Thread>,
     pub reviews: Vec<Review>,
@@ -226,6 +232,26 @@ impl PullCopy {
             waiting.push("checks that start late, because the commit is new".into());
         }
         waiting
+    }
+
+    /// Whether only the user's approval is missing, as far as the checks and threads say.
+    /// `approval` is the check for it, which isn't there before the first approval.
+    pub fn lacks_only_approval(&self, approval: &str) -> bool {
+        let (given, others): (Vec<_>, Vec<_>) =
+            self.checks.iter().partition(|check| check.name == approval);
+        self.is_open()
+            && !self.draft
+            && !self.is_commit_new()
+            && self.mergeable == "MERGEABLE"
+            && matches!(self.merge_state.as_str(), "BLOCKED" | "UNSTABLE")
+            && !matches!(
+                self.review.as_deref(),
+                Some("CHANGES_REQUESTED" | "REVIEW_REQUIRED")
+            )
+            && !given.iter().any(|check| check.passed())
+            && !others.is_empty()
+            && others.iter().all(|check| check.passed())
+            && self.threads.iter().all(|thread| thread.resolved)
     }
 
     /// Whether something is different in the other one, which is newer. While GitHub is still
@@ -487,6 +513,8 @@ mod tests {
             head: "abcdef0123456789".into(),
             head_at: at(0),
             updated_at: at(0),
+            merge_commit: None,
+            into_default: true,
             checks,
             threads: Vec::new(),
             reviews: Vec::new(),
@@ -590,6 +618,54 @@ mod tests {
             ..request
         };
         assert_eq!(lasts(&pull, &latest, Some(at(READ))), 10);
+    }
+
+    #[test]
+    fn only_the_approval_is_missing() {
+        let mut ready = copy(vec![check("SUCCESS", true)]);
+        ready.head_at = at(READ - 3600);
+        ready.merge_state = "BLOCKED".into();
+        assert!(ready.lacks_only_approval("approval"));
+        let approval = |state, ended| Check {
+            name: "approval".into(),
+            ..check(state, ended)
+        };
+        // Someone took it back, or it is for the commit before.
+        for (state, ended) in [("QUEUED", false), ("FAILURE", true)] {
+            let mut pull = ready.clone();
+            pull.checks.push(approval(state, ended));
+            assert!(pull.lacks_only_approval("approval"));
+        }
+        type Change = fn(&mut PullCopy);
+        let changes: [Change; 11] = [
+            |pull| pull.state = "MERGED".into(),
+            |pull| pull.draft = true,
+            |pull| pull.head_at = at(READ),
+            |pull| pull.mergeable = "UNKNOWN".into(),
+            |pull| pull.merge_state = "BEHIND".into(),
+            |pull| pull.review = Some("CHANGES_REQUESTED".into()),
+            |pull| pull.review = Some("REVIEW_REQUIRED".into()),
+            |pull| pull.checks.clear(),
+            |pull| pull.checks.push(check("FAILURE", true)),
+            |pull| pull.checks.push(check("QUEUED", false)),
+            |pull| {
+                pull.threads.push(Thread {
+                    id: String::new(),
+                    resolved: false,
+                    outdated: false,
+                    path: String::new(),
+                    line: None,
+                    posts: Vec::new(),
+                });
+            },
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut pull = ready.clone();
+            change(&mut pull);
+            assert!(!pull.lacks_only_approval("approval"), "{i}");
+        }
+        ready.checks.push(approval("SUCCESS", true));
+        assert!(!ready.lacks_only_approval("approval"));
     }
 
     #[test]

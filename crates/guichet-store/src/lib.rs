@@ -3,6 +3,7 @@
 mod app;
 mod copies;
 mod database;
+mod deploys;
 mod events;
 pub mod feed;
 mod items;
@@ -25,6 +26,7 @@ pub use copies::{Known, Shared};
 pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
 pub use database::{Memory, ready};
+pub use deploys::{Deploys, DueDeploys};
 pub use events::Ring;
 pub use pulls::{DuePull, Found, Pull, Pulls};
 pub use states::{Due, Look, Reports, State, Unseen, Waiting, WaitingItem};
@@ -42,7 +44,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -60,6 +62,7 @@ const MIGRATIONS: [&str; 17] = [
     include_str!("events.sql"),
     include_str!("preview.sql"),
     include_str!("feed.sql"),
+    include_str!("deploys.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -309,7 +312,8 @@ impl Store {
     }
 
     /// What the status page shows: the last report, what changed since, what waits for
-    /// the user, how far along their pull requests are, and what is being worked on.
+    /// the user, how far along their pull requests are, which deployments wait for them, and
+    /// what is being worked on.
     /// `stuck_after` is for [`Store::pulls`].
     pub async fn page(&self, stuck_after: SignedDuration, now: Timestamp) -> Result<Row> {
         let mut results = self
@@ -336,6 +340,8 @@ impl Store {
         row.insert("waiting".into(), waiting);
         let pulls = serde_json::to_value(self.pulls(stuck_after, now).await?)?;
         row.insert("pulls".into(), pulls);
+        let deploys = serde_json::to_value(self.deploys(now).await?)?;
+        row.insert("deploys".into(), deploys);
         Ok(row)
     }
 

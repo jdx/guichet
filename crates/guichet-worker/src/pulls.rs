@@ -793,7 +793,7 @@ async fn blocked(
 }
 
 /// A branch's name as a part of a path.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         match byte {
@@ -870,6 +870,17 @@ async fn talk(
         }
     });
     Ok(judge_talk(threads.collect(), texts, people, settings, now))
+}
+
+/// Whether someone or a review bot still waits for an answer in it.
+pub(crate) fn is_unanswered(
+    copy: &PullCopy,
+    me: &str,
+    settings: &Settings<'_>,
+    now: Timestamp,
+) -> bool {
+    let people = People::new(me, settings.machines);
+    !talk_in(copy, &people, settings, now).blockers.is_empty()
 }
 
 /// The same for what is in a copy.

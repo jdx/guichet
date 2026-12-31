@@ -32,7 +32,8 @@ const UNTIL_MERGEABLE: Duration = Duration::from_secs(3);
 const LATE: SignedDuration = SignedDuration::from_secs(12);
 
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
-    headRefName baseRefName updatedAt";
+    headRefName baseRefName updatedAt mergeCommit{oid} \
+    baseRepository{defaultBranchRef{name}}";
 pub(crate) const POST: &str = "databaseId author{login __typename} body url createdAt lastEditedAt";
 pub(crate) const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
 
@@ -112,6 +113,8 @@ struct Head {
     head_ref_name: String,
     base_ref_name: String,
     updated_at: Timestamp,
+    merge_commit: Option<MergeCommit>,
+    base_repository: Option<BaseRepository>,
     /// See [`public_pull`].
     #[serde(default)]
     repository_id: i64,
@@ -122,6 +125,22 @@ struct Head {
 struct Merge {
     mergeable: String,
     merge_state_status: String,
+}
+
+#[derive(Deserialize)]
+struct MergeCommit {
+    oid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BaseRepository {
+    default_branch_ref: Option<Branch>,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -688,10 +707,14 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         merge_state: about.merge.merge_state_status,
         review: about.review_decision,
         branch: about.head_ref_name,
+        into_default: (about.base_repository)
+            .and_then(|base| base.default_branch_ref)
+            .is_some_and(|branch| branch.name == about.base_ref_name),
         onto: about.base_ref_name,
         head,
         head_at,
         updated_at: about.updated_at,
+        merge_commit: about.merge_commit.map(|commit| commit.oid),
         checks: contexts.into_iter().map(Context::check).collect(),
         threads,
         reviews: (reviews.into_iter())
@@ -902,7 +925,8 @@ pub(crate) mod example {
     pub fn pull(head: &str) -> Value {
         json!({ "number": 7, "title": "Example", "url": "https://github.com/example/widget/pull/7", "state": "OPEN",
             "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": null,
-            "headRefName": "topic", "baseRefName": "main", "headRefOid": head, "updatedAt": "2027-01-15T07:00:00Z",
+            "headRefName": "topic", "baseRefName": "main",
+            "baseRepository": { "defaultBranchRef": { "name": "main" } }, "headRefOid": head, "updatedAt": "2027-01-15T07:00:00Z",
             "commits": checks(head, json!([check("COMPLETED", Some("SUCCESS"))])),
             "reviewThreads": page(json!([])), "reviews": page(json!([])), "comments": page(json!([])) })
     }

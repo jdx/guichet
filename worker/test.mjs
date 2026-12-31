@@ -106,6 +106,13 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   for (const path of ["pulls/9/comments", "pulls/9/reviews", "issues/9/comments"]) {
     github.pages[`/repos/example/quiet/${path}`] = [];
   }
+  // The merge before it has started a deployment, which the user has to approve.
+  const waits = { id: 501, name: "deploy", head_sha: "def", status: "waiting", updated_at: change, html_url: "https://github.com/example/quiet/actions/runs/501" };
+  github.pages["/repos/example/quiet/actions/runs"] = { total_count: 1, workflow_runs: [waits] };
+  github.pages["/repos/example/quiet/actions/runs/501/pending_deployments"] = [
+    { environment: { name: "live" }, wait_timer: 0, reviewers: [{ type: "User", reviewer: { login: "me" } }] },
+  ];
+  github.pages["/repos/example/quiet/commits/def/pulls"] = [{ number: 8, title: "Quiet deploy", merge_commit_sha: "def" }];
   db.exec("UPDATE pull_search SET next_at = 0");
   // Only what is new is looked at next.
   db.exec("UPDATE states SET due_at = NULL");
@@ -117,6 +124,25 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
   const html = await (await fetch(`${signedIn}/`)).text();
   assert.match(html, /Never answered<\/span><a class="title" href="[^"]+issues\/80">Example 80 [^<]+<\/a>.*#80 · someone, .*<q class="said">It &#60;fails&#62; since today<\/q>/);
+  // The search has found the repository, and the next check looks there.
+  const deployment = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+  assert.equal(await check(), 200);
+  let { deployments, doubt } = await deployment();
+  assert.deepEqual([doubt, deployments.count, deployments.rows[0].url, deployments.rows[0].pull.number], [null, 1, waits.html_url, 8]);
+  assert.match((await guichet("one", "inbox")).stdout, /deploy wants to deploy to live\n.*#8 Quiet deploy.*\n.*\n {4}Approve: https:\/\/github\.com\/example\/quiet\/actions\/runs\/501\n/);
+  // GitHub doesn't show it anymore, and then it is approved.
+  const runs = github.pages["/repos/example/quiet/actions/runs"];
+  delete github.pages["/repos/example/quiet/actions/runs"];
+  db.exec("UPDATE deploys SET due_at = 0");
+  assert.equal(await check(), 200);
+  ({ deployments, doubt } = await deployment());
+  assert.equal(deployments.count, 1);
+  assert.match(doubt.reasons.join(), /wait for you in example\/quiet may be missing: .*404/);
+  github.pages["/repos/example/quiet/actions/runs"] = { ...runs, total_count: 0, workflow_runs: [] };
+  db.exec("UPDATE deploys SET due_at = 0");
+  assert.equal(await check(), 200);
+  ({ deployments, doubt } = await deployment());
+  assert.deepEqual([doubt, deployments.count], [null, 0]);
   // It is old, so one look is enough.
   const isReady = /1 ready to merge<.*quiet\/pull\/9">Quiet.*\+41 −9.*Merge on GitHub/;
   assert.match(html, isReady);

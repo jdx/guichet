@@ -19,7 +19,7 @@ import { signed } from "./events.js";
 import { Host } from "./host.js";
 import LIVE from "./live.js";
 import { reportPreview } from "./report-preview.js";
-import { errorPage, inbox, page, stuckHours } from "./page.js";
+import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
@@ -78,9 +78,9 @@ export default {
         return answer(200, inbox(await lists(env), request.cf?.timezone, env));
       }
       if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
-        const result = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
-        if (pathname === "/feed" && result.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
-        return answer(200, result);
+        const found = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
+        if (pathname === "/feed" && found.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
+        return answer(200, pathname === "/pr" ? withLink(found, env) : found);
       }
       if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
         const accounts = owners(searchParams.get("owners"));
@@ -112,6 +112,11 @@ export default {
 /** The settings that the code in Rust needs. */
 function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK }) {
   return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
+}
+
+/** Turn the pull requests that only lack the user's approval into the link for it. */
+function withLink({ approval: { unapproved = [], ...approval }, ...found }, env) {
+  return { ...found, approval: { ...approval, approve: approveLink(unapproved, env.APPROVALS) } };
 }
 
 /** What the page and `guichet inbox` are made of. */

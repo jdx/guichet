@@ -2,9 +2,10 @@
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
 use crate::budget::Lookups;
+use crate::deploys::{Asked, Site};
 use crate::pulls::Settings;
-use crate::{catch, copy, event, look, pulls, topic, work};
-use guichet_core::Outcome;
+use crate::{approval, catch, copy, deploys, event, look, pulls, topic, work};
+use guichet_core::{Outcome, PullAnswer};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
@@ -39,6 +40,12 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     async fn pause(this: &Host, milliseconds: u32) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, js_name = deploymentSite)]
+    fn deployment_site(this: &Host) -> Option<String>;
+
+    #[wasm_bindgen(method, catch, js_name = waitingDeployments)]
+    async fn waiting_deployments(this: &Host) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, js_name = hasApp)]
     fn has_app(this: &Host) -> bool;
@@ -129,6 +136,19 @@ impl GitHub for Login {
     }
 }
 
+/// `worker/src/deployments.js`
+impl Site for Host {
+    fn address(&self) -> Option<String> {
+        self.deployment_site()
+    }
+
+    async fn waiting(&self) -> Result<String> {
+        let answer = self.waiting_deployments().await;
+        let text = answer.map_err(|err| err!("{}", reason(&err)))?;
+        Ok(text.as_string().unwrap_or_default())
+    }
+}
+
 fn clock() -> Timestamp {
     Timestamp::from_millisecond(js_sys::Date::now() as i64).expect("a time in this era")
 }
@@ -155,17 +175,21 @@ fn approval_check(env: &Env) -> &str {
     name.unwrap_or(pulls::APPROVAL_CHECK)
 }
 
+fn settings_in(env: &Env) -> Settings<'_> {
+    Settings {
+        machines: env.machines.as_deref().unwrap_or_default(),
+        reviewers: env.reviewers.as_deref().unwrap_or(pulls::REVIEWERS),
+        approval_check: approval_check(env),
+    }
+}
+
 /// Run the check that is due, and then look at what the notifications are about, and at
 /// the user's pull requests. Returns whether nothing went wrong.
 #[wasm_bindgen]
 pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
     let run = async {
         let env: Env = serde_json::from_str(&settings)?;
-        let settings = Settings {
-            machines: env.machines.as_deref().unwrap_or_default(),
-            reviewers: env.reviewers.as_deref().unwrap_or(pulls::REVIEWERS),
-            approval_check: approval_check(&env),
-        };
+        let settings = settings_in(&env);
         let store = store(&host).await?;
         let app = Login::app(&host);
         // `None` if another check is running, or GitHub asked for a pause.
@@ -189,10 +213,13 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
             return Ok(false);
         }
         let github = Lookups::new(Login::user(&host), app, clock());
+        // It takes few requests, and someone may be waiting for the link.
+        let deployed = deploys::run(&github, &store, &Asked::new(host), clock).await;
         let looked = look::run(&github, &store, settings.machines, clock).await;
         // One thing that can't be read must not hold up everything else.
         pulls::run(&github, &store, &settings, clock).await?;
         looked?;
+        deployed?;
         Ok(went_well)
     };
     run.await.map_err(thrown)
@@ -277,10 +304,13 @@ pub async fn api(
             "/list" => json(&store.in_progress().await?),
             "/pr" => {
                 let app = needed_app(&host)?;
-                json(
-                    &copy::answer(&app, &store, &request(&body)?, approval_check(&env), clock)
-                        .await?,
-                )
+                let settings = settings_in(&env);
+                let check = settings.approval_check;
+                let answer = copy::answer(&app, &store, &request(&body)?, check, clock).await?;
+                let site = Asked::new(host);
+                let approval =
+                    approval::of(&answer, &app, &store, &site, &settings, clock()).await?;
+                json(&PullAnswer { answer, approval })
             }
             "/read" => {
                 let app = needed_app(&host)?;

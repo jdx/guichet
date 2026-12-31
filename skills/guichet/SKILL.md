@@ -1,6 +1,6 @@
 ---
 name: guichet
-description: Claim a GitHub issue, pull request or discussion before working on it, read a whole issue or discussion, read a pull request's checks, reviews and comments, wait until they are finished, and see who is waiting for the user on GitHub. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need to read an issue or a discussion, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
+description: Claim a GitHub issue, pull request or discussion before working on it, read a whole issue or discussion, read a pull request's checks, reviews and comments, wait until they are finished, and see who is waiting for the user on GitHub, with the direct link to whatever the user has to approve. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need to read an issue or a discussion, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, when a pull request or a deployment waits for the user's approval, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
 ---
 
 # guichet
@@ -122,10 +122,33 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   Leave it out with `--except NAME`, which can be repeated.
 - **After every push, start a new one** with the new commit.
 
+## When something waits for the user's approval
+
+**Always give the user the direct link to the one thing that they have to approve.** Never send them to
+a list, such as a repository's Actions page, where they have to search.
+
+| What waits | Where the link is |
+| --- | --- |
+| A pull request that only lacks the approval | After `Approve:` in `guichet pr` and `guichet wait` |
+| A deployment that a merge has started | After `Approve:` in `guichet pr` of the merged pull request |
+| Anything else | After `Approve:` in `guichet inbox` |
+
+- **Right after a merge, the deployment may not wait yet.** If `guichet pr` says that workflow runs
+  haven't ended, ask again some minutes later. `guichet inbox` can be up to half an hour behind, so
+  nothing there doesn't mean yet that nothing waits.
+- **A pull request has no `Approve:`** if something else is missing too, or if the user hasn't linked
+  guichet to an approval page. Then say what is missing, and give the link of the pull request.
+- **`Look:` instead of `Approve:`** means that guichet doesn't know the exact page. Pass on the link
+  with the reason that is next to it.
+- **If guichet says that deployments may be missing,** say so. Don't report that nothing waits.
+- Say what it is too: repository, workflow, environment, and pull request or commit. In
+  `guichet inbox --json`, that is in `deployments`, and `url` is the link.
+- Only the user approves. Never open the link to approve it yourself, and never look for a way around.
+
 ## What needs the user
 
 ```bash
-guichet inbox         # who is waiting, and which of the user's pull requests are ready or stuck
+guichet inbox         # what to approve, who is waiting, and which of the user's pull requests are ready or stuck
 guichet inbox --all   # also what the page folds away
 guichet inbox --json
 ```

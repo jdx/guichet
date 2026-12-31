@@ -275,6 +275,46 @@ use up the budget. When guichet looks again depends on what it found:
 `crates/guichet-worker/src/load.rs` simulates a hundred open pull requests with steady
 changes, and checks that this keeps up.
 
+## Waiting deployments
+
+[The page](page.md#deployments-to-approve) lists the workflow runs that wait until the user approves a
+deployment. guichet asks GitHub which runs of a repository have the status `waiting`, and for each of
+them, what it waits for. For public repositories, this takes no permission beyond the one for metadata
+that [the app for lookups](design-catching.md#the-app-for-lookups) has.
+
+**Which repositories?** Those where the user has an open pull request, and those where GitHub has
+said that a job uses an environment. One with neither for a week is forgotten, unless something waits
+there. One that can't be read stays for two weeks.
+
+**When?** The event `check_run`, which [guichet gets already](start.md#events), says if a job uses an
+environment. GitHub sends it when the job begins to wait and when it ends, so guichet looks within
+about a minute. There is no such event right after an approval. So while something waits, guichet looks
+again after 2 to 10 minutes, less often the longer it has waited. Otherwise it looks every 30 minutes, in case there are no
+events. A look takes one request, and one more for each run that waits. The first time, it takes
+another one for the pull request that a commit is from. After a quarter of
+[what a check may use](#what-it-costs), the other repositories have to wait for the next one.
+
+**Who approves it?**
+
+- If the reviewers of the environment include the user, they do, on the page of the run. If they have
+  started it themselves, guichet also reads if the environment allows that.
+- GitHub shows a rule of a GitHub App as a run that waits for nobody. If the setting `DEPLOYMENTS`
+  names a site, guichet asks that what waits for the user. The site is asked only while such a run
+  waits, and its answer is what counts: what isn't in there isn't listed. guichet finds the page by
+  the run, if the page is only for that one, and otherwise by the commit. If the run releases another
+  commit, it can only guess, so the button is **Look**. It leads to the only release of that
+  repository that no other run explains, or to the site's first page.
+- Anything else is counted, but not listed. That includes a run that still has to wait for a time.
+  guichet can't see who is in a team. If a run waits for another reviewer and for an App, GitHub only
+  shows the reviewer, so it is counted here until they have approved.
+
+**What if it can't be read?** Then the page isn't sure, names the repository, and still lists what
+waited before. guichet tries again after 5 minutes. It reads at most 10 waiting runs of a repository,
+and says so if there are more.
+
+**It can't approve anything.** It never sends anything but `GET` to either, the key for the site can only
+read, and the site's page takes the user's sign-in and passkey.
+
 ## A copy for everyone
 
 [`guichet pr`](pull-requests.md) and the looks above read a pull request in the same way,

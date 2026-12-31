@@ -1,7 +1,7 @@
 //! The user's open pull requests, and how far along they are.
 
 use crate::database::sql;
-use crate::{Store, one, parse};
+use crate::{Store, deploys, one, parse};
 use guichet_core::{
     Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_stuck, judge,
 };
@@ -252,6 +252,8 @@ impl Store {
                     i64::from(partial),
                     next.as_second(),
                 ),
+                deploys::seen(now),
+                deploys::forget(now),
             ])
             .await?;
         Ok(())
