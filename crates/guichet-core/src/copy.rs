@@ -399,7 +399,7 @@ impl Code {
 }
 
 /// Whether a block of code begins or ends with this line. Only its beginning is looked at.
-pub(crate) fn is_fence(line: &str) -> bool {
+fn is_fence(line: &str) -> bool {
     let line = line.as_bytes();
     let spaces = line.iter().take(64).take_while(|c| c.is_ascii_whitespace());
     let line = &line[spaces.count()..];

@@ -1,7 +1,6 @@
 //! What a pull request links in its own repository, so that something happens there when it is
 //! merged.
 
-use crate::copy::is_fence;
 use crate::topic::visible_body;
 use crate::{Item, Link};
 use serde::{Deserialize, Serialize};
@@ -30,16 +29,17 @@ impl Links {
         for link in closes.into_iter().filter_map(Link::parse) {
             links.add(repo, link);
         }
-        let body = visible_body(body);
-        let mut in_block = false;
+        let body = without_code(&without_blocks(&visible_body(body)));
         for line in body.lines() {
-            let is_edge = is_fence(line);
-            in_block ^= is_edge;
-            let is_code = in_block || is_edge || line.starts_with("    ") || line.starts_with('\t');
-            if is_code || line.trim_start().starts_with('>') {
+            // The action takes every such line for code. For GitHub, it can be in a list.
+            let is_indented = line.starts_with("    ") || line.starts_with('\t');
+            let start = line.trim_start();
+            let is_entry = ["- ", "* ", "+ "]
+                .iter()
+                .any(|mark| start.starts_with(mark));
+            if start.starts_with('>') || is_indented && !is_entry {
                 continue;
             }
-            let line = without_code(line);
             let words: Vec<_> = line.split_whitespace().collect();
             for pair in words.windows(2) {
                 let word = pair[0].trim_start_matches(|c: char| !c.is_alphanumeric());
@@ -52,7 +52,9 @@ impl Links {
                     true => Link::parse(&format!("{repo}{to}")),
                     false => Link::parse(to),
                 };
-                let is_enough = |link: &Link| !link.discussion || word == "refs" || word == "fixes";
+                let is_enough = |link: &Link| {
+                    !link.discussion || !is_indented && matches!(&*word, "refs" | "fixes")
+                };
                 if let Some(link) = link.filter(is_enough) {
                     links.add(repo, link);
                 }
@@ -81,18 +83,60 @@ impl Links {
     }
 }
 
-/// A line with a mark in place of each code in it.
-fn without_code(line: &str) -> String {
-    let parts: Vec<_> = line.split('`').collect();
-    // Without a second one, the last mark begins no code.
-    let is_open = parts.len() % 2 == 0;
-    let last = parts.len() - 1;
-    let is_text = |at: usize| at % 2 == 0 || is_open && at == last;
-    let parts = parts.iter().enumerate();
-    let text: Vec<_> = (parts.filter(|(at, _)| is_text(*at)))
-        .map(|(_, part)| *part)
-        .collect();
-    text.join(" ` ")
+/// A text without blocks of code. A block only ends with a fence like the one that it began with.
+fn without_blocks(text: &str) -> String {
+    let mut open: Option<(char, usize)> = None;
+    let lines = text.lines().map(|line| {
+        let start = line.trim_start();
+        let mark = start.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let length = |mark| start.len() - start.trim_start_matches(mark).len();
+        let fence = mark.map(|mark| (mark, length(mark), &start[length(mark)..]));
+        match (open, fence) {
+            (None, Some((mark, length, info)))
+                if length >= 3 && !(mark == '`' && info.contains('`')) =>
+            {
+                open = Some((mark, length));
+                ""
+            }
+            (None, _) => line,
+            (Some((begun, least)), Some((mark, length, rest)))
+                if mark == begun && length >= least && rest.trim().is_empty() =>
+            {
+                open = None;
+                ""
+            }
+            (Some(_), _) => "",
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// A text with a mark in place of each code within a paragraph. It ends with as many backticks as
+/// it began with.
+fn without_code(text: &str) -> String {
+    let run = |text: &str| text.len() - text.trim_start_matches('`').len();
+    let mut out = String::with_capacity(text.len());
+    let mut left = text;
+    while let Some(at) = left.find('`') {
+        let length = run(&left[at..]);
+        let after = &left[at + length..];
+        let paragraph = &after[..after.find("\n\n").unwrap_or(after.len())];
+        let mut end = None;
+        let mut from = 0;
+        while let Some(next) = paragraph[from..].find('`') {
+            let found = run(&paragraph[from + next..]);
+            from += next + found;
+            if found == length {
+                end = Some(from);
+                break;
+            }
+        }
+        out.push_str(&left[..at]);
+        out.push_str(" ` ");
+        // Without an end, it begins no code.
+        left = &after[end.unwrap_or(0)..];
+    }
+    out + left
 }
 
 #[cfg(test)]
@@ -122,6 +166,10 @@ mod tests {
             "Fixed Example/Widget#7".into(),
             "refs #7".into(),
             "Not `code, but fixes #7".into(),
+            "A `\n\nRefs #7\n\nB `".into(),
+            "- Work:\n    - Refs #7".into(),
+            "```a``` is code. Refs #7".into(),
+            "~~~\na\n~~~~\nRefs #7".into(),
         ] {
             assert!(has("Issue", &body), "{body}");
             assert!(!has("Discussion", &body), "{body}");
@@ -141,6 +189,7 @@ mod tests {
         for body in [
             format!("Requested in {DISCUSSION}"),
             format!("Closes {DISCUSSION}"),
+            format!("- Work:\n    - Refs {DISCUSSION}"),
             "Fixes #7".into(),
             "Refs example/widget#7".into(),
         ] {
@@ -162,6 +211,12 @@ mod tests {
                 format!("```\nFixes {link}\n```"),
                 format!("Write `Fixes {link}` there"),
                 format!("Fixes `a` {link}"),
+                format!("``Fixes {link}``"),
+                format!("``a ` Fixes {link}``"),
+                format!("`a\nFixes {link}\nb`"),
+                format!("````\n```\nFixes {link}\n````"),
+                format!("```\n~~~\nFixes {link}\n```"),
+                format!("```\n``` a\nFixes {link}\n```"),
                 format!("> Fixes {link}"),
                 format!("    Fixes {link}"),
             ] {
