@@ -105,7 +105,8 @@ A pull request of yours is ready if [nothing that guichet can see is left to do]
 guichet doesn't merge anything, and can't see private repositories.
 
 **Only CI is left** has those whose reviews and findings are settled, and that become ready by
-themselves if the checks that are still running pass, unless [guichet can't see](design-work-items.md#ci-and-merging)
+themselves once the checks that are left pass: those that are still running, and required ones
+that haven't begun. The exception is if [guichet can't see](design-work-items.md#ci-and-merging)
 that a review is required. One with a failed check, a conflict or a rule
 in the way isn't in this list. It is stuck, or behind the line with those that aren't ready.
 

@@ -300,7 +300,11 @@ async fn look(
     if only_ci && state == Some("blocked") {
         let branch = &pull.base.branch;
         let threads = talk.threads > 0;
-        let why = blocked(github, &at.repo, branch, &checks, threads, settings).await?;
+        let approved = review == Some("APPROVED");
+        let why = blocked(
+            github, &at.repo, branch, &checks, threads, approved, settings,
+        )
+        .await?;
         blockers.extend(why);
     }
     if only_ci && pull.author_association != "OWNER" {
@@ -721,6 +725,7 @@ async fn blocked(
     branch: &str,
     checks: &Checks,
     has_threads: bool,
+    is_approved: bool,
     settings: &Settings<'_>,
 ) -> Result<Option<Blocker>> {
     #[derive(Deserialize)]
@@ -785,8 +790,10 @@ async fn blocked(
         if rule.required_review_thread_resolution && has_threads {
             return blocked("a review thread may have to be resolved first".into());
         }
-        if rule.required_approving_review_count > 0
-            || rule.require_code_owner_review
+        // GitHub's verdict may not cover the last two.
+        let is_approval_missing = !is_approved
+            && (rule.required_approving_review_count > 0 || rule.require_code_owner_review);
+        if is_approval_missing
             || rule.require_last_push_approval
             || !rule.required_reviewers.is_empty()
         {
@@ -2015,6 +2022,35 @@ mod tests {
             assert_eq!(world.with_app(0).0, Settled);
             assert_eq!(world.pulls(0).ci.len() == 1, is_ci);
         }
+    }
+
+    #[test]
+    fn a_review_that_was_given_isnt_missing() {
+        let state = |review: Value, rule: Value| {
+            let world = World::new();
+            world.change(PULL, json!({ "mergeable_state": "blocked" }));
+            world.answer(
+                RUNS,
+                runs(&[test_run(None), rabbit(Some("success"), "Finished")]),
+            );
+            let checks = json!({ "type": "required_status_checks", "parameters":
+                { "required_status_checks": [{ "context": "test" }] } });
+            let review_rule = json!({ "type": "pull_request", "parameters": rule });
+            world.answer(RULES, json!([checks, review_rule]));
+            let mut pull = example::pull("abc");
+            pull["reviewDecision"] = review;
+            world.graph.replace(example::reply(pull));
+            world.with_app(0);
+            world.pulls(0).ci.len() == 1
+        };
+        let count = json!({ "required_approving_review_count": 1 });
+        let owner = json!({ "require_code_owner_review": true });
+        assert!(state("APPROVED".into(), count.clone()));
+        assert!(state("APPROVED".into(), owner));
+        assert!(!state(Value::Null, count));
+        // GitHub's verdict may not say this.
+        let last = json!({ "require_last_push_approval": true });
+        assert!(!state("APPROVED".into(), last));
     }
 
     #[test]
