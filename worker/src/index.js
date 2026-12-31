@@ -21,6 +21,7 @@ import { signed } from "./events.js";
 import { Host } from "./host.js";
 import { shipPage } from "./ship.js";
 import DIFF from "./diff.js";
+import SYNTAX from "../build/syntax.txt";
 import LIVE from "./live.js";
 import VIEWS from "./saved-views.js";
 import { reportPreview } from "./report-preview.js";
@@ -38,7 +39,7 @@ const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "PO
 /** The name of a pull request, as "Hide" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
-const SCRIPTS = { "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS };
+const SCRIPTS = { "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /syntax.js": SYNTAX };
 
 export default {
   async scheduled(_controller, env) {

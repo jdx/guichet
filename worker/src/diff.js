@@ -39,6 +39,65 @@ async function showChecks() {
 }
 showChecks();
 
+// Show the plain patch first. Parse only expanded files and tour stops, one
+// file at a time. A slow grammar must never stall navigation or later files.
+let highlighter;
+let jobs = Promise.resolve();
+const excerpts = new WeakMap();
+function tokenize(file) {
+  return new Promise((resolve) => {
+    highlighter ??= new Worker("/syntax.js");
+    const stop = () => {
+      clearTimeout(timer);
+      highlighter.terminate();
+      highlighter = null;
+      resolve([]);
+    };
+    const timer = setTimeout(stop, 3000);
+    highlighter.onerror = stop;
+    highlighter.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      resolve(data);
+    };
+    highlighter.postMessage({ filename: file.filename, previous: file.previous_filename, patch: file.patch });
+  });
+}
+
+function paint(code, ranges) {
+  const lines = [...code.children];
+  let line, text, offset, fragment;
+  function finish() {
+    if (!line) return;
+    fragment.append(text.slice(offset));
+    for (const copy of excerpts.get(line) ?? []) copy.replaceChildren(fragment.cloneNode(true));
+    line.replaceChildren(fragment);
+  }
+  for (const [index, start, end, type] of ranges) {
+    if (line !== lines[index]) {
+      finish();
+      line = lines[index];
+      text = line.textContent;
+      offset = 0;
+      fragment = document.createDocumentFragment();
+    }
+    if (start > offset) fragment.append(text.slice(offset, start));
+    add(fragment, "span", text.slice(start, end)).className = "token " + type;
+    offset = end;
+  }
+  finish();
+}
+
+function highlight(file, fold, code) {
+  if (file.patch.length > 100_000 || !window.Worker) return;
+  const schedule = () => {
+    jobs = jobs.then(async () => paint(code, await tokenize(file))).catch(() => {
+      // The patch and tour stay readable if the browser blocks workers.
+    });
+  };
+  if (fold.open || [...code.children].some((line) => excerpts.has(line))) schedule();
+  else fold.addEventListener("toggle", schedule, { once: true });
+}
+
 // Only the reviewed patch can supply code. Match changed lines on the indicated
 // side of each hunk, so a deletion cannot point at an unrelated new line.
 function illustrate(file, fold, code) {
@@ -76,6 +135,8 @@ function illustrate(file, fold, code) {
       while (last + 1 < lines.length && last < index + 5 && !lines[last + 1].classList.contains("hunk")) last++;
       for (let i = first; i <= last; i++) {
         const copy = lines[i].cloneNode(true);
+        if (!excerpts.has(lines[i])) excerpts.set(lines[i], []);
+        excerpts.get(lines[i]).push(copy);
         if (i === index) copy.classList.add("focus-line");
         excerpt.append(copy);
       }
@@ -141,6 +202,7 @@ async function load() {
         } else if (line.startsWith("@@")) span.className = "hunk";
       }
       illustrate(file, fold, code);
+      highlight(file, fold, code);
       if (plus !== file.additions || minus !== file.deletions) add(fold, "p", "The patch looks incomplete. Check Files on GitHub.");
     }
     if (!data.more) {
