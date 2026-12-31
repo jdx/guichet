@@ -21,6 +21,45 @@ GitHub.
   cd guichet
   ```
 
+## Quick start for public repositories
+
+For a fresh installation, use a GitHub App and your own Cloudflare account.
+You can follow public issues and discussions without a personal GitHub token.
+The setup command needs Bash and OpenSSL on macOS or Linux. If you already
+have a Worker named `guichet`, a CLI token or a configuration file, use
+[the manual steps](#the-worker) instead.
+
+1. [Create a private GitHub App](https://github.com/settings/apps/new?url=https://guichet.jdx.dev&public=false&webhook_active=false).
+   Leave the webhook off for now. Give it read-only access to **Metadata**,
+   **Issues** and **Discussions**. Note its numeric **App ID**, generate a
+   private key and choose **Install App**. Select the public repositories
+   you want to follow.
+2. In the checkout, sign in to Cloudflare and run setup on your own computer.
+
+   ```bash
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler login
+   mise run setup-feeds
+   ```
+
+   Enter your Cloudflare account ID, GitHub App ID and the path to the downloaded
+   PEM file. Review the account before confirming. The command deploys the Worker
+   and D1, sends the App ID and key to Cloudflare, and creates `token` and
+   `config.toml` in your [CLI configuration directory](#the-worker). Keep the
+   key private. If deployment fails, keep the generated token and follow the
+   manual steps below from the failed step.
+3. Install the CLI and check discovery. The first scheduled check can take
+   several minutes. Check **Repository feeds** in the status output for progress.
+
+   ```bash
+   cargo install --locked --path crates/guichet
+   guichet status
+   guichet feed
+   ```
+
+For faster updates, [enable events](#events) using the webhook URL printed at
+setup. To browse in a browser, [protect a custom domain with Access](page.md#open-it-for-yourself)
+and open `/activity`. Keep the `workers.dev` address available to the CLI and GitHub.
+
 ## The Worker
 
 For [repository feeds](#repository-feeds) alone, skip steps 1 and 2. You can add the

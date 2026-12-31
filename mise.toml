@@ -44,6 +44,12 @@ description = "Compile the Rust code of the Worker"
 tools = { "github:wasm-bindgen/wasm-bindgen" = "0.2.131" }
 run = "worker/build.sh"
 
+[tasks.setup-feeds]
+description = "Set up public repository feeds on a new Cloudflare Worker"
+depends = ["build-worker"]
+tools = { node = "24", "npm:wrangler" = "4.177.0" }
+run = "node worker/setup.mjs"
+
 [tasks.deploy-worker]
 description = "Deploy the Worker and its database to Cloudflare"
 depends = ["build-worker"]
