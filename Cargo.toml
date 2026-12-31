@@ -19,6 +19,7 @@ guichet-store = { version = "=0.3.0", path = "crates/guichet-store" }
 jdx-err = "0.1"
 jiff = { version = "1", features = ["serde"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

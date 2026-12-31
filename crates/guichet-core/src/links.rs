@@ -3,6 +3,7 @@
 
 use crate::topic::visible_body;
 use crate::{Item, Link};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
 /// GitHub closes an issue with these.
@@ -29,18 +30,8 @@ impl Links {
         for link in closes.into_iter().filter_map(Link::parse) {
             links.add(repo, link);
         }
-        let body = without_code(&without_blocks(&visible_body(body)));
-        for line in body.lines() {
-            // The action takes every such line for code. For GitHub, it can be in a list.
-            let is_indented = line.starts_with("    ") || line.starts_with('\t');
-            let start = line.trim_start();
-            let is_entry = ["- ", "* ", "+ "]
-                .iter()
-                .any(|mark| start.starts_with(mark));
-            if start.starts_with('>') || is_indented && !is_entry {
-                continue;
-            }
-            let words: Vec<_> = line.split_whitespace().collect();
+        for line in plain_lines(&visible_body(body)) {
+            let words: Vec<_> = line.text.split_whitespace().collect();
             for pair in words.windows(2) {
                 let word = pair[0].trim_start_matches(|c: char| !c.is_alphanumeric());
                 let word = word.strip_suffix(':').unwrap_or(word).to_lowercase();
@@ -52,8 +43,9 @@ impl Links {
                     true => Link::parse(&format!("{repo}{to}")),
                     false => Link::parse(to),
                 };
+                // The action takes an indented line for code, also in a list.
                 let is_enough = |link: &Link| {
-                    !link.discussion || !is_indented && matches!(&*word, "refs" | "fixes")
+                    !link.discussion || !line.is_indented && matches!(&*word, "refs" | "fixes")
                 };
                 if let Some(link) = link.filter(is_enough) {
                     links.add(repo, link);
@@ -83,60 +75,46 @@ impl Links {
     }
 }
 
-/// A text without blocks of code. A block only ends with a fence like the one that it began with.
-fn without_blocks(text: &str) -> String {
-    let mut open: Option<(char, usize)> = None;
-    let lines = text.lines().map(|line| {
-        let start = line.trim_start();
-        let mark = start.chars().next().filter(|c| matches!(c, '`' | '~'));
-        let length = |mark| start.len() - start.trim_start_matches(mark).len();
-        let fence = mark.map(|mark| (mark, length(mark), &start[length(mark)..]));
-        match (open, fence) {
-            (None, Some((mark, length, info)))
-                if length >= 3 && !(mark == '`' && info.contains('`')) =>
-            {
-                open = Some((mark, length));
-                ""
-            }
-            (None, _) => line,
-            (Some((begun, least)), Some((mark, length, rest)))
-                if mark == begun && length >= least && rest.trim().is_empty() =>
-            {
-                open = None;
-                ""
-            }
-            (Some(_), _) => "",
-        }
-    });
-    lines.collect::<Vec<_>>().join("\n")
+/// A line of plain text in Markdown.
+#[derive(Default)]
+struct Line {
+    text: String,
+    /// It begins as code does. In a list, it can be text all the same.
+    is_indented: bool,
 }
 
-/// A text with a mark in place of each code within a paragraph. It ends with as many backticks as
-/// it began with.
-fn without_code(text: &str) -> String {
-    let run = |text: &str| text.len() - text.trim_start_matches('`').len();
-    let mut out = String::with_capacity(text.len());
-    let mut left = text;
-    while let Some(at) = left.find('`') {
-        let length = run(&left[at..]);
-        let after = &left[at + length..];
-        let paragraph = &after[..after.find("\n\n").unwrap_or(after.len())];
-        let mut end = None;
-        let mut from = 0;
-        while let Some(next) = paragraph[from..].find('`') {
-            let found = run(&paragraph[from + next..]);
-            from += next + found;
-            if found == length {
-                end = Some(from);
-                break;
+/// What Markdown shows as plain text: no code, quotes or HTML. A mark is in place of whatever
+/// else is within a line, so that the words around it don't look like neighbors.
+fn plain_lines(markdown: &str) -> Vec<Line> {
+    let mut lines = vec![Line::default()];
+    let mut hidden = 0;
+    let mut end = 0;
+    for (event, range) in Parser::new(markdown).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::CodeBlock(_)) => hidden += 1,
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::CodeBlock) => hidden -= 1,
+            Event::Text(_) if hidden == 0 => {
+                let is_new = lines.last().is_none_or(|line| line.text.is_empty());
+                if is_new || markdown[end..range.start].contains('\n') {
+                    let begin = markdown[..range.start].rfind('\n').map_or(0, |at| at + 1);
+                    let start = &markdown[begin..range.start];
+                    lines.push(Line {
+                        text: String::new(),
+                        is_indented: start.starts_with("    ") || start.starts_with('\t'),
+                    });
+                }
+                if let Some(line) = lines.last_mut() {
+                    if range.start > end {
+                        line.text.push_str(" ` ");
+                    }
+                    line.text.push_str(&markdown[range.clone()]);
+                }
+                end = range.end;
             }
+            _ => {}
         }
-        out.push_str(&left[..at]);
-        out.push_str(" ` ");
-        // Without an end, it begins no code.
-        left = &after[end.unwrap_or(0)..];
     }
-    out + left
+    lines
 }
 
 #[cfg(test)]
@@ -170,6 +148,13 @@ mod tests {
             "- Work:\n    - Refs #7".into(),
             "```a``` is code. Refs #7".into(),
             "~~~\na\n~~~~\nRefs #7".into(),
+            "    ```\n\nRefs #7".into(),
+            "- ```sh\n  a\n  ```\n\nRefs #7".into(),
+            "# Summary `\nRefs #7\n`".into(),
+            "A `\n- Refs #7\n- `".into(),
+            "Text\n    `a\nb` refs #7".into(),
+            "<!-- a form --> Refs #7".into(),
+            "Refs Example/widget#7 and `a_b`".into(),
         ] {
             assert!(has("Issue", &body), "{body}");
             assert!(!has("Discussion", &body), "{body}");
@@ -219,6 +204,10 @@ mod tests {
                 format!("```\n``` a\nFixes {link}\n```"),
                 format!("> Fixes {link}"),
                 format!("    Fixes {link}"),
+                format!("    - Fixes {link}"),
+                format!("- ```\n  Fixes {link}\n  ```"),
+                format!("> Like:\nFixes {link}"),
+                format!("<pre>\nFixes {link}\n</pre>"),
             ] {
                 assert!(!has("Issue", &body) && !has("Discussion", &body), "{body}");
             }
