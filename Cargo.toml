@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -12,9 +12,9 @@ repository = "https://github.com/jdx/guichet"
 publish = false
 
 [workspace.dependencies]
-guichet-core = { version = "=0.1.0", path = "crates/guichet-core" }
-guichet-github = { version = "=0.1.0", path = "crates/guichet-github" }
-guichet-store = { version = "=0.1.0", path = "crates/guichet-store" }
+guichet-core = { version = "=0.2.0", path = "crates/guichet-core" }
+guichet-github = { version = "=0.2.0", path = "crates/guichet-github" }
+guichet-store = { version = "=0.2.0", path = "crates/guichet-store" }
 
 jdx-err = "0.1"
 jiff = { version = "1", features = ["serde"] }
