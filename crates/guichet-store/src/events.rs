@@ -92,6 +92,14 @@ impl Store {
             .batch(&[
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
                 sql!(
+                    "DELETE FROM activity_comments WHERE reviewed=0 AND updated < ?1",
+                    (now - KEPT).as_millisecond()
+                ),
+                sql!(
+                    "DELETE FROM activity_pulls WHERE updated < ?1",
+                    (now - KEPT).as_millisecond()
+                ),
+                sql!(
                     "DELETE FROM rings WHERE rung_at < ?1",
                     (now - RUNG).as_millisecond(),
                 ),

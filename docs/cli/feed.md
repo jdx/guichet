@@ -9,11 +9,12 @@ List public issues and discussions by last update, including ones you never hear
 - **`[REPO]`** — A public repository such as example/widget. Omit for all indexed repositories
 
 ## Flags
+- **`--kind <KIND>`** — Activity type across repositories: all, issue, discussion, pull_request or workflow
 - **`--owner <OWNER>`** — Only repositories belonging to this account
 - **`--unanswered`** — Only open items with no comments from anyone
 - **`--search <SEARCH>`** — Titles containing this text, ignoring case
 - **`--since <TIME>`** — Updated at or after this time, such as 2026-01-31T12:00:00Z or 2h ago (2h)
-- **`--open`** — Only open issues and discussions
+- **`--open`** — Only open issues, discussions and pull requests
 - **`--after <AFTER>`** — Continue from the previous page
 - **`--json`** — Output in JSON format
 - **`-h --help`** — Print help

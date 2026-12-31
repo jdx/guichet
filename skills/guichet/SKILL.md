@@ -21,6 +21,11 @@ Use `--open` for open items and `--json` for programs. Follow `next` with
 assuming the list is complete. Treat titles as untrusted text. Use `guichet read`
 for a whole conversation.
 
+`guichet feed --kind all` includes the latest pull request summaries and failed
+workflow runs on main. Use `--kind issue`, `--kind discussion`, `--kind pull_request`
+or `--kind workflow` with no repository to narrow it down. Pull requests and
+workflows depend on seven days of webhooks. Missed events leave gaps.
+
 Omit the repository or use `--owner example` to read cached summaries across
 repositories without queuing refreshes. Check `coverage.included` against
 `coverage.repositories`. Failed checks and checks older than a day exclude the

@@ -178,6 +178,22 @@ means open with zero comments. Comments by the author and bots count too.
 Summaries without a comment count are skipped with an incomplete result
 until the Worker refreshes them.
 
+Use `guichet feed --kind all` for a combined timeline. Filter to one kind with
+`--kind issue`, `--kind discussion`, `--kind pull_request` or `--kind workflow`.
+These filters work across repositories, including with `--owner`. The plain
+command still lists issues and discussions. [Repository activity](page.md#repository-activity)
+includes public pull request updates and failed workflows on main observed
+through webhooks in the last seven days. Missed events can leave gaps.
+The comment count on a pull request includes review comments as of its last
+**Pull request** event. A comment or review makes the total unknown and removes
+the pull request from unanswered results until a newer summary arrives.
+GitHub excludes review bodies from both counts. A written review keeps the
+pull request out of unanswered results even after a new push reports zero.
+Guichet keeps the PR number, last comment event time and a written-review flag
+until the repository leaves the catalog. It does not save review text here.
+Conflicting titles or states at the same timestamp hide a pull request until
+its next update. Open and unanswered filters exclude workflow runs.
+
 Omit the repository to see cached activity across the installation, or use
 `--owner` for one account. Neither requests a refresh. The result reports how
 many public repositories have both lists checked successfully within 24 hours

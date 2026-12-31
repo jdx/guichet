@@ -252,6 +252,12 @@ a notification. It shows how many repositories are included and warns about
 incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
+Choose a kind or leave **All activity** selected to include pull requests and
+failed workflows on main in the same order. Those two sources rely on webhooks
+from the past seven days. Guichet shows the last pull request summary received
+and the latest [workflow result](#failed-workflows-on-main) if it failed.
+Missed deliveries can leave entries missing or out of date.
+
 Search by title, limit the results to an owner, or choose a start date in UTC.
 **Open without comments** counts comments by anyone, including bots and the
 author. Select a title to read the conversation on GitHub. **Older activity**
