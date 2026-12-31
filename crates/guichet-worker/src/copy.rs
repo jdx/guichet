@@ -16,8 +16,8 @@ use guichet_github::GitHub;
 use guichet_store::{Known, Shared, Store};
 use jdx_err::{Result, WrapErr, bail};
 use jiff::{SignedDuration, Timestamp};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use std::cell::Cell;
 use std::time::Duration;
@@ -35,7 +35,7 @@ const UNTIL_MERGEABLE: Duration = Duration::from_secs(3);
 const LATE: SignedDuration = SignedDuration::from_secs(12);
 
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
-    headRefName baseRefName updatedAt mergeCommit{oid} \
+    headRefName baseRefName updatedAt mergeCommit{oid} autoMergeRequest{enabledAt} \
     baseRepository{defaultBranchRef{name}}";
 pub(crate) const POST: &str = "databaseId author{login __typename} body url createdAt publishedAt \
     lastEditedAt";
@@ -118,6 +118,8 @@ struct Head {
     base_ref_name: String,
     updated_at: Timestamp,
     merge_commit: Option<MergeCommit>,
+    #[serde(default, deserialize_with = "is_there")]
+    auto_merge_request: Option<bool>,
     base_repository: Option<BaseRepository>,
     /// See [`public_pull`].
     #[serde(default)]
@@ -129,6 +131,12 @@ struct Head {
 struct Merge {
     mergeable: String,
     merge_state_status: String,
+}
+
+/// Whether GitHub says that there is one. With `serde(default)`, a missing field is `None`.
+pub(crate) fn is_there<'de, D: Deserializer<'de>>(from: D) -> Result<Option<bool>, D::Error> {
+    let found = Option::<IgnoredAny>::deserialize(from)?;
+    Ok(Some(found.is_some()))
 }
 
 #[derive(Deserialize)]
@@ -732,6 +740,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         head_at,
         updated_at: about.updated_at,
         merge_commit: about.merge_commit.map(|commit| commit.oid),
+        auto_merge: about.auto_merge_request,
         checks: contexts.into_iter().map(Context::check).collect(),
         threads,
         reviews: (reviews.into_iter())
@@ -967,6 +976,7 @@ pub(crate) mod example {
             "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": null,
             "headRefName": "topic", "baseRefName": "main",
             "baseRepository": { "defaultBranchRef": { "name": "main" } }, "headRefOid": head, "updatedAt": "2027-01-15T07:00:00Z",
+            "autoMergeRequest": null,
             "commits": checks(head, json!([check("COMPLETED", Some("SUCCESS"))])),
             "reviewThreads": page(json!([])), "reviews": page(json!([])), "comments": page(json!([])) })
     }
@@ -1202,6 +1212,19 @@ mod tests {
             fake.problem(),
             "GitHub answered 403: API rate limit exceeded"
         );
+    }
+
+    #[test]
+    fn a_copy_says_whether_auto_merge_is_on() {
+        let on = json!({ "autoMergeRequest": { "enabledAt": "2027-01-15T07:00:00Z" } });
+        assert_eq!(Fake::new([reply(with(on))]).copy().auto_merge, Some(true));
+        assert_eq!(
+            Fake::new([reply(pull(HEAD))]).copy().auto_merge,
+            Some(false)
+        );
+        let mut unsaid = pull(HEAD);
+        unsaid.as_object_mut().unwrap().remove("autoMergeRequest");
+        assert_eq!(Fake::new([reply(unsaid)]).copy().auto_merge, None);
     }
 
     #[test]

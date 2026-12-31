@@ -58,6 +58,10 @@ pub struct PullCopy {
     /// The commit that it became, if it is merged. A copy from an older guichet has none.
     #[serde(default)]
     pub merge_commit: Option<String>,
+    /// GitHub merges it by itself once nothing that it requires is left. `None` if the copy is from
+    /// a guichet that didn't ask.
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
     /// Whether it goes into the default branch, so that it isn't on top of another one.
     #[serde(default)]
     pub into_default: bool,
@@ -275,6 +279,10 @@ impl PullCopy {
         other.updated_at = self.updated_at;
         if self.head == other.head {
             other.head_at = self.head_at;
+        }
+        // Only one of them says it.
+        if self.auto_merge.is_none() || other.auto_merge.is_none() {
+            other.auto_merge = self.auto_merge;
         }
         let found_out = self.mergeable == "UNKNOWN" && other.mergeable != "CONFLICTING";
         if other.mergeable == "UNKNOWN" || found_out {
@@ -538,6 +546,7 @@ mod tests {
             head_at: at(0),
             updated_at: at(0),
             merge_commit: None,
+            auto_merge: Some(false),
             into_default: true,
             checks,
             threads: Vec::new(),
@@ -747,6 +756,13 @@ mod tests {
         assert!(!unknown.differs(&one));
         other.mergeable = "CONFLICTING".into();
         assert!(unknown.differs(&other));
+
+        let mut automatic = one.clone();
+        automatic.auto_merge = Some(true);
+        assert!(one.differs(&automatic) && automatic.differs(&one));
+        // A copy from an older guichet doesn't say it.
+        automatic.auto_merge = None;
+        assert!(!one.differs(&automatic) && !automatic.differs(&one));
     }
 
     /// For how many seconds the copy answers such a request.

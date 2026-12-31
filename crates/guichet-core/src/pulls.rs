@@ -144,6 +144,14 @@ pub struct Facts {
     pub finished: bool,
     /// The user has approved the newest commit.
     pub approved: bool,
+    /// The user still has to approve the newest commit before GitHub merges it. `None` if guichet
+    /// didn't find out, because more than CI was left.
+    #[serde(default)]
+    pub needs_approval: Option<bool>,
+    /// GitHub merges it by itself once nothing that it requires is left. `None` if GitHub didn't
+    /// say, or the look was by a version that didn't ask.
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
     /// The review bots that have a check on the newest commit, finished or not, and when
     /// it began.
     pub reviewers: BTreeMap<String, Timestamp>,
@@ -258,6 +266,11 @@ pub fn is_stuck(
 }
 
 impl Facts {
+    /// Nobody has to do anything once CI passes. What isn't known counts as something to do.
+    pub fn merges_itself(&self) -> bool {
+        self.auto_merge == Some(true) && self.needs_approval == Some(false)
+    }
+
     /// At the last look, GitHub may not have shown everything about the last change yet.
     pub fn is_fresh(&self) -> bool {
         self.looked_at < self.settled_at()
@@ -292,6 +305,8 @@ mod tests {
             release: false,
             finished: true,
             approved: false,
+            needs_approval: Some(false),
+            auto_merge: Some(false),
             reviewers: BTreeMap::from([("Reviewer".into(), at(NOW - 8000))]),
             checks: Vec::new(),
             talk: Talk {

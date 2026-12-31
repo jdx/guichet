@@ -77,7 +77,7 @@ button:disabled { opacity: .65; cursor: default; }
 .enhanced .selected { background: color-mix(in srgb, var(--act) 8%, var(--page)); box-shadow: inset 3px 0 var(--act); }
 .enhanced :is([id^="more-"], #work, #rest) > summary, .filtering :is(.all, .all + p, .empty:not(#no-results)) { display: none; }
 .filtering section:not(:has(.row:not([hidden]))), .filtering details:not(:has(:is(.row, li):not([hidden]))) { display: none; }
-.enhanced #rest::before { content: "Not ready"; display: block; margin: 1.6rem .8rem .5rem; font-weight: 600; }
+.enhanced #rest::before { content: "Other pull requests"; display: block; margin: 1.6rem .8rem .5rem; font-weight: 600; }
 #detail { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 1.35rem; }
 #detail > small { color: var(--act); }
 h3 { margin: .65rem 0 1rem; }

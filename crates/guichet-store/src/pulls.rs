@@ -22,6 +22,9 @@ const BEHIND: SignedDuration = SignedDuration::from_mins(5);
 /// GitHub shows, so this isn't right away.
 const CHANGED: SignedDuration = SignedDuration::from_mins(2);
 
+/// GitHub may not show a change yet when it sends the event.
+const EVENT_SETTLES: SignedDuration = SignedDuration::from_secs(10);
+
 /// An open pull request of the user, as GitHub's search lists it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Found {
@@ -74,6 +77,11 @@ pub struct Pull {
     pub why: Vec<String>,
     pub updated: Timestamp,
     pub approved: bool,
+    /// GitHub's auto-merge is on. `None` if guichet doesn't know.
+    pub auto_merge: Option<bool>,
+    /// It would be ready or have only CI left, but it needs nothing from the user, because GitHub
+    /// merges it. So it is with the others.
+    pub merges_itself: bool,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
     /// The open pull requests that it is on top of, the nearest first. Its commits contain
@@ -106,6 +114,8 @@ struct Placed {
     repo: String,
     number: u64,
     below: Option<Vec<u64>>,
+    /// GitHub merges it once nothing else is left.
+    is_automatic: bool,
     pull: Pull,
 }
 
@@ -180,6 +190,19 @@ fn stack(pulls: &mut [Placed]) {
             placed.list = list;
             placed.pull.state = PullState::Settled;
             placed.pull.why.push(why);
+        }
+    }
+}
+
+/// Take those off the lists that GitHub merges by itself. This is after [`stack`], because what is on
+/// top of one isn't worse off for it.
+fn let_go(pulls: &mut [Placed]) {
+    for placed in pulls {
+        if placed.is_automatic && matches!(placed.list, List::Ready | List::Ci) {
+            placed.list = List::Rest;
+            placed.pull.merges_itself = true;
+            let why = "it merges by itself, because auto-merge is on";
+            placed.pull.why.push(why.into());
         }
     }
 }
@@ -366,6 +389,20 @@ impl Store {
         Ok(())
     }
 
+    /// Look at it again soon, because GitHub said that something has changed that doesn't count as an
+    /// update there. This always changes `due_at`, so that a look that has already begun doesn't count.
+    pub async fn look_again(&self, repo: &str, number: u64, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE pulls SET due_at = ?3 WHERE repo = ?1 AND number = ?2",
+                repo,
+                number as i64,
+                (now + EVENT_SETTLES).as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
     /// A look failed, so nothing is certain anymore. Try again at `again`.
     pub async fn pull_failed(&self, at: &DuePull, error: &str, again: Timestamp) -> Result<()> {
         self.db
@@ -498,6 +535,8 @@ impl Store {
                 why: blockers.iter().map(Blocker::to_string).collect(),
                 updated,
                 approved: facts.as_ref().is_some_and(|f| f.approved),
+                auto_merge: facts.as_ref().and_then(|f| f.auto_merge),
+                merges_itself: false,
                 onto: facts.as_ref().and_then(|f| f.onto.clone()),
                 below: Vec::new(),
                 size: facts.as_ref().and_then(|f| f.size),
@@ -507,12 +546,14 @@ impl Store {
                 list,
                 repo: row.repo,
                 number: row.number,
+                is_automatic: facts.as_ref().is_some_and(Facts::merges_itself),
                 // Nothing is below one that goes into the default branch.
                 below: facts.and_then(|f| f.below.or(f.onto.is_none().then(Vec::new))),
                 pull,
             });
         }
         stack(&mut placed);
+        let_go(&mut placed);
         for Placed { list, pull, .. } in placed {
             match list {
                 List::Ready => pulls.ready.push(pull),
@@ -566,6 +607,8 @@ mod tests {
             release: false,
             finished: true,
             approved: false,
+            needs_approval: Some(false),
+            auto_merge: Some(false),
             reviewers: BTreeMap::from([("reviewer".into(), at(updated))]),
             checks,
             talk: Talk {
@@ -711,6 +754,100 @@ mod tests {
         let circle = lists(&|f, n| f.below = Some(vec![n % 3 + 1]));
         assert!(circle.ready.iter().all(|pull| pull.below.len() == 2));
         assert_eq!(circle.ready.len(), 3);
+    }
+
+    #[test]
+    fn one_that_merges_by_itself_needs_nothing() {
+        let lists = |change: &dyn Fn(&mut Facts)| {
+            let store = Store::in_memory().unwrap();
+            let old = NOW - 14_400;
+            search(&store, &[1], old, NOW);
+            let mut facts = seen(NOW, old, Vec::new());
+            facts.auto_merge = Some(true);
+            change(&mut facts);
+            let at_pull = due(&store, NOW).remove(0);
+            ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
+            ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap()
+        };
+        let which = |all: &Pulls| [&all.ready, &all.ci, &all.stuck, &all.rest].map(Vec::len);
+        let running = |facts: &mut Facts| facts.checks = vec![Blocker::ChecksRunning(1)];
+        let itself = "it merges by itself, because auto-merge is on";
+
+        let all = lists(&|_| ());
+        assert_eq!(which(&all), [0, 0, 0, 1]);
+        assert_eq!(all.rest[0].why, [itself]);
+        assert!(all.rest[0].merges_itself);
+        assert_eq!(all.rest[0].auto_merge, Some(true));
+        let all = lists(&running);
+        assert_eq!(which(&all), [0, 0, 0, 1]);
+        assert_eq!(all.rest[0].why, ["1 check still running", itself]);
+
+        // Off or unknown, for auto-merge and for whether the user has to approve it.
+        let kept: [&dyn Fn(&mut Facts); 4] = [
+            &|f| f.auto_merge = Some(false),
+            &|f| f.auto_merge = None,
+            &|f| f.needs_approval = Some(true),
+            &|f| f.needs_approval = None,
+        ];
+        for change in kept {
+            let all = lists(change);
+            assert_eq!(which(&all), [1, 0, 0, 0]);
+            assert!(!all.ready[0].merges_itself);
+            let all = lists(&|f| (change(f), running(f)).1);
+            assert_eq!(which(&all), [0, 1, 0, 0]);
+            assert_eq!(all.ci[0].why, ["1 check still running"]);
+        }
+
+        // Auto-merge doesn't finish these.
+        for blocker in [
+            Blocker::ChecksFailed(vec!["test".into()]),
+            Blocker::Conflict,
+            Blocker::Threads(1),
+            Blocker::Findings("reviewer".into()),
+        ] {
+            let all = lists(&|f| f.checks = vec![Blocker::ChecksRunning(1), blocker.clone()]);
+            assert_eq!(which(&all), [0, 0, 1, 0], "{blocker}");
+            assert!(!all.stuck[0].merges_itself);
+            assert!(!all.stuck[0].why.contains(&itself.into()));
+        }
+    }
+
+    #[test]
+    fn what_is_on_top_of_one_that_merges_by_itself_stays() {
+        let store = Store::in_memory().unwrap();
+        let old = NOW - 9000;
+        search(&store, &[1, 2], old, NOW);
+        for at_pull in due(&store, NOW) {
+            let is_lower = at_pull.number == 1;
+            let mut facts = seen(NOW, old, Vec::new());
+            facts.auto_merge = Some(is_lower);
+            if !is_lower {
+                (facts.onto, facts.below) = (Some("other".into()), Some(vec![1]));
+            }
+            ready(store.looked_at_pull(&at_pull, &facts, at(NOW + 600))).unwrap();
+        }
+        let all = ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap();
+        assert_eq!(names(&all.rest), ["example/widget#1"]);
+        assert_eq!(names(&all.ready), ["example/widget#2"]);
+    }
+
+    #[test]
+    fn an_event_can_make_one_due() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1, 2], 100, 1000);
+        for at_pull in due(&store, 1000) {
+            ready(store.looked_at_pull(&at_pull, &seen(1000, 100, vec![]), at(5000))).unwrap();
+        }
+        ready(store.look_again("example/widget", 1, at(2000))).unwrap();
+        assert!(due(&store, 2009).is_empty());
+        let slow = due(&store, 2010).remove(0);
+        assert_eq!((slow.number, due(&store, 2010).len()), (1, 1));
+        // That look has begun, and may not have seen what the next event is about.
+        ready(store.look_again("example/widget", 1, at(2011))).unwrap();
+        ready(store.looked_at_pull(&slow, &seen(2010, 100, vec![]), at(5000))).unwrap();
+        assert!(due(&store, 2020).is_empty());
+        let again = due(&store, 2021).remove(0);
+        assert_eq!(again.facts.unwrap().looked_at, at(1000));
     }
 
     #[test]

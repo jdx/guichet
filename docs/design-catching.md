@@ -254,7 +254,8 @@ Of an event, guichet stores only its kind, as a number for each hour. If it is a
 pull request in a public repository, guichet also keeps its
 name and number and the time, for about an hour, to know which
 [copies](design-work-items.md#a-copy-for-everyone) are old. A check doesn't always name its pull
-request, such as one from a fork, so for checks guichet keeps the commit too. Catching
+request, such as one from a fork, so for checks guichet keeps the commit too. If auto-merge was turned
+on or off, guichet also [looks at that pull request](design-work-items.md#auto-merge) again soon. Catching
 doesn't use events, because GitHub sends none for notifications and doesn't repeat one that failed.
 
 ### Security advisories
