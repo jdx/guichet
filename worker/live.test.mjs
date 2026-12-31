@@ -150,7 +150,11 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelector("#activity-status").textContent.includes("failed")');
     assert.ok(await run('document.querySelector("#activity-results").textContent.includes("Arrived")'));
     world.down = false;
+    await run('document.querySelector("#activity-results a").focus({ preventScroll: true })');
     world.activity = [];
+    await until('!document.querySelector("#activity-show").hidden');
+    assert.equal(await run('document.activeElement.textContent'), "Arrived");
+    await run('document.querySelector("#activity-show").click()');
     await until('document.querySelector("#activity-results .empty") !== null');
     await run(toggle);
     const older = await browser.tab(world.origin + path + "&after=1.1.issue.example/widget");
