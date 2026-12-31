@@ -316,6 +316,12 @@ from the past seven days. Guichet shows the last pull request summary received
 and the latest [workflow result](#failed-workflows-on-main) if it failed.
 Missed deliveries can leave entries missing or out of date.
 
+The first page checks the cached feed every minute while the tab is visible.
+It updates in place and keeps your draft filters. When you scroll down, focus
+a result or select text, choose **Show updates** to see changes. Use **Pause**
+to stop checking and **Resume** to check immediately. Older pages stay still.
+If a check fails, the previous results stay visible with a warning.
+
 Search by title, limit the results to an owner, or choose a start date in UTC.
 **Open without comments** counts comments by anyone, including bots and the
 author. Select a title to read the conversation on GitHub. **Older activity**

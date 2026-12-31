@@ -32,15 +32,19 @@ export async function activity(params, timeZone, read) {
       <button>Save view</button></form>
     <p id="view-feedback" class="note" role="status"></p>
     <script type="module" src="/saved-views.js"></script>`;
+  const after = params.get("after") || undefined;
+  const live = after ? "" : `<div class="note buttons" hidden>
+    <button id="activity-toggle">Pause</button><button id="activity-show" hidden>Show updates</button>
+    <span id="activity-status" role="status">Updates every minute</span>
+    </div><script type="module" src="/activity-live.js"></script>`;
   const send = (status, body) => respond(status, nonce, whole(title, nonce,
     `<header class="top"><b>guichet</b><nav aria-label="Work"><a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity" aria-current="page">Activity</a></nav></header>`
-    + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${views}${body}</div>`, false));
+    + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${views}${status === 200 ? live : ""}<div id="activity-results">${body}</div></div>`, false));
   const search = params.get("search")?.trim() || undefined;
   const owner = params.get("owner")?.trim() || undefined;
   const since = params.get("since") || undefined;
   const kind = params.get("kind") || "all";
   const state = params.get("state") || "all";
-  const after = params.get("after") || undefined;
   const kinds = [...KINDS].map(([value, label]) =>
     `<option value="${value}"${kind === value ? " selected" : ""}>${label}</option>`).join("");
   const options = [...STATES].map(([value, label]) =>

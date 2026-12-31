@@ -56,6 +56,8 @@ h2 { padding: .6rem .8rem; border-block: 1px solid var(--line); background: var(
 #stuck, #ci, #ready, #waiting, #deployments { scroll-margin-top: 1rem; }
 section + section { margin-top: 1.6rem; }
 .note, .buttons { margin: .65rem 0; }
+.activity .buttons { gap: .6rem; flex-wrap: wrap; }
+.activity .buttons:has(#activity-show:not([hidden])) { position: sticky; top: 0; z-index: 1; background: var(--page); }
 .doubt { background: var(--doubt-bg); color: var(--doubt); padding: .9rem 1rem; margin-top: .75rem; border-radius: 6px; }
 .doubt a { color: inherit; }
 summary { cursor: pointer; padding: .9rem .6rem; font-weight: 550; }

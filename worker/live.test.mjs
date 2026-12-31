@@ -53,15 +53,18 @@ async function visit(t, items, size) {
     if (request.url === "/syntax.js") {
       return new Response(await readFile(new URL("build/syntax.txt", import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
-    if (["/live.js", "/diff.js", "/saved-views.js"].includes(request.url)) {
+    if (["/live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/ship-status") {
       return Response.json({ head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
     }
     if (request.url.startsWith("/activity")) {
+      world.activityRequests ??= [];
+      world.activityRequests.push(request.url);
+      if (world.down) return new Response("down", { status: 503 });
       return activity(new URL(request.url, "https://example.org").searchParams, "UTC",
-        () => ({ coverage: { repositories: 1, included: 1, stale: 0 }, entries: [] }));
+        () => ({ coverage: { repositories: 1, included: 1, stale: 0 }, entries: world.activity ?? [] }));
     }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
     if (request.url === "/merge/plan") return Response.json({
@@ -124,10 +127,97 @@ async function eventually(check, what) {
 }
 const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
 const TOUCH = `window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`;
+// The page intentionally makes no visible change while a pointer is down.
+const TRACK_REFRESH = FASTER + `{
+  const parse = DOMParser.prototype.parseFromString;
+  DOMParser.prototype.parseFromString = function (...args) {
+    const page = parse.apply(this, args);
+    window.fetchedResult = page.querySelector("#activity-results .title")?.textContent;
+    return page;
+  };
+}`;
 const top = (id) => `document.getElementById("${id}").getBoundingClientRect().top`;
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("activity refresh keeps filters, can pause and survives an outage", async (t) => {
+    const world = await visit(t, []);
+    const path = "/activity?owner=example&kind=issue";
+    const { run, until } = await browser.tab(world.origin + path, { script: FASTER });
+    await run('document.querySelector("[name=search]").value = "draft"');
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
+    await until('document.querySelector("#activity-results").textContent.includes("Arrived")');
+    assert.equal(await run('document.querySelector("[name=search]").value'), "draft");
+    assert.ok(world.activityRequests.every(url => url === path));
+    const toggle = 'document.querySelector("#activity-toggle").click()';
+    await run(toggle);
+    const count = world.activityRequests.length;
+    await sleep(1100);
+    assert.equal(world.activityRequests.length, count);
+    world.down = true;
+    await run(toggle);
+    await until('document.querySelector("#activity-status").textContent.includes("failed")');
+    assert.ok(await run('document.querySelector("#activity-results").textContent.includes("Arrived")'));
+    world.down = false;
+    await run('document.querySelector("#activity-results a").focus({ preventScroll: true })');
+    world.activity = [];
+    await until('!document.querySelector("#activity-show").hidden');
+    assert.equal(await run('document.activeElement.textContent'), "Arrived");
+    await run('document.querySelector("#activity-show").focus()');
+    world.down = true;
+    await until('document.querySelector("#activity-status").textContent.includes("failed")');
+    assert.ok(await run('!document.querySelector("#activity-show").hidden'));
+    await run('document.querySelector("#activity-show").click()');
+    await until('document.querySelector("#activity-results .empty") !== null');
+    assert.ok(await run('document.querySelector("#activity-status").textContent.includes("failed")'));
+    await run(toggle);
+    const older = await browser.tab(world.origin + path + "&after=1.1.issue.example/widget");
+    assert.ok(await older.run('!document.querySelector("#activity-toggle")'));
+  });
+
+  test("activity waits through touch activation and focus on the refresh controls", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = await browser.tab(world.origin + "/activity", { script: TRACK_REFRESH });
+    await run('document.querySelector("#activity-results").dispatchEvent(new PointerEvent("pointerdown", {pointerId: 3, pointerType: "touch"}))');
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
+    await until('window.fetchedResult === "Arrived"');
+    await run('window.dispatchEvent(new Event("blur"))');
+    await run(`for (const type of ["pointerdown", "pointerup", "pointermove"]) {
+      document.dispatchEvent(new PointerEvent(type, {pointerId: 3, pointerType: "mouse"}));
+    }`);
+    await run("new Promise(resolve => setTimeout(resolve, 500))");
+    assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
+    assert.ok(await run('document.querySelector("#activity-show").hidden'));
+    await run('document.querySelector("#activity-toggle").focus(); document.dispatchEvent(new PointerEvent("pointerup", {pointerId: 3, pointerType: "touch"}))');
+    await until('!document.querySelector("#activity-show").hidden');
+    assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
+    await run('document.querySelector("#activity-show").click()');
+    await until('document.querySelector("#activity-results").textContent.includes("Arrived")');
+  });
+
+  test("activity restores a deferred refresh and withdraws an update that reverted", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = await browser.tab(world.origin + "/activity", { script: TRACK_REFRESH });
+    await run('document.dispatchEvent(new PointerEvent("pointerdown", {pointerId: 1}))');
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Temporary", updated: at(NOW) }];
+    await until('window.fetchedResult === "Temporary"');
+    assert.ok(await run(`{
+      const visible = hidden => {
+        Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      visible(true);
+      document.querySelector("#activity-toggle").focus();
+      visible(false);
+      !document.querySelector("#activity-show").hidden;
+    }`));
+    await run('document.querySelector("#activity-show").focus()');
+    world.activity = [];
+    await until('document.querySelector("#activity-status").textContent === "Up to date"');
+    assert.ok(await run('document.querySelector("#activity-show").hidden'));
+    assert.equal(await run('document.activeElement.id'), "activity-toggle");
+  });
+
   test("saved views reopen the latest page with just the filters", async (t) => {
     const { origin } = await visit(t, []);
     const tab = await browser.tab(origin + "/activity?owner=example&kind=discussion&label=%21help&bot=exclude&after=1.1.issue.example/widget");

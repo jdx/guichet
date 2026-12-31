@@ -389,7 +389,7 @@ test("repository activity keeps filters through pagination and labels incomplete
   assert.match(body, /Coverage is incomplete/);
   assert.match(body, /older than 15 minutes/);
   assert.match(body, /0 comments/);
-  assert.doesNotMatch(body.replace('<script type="module" src="/saved-views.js"></script>', ""), /<script|<img/);
+  assert.doesNotMatch(body.replace('<script type="module" src="/saved-views.js"></script>', "").replace('<script type="module" src="/activity-live.js"></script>', ""), /<script|<img/);
   assert.match(body, /Unanswered issues/);
   assert.match(body, /Discussions · 7 days/);
   assert.ok(links(body).includes("https://github.com/example/widget/discussions/42"));
