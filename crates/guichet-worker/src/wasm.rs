@@ -299,6 +299,7 @@ pub async fn api(
         let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
+            "/diff" => json(&crate::diff::answer(&needed_app(&host)?, request(&body)?).await?),
             "/feed" => {
                 needed_app(&host)?;
                 json(&crate::feed::answer(&store, request(&body)?, clock()).await?)
