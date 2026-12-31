@@ -78,11 +78,16 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.deepEqual([seen.ok, seen.logins, app.tokens], [true, 2, 3]);
   assert.doesNotMatch(await page(), /GitHub App/);
 
-  // Nothing is left of the user's own limit. Catching fails and then waits, and lookups go on.
+  // Nothing is left of the user's own limit. Catching fails and waits for the next hour. Lookups
+  // only wait for the minute that follows every failure.
   github.usedUp = true;
   db.exec("UPDATE app_login SET me_at = 0");
   seen = await check();
-  assert.deepEqual([seen.ok, [...seen.user].toSorted()], [false, ["/notifications", "/user"]]);
+  assert.deepEqual([seen.ok, [...seen.user], seen.app], [false, ["/notifications"], []]);
+  await check("id = 1");
+  assert.deepEqual(github.requests, []);
+  seen = await check("memory = json_set(memory, '$.paused_until', '2026-01-01T00:00:00Z')");
+  assert.deepEqual([seen.ok, [...seen.user]], [true, ["/user"]]);
   assert.ok(seen.app.includes("/search/issues"));
   seen = await check("id = 1");
   assert.deepEqual([seen.ok, [...seen.user]], [true, []]);

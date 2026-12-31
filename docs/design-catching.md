@@ -223,9 +223,9 @@ installation token without any permissions:
   if GitHub doesn't count something as a change of the issue, guichet doesn't see it until the
   next one.
 - **The two limits have separate budgets.** If one is used up, what needs the other goes on.
-  Lookups run after a check, but if catching waits for the user's limit to reset, they run without
-  one. If a check fails or waits for another reason, lookups wait too, because GitHub may have
-  trouble.
+  Lookups run after a check, but if catching only waits for the user's limit to reset, they run
+  without one. Every other wait is for lookups too, such as the one after a failed check, because
+  GitHub may have trouble.
 - **If the app can't log in, guichet looks at nothing** and tries again every minute. The page
   says since when, and why. It never uses the user's limit instead. Catching goes on, because it
   doesn't need the app.

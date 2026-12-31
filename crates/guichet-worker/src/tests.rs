@@ -715,7 +715,7 @@ fn memory_that_cant_be_read_only_costs_a_full_check() {
 
 #[test]
 fn it_knows_if_only_the_limit_makes_it_wait() {
-    let waits = |left: i64, retry_after: Option<i64>| {
+    let waits = |left: i64, pause: Option<(&'static str, i64)>| {
         let fake = Fake::new(3);
         let store = Store::in_memory().unwrap();
         let mut headers = vec![
@@ -723,7 +723,7 @@ fn it_knows_if_only_the_limit_makes_it_wait() {
             ("x-ratelimit-remaining", left.to_string()),
             ("x-ratelimit-reset", (START + 1800).to_string()),
         ];
-        headers.extend(retry_after.map(|seconds| ("retry-after", seconds.to_string())));
+        headers.extend(pause.map(|(name, seconds)| (name, seconds.to_string())));
         *fake.refuse.borrow_mut() = Some(Response::new(403, &headers, String::new()));
         ready(run(fake.clone(), &store, || fake.clock())).unwrap();
         let after = |seconds| fake.clock() + SignedDuration::from_secs(seconds);
@@ -734,8 +734,36 @@ fn it_knows_if_only_the_limit_makes_it_wait() {
         [true, true, false],
         "until the limit starts again"
     );
-    assert_eq!(waits(0, Some(120)), [false, true, false]);
+    assert_eq!(waits(0, Some(("retry-after", 120))), [false, true, false]);
+    assert_eq!(
+        waits(0, Some(("x-poll-interval", 120))),
+        [false, true, false]
+    );
     assert_eq!(waits(4000, None), [false, false, false]);
+}
+
+#[test]
+fn lookups_wait_for_the_backoff_too() {
+    let fake = Fake::new(3);
+    let store = Store::in_memory().unwrap();
+    let check = || ready(run(fake.clone(), &store, || fake.clock())).unwrap();
+    fake.down.set(true);
+    for minutes in [1, 2] {
+        assert!(check().is_some());
+        fake.wait(SignedDuration::from_mins(minutes));
+    }
+    // The third failure in a row is a wait of four minutes.
+    fake.down.set(false);
+    let headers = [
+        ("x-ratelimit-limit", "5000".to_string()),
+        ("x-ratelimit-remaining", "0".to_string()),
+        ("x-ratelimit-reset", (START + 1800).to_string()),
+    ];
+    *fake.refuse.borrow_mut() = Some(Response::new(403, &headers, String::new()));
+    assert!(check().is_some());
+    let after = |minutes| fake.clock() + SignedDuration::from_mins(minutes);
+    let goes_on = |minutes| ready(is_limit_used_up(&store, after(minutes))).unwrap();
+    assert_eq!([3, 4].map(goes_on), [false, true]);
 }
 
 #[test]

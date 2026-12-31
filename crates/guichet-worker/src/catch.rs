@@ -75,7 +75,7 @@ pub(crate) struct Memory {
     failures: u32,
     last_ok: Option<Timestamp>,
     last_full_ok: Option<Timestamp>,
-    /// GitHub asked for a pause until then with `Retry-After`.
+    /// Until then, catching would wait whatever is left of the limit.
     paused_until: Option<Timestamp>,
 }
 
@@ -137,8 +137,7 @@ pub async fn run<G: GitHub>(
     let report = catcher.check(&clock).await;
     let now = clock();
     let next = catcher.next(started, now);
-    let pause = catcher.memory.limits.retry_after;
-    catcher.memory.paused_until = pause.map(|wait| now + SignedDuration::from_secs(wait.max(0)));
+    catcher.memory.paused_until = Some(catcher.pause(started, now));
     let memory = serde_json::to_string(&catcher.memory)?;
     store.end_turn(&turn, &memory, next).await?;
     Ok(Some(report))
@@ -150,7 +149,6 @@ pub async fn run<G: GitHub>(
 pub async fn is_limit_used_up(store: &Store, now: Timestamp) -> Result<bool> {
     let memory = store.memory_between_turns(now).await?;
     let memory = memory.and_then(|memory| serde_json::from_str::<Memory>(&memory).ok());
-    // GitHub sends `Retry-After` if something went too fast, whatever is left.
     Ok(memory.is_some_and(|memory| {
         memory.limits.are_used_up(now) && memory.paused_until.is_none_or(|until| now >= until)
     }))
@@ -249,6 +247,16 @@ impl<G: GitHub> Catcher<'_, G> {
 
     /// When the next check is due, after one that ran from `started` to `now`.
     pub fn next(&self, started: Timestamp, now: Timestamp) -> Timestamp {
+        let next = self.pause(started, now);
+        let limits = &self.memory.limits;
+        match limits.reset.filter(|_| limits.are_used_up(now)) {
+            Some(reset) => next.max(now + SignedDuration::from_secs(reset - now.as_second() + 1)),
+            None => next,
+        }
+    }
+
+    /// The same, but without the wait for the hourly limit, which is only the user's.
+    fn pause(&self, started: Timestamp, now: Timestamp) -> Timestamp {
         let mut next = started + QUICK_EVERY - EARLY;
         if self.memory.failures > 0 {
             let backoff = QUICK_EVERY * (1 << (self.memory.failures - 1).min(4));
@@ -263,9 +271,6 @@ impl<G: GitHub> Catcher<'_, G> {
         }
         if let Some(wait) = limits.retry_after {
             next = next.max(now + SignedDuration::from_secs(wait.max(0)));
-        }
-        if let Some(reset) = limits.reset.filter(|_| limits.are_used_up(now)) {
-            next = next.max(now + SignedDuration::from_secs(reset - now.as_second() + 1));
         }
         next
     }
