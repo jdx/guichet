@@ -226,6 +226,48 @@ The built-in names are reserved. Explicit string options
 override saved values. The `open` and `unanswered` flags add restrictions.
 The [browser](page.md#repository-activity) keeps its own saved filters.
 
+### Triage a saved view
+
+Add ordered rules to a CLI view and run `guichet feed --view installs --triage`.
+Without `--triage` the view only filters. Each rule must have a condition.
+All its conditions must match. The first match wins. An unknown field stops
+evaluation for that item and leaves it visible and unchanged.
+
+```toml
+[[installs.rules]]
+label = "urgent"
+action = "priority"
+
+[[installs.rules]]
+author = "example-helper"
+action = "mute"
+
+[[installs.rules]]
+label = "duplicate"
+action = "mark-read"
+```
+
+Conditions can select `kind`, `repository`, `author`, `label`, `assignee` or
+`bot` (only or exclude). Priority moves matches to the front of the current
+page. Mute hides them for this invocation. Mark-read sets them aside and
+marks the displayed versions read for all clients of this Worker. No rule
+changes GitHub. Check stderr for counts. Continue with `--after` even if a
+page becomes empty.
+
+In a recognized agent session, `guichet feed --view unanswered --claim --json`
+claims one available open unread item on the page using the same ownership
+check as `guichet start`. No titles or comments appear in claim output.
+When `claimed` is null, follow `next` if present. Workflows are skipped.
+Use `--triage` to run rules before selecting an item. Items with unknown
+conditions are ineligible for automatic selection.
+
+Add `--mark-read` to acknowledge the claimed revision after a successful
+claim. This lets successive runs consume unread updates. Rule actions
+still apply separately. Finish with `guichet stop URL`. A later update
+will be unread again.
+
+### Combined activity
+
 Use `guichet feed --kind all` for a combined timeline. Filter to one kind with
 `--kind issue`, `--kind discussion`, `--kind pull_request` or `--kind workflow`.
 These filters work across repositories, including with `--owner`. The plain

@@ -8,6 +8,7 @@ mod session;
 #[cfg(unix)]
 mod socket;
 mod topic;
+mod triage;
 mod wait;
 mod watch;
 
