@@ -187,7 +187,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
 
   // GitHub says that something has changed, so the copy with the running check isn't used anymore.
   const send = (name, event, { secret = "made-up-webhook-secret", at = url } = {}) => {
-    const body = typeof event === "string" ? event : JSON.stringify({ repository: { full_name: "example/widget", private: false }, ...event });
+    const body = typeof event === "string" ? event : JSON.stringify({ repository: { id: 1, full_name: "example/widget", private: false }, ...event });
     const signature = createHmac("sha256", secret).update(body).digest("hex");
     const headers = { "x-github-event": name, "x-hub-signature-256": `sha256=${signature}`, "content-type": "application/json" };
     return fetch(`${at}/events`, { method: "POST", headers, body }).then(({ status }) => status);
