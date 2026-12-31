@@ -191,10 +191,23 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.getElementById("w2") ?? document.getElementById("w3")`), null);
     assert.equal(await run(`document.activeElement.closest(".row").id`), "w4", "the focus is on the nearest row");
     assert.equal(await run(`document.querySelector("h1").textContent`), "8 waiting for you");
-    await run(`document.querySelector("#done button").click()`);
+    const undo = `document.querySelector("#done").open = true; document.querySelector("#done button").focus(); document.querySelector("#done button").click()`;
+    await run(undo);
     await until(`document.querySelectorAll("#done li").length === 1 && !!document.getElementById("w2")`);
+    const focused = `document.activeElement.closest("[id]").id + document.activeElement.textContent`;
+    assert.equal(await run(focused), "w2Done", "the focus is on the row that is back");
     assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
     assert.equal(await run("window.same"), true);
+
+    // Someone else has dealt with it meanwhile, so it isn't back.
+    await press(2);
+    await until(`document.querySelectorAll("#done li").length === 2`);
+    const all = world.items;
+    world.items = all.filter(({ id }) => id !== 2);
+    await run(undo);
+    await until(`document.querySelectorAll("#done li").length === 1`);
+    assert.match(await run(focused), /^done1 just/, "the focus isn't on another Undo");
+    world.items = all.map((it) => (it.id === 2 ? { ...it, done: false } : it));
 
     // The page still updates itself after several taps.
     world.items = [...world.items, item(50)];
@@ -203,7 +216,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // The same without the script. The browser has to say where the form is from.
     await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
     await until(`!window.same && document.querySelectorAll("#done li").length === 2`);
-    assert.deepEqual(world.origins, Array(4).fill(world.origin));
+    assert.deepEqual(world.origins, Array(6).fill(world.origin));
   });
 
   test("a tap is about what the user saw, also if others are still on their way", async (t) => {
