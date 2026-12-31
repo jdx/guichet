@@ -16,6 +16,8 @@ struct Event {
     pull_request: Option<Pull>,
     /// A pull request too, if someone wrote a comment there.
     issue: Option<Numbered>,
+    comment: Option<Comment>,
+    review: Option<Comment>,
     discussion: Option<Numbered>,
     check_run: Option<CheckRun>,
     /// The commit that a `status` is about.
@@ -40,7 +42,14 @@ struct Pull {
 }
 
 #[derive(Deserialize)]
+struct Comment {
+    updated_at: Option<Timestamp>,
+    submitted_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
 struct Numbered {
+    updated_at: Option<Timestamp>,
     number: u64,
     // GitHub also sends issue_comment for conversations on pull requests.
     pull_request: Option<IgnoredAny>,
@@ -260,7 +269,22 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
             _ => return None,
         };
         let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
-        Some((repo.full_name.to_ascii_lowercase(), repo.id, number))
+        // A deletion's comment timestamp can predate the deletion itself.
+        // Prefer GitHub's latest timestamp over local delivery time on retries.
+        let changed = event
+            .comment
+            .as_ref()
+            .and_then(|c| c.updated_at)
+            .max(event.review.as_ref().and_then(|r| r.submitted_at))
+            .max(event.issue.as_ref().and_then(|i| i.updated_at))
+            .max(event.pull_request.as_ref().and_then(|p| p.updated_at))
+            .unwrap_or(now);
+        Some((
+            repo.full_name.to_ascii_lowercase(),
+            repo.id,
+            number,
+            changed,
+        ))
     });
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
     let auto_merge = event.as_ref().ok().and_then(auto_merge);
@@ -273,8 +297,10 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     if let Some((id, entry)) = summary {
         store.activity_pull(id, &entry).await?;
     }
-    if let Some((repo, id, number)) = comment {
-        store.pull_comments_changed(&repo, id, number).await?;
+    if let Some((repo, id, number, changed)) = comment {
+        store
+            .pull_comments_changed(&repo, id, number, changed)
+            .await?;
     }
     if let Some(repo) = deploys {
         store.deploy_changed(&repo, now).await?;

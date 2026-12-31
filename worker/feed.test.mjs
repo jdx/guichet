@@ -132,7 +132,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const pull = async (title, age, id = 1000, hidden = false, state = "open", name = "pull_request") => {
     const body = JSON.stringify({ action: "opened",
       repository: { id, full_name: "example/widget", private: hidden },
-      ...(name === "issue_comment" ? { issue: { number: 7, pull_request: {} } } :
+      ...(name === "issue_comment" ? { issue: { number: 7, pull_request: {}, updated_at: new Date(sent - age) } } :
         { pull_request: { number: 7, state, updated_at: new Date(sent - age), title, comments: 0, review_comments: 0 } }) });
     const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
     const response = await fetch(`${url}/events`, {
@@ -140,14 +140,17 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     });
     assert.equal(response.status, 204);
   };
-  await pull("Fix <build>", 60000);
-  await pull("Obsolete", 120000);
-  await pull("Wrong repository", 0, 1001);
-  await pull("Private", 0, 1000, true);
   const timeline = async (filters) => (await (await fetch(`${url}/feed`, {
     method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
     body: JSON.stringify({ kind: "all", ...filters }),
   })).json()).entries;
+  await pull("First comment", 90000, 1000, false, "open", "issue_comment");
+  await pull("Delayed opening", 95000);
+  assert.deepEqual(await timeline({ kind: "pull_request", unanswered: true }), []);
+  await pull("Fix <build>", 60000);
+  await pull("Obsolete", 120000);
+  await pull("Wrong repository", 0, 1001);
+  await pull("Private", 0, 1000, true);
   assert.deepEqual((await timeline()).map(e => e.kind), ["workflow", "pull_request", "discussion", "issue"]);
   assert.deepEqual((await timeline({ kind: "pull_request", open: true, search: "BUILD" })).map(e => e.title), ["Fix <build>"]);
   assert.deepEqual(await timeline({ owner: "elsewhere" }), []);
@@ -170,12 +173,18 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   for (const [index, name] of ["issue_comment", "pull_request_review_comment", "pull_request_review"].entries()) {
     const age = 50000 - index * 1000;
     await pull("Updated", age);
+    await pull("Delayed", age + 500, 1000, false, "open", name);
     assert.equal((await unanswered()).length, 1);
     await pull("Updated", age, 1000, false, "open", name);
     await pull("Updated", age);
     assert.deepEqual(await unanswered(), []);
     assert.equal((await timeline({ kind: "pull_request" }))[0].comments, null);
   }
+  await pull("Earlier delivery", 40000, 1000, false, "open", "issue_comment");
+  await pull("Delayed summary", 45000);
+  assert.deepEqual(await unanswered(), []);
+  await pull("Fresh summary", 30000);
+  assert.equal((await unanswered()).length, 1);
   await complete(2, "success");
   assert.deepEqual(await timeline({ kind: "workflow" }), []);
   assert.equal((await inbox()).failures.count, 0);

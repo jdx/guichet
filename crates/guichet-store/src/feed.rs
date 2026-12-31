@@ -235,15 +235,23 @@ impl Store {
     }
 
     /// Review and conversation events do not give us a reliable total.
-    pub async fn pull_comments_changed(&self, repo: &str, id: u64, number: u64) -> Result<()> {
+    pub async fn pull_comments_changed(
+        &self,
+        repo: &str,
+        id: u64,
+        number: u64,
+        updated: Timestamp,
+    ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE activity_pulls SET comments=NULL WHERE repo=?1 AND number=?3
-             AND comments IS NOT NULL AND EXISTS(
-               SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?2)",
+                "INSERT INTO activity_comments(repo,number,updated)
+                 SELECT repo,?3,?4 FROM feed_repositories WHERE repo=?1 AND github_id=?2
+                 ON CONFLICT(repo,number) DO UPDATE SET updated=excluded.updated
+                 WHERE excluded.updated>activity_comments.updated",
                 repo,
                 id,
-                number
+                number,
+                updated.as_millisecond()
             )])
             .await?;
         Ok(())
@@ -334,8 +342,11 @@ impl Store {
         if matches!(kind, Some("all" | "pull_request")) {
             macro_rules! pulls {
                 ($scope:literal $(,$owner:expr)?) => {
-                    sql!(concat!("SELECT repo,'pull_request' AS kind,number,updated,closed,title,comments
-                         FROM activity_pulls WHERE closed IS NOT NULL AND ", $scope,
+                    sql!(concat!("SELECT repo,'pull_request' AS kind,number,updated,closed,title,
+                            CASE WHEN NOT EXISTS(SELECT 1 FROM activity_comments c
+                                 WHERE c.repo=p.repo AND c.number=p.number AND c.updated>=p.updated)
+                                 THEN comments END AS comments
+                         FROM activity_pulls p WHERE closed IS NOT NULL AND ", $scope,
                         "(updated,repo,number,'pull_request')<(?1,?2,?3,?4) AND updated>=?5
                          ORDER BY updated DESC,repo DESC,number DESC LIMIT 501"),
                          before.0,before.1,before.2,before.3,since $(,$owner)?)
