@@ -1,6 +1,6 @@
 // The login of guichet's own GitHub App. Lookups use it, because it has a request limit of
-// its own. This is the only place that uses the app's key, and the only one that sends a
-// POST to GitHub: it asks for a token, and nothing else.
+// its own. This is the only place that uses the app's key. Its only POST asks for a
+// token.
 
 const TIMEOUT = 20_000;
 /** A token isn't used in its last minutes, so that it doesn't end during a run. */

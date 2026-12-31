@@ -187,8 +187,8 @@ GitHub only lets classic tokens read notifications. The `notifications` scope is
 enough. It can't read code, but it could mark notifications as read, so guichet
 has to make sure that it doesn't:
 
-- `guichet-github` has one operation, which reads a path.
-- `worker/src/host.js` sends the request, with the method fixed to `GET`. It is the
+- `guichet-github` has one operation for it, which reads a path.
+- `worker/src/host.js` sends the request, and only with `GET`. It is the
   only code that uses this token. It sends it to GitHub and doesn't follow
   redirects.
 
@@ -209,6 +209,7 @@ installation token without any permissions:
 | Whether the user may push to a repository | The user's. An app only hears about its own permissions. guichet asks only if the user isn't the owner, and nothing else is left to do |
 | Issues, pull requests, discussions, comments and reviews | The app's |
 | Checks, commit statuses, workflow runs, rules and branches | The app's |
+| [Whole pull requests](design-work-items.md#a-copy-for-everyone), with GraphQL | The app's. GraphQL has a limit of its own too |
 | The search for the user's pull requests | The app's. Searches have a limit of their own, also with the user's login |
 
 - **It can only read what is public,** also where it isn't installed. guichet asks for a token
@@ -230,8 +231,10 @@ installation token without any permissions:
   says since when, and why. It never uses the user's limit instead. Catching goes on, because it
   doesn't need the app.
 
-`worker/src/app.js` is the only code that uses the app's key. It sends the only `POST`, which
-asks for the token. Without an app, everything is read with the user's token.
+`worker/src/app.js` is the only code that uses the app's key, and asks for the token with a `POST`.
+GraphQL takes only `POST` too. `worker/src/host.js` sends it nothing but queries, and only with the
+app's token, which couldn't change anything anyway. Without an app, everything else
+is read with the user's token, and `guichet pr` says that it needs one.
 
 ## Access to the database
 

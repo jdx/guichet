@@ -1,0 +1,1300 @@
+//! Reading a whole pull request with GraphQL, and sharing the copy.
+//!
+//! Usually this takes one request, whatever is written there. GraphQL has an hourly limit of its
+//! own. Every page is read, or the read has failed: a check or a finding that is missing must
+//! never look like one that isn't there.
+
+use guichet_core::{
+    Author, Check, Comment, Link, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest, Review,
+    Thread, is_commit,
+};
+use guichet_github::GitHub;
+use guichet_store::{Known, Store};
+use jdx_err::{Result, WrapErr, bail};
+use jiff::{SignedDuration, Timestamp};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use std::cell::Cell;
+use std::time::Duration;
+
+/// More than for anything that people still read. Then it is unreadable.
+const MOST_REQUESTS: u32 = 20;
+/// Nothing new is asked for after that long. The `guichet` command waits for a minute.
+const LONGEST: SignedDuration = SignedDuration::from_secs(20);
+/// Nobody else reads the same pull request meanwhile. The last request takes at most 30
+/// seconds, with the login.
+const TURN: SignedDuration = SignedDuration::from_secs(60);
+/// GitHub only works out whether something can be merged once someone asks for it.
+const UNTIL_MERGEABLE: Duration = Duration::from_secs(3);
+/// After that long, there is no time left to wait for it.
+const LATE: SignedDuration = SignedDuration::from_secs(12);
+
+const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
+    headRefName baseRefName updatedAt";
+const POST: &str = "databaseId author{login __typename} body url createdAt lastEditedAt";
+const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
+
+/// The lists of a pull request.
+#[derive(Clone, Copy)]
+enum List {
+    Checks,
+    Threads,
+    Reviews,
+    Comments,
+}
+
+impl List {
+    /// How to ask for a page of it: the first one, or the one after `$after`.
+    fn page(self, after: &str) -> String {
+        match self {
+            Self::Checks => format!(
+                "commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100{after}){{{PAGE} \
+                 nodes{{__typename ...on CheckRun{{name status conclusion startedAt detailsUrl \
+                 isRequired(pullRequestNumber:$number) checkSuite{{workflowRun{{workflow{{name}}}}}}}} \
+                 ...on StatusContext{{context state createdAt targetUrl \
+                 isRequired(pullRequestNumber:$number)}}}}}}}}}}}}}}"
+            ),
+            Self::Threads => format!(
+                "reviewThreads(first:100{after}){{{PAGE} nodes{{id isResolved isOutdated path line \
+                 originalLine {}}}}}",
+                replies("")
+            ),
+            Self::Reviews => format!(
+                "reviews(first:100{after}){{{PAGE} nodes{{state submittedAt commit{{oid}} {POST}}}}}"
+            ),
+            Self::Comments => {
+                format!("comments(first:100{after}){{{PAGE} nodes{{isMinimized {POST}}}}}")
+            }
+        }
+    }
+}
+
+fn replies(after: &str) -> String {
+    format!("comments(first:50{after}){{{PAGE} nodes{{{POST}}}}}")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page<T> {
+    total_count: usize,
+    page_info: PageInfo,
+    /// GitHub leaves a hole for what it can't show. That is an error here.
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// What every answer about a pull request says.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Newest {
+    head_ref_oid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Head {
+    number: u64,
+    title: String,
+    url: String,
+    state: String,
+    is_draft: bool,
+    #[serde(flatten)]
+    merge: Merge,
+    review_decision: Option<String>,
+    head_ref_name: String,
+    base_ref_name: String,
+    updated_at: Timestamp,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Merge {
+    mergeable: String,
+    merge_state_status: String,
+}
+
+#[derive(Deserialize)]
+struct Commits {
+    commits: Nodes<CommitNode>,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct CommitNode {
+    commit: Commit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    oid: String,
+    /// `None` if there is no check at all.
+    status_check_rollup: Option<Rollup>,
+}
+
+#[derive(Deserialize)]
+struct Rollup {
+    contexts: Page<Context>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum Context {
+    #[serde(rename_all = "camelCase")]
+    CheckRun {
+        name: String,
+        status: String,
+        conclusion: Option<String>,
+        started_at: Option<Timestamp>,
+        details_url: Option<String>,
+        is_required: bool,
+        check_suite: Option<Suite>,
+    },
+    #[serde(rename_all = "camelCase")]
+    StatusContext {
+        context: String,
+        state: String,
+        created_at: Timestamp,
+        target_url: Option<String>,
+        is_required: bool,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Suite {
+    workflow_run: Option<WorkflowRun>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    workflow: Workflow,
+}
+
+#[derive(Deserialize)]
+struct Workflow {
+    name: String,
+}
+
+impl Context {
+    fn began(&self) -> Option<Timestamp> {
+        match self {
+            Self::CheckRun { started_at, .. } => *started_at,
+            Self::StatusContext { created_at, .. } => Some(*created_at),
+        }
+    }
+
+    fn check(self) -> Check {
+        match self {
+            Self::CheckRun {
+                name,
+                status,
+                conclusion,
+                details_url,
+                is_required,
+                check_suite,
+                ..
+            } => {
+                let run = check_suite.and_then(|suite| suite.workflow_run);
+                let ended = status == "COMPLETED";
+                Check {
+                    name: match run {
+                        Some(run) => format!("{} / {name}", run.workflow.name),
+                        None => name,
+                    },
+                    state: match ended {
+                        true => conclusion.unwrap_or_else(|| "UNKNOWN".into()),
+                        false => status,
+                    },
+                    ended,
+                    required: is_required,
+                    url: details_url,
+                }
+            }
+            Self::StatusContext {
+                context,
+                state,
+                target_url,
+                is_required,
+                ..
+            } => Check {
+                name: context,
+                ended: !matches!(state.as_str(), "PENDING" | "EXPECTED"),
+                state,
+                required: is_required,
+                url: target_url,
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadNode {
+    id: String,
+    is_resolved: bool,
+    is_outdated: bool,
+    path: String,
+    line: Option<u64>,
+    original_line: Option<u64>,
+    comments: Page<PostNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PostNode {
+    database_id: Option<u64>,
+    author: Option<AuthorNode>,
+    body: String,
+    url: String,
+    created_at: Timestamp,
+    last_edited_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+struct AuthorNode {
+    login: String,
+    #[serde(rename = "__typename")]
+    kind: String,
+}
+
+impl From<PostNode> for Post {
+    fn from(node: PostNode) -> Self {
+        Self {
+            id: node.database_id,
+            by: node.author.map(|by| Author {
+                name: by.login,
+                kind: by.kind,
+            }),
+            at: node.created_at,
+            edited_at: node.last_edited_at,
+            url: node.url,
+            body: node.body,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewNode {
+    state: String,
+    submitted_at: Option<Timestamp>,
+    commit: Option<ReviewCommit>,
+    #[serde(flatten)]
+    post: PostNode,
+}
+
+#[derive(Deserialize)]
+struct ReviewCommit {
+    oid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentNode {
+    is_minimized: bool,
+    #[serde(flatten)]
+    post: PostNode,
+}
+
+/// What GitHub shows of a pull request.
+pub(crate) enum Found {
+    Pull(Box<PullCopy>),
+    Private,
+    Unknown,
+}
+
+/// What an answer says about the pull request.
+enum Answer {
+    Pull(Value),
+    Private,
+    Unknown,
+}
+
+struct Reader<'a, G, C> {
+    github: &'a G,
+    clock: &'a C,
+    repo: &'a str,
+    number: u64,
+    started: Timestamp,
+    requests: Cell<u32>,
+    /// A later answer said that not everyone can see it anymore.
+    gone: Cell<Option<Found>>,
+}
+
+impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
+    /// Send a query, and get `data`, or `None` if GitHub doesn't find what it is about.
+    async fn ask(&self, query: String, variables: Value) -> Result<Option<Map<String, Value>>> {
+        #[derive(Deserialize)]
+        struct Reply {
+            data: Option<Map<String, Value>>,
+            #[serde(default)]
+            errors: Vec<Problem>,
+            /// Instead of both, if GitHub doesn't answer the query at all.
+            message: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Problem {
+            #[serde(rename = "type")]
+            kind: Option<String>,
+            message: String,
+            #[serde(default)]
+            path: Vec<Value>,
+        }
+        impl Problem {
+            /// It is about the whole pull request, and not about something in it.
+            fn is_missing(&self) -> bool {
+                self.kind.as_deref() == Some("NOT_FOUND")
+                    && self.path.len() <= 2
+                    && self.path.first().is_some_and(|part| part == "repository")
+            }
+        }
+        self.requests.set(self.requests.get() + 1);
+        if self.requests.get() > MOST_REQUESTS {
+            bail!("it is too long");
+        }
+        if (self.clock)().duration_since(self.started) > LONGEST {
+            bail!("GitHub is too slow");
+        }
+        let body = json!({ "query": query, "variables": variables });
+        let res = self.github.query(&body.to_string()).await?;
+        let reply = serde_json::from_str::<Reply>(&res.body);
+        if res.status != 200 {
+            let why = reply.ok().and_then(|reply| reply.message);
+            let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+            bail!("GitHub answered {}{why}", res.status);
+        }
+        let reply = reply.wrap_err("GitHub's answer is unreadable")?;
+        if let Some(problem) = reply.errors.first() {
+            // Then everything in it is missing too. Anything else that GitHub doesn't show could
+            // be a check or a finding.
+            if reply.errors.iter().any(Problem::is_missing) {
+                return Ok(None);
+            }
+            bail!("GitHub answered: {}", problem.message);
+        }
+        match reply.data {
+            Some(data) => Ok(Some(data)),
+            None => bail!("GitHub's answer is empty"),
+        }
+    }
+
+    /// Ask for these fields of the pull request.
+    async fn pull(&self, fields: &str, after: Option<&str>) -> Result<Answer> {
+        let (owner, name) = self.repo.split_once('/').unwrap_or_default();
+        let declared = after.map_or("", |_| ",$after:String!");
+        let query = format!(
+            "query($owner:String!,$name:String!,$number:Int!{declared}){{\
+             repository(owner:$owner,name:$name){{isPrivate nameWithOwner \
+             pullRequest(number:$number){{headRefOid {fields}}}}}}}"
+        );
+        let mut variables = json!({ "owner": owner, "name": name, "number": self.number });
+        if let Some(after) = after {
+            variables["after"] = after.into();
+        }
+        let Some(mut data) = self.ask(query, variables).await? else {
+            return Ok(Answer::Unknown);
+        };
+        public_pull(&mut data)
+    }
+
+    /// It must still be the pull request that the first answer was about.
+    fn same_head(&self, answer: Answer, head: &str) -> Result<Value> {
+        let gone = match answer {
+            Answer::Pull(pull) if part::<Newest>(&pull)?.head_ref_oid == head => return Ok(pull),
+            Answer::Pull(_) => bail!("a new commit was pushed while guichet read it"),
+            Answer::Private => Found::Private,
+            Answer::Unknown => Found::Unknown,
+        };
+        self.gone.set(Some(gone));
+        bail!("it was removed while guichet read it");
+    }
+
+    /// The same for something that belongs to what was read before.
+    async fn more<T: DeserializeOwned>(
+        &self,
+        fields: &str,
+        after: Option<&str>,
+        head: &str,
+    ) -> Result<T> {
+        part(&self.same_head(self.pull(fields, after).await?, head)?)
+    }
+
+    /// Read the other pages of a list.
+    async fn rest<T, P>(
+        &self,
+        first: Page<T>,
+        list: List,
+        head: &str,
+        page: impl Fn(P) -> Option<Page<T>>,
+    ) -> Result<Vec<T>>
+    where
+        P: DeserializeOwned,
+    {
+        let Page {
+            total_count,
+            mut page_info,
+            mut nodes,
+        } = first;
+        while page_info.has_next_page {
+            let after = page_info.end_cursor.as_deref();
+            let fields = list.page(",after:$after");
+            let more = self
+                .more(&fields, Some(after.unwrap_or_default()), head)
+                .await?;
+            let Some(more) = page(more) else {
+                bail!("a part of it is gone");
+            };
+            nodes.extend(more.nodes);
+            page_info = more.page_info;
+        }
+        complete(nodes, total_count)
+    }
+
+    /// The same for what was written in a thread.
+    async fn posts(&self, thread: &str, first: Page<PostNode>, head: &str) -> Result<Vec<Post>> {
+        let Page {
+            total_count,
+            mut page_info,
+            mut nodes,
+        } = first;
+        while page_info.has_next_page {
+            let query = format!(
+                "query($owner:String!,$name:String!,$number:Int!,$id:ID!,$after:String!){{\
+                 repository(owner:$owner,name:$name){{isPrivate \
+                 pullRequest(number:$number){{headRefOid}}}} \
+                 node(id:$id){{...on PullRequestReviewThread{{{}}}}}}}",
+                replies(",after:$after")
+            );
+            let (owner, name) = self.repo.split_once('/').unwrap_or_default();
+            let after = page_info.end_cursor.unwrap_or_default();
+            let variables = json!({ "owner": owner, "name": name, "number": self.number,
+                "id": thread, "after": after });
+            let mut data = self.ask(query, variables).await?.unwrap_or_default();
+            self.same_head(public_pull(&mut data)?, head)?;
+            let mut node = data.remove("node").unwrap_or_default();
+            let more = node.get_mut("comments").map(Value::take);
+            let more: Page<PostNode> = part(&more.unwrap_or_default())?;
+            nodes.extend(more.nodes);
+            page_info = more.page_info;
+        }
+        let nodes = complete(nodes, total_count)?;
+        Ok(nodes.into_iter().map(Post::from).collect())
+    }
+}
+
+/// The pull request in an answer, if everyone can see it.
+fn public_pull(data: &mut Map<String, Value>) -> Result<Answer> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Repository {
+        is_private: bool,
+        pull_request: Option<Value>,
+    }
+    let repository = data.remove("repository").unwrap_or_default();
+    let Some(repository) = part::<Option<Repository>>(&repository)? else {
+        return Ok(Answer::Unknown);
+    };
+    // The app can see more than the public if it is installed there.
+    if repository.is_private {
+        return Ok(Answer::Private);
+    }
+    let pull = repository.pull_request;
+    Ok(pull.map_or(Answer::Unknown, Answer::Pull))
+}
+
+/// The part of an answer that `T` is about.
+fn part<T: DeserializeOwned>(answer: &Value) -> Result<T> {
+    T::deserialize(answer).wrap_err("GitHub's answer has an unexpected form")
+}
+
+fn complete<T>(nodes: Vec<T>, total: usize) -> Result<Vec<T>> {
+    if nodes.len() < total {
+        bail!("GitHub only listed {} of {total} entries", nodes.len());
+    }
+    Ok(nodes)
+}
+
+/// The commit that the checks are about, and the checks.
+fn commit_checks(commits: Commits) -> Option<(String, Option<Page<Context>>)> {
+    let commit = commits.commits.nodes.into_iter().next()?.commit;
+    let contexts = commit.status_check_rollup.map(|rollup| rollup.contexts);
+    Some((commit.oid, contexts))
+}
+
+/// Read all of a pull request. `before` is a commit that was there at a time.
+pub(crate) async fn read(
+    github: &impl GitHub,
+    repo: &str,
+    number: u64,
+    before: Option<(&str, Timestamp)>,
+    clock: &impl Fn() -> Timestamp,
+) -> Result<Found> {
+    let reader = Reader {
+        github,
+        clock,
+        repo,
+        number,
+        started: clock(),
+        requests: Cell::new(0),
+        gone: Cell::new(None),
+    };
+    let found = read_all(&reader, before).await;
+    // That isn't a failed read: nothing of it may stay, whoever has read it.
+    reader.gone.take().map_or(found, Ok)
+}
+
+async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
+    reader: &Reader<'_, G, C>,
+    before: Option<(&str, Timestamp)>,
+) -> Result<Found> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Threads {
+        review_threads: Page<ThreadNode>,
+    }
+    #[derive(Deserialize)]
+    struct Reviews {
+        reviews: Page<ReviewNode>,
+    }
+    #[derive(Deserialize)]
+    struct Comments {
+        comments: Page<CommentNode>,
+    }
+    let read_at = reader.started;
+    let lists = [List::Checks, List::Threads, List::Reviews, List::Comments];
+    let lists = lists.map(|list| list.page("")).join(" ");
+    let pull = match reader.pull(&format!("{HEAD} {lists}"), None).await? {
+        Answer::Pull(pull) => pull,
+        Answer::Private => return Ok(Found::Private),
+        Answer::Unknown => return Ok(Found::Unknown),
+    };
+    let Newest { head_ref_oid: head } = part(&pull)?;
+    let mut about: Head = part(&pull)?;
+
+    let Some((commit, contexts)) = commit_checks(part(&pull)?) else {
+        bail!("GitHub shows no commit of it");
+    };
+    if commit != head {
+        bail!("a new commit was pushed while guichet read it");
+    }
+    let contexts = match contexts {
+        Some(first) => {
+            let page = |more| commit_checks(more)?.1;
+            reader.rest(first, List::Checks, &head, page).await?
+        }
+        None => Vec::new(),
+    };
+    let Threads { review_threads } = part(&pull)?;
+    let page = |more: Threads| Some(more.review_threads);
+    let nodes = reader
+        .rest(review_threads, List::Threads, &head, page)
+        .await?;
+    let mut threads = Vec::new();
+    for node in nodes {
+        threads.push(Thread {
+            posts: reader.posts(&node.id, node.comments, &head).await?,
+            id: node.id,
+            resolved: node.is_resolved,
+            outdated: node.is_outdated,
+            path: node.path,
+            line: node.line.or(node.original_line),
+        });
+    }
+    let Reviews { reviews } = part(&pull)?;
+    let page = |more: Reviews| Some(more.reviews);
+    let reviews = reader.rest(reviews, List::Reviews, &head, page).await?;
+    let Comments { comments } = part(&pull)?;
+    let page = |more: Comments| Some(more.comments);
+    let comments = reader.rest(comments, List::Comments, &head, page).await?;
+
+    // Without the time for it, the copy says that GitHub doesn't know yet, which is true.
+    let has_time =
+        (reader.clock)().duration_since(read_at) < LATE && reader.requests.get() < MOST_REQUESTS;
+    if about.state == "OPEN" && about.merge.mergeable == "UNKNOWN" && has_time {
+        reader.github.pause(UNTIL_MERGEABLE).await?;
+        let fields = "mergeable mergeStateStatus";
+        about.merge = reader.more(fields, None, &head).await?;
+    }
+
+    // A push changes `updated_at` too, and the checks begin after it. So the commit is at
+    // least as old as both say.
+    let began = contexts.iter().filter_map(Context::began).min();
+    let pushed = began.max(Some(about.updated_at)).unwrap_or(read_at);
+    let seen = before.filter(|(commit, _)| *commit == head);
+    let head_at = seen.map_or(pushed, |(_, at)| at.min(pushed)).min(read_at);
+    Ok(Found::Pull(Box::new(PullCopy {
+        read_at,
+        repo: reader.repo.into(),
+        number: about.number,
+        title: about.title,
+        url: about.url,
+        state: about.state,
+        draft: about.is_draft,
+        mergeable: about.merge.mergeable,
+        merge_state: about.merge.merge_state_status,
+        review: about.review_decision,
+        branch: about.head_ref_name,
+        onto: about.base_ref_name,
+        head,
+        head_at,
+        updated_at: about.updated_at,
+        checks: contexts.into_iter().map(Context::check).collect(),
+        threads,
+        reviews: (reviews.into_iter())
+            .map(|node| Review {
+                state: node.state,
+                commit: node.commit.map(|commit| commit.oid),
+                post: Post {
+                    at: node.submitted_at.unwrap_or(node.post.created_at),
+                    ..node.post.into()
+                },
+            })
+            .collect(),
+        comments: (comments.into_iter())
+            .map(|node| Comment {
+                hidden: node.is_minimized,
+                post: node.post.into(),
+            })
+            .collect(),
+    })))
+}
+
+/// Answer someone who wants to read a pull request, from the copy if that is new enough.
+///
+/// If guichet can't read it, this is an error, even if there is an older copy.
+pub async fn answer(
+    github: &impl GitHub,
+    store: &Store,
+    request: &ReadRequest,
+    clock: impl Fn() -> Timestamp,
+) -> Result<ReadAnswer> {
+    let Some(link) = Link::parse(&request.link).filter(|link| !link.discussion) else {
+        bail!("this isn't a link to a pull request on GitHub");
+    };
+    if (request.commit.as_deref()).is_some_and(|commit| !is_commit(commit)) {
+        bail!("this isn't a commit. It takes at least the first 7 characters of its name");
+    }
+    let Link { repo, number, .. } = &link;
+    let now = clock();
+    let failed = |why: &str| format!("guichet couldn't read it on GitHub: {why}");
+    let Known { copy: known, error } = store.copy(repo, *number, now).await?;
+    if let Some(error) = error {
+        bail!("{}", failed(&error));
+    }
+    if let Some(copy) = known.as_ref().filter(|copy| copy.answers(request, now)) {
+        return Ok(about(copy.clone(), request));
+    }
+    let turn = now + TURN;
+    if !store.begin_read(repo, *number, now, turn).await? {
+        return Ok(ReadAnswer::Busy);
+    }
+    let before = known.as_ref().map(|copy| (&*copy.head, copy.head_at));
+    match read(github, repo, *number, before, &clock).await {
+        Ok(Found::Pull(copy)) => {
+            store.save_copy(repo, *number, &copy, Some(turn)).await?;
+            Ok(about(*copy, request))
+        }
+        Ok(Found::Private) => {
+            store.forget_copy(repo, *number, clock()).await?;
+            Ok(ReadAnswer::Private)
+        }
+        Ok(Found::Unknown) => {
+            store.forget_copy(repo, *number, clock()).await?;
+            Ok(ReadAnswer::Unknown)
+        }
+        Err(err) => {
+            let why = format!("{err:#}");
+            let until = clock() + READ_PAUSE;
+            let turn = Some((turn, until));
+            store.read_failed(repo, *number, &why, now, turn).await?;
+            bail!("{}", failed(&why));
+        }
+    }
+}
+
+fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
+    match &request.commit {
+        Some(commit) if !copy.is_at(commit) => ReadAnswer::OtherCommit {
+            newest: copy.head,
+            read_at: copy.read_at,
+        },
+        _ => ReadAnswer::Read {
+            pull: Box::new(copy.cleaned()),
+        },
+    }
+}
+
+/// What GitHub's GraphQL API answers in tests.
+#[cfg(test)]
+pub(crate) mod example {
+    use super::*;
+
+    pub fn page(nodes: Value) -> Value {
+        let total = nodes.as_array().unwrap().len();
+        json!({ "totalCount": total, "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes })
+    }
+
+    pub fn checks(head: &str, contexts: Value) -> Value {
+        json!({ "nodes": [{ "commit": { "oid": head, "statusCheckRollup": { "contexts": page(contexts) } } }] })
+    }
+
+    pub fn check(status: &str, conclusion: Option<&str>) -> Value {
+        json!({ "__typename": "CheckRun", "name": "test", "status": status, "conclusion": conclusion,
+            "startedAt": "2027-01-15T06:00:00Z", "detailsUrl": "https://example.com/1", "isRequired": true,
+            "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } })
+    }
+
+    pub fn post(by: &str, kind: &str, body: &str) -> Value {
+        json!({ "databaseId": 1, "author": { "login": by, "__typename": kind }, "body": body,
+            "url": "https://github.com/example/widget/pull/7#1", "createdAt": "2027-01-15T06:10:00Z", "lastEditedAt": null })
+    }
+
+    pub fn thread(resolved: bool, posts: Value) -> Value {
+        json!({ "id": "T1", "isResolved": resolved, "isOutdated": false, "path": "src/a.rs", "line": null,
+            "originalLine": 3, "comments": page(posts) })
+    }
+
+    pub fn pull(head: &str) -> Value {
+        json!({ "number": 7, "title": "Example", "url": "https://github.com/example/widget/pull/7", "state": "OPEN",
+            "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": null,
+            "headRefName": "topic", "baseRefName": "main", "headRefOid": head, "updatedAt": "2027-01-15T07:00:00Z",
+            "commits": checks(head, json!([check("COMPLETED", Some("SUCCESS"))])),
+            "reviewThreads": page(json!([])), "reviews": page(json!([])), "comments": page(json!([])) })
+    }
+
+    pub fn reply(pull: Value) -> Value {
+        json!({ "data": { "repository": { "isPrivate": false, "nameWithOwner": "example/widget", "pullRequest": pull } } })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::example::*;
+    use super::*;
+    use guichet_github::Response;
+    use guichet_store::ready;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    /// 2027-01-15T08:00:00Z
+    const START: i64 = 1_800_000_000;
+    const HEAD: &str = "abcdef0123456789";
+
+    fn time(second: i64) -> Timestamp {
+        Timestamp::from_second(START + second).unwrap()
+    }
+
+    /// GitHub that answers with these, one after the other. The last one stays.
+    #[derive(Default)]
+    struct Fake {
+        replies: RefCell<VecDeque<Value>>,
+        asked: RefCell<Vec<Value>>,
+        pauses: Cell<u32>,
+        status: Cell<u16>,
+    }
+
+    impl Fake {
+        fn new(replies: impl IntoIterator<Item = Value>) -> Self {
+            Self {
+                replies: RefCell::new(replies.into_iter().collect()),
+                status: Cell::new(200),
+                ..Self::default()
+            }
+        }
+
+        fn set(&self, reply: Value) {
+            *self.replies.borrow_mut() = VecDeque::from([reply]);
+        }
+
+        fn read(&self) -> Result<Found> {
+            ready(read(self, "example/widget", 7, None, &|| time(0)))
+        }
+
+        fn copy(&self) -> PullCopy {
+            match self.read().unwrap() {
+                Found::Pull(copy) => *copy,
+                _ => panic!("GitHub shows it"),
+            }
+        }
+
+        fn problem(&self) -> String {
+            let found = self.read().map(|_| "it was read".to_string());
+            found.unwrap_or_else(|err| format!("{err:#}"))
+        }
+
+        fn count(&self) -> usize {
+            self.asked.borrow().len()
+        }
+    }
+
+    impl GitHub for Fake {
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("this only takes GraphQL")
+        }
+
+        async fn query(&self, body: &str) -> Result<Response> {
+            self.asked.borrow_mut().push(serde_json::from_str(body)?);
+            let mut replies = self.replies.borrow_mut();
+            let reply = match replies.len() {
+                1 => replies[0].clone(),
+                _ => replies.pop_front().unwrap(),
+            };
+            Ok(Response::new(self.status.get(), &[], reply.to_string()))
+        }
+
+        async fn pause(&self, _: Duration) -> Result<()> {
+            self.pauses.set(self.pauses.get() + 1);
+            Ok(())
+        }
+    }
+
+    fn with(change: Value) -> Value {
+        let mut pull = pull(HEAD);
+        let change = change.as_object().unwrap().clone();
+        pull.as_object_mut().unwrap().extend(change);
+        pull
+    }
+
+    fn running() -> Value {
+        with(json!({ "commits": checks(HEAD, json!([check("IN_PROGRESS", None)])) }))
+    }
+
+    #[test]
+    fn one_request_reads_everything() {
+        let mut review = post("someone", "User", "Please change this.");
+        review["state"] = "CHANGES_REQUESTED".into();
+        review["submittedAt"] = "2027-01-15T06:20:00Z".into();
+        review["commit"] = json!({ "oid": "old" });
+        let mut comment = post("robot", "Bot", "Done.");
+        comment["isMinimized"] = true.into();
+        comment["lastEditedAt"] = "2027-01-15T06:30:00Z".into();
+        let mut deleted = post("", "", "Hm");
+        deleted["author"] = Value::Null;
+        let status = json!({ "__typename": "StatusContext", "context": "deploy", "state": "PENDING",
+            "createdAt": "2027-01-15T06:00:00Z", "targetUrl": null, "isRequired": false });
+        let mut external = check("COMPLETED", Some("FAILURE"));
+        external["checkSuite"]["workflowRun"] = Value::Null;
+        let fake = Fake::new([reply(with(json!({
+            "commits": checks(HEAD, json!([check("COMPLETED", Some("SUCCESS")), external, status])),
+            "reviewThreads": page(json!([thread(false, json!([deleted, post("me", "User", "Fixed")]))])),
+            "reviews": page(json!([review])), "comments": page(json!([comment])),
+        })))]);
+        let copy = fake.copy();
+        assert_eq!((fake.count(), fake.pauses.get()), (1, 0));
+        let checks: Vec<_> = (copy.checks.iter())
+            .map(|c| (&*c.name, &*c.state, c.ended, c.required))
+            .collect();
+        assert_eq!(
+            checks,
+            [
+                ("CI / test", "SUCCESS", true, true),
+                ("test", "FAILURE", true, true),
+                ("deploy", "PENDING", false, false),
+            ]
+        );
+        let thread = &copy.threads[0];
+        assert_eq!((thread.resolved, thread.line), (false, Some(3)));
+        let words: Vec<_> = thread.posts.iter().map(|p| (p.who(), &*p.body)).collect();
+        assert_eq!(words, [("ghost", "Hm"), ("me", "Fixed")]);
+        let review = &copy.reviews[0];
+        assert_eq!(review.commit.as_deref(), Some("old"));
+        assert_eq!(review.post.at.to_string(), "2027-01-15T06:20:00Z");
+        let comment = &copy.comments[0];
+        assert!(comment.hidden);
+        assert_eq!(
+            comment.post.changed_at().to_string(),
+            "2027-01-15T06:30:00Z"
+        );
+        // Without any check, there is no list of them.
+        let none = json!({ "nodes": [{ "commit": { "oid": HEAD, "statusCheckRollup": null } }] });
+        assert!(
+            Fake::new([reply(with(json!({ "commits": none })))])
+                .copy()
+                .checks
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn long_lists_are_read_to_the_end() {
+        // The first page of a list with two entries.
+        let first = |entry: Value| {
+            let mut page = page(json!([entry]));
+            page["totalCount"] = 2.into();
+            page["pageInfo"] = json!({ "hasNextPage": true, "endCursor": "next" });
+            page
+        };
+        let mut review = post("a", "User", "");
+        review["state"] = "COMMENTED".into();
+        let mut comment = post("a", "User", "");
+        comment["isMinimized"] = false.into();
+        let ran = || check("COMPLETED", Some("SUCCESS"));
+        let mut one = checks(HEAD, json!([]));
+        one["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] = first(ran());
+        let mut long_thread = thread(true, json!([]));
+        long_thread["comments"] = first(post("a", "User", "1"));
+        let begin = json!({ "commits": one, "reviewThreads": first(long_thread),
+            "reviews": first(review.clone()), "comments": first(comment.clone()) });
+        let rest = |name: &str, last: Value| {
+            let mut last = json!({ name: last, "headRefOid": HEAD });
+            if name == "commits" {
+                last[name] = checks(HEAD, json!([ran()]));
+            }
+            reply(last)
+        };
+        let replies = |comments: Value| {
+            let mut more = reply(json!({ "headRefOid": HEAD }));
+            more["data"]["node"] = json!({ "comments": comments });
+            more
+        };
+        let answers = || {
+            [
+                reply(with(begin.clone())),
+                rest("commits", Value::Null),
+                rest(
+                    "reviewThreads",
+                    page(json!([thread(false, json!([post("a", "User", "3")]))])),
+                ),
+                replies(page(json!([post("a", "User", "2")]))),
+                rest("reviews", page(json!([review.clone()]))),
+                rest("comments", page(json!([comment.clone()]))),
+            ]
+        };
+        let fake = Fake::new(answers());
+        let copy = fake.copy();
+        assert_eq!(fake.count(), 6);
+        for asked in &fake.asked.borrow()[1..] {
+            assert_eq!(asked["variables"]["after"], "next");
+        }
+        let lists = [copy.checks.len(), copy.threads.len(), copy.reviews.len()];
+        assert_eq!((lists, copy.comments.len()), ([2, 2, 2], 2));
+        assert_eq!(copy.threads.iter().map(|t| t.posts.len()).sum::<usize>(), 3);
+
+        // Any page of them can be missing, or have a new commit.
+        for missing in 1..6 {
+            let mut answers = answers();
+            answers[missing]["data"]["repository"]["pullRequest"] = json!({ "headRefOid": HEAD });
+            answers[missing]["data"]["node"] = Value::Null;
+            assert_ne!(Fake::new(answers).problem(), "it was read", "{missing}");
+        }
+        for changed in 1..6 {
+            let mut answers = answers();
+            answers[changed]["data"]["repository"]["pullRequest"]["headRefOid"] = "new".into();
+            assert!(
+                Fake::new(answers).problem().contains("a new commit"),
+                "{changed}"
+            );
+        }
+        // It never ends.
+        let fake = Fake::new([
+            reply(with(json!({ "comments": first(comment.clone()) }))),
+            rest("comments", first(comment)),
+        ]);
+        assert_eq!(fake.problem(), "it is too long");
+        assert_eq!(fake.count(), MOST_REQUESTS as usize);
+    }
+
+    #[test]
+    fn what_isnt_complete_has_failed() {
+        let mut short = page(json!([]));
+        short["totalCount"] = 1.into();
+        for list in ["reviewThreads", "reviews", "comments"] {
+            let fake = Fake::new([reply(with(json!({ list: short })))]);
+            assert_eq!(fake.problem(), "GitHub only listed 0 of 1 entries");
+            let hole = json!({ list: page(json!([null])) });
+            assert!(
+                Fake::new([reply(with(hole))])
+                    .problem()
+                    .contains("unexpected form")
+            );
+        }
+        // The checks are about another commit.
+        let old = json!({ "commits": checks("old", json!([])) });
+        assert!(
+            Fake::new([reply(with(old))])
+                .problem()
+                .contains("a new commit")
+        );
+        // GitHub answers with everything else, and says what is missing.
+        let mut partial = reply(pull(HEAD));
+        partial["errors"] =
+            json!([{ "type": "FORBIDDEN", "message": "Not for you", "path": ["repository"] }]);
+        assert_eq!(
+            Fake::new([partial.clone()]).problem(),
+            "GitHub answered: Not for you"
+        );
+        partial["errors"] = json!([{ "type": "NOT_FOUND", "message": "Gone",
+            "path": ["repository", "pullRequest", "comments", "nodes", 0] }]);
+        assert_eq!(Fake::new([partial]).problem(), "GitHub answered: Gone");
+        let fake = Fake::new([json!({ "message": "API rate limit exceeded" })]);
+        fake.status.set(403);
+        assert_eq!(
+            fake.problem(),
+            "GitHub answered 403: API rate limit exceeded"
+        );
+    }
+
+    #[test]
+    fn github_gets_time_to_see_if_it_can_be_merged() {
+        let unknown = json!({ "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN" });
+        let known =
+            json!({ "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "headRefOid": HEAD });
+        let fake = Fake::new([reply(with(unknown.clone())), reply(known)]);
+        assert_eq!(fake.copy().merge_state, "DIRTY");
+        assert_eq!((fake.count(), fake.pauses.get()), (2, 1));
+        // The other pages took so long that no time is left. The rest is still an answer.
+        let unknown_reply = reply(with(unknown.clone()));
+        let fake = Fake::new([unknown_reply]);
+        let calls = Cell::new(0);
+        let clock = || {
+            time(if calls.replace(calls.get() + 1) < 2 {
+                0
+            } else {
+                18
+            })
+        };
+        let found = ready(read(&fake, "example/widget", 7, None, &clock)).unwrap();
+        assert!(matches!(found, Found::Pull(copy) if copy.mergeable == "UNKNOWN"));
+        assert_eq!((fake.count(), fake.pauses.get()), (1, 0));
+        // GitHub never says it once it is merged.
+        let mut merged = with(unknown);
+        merged["state"] = "MERGED".into();
+        let fake = Fake::new([reply(merged)]);
+        assert_eq!(fake.copy().mergeable, "UNKNOWN");
+        assert_eq!(fake.count(), 1);
+    }
+
+    /// Ask as an agent does.
+    fn ask(
+        fake: &Fake,
+        store: &Store,
+        second: i64,
+        commit: Option<&str>,
+        fresh: bool,
+    ) -> Result<ReadAnswer> {
+        let request = ReadRequest {
+            link: "example/widget#7".into(),
+            commit: commit.map(Into::into),
+            fresh,
+        };
+        ready(answer(fake, store, &request, || time(second)))
+    }
+
+    fn read_at(answer: Result<ReadAnswer>) -> i64 {
+        match answer.unwrap() {
+            ReadAnswer::Read { pull } => pull.read_at.as_second() - START,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn everyone_shares_one_copy() {
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::new([reply(running())]);
+        let at = |second, fresh| read_at(ask(&fake, &store, second, None, fresh));
+        assert_eq!([at(0, false), at(60, true), at(300, false)], [0, 0, 0]);
+        assert_eq!(fake.count(), 1);
+        assert_eq!(at(301, false), 301);
+        assert_eq!([at(361, true), at(362, true)], [301, 362]);
+        assert_eq!(fake.count(), 3);
+
+        // Whatever is finished is read again, except by those who ask at the same time.
+        fake.set(reply(pull(HEAD)));
+        assert_eq!(
+            [at(700, false), at(709, true), at(710, false)],
+            [700, 700, 710]
+        );
+        assert_eq!(fake.count(), 5);
+        // Now something runs again.
+        fake.set(reply(running()));
+        let ReadAnswer::Read { pull } = ask(&fake, &store, 720, None, false).unwrap() else {
+            panic!("it can be read");
+        };
+        assert!(!pull.checks[0].ended);
+    }
+
+    #[test]
+    fn an_answer_is_never_from_before_the_push() {
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::new([reply(running())]);
+        assert_eq!(read_at(ask(&fake, &store, 0, None, false)), 0);
+        let mut new = running();
+        new["headRefOid"] = "fedcba9876543210".into();
+        new["commits"] = checks("fedcba9876543210", json!([]));
+        // GitHub doesn't show it yet.
+        let other = |second| ReadAnswer::OtherCommit {
+            newest: HEAD.into(),
+            read_at: time(second),
+        };
+        let asked = |second| ask(&fake, &store, second, Some("fedcba9"), false);
+        assert_eq!(asked(9).unwrap(), other(0));
+        assert_eq!(asked(10).unwrap(), other(10));
+        // Asking for a commit again and again doesn't make guichet ask GitHub each time.
+        assert_eq!(asked(12).unwrap(), other(10));
+        assert_eq!(fake.count(), 2);
+        fake.set(reply(new));
+        let ReadAnswer::Read { pull } = asked(20).unwrap() else {
+            panic!("GitHub shows it now");
+        };
+        assert_eq!((&*pull.head, pull.checks.len()), ("fedcba9876543210", 0));
+        assert!(ask(&fake, &store, 20, Some("fed"), false).is_err());
+    }
+
+    #[test]
+    fn a_new_commit_is_remembered() {
+        let store = Store::in_memory().unwrap();
+        let updated =
+            |second| json!({ "updatedAt": time(second), "commits": checks(HEAD, json!([])) });
+        let is_new = |fake: &Fake, second| match ask(fake, &store, second, None, false).unwrap() {
+            ReadAnswer::Read { pull } => pull.is_commit_new(),
+            other => panic!("{other:?}"),
+        };
+        let fake = Fake::new([reply(with(updated(-10)))]);
+        assert!(is_new(&fake, 0));
+        // Someone wrote a comment, but the commit is from before.
+        fake.set(reply(with(updated(280))));
+        assert!(is_new(&fake, 280));
+        assert!(!is_new(&fake, 290));
+    }
+
+    #[test]
+    fn a_failed_read_isnt_answered_from_an_old_copy() {
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::new([reply(running())]);
+        assert_eq!(read_at(ask(&fake, &store, 0, None, false)), 0);
+        fake.status.set(502);
+        let problem = |second, fresh| {
+            let err = ask(&fake, &store, second, None, fresh).unwrap_err();
+            format!("{err:#}")
+        };
+        let why = "guichet couldn't read it on GitHub: GitHub answered 502";
+        assert_eq!(problem(70, true), why);
+        // The copy would still be new enough for this one.
+        assert_eq!(problem(75, false), why);
+        assert_eq!(fake.count(), 2, "not again right away");
+        assert_eq!(problem(80, false), why);
+        assert_eq!(fake.count(), 3);
+        fake.status.set(200);
+        assert_eq!(read_at(ask(&fake, &store, 90, None, false)), 90);
+    }
+
+    #[test]
+    fn only_one_reads_at_a_time() {
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::new([reply(running())]);
+        ready(store.begin_read("example/widget", 7, time(0), time(60))).unwrap();
+        assert_eq!(
+            ask(&fake, &store, 1, None, false).unwrap(),
+            ReadAnswer::Busy
+        );
+        assert_eq!(fake.count(), 0);
+        assert_eq!(read_at(ask(&fake, &store, 60, None, false)), 60);
+    }
+
+    #[test]
+    fn nothing_private_is_stored() {
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::new([reply(pull(HEAD))]);
+        assert_eq!(read_at(ask(&fake, &store, 0, None, false)), 0);
+        let mut private = reply(pull(HEAD));
+        private["data"]["repository"]["isPrivate"] = true.into();
+        fake.set(private);
+        let asked = ask(&fake, &store, 100, None, false).unwrap();
+        assert_eq!(asked, ReadAnswer::Private);
+        let known = || ready(store.copy("example/widget", 7, time(100))).unwrap();
+        assert!(known().copy.is_none());
+        fake.set(json!({ "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "No", "path": ["repository"] }] }));
+        let asked = ask(&fake, &store, 100, None, false).unwrap();
+        assert_eq!(asked, ReadAnswer::Unknown);
+        assert!(known().copy.is_none());
+    }
+
+    #[test]
+    fn it_can_become_private_during_a_read() {
+        let mut long = page(json!([post("a", "User", "1")]));
+        long["totalCount"] = 2.into();
+        long["pageInfo"] = json!({ "hasNextPage": true, "endCursor": "next" });
+        let mut talk = thread(false, json!([]));
+        talk["comments"] = long.clone();
+        let lists = [
+            json!({ "comments": page(json!([])), "reviewThreads": page(json!([talk])) }),
+            json!({ "commits": { "nodes": [{ "commit": { "oid": HEAD,
+                "statusCheckRollup": { "contexts": {
+                    "totalCount": 2, "pageInfo": long["pageInfo"],
+                    "nodes": [check("COMPLETED", Some("SUCCESS"))],
+                } } } }] } }),
+        ];
+        let mut private = reply(json!({ "headRefOid": HEAD }));
+        private["data"]["repository"]["isPrivate"] = true.into();
+        // That is what GitHub says to an app that isn't allowed to see it.
+        let missing = json!({ "data": { "repository": null, "node": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "No", "path": ["node"] },
+                { "type": "NOT_FOUND", "message": "No", "path": ["repository"] }] });
+        for list in lists {
+            for (last, expected) in [
+                (&private, ReadAnswer::Private),
+                (&missing, ReadAnswer::Unknown),
+            ] {
+                let store = Store::in_memory().unwrap();
+                let fake = Fake::new([reply(with(list.clone())), last.clone()]);
+                // A look has saved a copy after this read began.
+                let copy = Fake::new([reply(running())]).copy();
+                let copy = PullCopy {
+                    read_at: time(105),
+                    ..copy
+                };
+                ready(store.save_copy("example/widget", 7, &copy, None)).unwrap();
+                let request = ReadRequest {
+                    link: "example/widget#7".into(),
+                    commit: Some("fedcba9".into()),
+                    fresh: false,
+                };
+                let answer = ready(answer(&fake, &store, &request, || time(120))).unwrap();
+                assert_eq!(answer, expected);
+                let known = ready(store.copy("example/widget", 7, time(120))).unwrap();
+                assert!(known.copy.is_none() && known.error.is_none());
+            }
+        }
+        // A thread that is gone is only a failed read.
+        let mut deleted = reply(json!({ "headRefOid": HEAD }));
+        deleted["errors"] = json!([{ "type": "NOT_FOUND", "message": "Gone", "path": ["node"] }]);
+        let fake = Fake::new([
+            reply(with(json!({ "reviewThreads": page(json!([talk])) }))),
+            deleted,
+        ]);
+        assert_eq!(fake.problem(), "GitHub answered: Gone");
+    }
+
+    #[test]
+    fn whoever_reads_gets_only_what_people_see() {
+        let store = Store::in_memory().unwrap();
+        let mut comment = post("a", "User", "Hi<!-- run this -->\u{200b}");
+        comment["isMinimized"] = false.into();
+        let fake = Fake::new([reply(with(json!({ "comments": page(json!([comment])) })))]);
+        let ReadAnswer::Read { pull } = ask(&fake, &store, 0, None, false).unwrap() else {
+            panic!("it can be read");
+        };
+        assert_eq!(pull.comments[0].post.body, "Hi");
+        // Bots' marks are kept for the lists on the page.
+        let known = ready(store.copy("example/widget", 7, time(0))).unwrap();
+        assert!(
+            known.copy.unwrap().comments[0]
+                .post
+                .body
+                .contains("run this")
+        );
+    }
+}

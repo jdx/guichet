@@ -1,14 +1,16 @@
 //! Finding the user's open pull requests, and seeing how far along they are.
 //!
-//! Anything unexpected keeps one from being ready. GitHub's REST API doesn't say whether
-//! a review thread is resolved, and guichet can't use the other one, which only takes
-//! `POST`. `talk` describes what counts instead.
+//! Anything unexpected keeps one from being ready. With an app, what was written there is from
+//! [`copy::read`], which also knows which review threads are resolved. GitHub's REST API doesn't
+//! say that, and the user's login never asks the other one, because it only takes `POST`.
+//! [`talk`] describes what counts instead.
 
 use crate::budget::{Lookups, MOST_REQUESTS};
+use crate::copy;
 use crate::look::{People, Post, User, Word, read};
 use crate::work::follow;
 use guichet_core::{
-    Blocker, Facts, RunCheck, Size, Talk, WorkflowRuns, replaced, workflow_runs_of,
+    Blocker, Facts, PullCopy, RunCheck, Size, Talk, WorkflowRuns, replaced, workflow_runs_of,
 };
 use guichet_github::GitHub;
 use guichet_store::{DuePull, Found, Store};
@@ -105,7 +107,7 @@ pub async fn run(
         if github.is_spent(now) {
             break;
         }
-        match look(github, at, &people, settings, now).await {
+        match look(github, store, at, &people, settings, &clock).await {
             Ok(None) => store.forget_pull(at).await?,
             Ok(Some(facts)) => {
                 store
@@ -243,11 +245,13 @@ struct Repository {
 /// See how far along a pull request is. `None` if it is closed or a draft.
 async fn look(
     github: &Lookups<impl GitHub>,
+    store: &Store,
     at: &DuePull,
     people: &People<'_>,
     settings: &Settings<'_>,
-    now: Timestamp,
+    clock: &impl Fn() -> Timestamp,
 ) -> Result<Option<Facts>> {
+    let now = clock();
     let path = format!("repos/{}/pulls/{}", at.repo, at.number);
     let answer = follow(github, &path, None).await?;
     let pull: PullRequest = read(&answer)?;
@@ -255,9 +259,14 @@ async fn look(
         return Ok(None);
     }
     let checks = checks(github, &at.repo, &pull.head.sha, settings).await?;
-    let talk = match &at.facts {
+    let copy = match github.has_app() {
+        true => read_copy(github, store, at, clock).await?,
+        false => None,
+    };
+    let talk = match (&copy, &at.facts) {
+        (Some(copy), _) => talk_in(copy, people, settings, now),
         // Commits, comments, reviews and edits of them all change `updated_at`.
-        Some(before)
+        (None, Some(before))
             if before.updated_at == pull.updated_at
                 && !before.is_fresh()
                 && now.duration_since(before.talk.read_at) < TALK_LASTS =>
@@ -267,6 +276,10 @@ async fn look(
         _ => talk(github, at, people, settings, now).await?,
     };
     let mut blockers = checks.blockers;
+    let changed = || Blocker::Unknown("it changed while guichet looked".into());
+    if copy.is_some_and(|copy| copy.head != pull.head.sha) {
+        blockers.push(changed());
+    }
     if let Some(blocker) = obstacle(&pull, checks.approved, checks.replaced) {
         blockers.push(blocker);
     }
@@ -302,7 +315,7 @@ async fn look(
             (p.head.sha.clone(), p.updated_at, merge)
         };
         if still.status != 304 && facts(&read(&still)?) != facts(&pull) {
-            blockers.push(Blocker::Unknown("it changed while guichet looked".into()));
+            blockers.push(changed());
         }
     }
     let before = at.facts.as_ref().filter(|f| f.head == pull.head.sha);
@@ -344,6 +357,34 @@ async fn look(
         checks: blockers,
         talk,
     }))
+}
+
+/// Read all of it, also for everyone who asks for it next. `None` if it isn't public.
+async fn read_copy(
+    github: &Lookups<impl GitHub>,
+    store: &Store,
+    at: &DuePull,
+    clock: &impl Fn() -> Timestamp,
+) -> Result<Option<PullCopy>> {
+    let before = at.facts.as_ref().map(|facts| (&*facts.head, facts.head_at));
+    let began = clock();
+    let found = copy::read(github, &at.repo, at.number, before, clock).await;
+    if let Err(err) = &found {
+        let why = format!("{err:#}");
+        store
+            .read_failed(&at.repo, at.number, &why, began, None)
+            .await?;
+    }
+    match found.wrap_err("guichet couldn't read what was written")? {
+        copy::Found::Pull(copy) => {
+            store.save_copy(&at.repo, at.number, &copy, None).await?;
+            Ok(Some(*copy))
+        }
+        copy::Found::Private | copy::Found::Unknown => {
+            store.forget_copy(&at.repo, at.number, clock()).await?;
+            Ok(None)
+        }
+    }
 }
 
 /// A pull request that another one is on top of.
@@ -789,10 +830,17 @@ struct Remark {
     body: String,
 }
 
+/// A review thread, with the oldest comment first.
+struct Thread {
+    remarks: Vec<Remark>,
+    /// `None` if GitHub didn't say.
+    resolved: Option<bool>,
+}
+
 /// Read what was written, and find what is still open:
 ///
-/// - A review thread, until the user had the last word in it, or the bot that began it
-///   says that it is done.
+/// - A review thread, until it is resolved. If GitHub doesn't say that, until the user had the
+///   last word in it, or the bot that began it says that it is done.
 /// - Findings that a review bot wrote in a review or a comment without a thread, until
 ///   the user has written about them.
 /// - A person who had the last word, or whose latest review asks for changes.
@@ -809,9 +857,72 @@ async fn talk(
     let mut texts: Vec<Text> = all(github, &format!("repos/{repo}/pulls/{number}/reviews")).await?;
     texts.extend(all(github, &format!("repos/{repo}/issues/{number}/comments")).await?);
 
-    let mut reviewers: BTreeMap<String, Timestamp> = BTreeMap::new();
-    let remarked = remarks
+    let mut threads: BTreeMap<i64, Vec<Remark>> = BTreeMap::new();
+    for remark in remarks {
+        let thread = remark.in_reply_to_id.unwrap_or(remark.id);
+        threads.entry(thread).or_default().push(remark);
+    }
+    let threads = threads.into_values().map(|mut remarks| {
+        remarks.sort_by_key(|remark| remark.id);
+        Thread {
+            remarks,
+            resolved: None,
+        }
+    });
+    Ok(judge_talk(threads.collect(), texts, people, settings, now))
+}
+
+/// The same for what is in a copy.
+fn talk_in(copy: &PullCopy, people: &People<'_>, settings: &Settings<'_>, now: Timestamp) -> Talk {
+    let user = |post: &guichet_core::Post| {
+        let by = post.by.as_ref()?;
+        // Only the REST API adds this to a bot's name.
+        let suffix = if by.kind == "Bot" { "[bot]" } else { "" };
+        Some(User {
+            login: format!("{}{suffix}", by.name),
+            kind: by.kind.clone(),
+        })
+    };
+    let text = |post: &guichet_core::Post, state: Option<&String>| Text {
+        post: Post {
+            user: user(post),
+            created_at: Some(post.at),
+        },
+        body: Some(post.body.clone()),
+        updated_at: post.edited_at,
+        state: state.cloned(),
+    };
+    let remark = |post: &guichet_core::Post| Remark {
+        id: 0,
+        in_reply_to_id: None,
+        user: user(post),
+        created_at: post.at,
+        body: post.body.clone(),
+    };
+    let threads = copy.threads.iter().map(|thread| Thread {
+        remarks: thread.posts.iter().map(remark).collect(),
+        resolved: Some(thread.resolved),
+    });
+    let reviews = (copy.reviews.iter()).map(|review| text(&review.post, Some(&review.state)));
+    let comments = copy
+        .comments
         .iter()
+        .map(|comment| text(&comment.post, None));
+    let texts = reviews.chain(comments).collect();
+    judge_talk(threads.collect(), texts, people, settings, now)
+}
+
+fn judge_talk(
+    threads: Vec<Thread>,
+    mut texts: Vec<Text>,
+    people: &People<'_>,
+    settings: &Settings<'_>,
+    now: Timestamp,
+) -> Talk {
+    let mut reviewers: BTreeMap<String, Timestamp> = BTreeMap::new();
+    let remarked = threads
+        .iter()
+        .flat_map(|thread| &thread.remarks)
         .map(|r| (r.user.as_ref(), Some(r.created_at)));
     let written = texts
         .iter()
@@ -824,17 +935,8 @@ async fn talk(
     }
 
     let mut blockers = Vec::new();
-    let mut threads: BTreeMap<i64, Vec<&Remark>> = BTreeMap::new();
-    for remark in &remarks {
-        let thread = remark.in_reply_to_id.unwrap_or(remark.id);
-        threads.entry(thread).or_default().push(remark);
-    }
-    let count = threads.len();
-    let mut open = 0;
-    for mut thread in threads.into_values() {
-        thread.sort_by_key(|remark| remark.id);
-        open += usize::from(is_open(&thread, people));
-    }
+    let unresolved = threads.iter().filter(|t| t.resolved != Some(true)).count();
+    let open = threads.iter().filter(|t| is_open(t, people)).count();
     if open > 0 {
         blockers.push(Blocker::Threads(open));
     }
@@ -885,12 +987,12 @@ async fn talk(
     let against = opinions.into_iter().find(|(_, against)| *against);
     let person = waiting.or(against.map(|(who, _)| who));
     blockers.extend(person.map(Blocker::Person));
-    Ok(Talk {
+    Talk {
         read_at: now,
         blockers,
         reviewers,
-        threads: count,
-    })
+        threads: unresolved,
+    }
 }
 
 /// Every entry of a list, or an error.
@@ -909,9 +1011,11 @@ async fn all<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Ve
     bail!("there are too many comments")
 }
 
-/// `thread` has the oldest comment first.
-fn is_open(thread: &[&Remark], people: &People<'_>) -> bool {
-    let (Some(first), Some(last)) = (thread.first(), thread.last()) else {
+fn is_open(thread: &Thread, people: &People<'_>) -> bool {
+    if let Some(resolved) = thread.resolved {
+        return !resolved;
+    }
+    let (Some(first), Some(last)) = (thread.remarks.first(), thread.remarks.last()) else {
         return false;
     };
     let by = |remark: &Remark| remark.user.as_ref().map(|user| user.login.clone());
@@ -972,6 +1076,7 @@ fn has_findings(body: &str, is_review: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::copy::example;
     use guichet_core::PullState::{self, *};
     use guichet_github::Response;
     use guichet_store::{Pulls, ready};
@@ -1003,6 +1108,8 @@ mod tests {
         left: Cell<i64>,
         /// The rules go on, on another page.
         more_rules: Cell<bool>,
+        /// What GraphQL answers.
+        graph: RefCell<Value>,
         store: Store,
     }
 
@@ -1028,6 +1135,12 @@ mod tests {
             }
             let body = body.unwrap_or_default().to_string();
             Ok(Response::new(status, &headers, body))
+        }
+
+        async fn query(&self, _: &str) -> Result<Response> {
+            self.requests.borrow_mut().push("graphql".into());
+            let body = self.graph.borrow().to_string();
+            Ok(Response::new(200, &[], body))
         }
     }
 
@@ -1086,6 +1199,7 @@ mod tests {
                 later: RefCell::default(),
                 left: Cell::new(5000),
                 more_rules: Cell::new(false),
+                graph: RefCell::new(example::reply(example::pull("abc"))),
                 store: Store::in_memory().unwrap(),
             };
             world.answer("user", user("me"));
@@ -1465,7 +1579,7 @@ mod tests {
             world.state()
         };
         let found = || remark(1, None, bot, "A bug.");
-        let one = (Settling, "1 review thread without your answer".to_string());
+        let one = (Settling, "1 open review thread".to_string());
         assert_eq!(with(&[found()]), one);
         assert_eq!(with(&[remark(1, None, "someone", "Why?")]), one);
         let reply = || remark(3, Some(1), "Me", "Fixed.");
@@ -1705,6 +1819,14 @@ mod tests {
                 false => res,
             })
         }
+
+        async fn query(&self, body: &str) -> Result<Response> {
+            assert_eq!(self.1, "app");
+            let res = self.0.query(body).await;
+            let last = self.0.requests.borrow_mut().pop().unwrap();
+            self.0.requests.borrow_mut().push(format!("app {last}"));
+            res
+        }
     }
 
     #[test]
@@ -1740,7 +1862,7 @@ mod tests {
             (asked, world.requests.borrow().len())
         };
         let own = ["user user".to_string(), format!("user {REPO}")];
-        assert_eq!(run(0, false), (own.to_vec(), 10));
+        assert_eq!(run(0, false), (own.to_vec(), 8));
         assert_eq!(world.now(0).0, Ready);
         // The user's own limit is used up. All else goes on.
         let (asked, all) = run(65, true);
@@ -1751,6 +1873,131 @@ mod tests {
         let (asked, _) = run(95, false);
         assert_eq!(asked, own[1..], "the last try was half an hour ago");
         assert_eq!(world.now(95).0, Ready);
+    }
+
+    impl World {
+        /// Its state for a look with an app, and how often each way to read it was used.
+        fn with_app(&self, minute: i64) -> (PullState, String, [usize; 2]) {
+            self.requests.borrow_mut().clear();
+            let settings = Settings {
+                machines: "robot",
+                reviewers: REVIEWERS,
+                approval_check: APPROVAL_CHECK,
+            };
+            let (user, app) = (Login(self, "user", false), Login(self, "app", false));
+            let github = Lookups::new(user, Some(app), time(minute));
+            // A look that fails is part of some tests.
+            let _ = ready(super::run(&github, &self.store, &settings, || time(minute)));
+            let (state, why) = self.now(minute);
+            let asked = self.requests.borrow();
+            let count = |path: &str| {
+                asked
+                    .iter()
+                    .filter(|a| **a == format!("app {path}"))
+                    .count()
+            };
+            (state, why, [count("graphql"), count(THREADS)])
+        }
+    }
+
+    #[test]
+    fn with_an_app_github_says_what_is_resolved() {
+        let bot = |body| example::post("coderabbitai", "Bot", body);
+        let with = |change: Value| {
+            let world = World::new();
+            let mut pull = example::pull("abc");
+            let change = change.as_object().unwrap().clone();
+            pull.as_object_mut().unwrap().extend(change);
+            world.graph.replace(example::reply(pull));
+            let seen = world.with_app(0);
+            assert_eq!(seen.2, [1, 0]);
+            // It is there for everyone who asks.
+            let copy = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+            assert!(copy.copy.is_some());
+            (seen.0, seen.1)
+        };
+        let threads = |list: &[(bool, Value)]| {
+            let list = list
+                .iter()
+                .map(|(resolved, posts)| example::thread(*resolved, posts.clone()));
+            json!({ "reviewThreads": example::page(list.collect()) })
+        };
+        let one = (Settling, "1 open review thread".to_string());
+        let found = json!([bot("A bug.")]);
+        let answered = json!([bot("A bug."), example::post("me", "User", "No.")]);
+        assert_eq!(with(json!({})).0, Ready);
+        // Without an answer, but resolved, and the other way around.
+        assert_eq!(with(threads(&[(true, found.clone())])).0, Ready);
+        assert_eq!(with(threads(&[(false, answered.clone())])), one);
+        assert_eq!(with(threads(&[(true, answered), (false, found)])), one);
+
+        // The rest counts as before.
+        let mut comment = example::post("someone", "User", "Why?");
+        comment["isMinimized"] = false.into();
+        let why = "someone is waiting for an answer".to_string();
+        let comments = json!({ "comments": example::page(json!([comment])) });
+        assert_eq!(with(comments), (Settling, why));
+        let mut review = bot("## Outside diff range");
+        review["state"] = "COMMENTED".into();
+        let reviews = json!({ "reviews": example::page(json!([review])) });
+        assert!(with(reviews).1.contains("coderabbitai wrote findings"));
+    }
+
+    #[test]
+    fn with_an_app_resolving_a_thread_is_noticed() {
+        let world = World::new();
+        let threads = |resolved| {
+            let mut pull = example::pull("abc");
+            let post = example::post("coderabbitai", "Bot", "A bug.");
+            pull["reviewThreads"] =
+                example::page(json!([example::thread(resolved, json!([post]))]));
+            world.graph.replace(example::reply(pull));
+        };
+        threads(false);
+        assert_eq!(world.with_app(0).0, Settling);
+        // Nothing else has changed for GitHub.
+        threads(true);
+        assert_eq!(world.with_app(30).0, Ready);
+
+        // GitHub may require it, but only of what isn't resolved.
+        world.change(PULL, json!({ "mergeable_state": "blocked" }));
+        let checks = json!({ "type": "required_status_checks", "parameters":
+            { "required_status_checks": [{ "context": APPROVAL_CHECK }] } });
+        let resolve = json!({ "type": "pull_request",
+            "parameters": { "required_review_thread_resolution": true } });
+        world.answer(RULES, json!([checks, resolve]));
+        assert_eq!(world.with_app(60).0, Ready);
+    }
+
+    #[test]
+    fn with_an_app_only_a_whole_read_counts() {
+        let world = World::new();
+        world.graph.replace(example::reply(example::pull("new")));
+        let (state, why, _) = world.with_app(0);
+        assert_eq!((state, &*why), (Working, "it changed while guichet looked"));
+
+        let world = World::new();
+        let copy = || {
+            let known = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+            known.copy
+        };
+        world.with_app(0);
+        assert!(copy().is_some());
+        world
+            .graph
+            .replace(json!({ "errors": [{ "message": "Something went wrong" }] }));
+        let (state, why, _) = world.with_app(60);
+        assert_eq!(state, Working);
+        assert!(why.contains("Something went wrong"), "{why}");
+        assert!(copy().is_none(), "nobody gets the copy from before");
+
+        // What isn't public is read as before, and isn't copied.
+        let world = World::new();
+        world.graph.borrow_mut()["data"]["repository"]["isPrivate"] = true.into();
+        let (state, _, asked) = world.with_app(0);
+        assert_eq!((state, asked), (Ready, [1, 1]));
+        let copy = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+        assert!(copy.copy.is_none());
     }
 
     #[test]

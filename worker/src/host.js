@@ -37,31 +37,52 @@ export class Host {
   }
 
   /** Read `path` from GitHub, with the app's login or the user's. guichet never changes
-   * anything there, so there is no way to send anything but a GET. `known` is an `ETag` or
+   * anything there, so the user's token is never sent with anything but a GET. `known` is an `ETag` or
    * a `Last-Modified` from before. */
   async get(path, known, asApp) {
-    if (!asApp) return JSON.stringify(await this.#read(path, known, this.#env.GITHUB_TOKEN));
-    // Never with the user's token instead: that would use up their limit without a word.
-    const token = await this.#app.token();
-    let answer = await this.#read(path, known, token);
-    if (answer.status === 401) {
-      // GitHub can end a token early.
-      this.#app.forget(token);
-      answer = await this.#read(path, known, await this.#app.token());
-    }
-    return JSON.stringify(answer);
+    const isTag = /^(W\/)?"/.test(known ?? "");
+    const headers = known && { [isTag ? "if-none-match" : "if-modified-since"]: known };
+    const read = (token) => this.#send(path, token, { method: "GET", headers });
+    return JSON.stringify(asApp ? await this.#asApp(read) : await read(this.#env.GITHUB_TOKEN));
   }
 
-  async #read(path, known, token) {
-    const isTag = /^(W\/)?"/.test(known ?? "");
+  /** Ask GitHub's GraphQL API, which only takes POST. This is always with the app's token. It
+   * can't change anything, and guichet has no query that would. */
+  async query(body) {
+    if (!/^query\b/.test(JSON.parse(body).query)) throw new Error("guichet only reads");
+    const answer = this.#asApp((token) => this.#send("graphql", token, { method: "POST", body }));
+    // With the login, and with a second try. Each of them has a limit of its own too.
+    let timer;
+    const late = new Promise((_, fail) => {
+      timer = setTimeout(() => fail(new Error("GitHub is too slow")), TIMEOUT);
+    });
+    return JSON.stringify(await Promise.race([answer, late]).finally(() => clearTimeout(timer)));
+  }
+
+  async pause(milliseconds) {
+    await new Promise((done) => setTimeout(done, milliseconds));
+  }
+
+  async #asApp(send) {
+    // Never with the user's token instead: that would use up their limit without a word.
+    const token = await this.#app.token();
+    const answer = await send(token);
+    if (answer.status !== 401) return answer;
+    // GitHub can end a token early.
+    this.#app.forget(token);
+    return send(await this.#app.token());
+  }
+
+  async #send(path, token, { method, headers, body }) {
     const response = await fetch(`${this.#env.GITHUB_API ?? GITHUB}/${path}`, {
-      method: "GET",
+      method,
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
         "user-agent": "guichet",
-        ...(known && { [isTag ? "if-none-match" : "if-modified-since"]: known }),
+        ...headers,
       },
+      body,
       cache: "no-store",
       // The token is only for GitHub.
       redirect: "manual",

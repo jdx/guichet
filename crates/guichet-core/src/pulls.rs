@@ -92,7 +92,7 @@ impl fmt::Display for Blocker {
             Self::Reviewing(who) => write!(f, "{who} is still reviewing"),
             Self::Silent(who) => write!(f, "{who} hasn't reviewed the newest commit"),
             Self::Unreviewed(who, why) => write!(f, "{who} didn't finish: {why}"),
-            Self::Threads(n) => write!(f, "{n} review thread{} without your answer", s(n)),
+            Self::Threads(n) => write!(f, "{n} open review thread{}", s(n)),
             Self::Findings(who) => write!(f, "needs a look: {who} wrote findings without a thread"),
             Self::Person(who) => write!(f, "{who} is waiting for an answer"),
             Self::ChecksRunning(n) => write!(f, "{n} check{} still running", s(n)),
@@ -157,7 +157,7 @@ pub struct Talk {
     pub blockers: Vec<Blocker>,
     /// The review bots that wrote something, and when they last did.
     pub reviewers: BTreeMap<String, Timestamp>,
-    /// How many review threads there are, open or not.
+    /// How many review threads may not be resolved yet.
     pub threads: usize,
 }
 
@@ -381,10 +381,7 @@ mod tests {
         let failed = |n: usize| Blocker::ChecksFailed(vec!["test".into(); n]).to_string();
         assert_eq!(failed(1), "failed: test");
         assert_eq!(failed(5), "failed: test, test, test and 2 more");
-        assert_eq!(
-            Blocker::Threads(1).to_string(),
-            "1 review thread without your answer"
-        );
+        assert_eq!(Blocker::Threads(1).to_string(), "1 open review thread");
         assert_eq!(
             Blocker::ChecksRunning(2).to_string(),
             "2 checks still running"

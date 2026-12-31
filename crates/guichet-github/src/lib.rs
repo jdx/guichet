@@ -1,11 +1,12 @@
 //! How guichet reads from GitHub.
 //!
-//! guichet must never change anything on GitHub. [`GitHub::get`] is the only
-//! operation there is. `worker/src/host.js` sends the requests, and only sends `GET`.
-//! It has the user's token, and gets the one of guichet's own app from `worker/src/app.js`.
+//! guichet must never change anything on GitHub. `worker/src/host.js` sends the requests. It
+//! has the user's token, and only sends `GET` with it. It gets the token of guichet's own app,
+//! which can't change anything, from `worker/src/app.js`. [`GitHub::query`] is only for that one.
 
-use jdx_err::Result;
+use jdx_err::{Result, bail};
 use serde::Deserialize;
+use std::time::Duration;
 
 #[allow(async_fn_in_trait)] // nothing here moves between threads
 pub trait GitHub {
@@ -14,17 +15,44 @@ pub trait GitHub {
     ///
     /// An `Err` means no answer arrived. A refusal is a [`Response`].
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response>;
+
+    /// Ask GitHub's GraphQL API, which takes only `POST`. `body` is the whole request as JSON.
+    /// Only the app may.
+    async fn query(&self, _body: &str) -> Result<Response> {
+        bail!("only guichet's GitHub App may ask this")
+    }
+
+    /// Give GitHub time to work something out.
+    async fn pause(&self, _time: Duration) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
         (**self).get(path, etag).await
     }
+
+    async fn query(&self, body: &str) -> Result<Response> {
+        (**self).query(body).await
+    }
+
+    async fn pause(&self, time: Duration) -> Result<()> {
+        (**self).pause(time).await
+    }
 }
 
 impl<T: GitHub + ?Sized> GitHub for &T {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
         (**self).get(path, etag).await
+    }
+
+    async fn query(&self, body: &str) -> Result<Response> {
+        (**self).query(body).await
+    }
+
+    async fn pause(&self, time: Duration) -> Result<()> {
+        (**self).pause(time).await
     }
 }
 

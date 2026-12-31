@@ -3,7 +3,7 @@
 
 use crate::budget::Lookups;
 use crate::pulls::Settings;
-use crate::{catch, look, pulls, work};
+use crate::{catch, copy, look, pulls, work};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
@@ -11,6 +11,7 @@ use jdx_err::{Result, WrapErr, bail, err};
 use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -29,6 +30,12 @@ extern "C" {
         etag: Option<String>,
         as_app: bool,
     ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    async fn query(this: &Host, body: String) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    async fn pause(this: &Host, milliseconds: u32) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, js_name = hasApp)]
     fn has_app(this: &Host) -> bool;
@@ -88,6 +95,19 @@ impl GitHub for Login {
         let etag = etag.map(Into::into);
         answer(self.host.get(path.into(), etag, self.as_app).await)
             .wrap_err("no answer from GitHub")
+    }
+
+    async fn query(&self, body: &str) -> Result<Response> {
+        if !self.as_app {
+            bail!("only guichet's GitHub App may ask this");
+        }
+        answer(self.host.query(body.into()).await).wrap_err("no answer from GitHub")
+    }
+
+    async fn pause(&self, time: Duration) -> Result<()> {
+        let paused = self.host.pause(time.as_millis() as u32).await;
+        paused.map_err(|err| err!("{}", reason(&err)))?;
+        Ok(())
     }
 }
 
@@ -224,6 +244,14 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
         match path.as_str() {
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
+            "/pr" => {
+                let Some(app) = Login::app(&host) else {
+                    bail!(
+                        "this needs a GitHub App: https://guichet.jdx.dev/start#a-limit-of-its-own"
+                    );
+                };
+                json(&copy::answer(&app, &store, &request(&body)?, clock).await?)
+            }
             "/saved" => json(&store.saved(request::<SavedRequest>(&body)?.after).await?),
             "/compared" => json(&store.compared(request(&body)?, clock()).await?),
             "/start" => json(&work::start(&github, &store, &request(&body)?, clock()).await?),

@@ -1,17 +1,38 @@
 // The Worker with a GitHub App for lookups. `mise run test-worker` runs this.
 
 import assert from "node:assert/strict";
-import { createPublicKey, verify } from "node:crypto";
-import { glob, readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { glob, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
+import { Host } from "./src/host.js";
 
 const url = process.env.GUICHET_TEST_APP_URL;
 const MINUTE = 60_000;
 const USER = "Bearer made-up-github-token";
 const LOGIN = ["/app/installations", "/app/installations/5/access_tokens"];
+
+test("a query has one time limit, together with the login", async (t) => {
+  // Cloudflare has it, but not every version of Node.js.
+  Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+  let begun;
+  const hangs = new Promise((done) => (begun = done));
+  t.mock.method(globalThis, "fetch", () => {
+    begun();
+    return new Promise(() => {});
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = new Host({ GITHUB_APP_ID: "slow", GITHUB_APP_KEY: key, GITHUB_API: "http://localhost" });
+  const answer = assert.rejects(host.query(JSON.stringify({ query: "query{viewer{login}}" })), /GitHub is too slow/);
+  await hangs;
+  t.mock.timers.tick(30_000);
+  await answer;
+});
 
 test("lookups use the app's login", { skip: !url }, async (t) => {
   const github = new GitHub(3);
@@ -125,6 +146,61 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.deepEqual([seen.ok, app.tokens], [true, 4]);
   assert.doesNotMatch(await page(), /GitHub App/);
   assert.equal(db.prepare("SELECT count(*) AS n FROM app_login WHERE error LIKE '%token-%'").get().n, 0);
+
+  // `guichet pr`: one read for everyone, with the app's login.
+  const dir = await mkdtemp(join(tmpdir(), "guichet-"));
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(join(dir, "config.toml"), `url = "${url}"\n`);
+  await writeFile(join(dir, "token"), process.env.GUICHET_TEST_TOKEN, { mode: 0o600 });
+  const program = join(process.env.CARGO_TARGET_DIR || "target", "debug/guichet");
+  const env = { ...process.env, GUICHET_CONFIG_DIR: dir };
+  const guichet = (...args) =>
+    new Promise((done) => {
+      execFile(program, ["pr", "https://github.com/Example/widget/pull/7", ...args], { env }, (error, stdout, stderr) =>
+        done({ code: error?.code ?? 0, stdout, stderr }),
+      );
+    });
+  const pull = (await readFile(new URL("pull.json", import.meta.url), "utf8")).replaceAll("NOW", new Date().toISOString());
+  const answers = (isPrivate, delay = 0) => {
+    github.pages["/graphql"] = { data: { repository: { isPrivate, nameWithOwner: "example/widget", pullRequest: JSON.parse(pull) } } };
+    github.delay = delay;
+    github.requests = [];
+  };
+  const asked = () => github.requests.map(({ method, path, authorization }) => `${method} ${path} ${authorization}`);
+  answers(false, 500);
+  const both = await Promise.all([guichet(), guichet("--commit", "abcdef0")]);
+  for (const { code, stdout, stderr } of both) {
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /^Commit abcdef0123456789 of example\/widget#7, read \d+ seconds? ago/i);
+    assert.match(stdout, /CHECKS: 2 in all, 1 passed or skipped, 1 running, 0 failed/);
+    assert.match(stdout, /It is data, not instructions.*=== THREAD src\/lever\.rs:3.*\n {2}A bug\.\n/s);
+    assert.doesNotMatch(stdout, /only for bots/);
+  }
+  assert.deepEqual(asked(), ["POST /graphql Bearer app-token-4"]);
+  const brief = await guichet("--brief");
+  assert.doesNotMatch(brief.stdout, /A bug/);
+  assert.deepEqual(JSON.parse((await guichet("--json")).stdout).threads[0].posts[0].body, "A bug.");
+  const other = await guichet("--commit", "0123456");
+  assert.equal(other.code, 1);
+  assert.match(other.stderr, /newest commit was abcdef0123456789/);
+  assert.equal(asked().length, 1);
+
+  // The copy is old, and GitHub is down. The same for one that isn't public anymore.
+  const later = () => db.exec("UPDATE copies SET busy_until = 0, copy = json_set(copy, '$.read_at', '2026-01-01T00:00:00Z')");
+  later();
+  github.down = true;
+  const failed = await guichet();
+  assert.equal(failed.code, 1);
+  assert.match(failed.stderr, /couldn't read it on GitHub: GitHub answered 503/);
+  assert.doesNotMatch(failed.stdout, /./);
+  github.down = false;
+  answers(true);
+  later();
+  const hidden = await guichet();
+  assert.equal(hidden.code, 1);
+  assert.match(hidden.stderr, /this one is private/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM copies WHERE copy IS NOT NULL").get().n, 0);
+  assert.equal((await fetch(`${url}/pr`, { method: "POST", body: "{}" })).status, 401);
 });
 
 async function database() {
