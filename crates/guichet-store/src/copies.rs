@@ -138,16 +138,18 @@ impl Store {
     ) -> Result<()> {
         let began = began.as_millisecond();
         let mut statements = vec![sql!(
-            "UPDATE copies SET copy = NULL, read_at = ?3
-             WHERE repo = ?1 AND number = ?2 AND coalesce(read_at, 0) <= ?3",
+            "INSERT INTO copies (repo, number, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (repo, number) DO UPDATE SET copy = NULL, read_at = excluded.read_at
+             WHERE coalesce(read_at, 0) <= excluded.read_at",
             key(repo),
             number as i64,
             began,
         )];
         if let Some((turn, until)) = turn {
             statements.push(sql!(
-                "UPDATE copies SET error = CASE WHEN read_at > ?3 THEN NULL ELSE ?4 END,
-                   busy_until = CASE WHEN read_at > ?3 THEN 0 ELSE ?5 END
+                "UPDATE copies SET
+                   error = CASE WHEN read_at > ?3 AND copy IS NOT NULL THEN NULL ELSE ?4 END,
+                   busy_until = CASE WHEN read_at > ?3 AND copy IS NOT NULL THEN 0 ELSE ?5 END
                  WHERE repo = ?1 AND number = ?2 AND busy_until = ?6 AND error IS NULL",
                 key(repo),
                 number as i64,
@@ -272,6 +274,19 @@ mod tests {
         look(320);
         assert_eq!(known(&store, 322), (None, None));
         assert!(begin(322));
+        // Both fail, and the look began later. The pause is still needed.
+        look(325);
+        fail(322, 382, 340);
+        assert_eq!(known(&store, 330), (None, Some("no".into())));
+        assert!(!begin(330));
+
+        // The look that fails is the first to know the pull request.
+        let store = Store::in_memory().unwrap();
+        ready(store.read_failed(REPO, 7, "no", at(105), None)).unwrap();
+        for (second, title) in [(100, None), (106, Some("one"))] {
+            ready(store.save_copy(REPO, 7, &copy(second, "one"), None)).unwrap();
+            assert_eq!(known(&store, 110).0.as_deref(), title);
+        }
     }
 
     #[test]
