@@ -173,8 +173,8 @@ function waitingView(item, now) {
   return { id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, closed, claim: claim ?? null, meta };
 }
 
-const itemForm = (path, label, id, title, more = "") =>
-  `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
+const form = (path, label, field, value, title, more = "") =>
+  `<form method="post" action="${path}"><input type="hidden" name="${field}" value="${escape(value)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
 
 // Keep the fields separate so the browser never has to parse a title or a status line.
 function inspect(title, status, fields) {
@@ -184,9 +184,9 @@ function inspect(title, status, fields) {
 function waitingRow({ id, why, title, url, since, meta, name, by, claim, text }) {
   const said = text ? `<q class="said">${escape(text)}</q>` : "";
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
-  const form = (path, label, more) => itemForm(path, label, id, title, more);
+  const does = (path, label, more) => form(path, label, "item", id, title, more);
   const details = inspect(title, why, { Item: name, From: by, Since: since, Agent: claim?.by.agent, Session: claim?.by.session });
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div>${details}</div>`;
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}</div>${details}</div>`;
 }
 
 /** GitHub's notification doesn't say which report it is about, or whether it is still open. */
@@ -209,10 +209,10 @@ function reportsRow({ why, title, repos, meta }) {
 }
 
 /** The lists without the pull requests that release a new version, and how many those are. */
-function withoutReleases({ ready = [], ci = [], stuck = [], rest = [] } = {}) {
-  const releases = [...ready, ...ci, ...stuck, ...rest].filter(({ release }) => release).length;
-  const [others, running, halted, unready] = [ready, ci, stuck, rest].map((pulls) => pulls.filter(({ release }) => !release));
-  return { releases, ready: others, ci: running, stuck: halted, rest: unready };
+function withoutReleases({ ready = [], ci = [], stuck = [], hidden = [], rest = [] } = {}) {
+  const releases = [...ready, ...ci, ...stuck, ...hidden, ...rest].filter(({ release }) => release).length;
+  const [others, running, halted, quiet, unready] = [ready, ci, stuck, hidden, rest].map((pulls) => pulls.filter(({ release }) => !release));
+  return { releases, ready: others, ci: running, stuck: halted, hidden: quiet, rest: unready };
 }
 
 function deploymentView({ repo, workflow, environment, commit, pull, since, url, run, note }, now) {
@@ -278,7 +278,7 @@ function stuckView({ name, url, title, state, why, updated, auto_merge }, now) {
 }
 
 function stuckRow({ name, url, title, why, updated }) {
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${form("/hide", "Hide", "pull", name, title)}${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
 }
 
 const pullId = (name) => `pr-${escape(name)}`;
@@ -413,7 +413,7 @@ export function view(row, now, timeZone, settings = {}) {
   // What is done is only there for Undo.
   const [items, done] = [listed.filter(({ done }) => !done), listed.filter(({ done }) => done)];
   // The user releases when they choose, so a release never needs them here.
-  const { releases, ready, ci, stuck, rest } = withoutReleases(row.pulls);
+  const { releases, ready, ci, stuck, hidden, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
 
   const isFirst = !row.report || behind >= FIRST_START;
@@ -464,6 +464,13 @@ export function view(row, now, timeZone, settings = {}) {
           rows: unseen.map(({ name, url, title }) => ({ title: title ?? name, name, url, meta: name })),
         }
       : null,
+    hidden: hidden.length
+      ? {
+          text: `${count(hidden.length, "pull request")} of yours hidden`,
+          note: "They aren't listed as stuck until another person writes there. Whoever does is waiting for you, as usual.",
+          rows: hidden.map(({ name, url, title, state, why, updated, auto_merge, hidden: since }) => ({ title, name, url, state, updated, auto_merge, why, since, meta: [name, ...why, `hidden ${ago(seconds(since), now)}`].join(" · ") })),
+        }
+      : null,
     rest: rest.length
       ? {
           text: restText(rest),
@@ -505,7 +512,7 @@ export function view(row, now, timeZone, settings = {}) {
 
 export function render(row, now, timeZone, nonce, settings = {}) {
   const seen = view(row, now, timeZone, settings);
-  const { failures, deployments, waiting, ready, ci, stuck, unseen, rest, work, done, ignored, proof } = seen;
+  const { failures, deployments, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored, proof } = seen;
   const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
   const doubt = seen.doubt
     ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
@@ -528,12 +535,13 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const links = (rows) =>
     rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
   let unknown = "";
-  const undoable = (id, { text, note, rows }, path, label) => {
-    const items = links(rows).map((link, i) => link + itemForm(path, label, rows[i].id, rows[i].title));
+  const undoable = (id, { text, note, rows }, path, label, field = "item", key = "id") => {
+    const items = links(rows).map((link, i) => link + form(path, label, field, rows[i][key], rows[i].title));
     return fold(id, text, `<p class="note">${note}</p>${list(items)}`);
   };
   const removed = done ? undoable("done", done, "/undo", "Undo") : "";
   const muted = ignored ? undoable("ignored", ignored, "/unignore", "Stop ignoring") : "";
+  const quiet = hidden ? undoable("hidden", hidden, "/unhide", "Show again", "pull", "name") : "";
   let pending = "";
   if (unseen) unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`);
   if (rest) {
@@ -558,14 +566,14 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", deployments.count + failures.count + waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
   const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
   const inbox = `<div id="inbox">${section("deployments", "Deployments to approve", deploys)}${section("failures", "Failed workflows on main", failed)}${section("waiting", "Waiting for you", waits) || (deploys || failed ? "" : empty("No visible items waiting for you."))}</div>`;
-  const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("ci", "Only CI is left", running)}${section("stuck", "Stuck", halted)}${pending || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
+  const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("ci", "Only CI is left", running)}${section("stuck", "Stuck", halted)}${pending || quiet || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
   const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
   return whole(
     seen.headline,
     nonce,
     `<header class="top"><b>guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
     `<div class="bar"><h1 id="headline">${linked}</h1><div class="links"><a class="button" href="/activity">Repository activity</a><a class="button" href="/preview/report">View sample report</a></div><input id="filter" type="search" placeholder="Filter this view   /" aria-label="Filter this view"></div>` +
-    `<div class="desk"><div id="lists">${inbox}${ship}${removed}${unknown}${pending}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>` +
+    `<div class="desk"><div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>` +
     `<aside id="detail" aria-label="Item details" hidden></aside></div>${checks}` +
     `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,
   );

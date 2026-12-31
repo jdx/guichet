@@ -159,6 +159,53 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
   assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  // It gets a conflict, which only its reviewers can do something about.
+  Object.assign(pull, { mergeable: false, mergeable_state: "dirty" });
+  db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
+  assert.equal(await check(), 200);
+  const send = async (path, name, origin = signedIn) =>
+    (await fetch(signedIn + path, { method: "POST", body: new URLSearchParams({ pull: name }), headers: { origin }, redirect: "manual" })).status;
+  const hiding = async () => {
+    const seen = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+    return [seen.stuck.count, seen.hidden?.rows.map(({ name }) => name)];
+  };
+  const [isStuck, isHidden] = [[1, undefined], [0, ["example/quiet#9"]]];
+  assert.deepEqual(await hiding(), isStuck);
+  assert.equal(await send("/hide", "example/quiet#9", "https://example.com"), 403);
+  for (const wrong of ["", "9", "example/quiet", "https://github.com/example/quiet/pull/9"]) assert.equal(await send("/hide", wrong), 400);
+  assert.deepEqual(await hiding(), isStuck);
+  assert.equal(await send("/hide", "example/quiet#9"), 303);
+  assert.deepEqual(await hiding(), isHidden);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), /1 pull request of yours hidden<.*Quiet &#60;fix&#62;.*it has a conflict · hidden just now/);
+  assert.match((await guichet("one", "inbox")).stdout, /\n1 pull request of yours hidden\n/);
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.deepEqual(await hiding(), isStuck);
+  assert.match((await guichet("one", "hide", "https://github.com/example/quiet/pull/9")).stdout, /^Hidden: example\/quiet#9 isn't listed as stuck until another person writes there\./);
+  assert.deepEqual(await hiding(), isHidden);
+  assert.equal((await guichet("one", "hide", "--undo", "example/quiet#9")).stdout, "example/quiet#9 isn't hidden.\n");
+  assert.deepEqual(await hiding(), isStuck);
+  // The page is from before the repository got a new name.
+  github.pages["/repos/example/loud/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
+  github.pages["/repos/example/quiet/issues/9"] = { html_url: "https://github.com/example/quiet/pull/9" };
+  github.pages["/repos/example/quiet"] = { id: 7, full_name: "example/quiet", private: false };
+  assert.equal(await send("/hide", "example/loud#9"), 303);
+  assert.deepEqual(await hiding(), isHidden);
+  assert.equal(await send("/hide", "example/quiet#10"), 500);
+  // It becomes a draft while the page still shows it.
+  db.exec("DELETE FROM pulls");
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM hidden_pulls").get().n, 0);
+  delete github.pages["/repos/example/loud/issues/9"];
+  delete github.pages["/repos/example/quiet/issues/9"];
+  delete github.pages["/repos/example/quiet"];
+  db.exec("UPDATE pull_search SET next_at = 0");
+  const unknown = await guichet("one", "hide", "example/quiet#10");
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /doesn't know "example\/quiet#10" as an open pull request of yours/);
+  Object.assign(pull, { mergeable: true, mergeable_state: "clean" });
+  db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
+  assert.equal(await check(), 200);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
   // The status has no pull requests at all today. This is for when it gets some.
   const agents = await (await fetch(`${url}/status`, { headers: { authorization } })).text();
   assert.ok(!agents.includes("Quiet"), "agents don't get titles");
@@ -487,7 +534,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/pr", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore"] : [])]) {
+      for (const path of ["/saved", "/compared", "/pr", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/hide", "/unhide"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }

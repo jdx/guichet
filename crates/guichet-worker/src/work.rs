@@ -1,8 +1,8 @@
-//! What `guichet start`, `stop`, `list`, `done` and `ignore` ask for.
+//! What `guichet start`, `stop`, `list`, `done`, `ignore` and `hide` ask for.
 
 use guichet_core::{
-    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, Start, StartRequest, Started,
-    StopRequest, Stopped, Subject,
+    Done, DoneRequest, Hidden, HideRequest, IgnoreRequest, Ignored, Item, Link, Start,
+    StartRequest, Started, StopRequest, Stopped, Subject,
 };
 use guichet_github::{GitHub, Response};
 use guichet_store::Store;
@@ -92,6 +92,43 @@ pub async fn ignore(
     }
     store.ignore(item.id, now).await?;
     Ok(Ignored::Ignored { item })
+}
+
+/// Do what "Hide" and "Show again" on the page do.
+pub async fn hide(
+    github: &impl GitHub,
+    store: &Store,
+    request: &HideRequest,
+    now: Timestamp,
+) -> Result<Hidden> {
+    let change = async |repo: &str, number| match request.undo {
+        true => store.show_pull(repo, number).await,
+        false => store.hide_pull(repo, number, now).await,
+    };
+    let link = link(&request.hide)?;
+    let mut name = change(&link.repo, link.number).await?;
+    // The repository may have a new name.
+    if name.is_none()
+        && let Some(subject) = subject(github, &link).await?
+    {
+        name = change(&subject.repo, subject.number).await?;
+        // It may be a draft now, or closed.
+        if request.undo && name.is_none() {
+            let Subject {
+                repo_id,
+                repo,
+                number,
+                ..
+            } = subject;
+            store.show_unlisted_pull(repo_id, number).await?;
+            name = Some(format!("{repo}#{number}"));
+        }
+    }
+    Ok(match name {
+        Some(name) if request.undo => Hidden::NotHidden { name },
+        Some(name) => Hidden::Hidden { name },
+        None => Hidden::Unknown,
+    })
 }
 
 fn link(text: &str) -> Result<Link> {
@@ -212,7 +249,7 @@ async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Op
 mod tests {
     use super::*;
     use guichet_core::{Kind, Worker};
-    use guichet_store::{Look, State, ready};
+    use guichet_store::{Found, Look, State, ready};
     use std::cell::RefCell;
 
     /// Answers with these bodies, and with 404 to everything else.
@@ -315,6 +352,59 @@ mod tests {
         }
         let asked = |link| matches!(ask(link, None, false), Done::Done { .. });
         assert!(asked("example/renamed#7"));
+    }
+
+    #[test]
+    fn an_older_worker_doesnt_take_hiding_for_ignoring() {
+        let ask = HideRequest {
+            hide: "example/widget#7".into(),
+            undo: false,
+        };
+        let ask = serde_json::to_string(&ask).unwrap();
+        assert!(serde_json::from_str::<IgnoreRequest>(&ask).is_err());
+    }
+
+    #[test]
+    fn a_draft_can_be_shown_again() {
+        let store = Store::in_memory().unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let search = |found: &[Found], now| {
+            ready(store.searched(found, false, at(now), at(now))).unwrap();
+            for due in ready(store.due_pulls(at(now), 9)).unwrap() {
+                let facts = serde_json::json!({
+                    "repo_id": 5, "head": "abc", "head_at": at(0), "looked_at": at(now),
+                    "updated_at": at(0), "onto": null, "finished": true, "approved": false,
+                    "reviewers": {}, "checks": [{ "kind": "conflict" }],
+                    "talk": { "read_at": at(now), "blockers": [], "reviewers": {}, "threads": 0 },
+                });
+                let facts = serde_json::from_value(facts).unwrap();
+                ready(store.looked_at_pull(&due, &facts, at(now))).unwrap();
+            }
+            let pulls = ready(store.pulls(jiff::SignedDuration::ZERO, at(now))).unwrap();
+            (pulls.stuck.len(), pulls.hidden.len())
+        };
+        let found = [Found {
+            repo: "example/widget".into(),
+            number: 7,
+            title: "Example 7".into(),
+            updated_at: at(0),
+        }];
+        let github = Fake(vec![ISSUE, REPO], Default::default());
+        let ask = |undo| {
+            let request = HideRequest {
+                hide: "example/widget#7".into(),
+                undo,
+            };
+            ready(hide(&github, &store, &request, at(1000))).unwrap()
+        };
+        assert_eq!(search(&found, 1000), (1, 0));
+        let name = "example/widget#7".to_string();
+        assert_eq!(ask(false), Hidden::Hidden { name: name.clone() });
+        assert_eq!(search(&found, 1100), (0, 1));
+        assert_eq!(search(&[], 1200), (0, 0));
+        assert_eq!(ask(false), Hidden::Unknown);
+        assert_eq!(ask(true), Hidden::NotHidden { name });
+        assert_eq!(search(&found, 1300), (1, 0));
     }
 
     #[test]

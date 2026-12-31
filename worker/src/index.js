@@ -6,7 +6,8 @@
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
 // page. It, `/feed`, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
-// request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do.
+// request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do, and
+// `/ignore` also what "Hide" does.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
 // nothing else, and the token doesn't open it.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
@@ -30,7 +31,9 @@ const INBOX = "GET /inbox";
 
 const ADVISORIES = "GET /advisories";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore" };
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /hide": "hide", "POST /unhide": "unhide" };
+/** The name of a pull request, as "Hide" on the page sends it. */
+const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
 export default {
   async scheduled(_controller, env) {
@@ -78,10 +81,12 @@ export default {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
         const form = new URLSearchParams(await request.text());
         const [item, until] = ["item", "until"].map((name) => Number(form.get(name) || NaN));
-        if (!Number.isSafeInteger(item) || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
+        const pull = form.get("pull");
+        const names = ["POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(item);
+        if (!names || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
           return answer(400, { error: "the request is unreadable" });
         }
-        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until }));
+        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, pull }));
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
       }
       if (route === INBOX && (await hasToken(request, env.TOKEN_SHA256))) {
