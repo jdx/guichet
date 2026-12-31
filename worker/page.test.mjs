@@ -168,7 +168,7 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   // Without the setting, everything leads to GitHub, and a wrong one is said.
   for (const none of [undefined, "", " ", "example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
     const page = html(row({ pulls: pulls({ ready }) }), { APPROVALS: none });
-    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/$)/.test(link)), none);
+    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/preview\/report$|\/$)/.test(link)), none);
     assert.equal(page.includes("APPROVALS doesn&#39;t start with an https address"), Boolean(none?.trim()));
   }
   const { has } = approvalPage(SETTINGS.APPROVALS);
