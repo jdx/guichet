@@ -257,7 +257,8 @@ hundreds of comments.
 - **Nothing private is stored.** guichet asks for the text and whether the repository is private in
   one request, and drops all of it if it is. That also deletes a copy from before. Only the name and
   number that someone asked for and the time stay, so that a slower read can't bring the copy back.
-  The next copy that is saved after 5 minutes deletes them.
+  They are deleted when guichet saves a copy of any pull request that it began to read more than 5
+  minutes later. Until then, they stay.
 - A copy that nobody has read again for two days is deleted, and one of more than 1.9 MB isn't kept.
 
 The database keeps the text as GitHub sent it, because bots mark their comments with invisible text

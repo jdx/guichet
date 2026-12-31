@@ -265,7 +265,10 @@ fn visible_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut code = Code::default();
     while let Some((before, after)) = left.split_once("<!--") {
-        let Some((_, after)) = after.split_once("-->") else {
+        // `<!-->` and `<!--->` are whole comments.
+        let short = after.strip_prefix('>').or_else(|| after.strip_prefix("->"));
+        let end = || after.split_once("-->").map(|(_, after)| after);
+        let Some(after) = short.or_else(end) else {
             break;
         };
         out.push_str(before);
@@ -397,6 +400,8 @@ mod tests {
         assert_eq!(visible_text(text), "One\n\n  two[2J\n<!-- open");
         assert_eq!(visible_text("<!-- a --><!-- b -->"), "");
         for (text, seen) in [
+            ("One<!--> two<!-- a -->", "One two"),
+            ("<!--->\nOne\n<!-- a -->", "One"),
             ("Use `<!-- a -->` here<!-- b -->.", "Use `<!-- … -->` here."),
             (
                 "```html\n<!-- a -->\n```\n<!-- b -->",
