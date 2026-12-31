@@ -16,6 +16,7 @@
 - [`guichet inbox [--all] [--json]`](./inbox.md)
 - [`guichet list`](./list.md)
 - [`guichet pr [FLAGS] <LINK>`](./pr.md)
+- [`guichet read [FLAGS] <LINK>`](./read.md)
 - [`guichet start [--agent <NAME>] [--take] <LINK>`](./start.md)
 - [`guichet status [--json]`](./status.md)
 - [`guichet stop [--agent <NAME>] [--force] <LINK>`](./stop.md)

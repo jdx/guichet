@@ -3,7 +3,7 @@
 
 use crate::budget::Lookups;
 use crate::pulls::Settings;
-use crate::{catch, copy, event, look, pulls, work};
+use crate::{catch, copy, event, look, pulls, topic, work};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
@@ -65,6 +65,14 @@ impl Login {
         let host = host.clone();
         host.has_app().then_some(Self { host, as_app: true })
     }
+}
+
+/// For what is never read with the user's login instead.
+fn needed_app(host: &Host) -> Result<Login> {
+    let Some(app) = Login::app(host) else {
+        bail!("this needs a GitHub App: https://guichet.jdx.dev/start#a-limit-of-its-own");
+    };
+    Ok(app)
 }
 
 fn reason(err: &JsValue) -> String {
@@ -254,15 +262,15 @@ pub async fn api(
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/pr" => {
-                let Some(app) = Login::app(&host) else {
-                    bail!(
-                        "this needs a GitHub App: https://guichet.jdx.dev/start#a-limit-of-its-own"
-                    );
-                };
+                let app = needed_app(&host)?;
                 json(
                     &copy::answer(&app, &store, &request(&body)?, approval_check(&env), clock)
                         .await?,
                 )
+            }
+            "/read" => {
+                let app = needed_app(&host)?;
+                json(&topic::answer(&app, &store, &request(&body)?, clock).await?)
             }
             "/saved" => json(&store.saved(request::<SavedRequest>(&body)?.after).await?),
             "/compared" => json(&match request(&body)? {

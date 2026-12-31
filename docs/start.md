@@ -57,7 +57,7 @@ repositories. guichet refuses to use it if other users of the computer can read 
 GitHub allows you 5,000 requests an hour, for all your programs together, and guichet can need
 more than a thousand. With a GitHub App of your own, it uses the app's limit instead for
 [everything but the notification list](design-catching.md#the-app-for-lookups). This is optional,
-but [`guichet pr`](pull-requests.md) needs it.
+but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
 
 1. [Create the app](https://github.com/settings/apps/new?url=https://guichet.jdx.dev&public=false&webhook_active=false).
    Give it a name that nobody else has. Under **Repository permissions**, set **Metadata** to
@@ -82,8 +82,9 @@ but [`guichet pr`](pull-requests.md) needs it.
 
 ### Events
 
-GitHub can tell guichet when something changes on a pull request. Then `guichet pr` doesn't use a
-copy from before that. This is optional too.
+GitHub can tell guichet when something changes on a pull request, or when someone writes a comment on
+an issue. Then `guichet pr` and `guichet read` don't use a copy from before that, unless it is
+less than 10 seconds old. This is optional too.
 
 1. Make a secret, and store it in the Worker. The second command asks for it.
 
@@ -101,6 +102,8 @@ copy from before that. This is optional too.
    statuses** to **Read-only**. Then subscribe to **Pull request**, **Pull request review**, **Pull
    request review comment**, **Pull request review thread**, **Issue comment**, **Check run** and
    **Status**. The token for lookups still can't read more than what is public.
+   For discussions, set **Discussions** to **Read-only** too, and subscribe to **Discussion** and
+   **Discussion comment**. For changes to an issue itself, subscribe to **Issues**.
 4. GitHub asks you to accept the new permissions. Then install the app on the public
    repositories that you want events from. No others send any.
 
@@ -183,7 +186,7 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr"]
+   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read"]
    ```
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.

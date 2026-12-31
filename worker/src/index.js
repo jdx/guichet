@@ -5,8 +5,8 @@
 // They change guichet's own database and nothing on GitHub.
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
-// page. It and `/pr`, which reads a public pull request, are the only ones that show titles. `/done` and `/ignore` do what the
-// buttons do.
+// page. It, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
+// request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
 // nothing else, and the token doesn't open it.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
@@ -23,7 +23,7 @@ import { errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["GET /status", "GET /list", "POST /pr", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 

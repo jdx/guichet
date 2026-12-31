@@ -242,7 +242,7 @@ installation token without any permissions:
 `worker/src/app.js` is the only code that uses the app's key, and asks for a token with a `POST`.
 GraphQL takes only `POST` too. `worker/src/host.js` sends it nothing but queries, and only with the
 app's token, which couldn't change anything anyway. Without an app, everything else
-is read with the user's token, and `guichet pr` says that it needs one.
+is read with the user's token, and `guichet pr` and `guichet read` say that they need one.
 
 ### Events
 

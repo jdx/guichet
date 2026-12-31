@@ -1,11 +1,13 @@
-//! Pull requests as guichet last read them, for everyone who asks.
+//! Issues, pull requests and discussions as guichet last read them, for everyone who asks. They
+//! share their numbers, so each has one row, whatever it is.
 
 use crate::database::sql;
 use crate::{Store, parse};
-use guichet_core::{PullCopy, Rung};
+use guichet_core::{PullCopy, Rung, TopicCopy};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// Nobody has asked for it since, so it is deleted.
 const FORGOTTEN: SignedDuration = SignedDuration::from_hours(48);
@@ -14,10 +16,38 @@ const OVER: SignedDuration = SignedDuration::from_mins(5);
 /// D1 takes at most 2 MB for a row.
 const LONGEST: usize = 1_900_000;
 
-/// What is known about a pull request that someone asks for.
-#[derive(Debug, Default)]
-pub struct Known {
-    pub copy: Option<PullCopy>,
+/// What everyone who asks for it can share.
+pub trait Shared: Serialize + DeserializeOwned {
+    /// When guichet began to read it.
+    fn read_at(&self) -> Timestamp;
+
+    /// Not if it is from an older guichet and lacks something.
+    fn is_whole(&self) -> bool {
+        true
+    }
+}
+
+impl Shared for PullCopy {
+    fn read_at(&self) -> Timestamp {
+        self.read_at
+    }
+
+    /// Without the repository's number, it lacks the checks' apps too.
+    fn is_whole(&self) -> bool {
+        self.repo_id != 0
+    }
+}
+
+impl Shared for TopicCopy {
+    fn read_at(&self) -> Timestamp {
+        self.read_at
+    }
+}
+
+/// What is known about something that someone asks for.
+#[derive(Debug)]
+pub struct Known<T> {
+    pub copy: Option<T>,
     /// The last read failed, and it is too early for another one.
     pub error: Option<String>,
     pub rung: Rung,
@@ -29,7 +59,12 @@ fn key(repo: &str) -> String {
 }
 
 impl Store {
-    pub async fn copy(&self, repo: &str, number: u64, now: Timestamp) -> Result<Known> {
+    pub async fn copy<T: Shared>(
+        &self,
+        repo: &str,
+        number: u64,
+        now: Timestamp,
+    ) -> Result<Known<T>> {
         #[derive(Deserialize)]
         struct Copy {
             copy: Option<String>,
@@ -41,8 +76,10 @@ impl Store {
         let results = self
             .db
             .batch(&[sql!(
+                // It may have moved since the link was made. An event has the name of today.
                 "SELECT copy, error, busy_until, (SELECT max(rung_at) FROM rings r
-                   WHERE r.repo = copies.repo AND what IN ('#' || number, copy ->> '$.head')) AS pull,
+                   WHERE r.repo = copies.repo AND what IN ('#' || number, copy ->> '$.head')
+                     OR r.repo = lower(copy ->> '$.repo') AND what = '#' || (copy ->> '$.number')) AS pull,
                    (SELECT max(rung_at) FROM rings r WHERE r.repo = copies.repo) AS repo
                  FROM copies WHERE repo = ?1 AND number = ?2",
                 key(repo),
@@ -50,16 +87,20 @@ impl Store {
             )])
             .await?;
         let Some(row) = results[0].first() else {
-            return Ok(Known::default());
+            return Ok(Known {
+                copy: None,
+                error: None,
+                rung: Rung::default(),
+            });
         };
         let row: Copy = parse(row)?;
         let time = |at: Option<i64>| at.map(Timestamp::from_millisecond).transpose();
         Ok(Known {
-            // One from another version of guichet may be unreadable. Then it is read again.
-            // So is one without the repository's number, because it lacks the checks' apps too.
+            // One from another version of guichet may be unreadable, and so is one of another
+            // kind. Then it is read again.
             copy: (row.copy)
                 .and_then(|copy| serde_json::from_str(&copy).ok())
-                .filter(|copy: &PullCopy| copy.repo_id != 0),
+                .filter(T::is_whole),
             error: row.error.filter(|_| row.busy_until > now.as_second()),
             rung: Rung {
                 pull: time(row.pull)?,
@@ -68,7 +109,7 @@ impl Store {
         })
     }
 
-    /// Whether the caller may read the pull request now. Nobody else does until `until`, or
+    /// Whether the caller may read it now. Nobody else does until `until`, or
     /// until the read ends.
     pub async fn begin_read(
         &self,
@@ -93,6 +134,20 @@ impl Store {
         Ok(!results[0].is_empty())
     }
 
+    /// End a read that found nothing to save, and leave a copy of another kind as it is.
+    pub async fn end_read(&self, repo: &str, number: u64, turn: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE copies SET busy_until = 0
+                 WHERE repo = ?1 AND number = ?2 AND busy_until = ?3 AND error IS NULL",
+                key(repo),
+                number as i64,
+                turn.as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
     /// Save what was read, unless a newer copy is there. One that is too long isn't kept, so
     /// everyone who asks for it reads it again.
     ///
@@ -102,11 +157,11 @@ impl Store {
         &self,
         repo: &str,
         number: u64,
-        copy: &PullCopy,
+        copy: &impl Shared,
         turn: Option<Timestamp>,
     ) -> Result<()> {
         let text = serde_json::to_string(copy)?;
-        let read_at = copy.read_at.as_millisecond();
+        let read_at = copy.read_at();
         self.db
             .batch(&[
                 // With an error, nobody is reading. It only says when to try again.
@@ -119,7 +174,7 @@ impl Store {
                        OR read_at = excluded.read_at AND copy IS NOT NULL",
                     key(repo),
                     number as i64,
-                    read_at,
+                    read_at.as_millisecond(),
                     (text.len() <= LONGEST).then_some(text),
                 ),
                 sql!(
@@ -132,8 +187,8 @@ impl Store {
                 sql!(
                     "DELETE FROM copies WHERE max(coalesce(read_at, 0) / 1000, busy_until) <
                        CASE WHEN copy IS NULL THEN ?2 ELSE ?1 END",
-                    (copy.read_at - FORGOTTEN).as_second(),
-                    (copy.read_at - OVER).as_second(),
+                    (read_at - FORGOTTEN).as_second(),
+                    (read_at - OVER).as_second(),
                 ),
             ])
             .await?;
@@ -221,7 +276,7 @@ mod tests {
     }
 
     fn known(store: &Store, second: i64) -> (Option<String>, Option<String>) {
-        let known = ready(store.copy("Example/Widget", 7, at(second))).unwrap();
+        let known = ready(store.copy::<PullCopy>("Example/Widget", 7, at(second))).unwrap();
         (known.copy.map(|copy| copy.title), known.error)
     }
 
@@ -235,6 +290,21 @@ mod tests {
         assert!(ready(store.begin_read(REPO, 7, at(101), at(160))).unwrap());
         ready(store.save_copy(REPO, 7, &copy(101, "new"), Some(at(160)))).unwrap();
         assert_eq!(known(&store, 102).0.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_read_that_finds_another_kind_leaves_the_copy() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_copy(REPO, 7, &copy(100, "one"), None)).unwrap();
+        let topic = ready(store.copy::<TopicCopy>(REPO, 7, at(101))).unwrap();
+        assert!(topic.copy.is_none() && topic.error.is_none());
+        assert!(ready(store.begin_read(REPO, 7, at(101), at(161))).unwrap());
+        ready(store.end_read(REPO, 7, at(150))).unwrap();
+        let begin = || ready(store.begin_read(REPO, 7, at(102), at(162))).unwrap();
+        assert!(!begin(), "that was the turn of someone else");
+        ready(store.end_read(REPO, 7, at(161))).unwrap();
+        assert_eq!(known(&store, 102).0.as_deref(), Some("one"));
+        assert!(begin());
     }
 
     #[test]

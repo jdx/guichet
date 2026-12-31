@@ -376,11 +376,11 @@ async fn read_copy(
             .await?;
     }
     match found.wrap_err("guichet couldn't read what was written")? {
-        copy::Found::Pull(copy) => {
-            store.save_copy(&at.repo, at.number, &copy, None).await?;
+        copy::Found::Copy(copy) => {
+            store.save_copy(&at.repo, at.number, &*copy, None).await?;
             Ok(Some(*copy))
         }
-        copy::Found::Private | copy::Found::Unknown => {
+        copy::Found::Gone(_) | copy::Found::Pull => {
             store.forget_copy(&at.repo, at.number, clock()).await?;
             Ok(None)
         }
@@ -1913,7 +1913,12 @@ mod tests {
             let seen = world.with_app(0);
             assert_eq!(seen.2, [1, 0]);
             // It is there for everyone who asks.
-            let copy = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+            let copy = ready(world.store.copy::<guichet_core::PullCopy>(
+                "example/widget",
+                7,
+                time(0),
+            ))
+            .unwrap();
             assert!(copy.copy.is_some());
             (seen.0, seen.1)
         };
@@ -1979,7 +1984,12 @@ mod tests {
 
         let world = World::new();
         let copy = || {
-            let known = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+            let known = ready(world.store.copy::<guichet_core::PullCopy>(
+                "example/widget",
+                7,
+                time(0),
+            ))
+            .unwrap();
             known.copy
         };
         world.with_app(0);
@@ -1997,7 +2007,12 @@ mod tests {
         world.graph.borrow_mut()["data"]["repository"]["isPrivate"] = true.into();
         let (state, _, asked) = world.with_app(0);
         assert_eq!((state, asked), (Ready, [1, 1]));
-        let copy = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+        let copy = ready(
+            world
+                .store
+                .copy::<guichet_core::PullCopy>("example/widget", 7, time(0)),
+        )
+        .unwrap();
         assert!(copy.copy.is_none());
     }
 

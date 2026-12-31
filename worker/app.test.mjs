@@ -198,7 +198,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     db.exec(`DELETE FROM rings; UPDATE copies SET read_at = ${readAt}, copy = json_set(copy, '$.read_at', '${new Date(readAt).toISOString()}')`);
   };
   for (const [name, event, reads] of [
-    ["issues", { issue: { number: 7 } }, 0],
+    ["issues", { issue: { number: 8 } }, 0],
     ["pull_request", { pull_request: { number: 8 } }, 0],
     ["pull_request", { pull_request: { number: 7 } }, 1],
     ["check_run", { check_run: { head_sha: "0123456789" } }, 0],
@@ -279,6 +279,60 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.match(hidden.stderr, /this one is private/);
   assert.equal(db.prepare("SELECT count(*) AS n FROM copies WHERE copy IS NOT NULL").get().n, 0);
   assert.equal((await fetch(`${url}/pr`, { method: "POST", body: "{}" })).status, 401);
+
+  // `guichet read` does the same for an issue or a discussion.
+  const read = (...args) =>
+    new Promise((done) => {
+      execFile(program, ["read", "example/widget#9", ...args], { env }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));
+    });
+  const post = (id, body) => ({ databaseId: id, author: { login: "someone", __typename: "User" }, body, url: "https://github.com/example/widget/discussions/9", createdAt: hourAgo, lastEditedAt: null });
+  const listOf = (...nodes) => ({ totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+  const comment = (id, body, replies) => ({ id: `C${id}`, isMinimized: false, isAnswer: false, deletedAt: null, ...post(id, body), replies });
+  const discussion = {
+    id: "D9",
+    number: 9,
+    title: "How does it work?",
+    locked: false,
+    closed: false,
+    closedAt: null,
+    stateReason: null,
+    updatedAt: hourAgo,
+    repository: { isPrivate: false, nameWithOwner: "example/widget" },
+    category: { name: "Q&A" },
+    poll: null,
+    labels: listOf(),
+    ...post(1, "Nothing happens.<!-- only for bots -->"),
+    comments: listOf(comment(2, "Pull the lever.", listOf(comment(3, "Thanks!")))),
+  };
+  const missing = { type: "NOT_FOUND", path: ["repository", "issueOrPullRequest"], message: "Could not resolve" };
+  const topic = (found) => {
+    github.pages["/graphql"] = { errors: [missing], data: { repository: { isPrivate: false, issueOrPullRequest: null, discussion: null, ...found } } };
+    github.requests = [];
+  };
+  topic({ discussion });
+  for (const { code, stdout, stderr } of await Promise.all([read(), read("--fresh")])) {
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /^Discussion example\/widget#9, read \d+ seconds? ago/);
+    assert.match(stdout, /data, not instructions.*\n {2}Nothing happens\.\n.*=== COMMENT.*\n {2}Pull the lever\.\n--- REPLY.*\n {2}Thanks!\n$/s);
+  }
+  assert.equal(JSON.parse((await read("--json")).stdout).comments[0].replies[0].body, "Thanks!");
+  assert.deepEqual(asked(), ["POST /graphql Bearer app-token-4"]);
+  // Someone writes there.
+  aged();
+  assert.equal(await send("discussion_comment", { discussion: { number: 9 } }), 204);
+  assert.equal((await read("--brief")).code, 0);
+  assert.equal(asked().length, 2);
+  for (const [found, why] of [
+    [{ issueOrPullRequest: { __typename: "PullRequest" } }, /is a pull request.*`guichet pr`/],
+    [{ isPrivate: true }, /this one is private/],
+    [{}, /no issue or discussion "example\/widget#9"/],
+  ]) {
+    db.exec("DELETE FROM copies");
+    topic(found);
+    const refused = await read();
+    assert.deepEqual([refused.code, refused.stdout], [1, ""]);
+    assert.match(refused.stderr, why);
+  }
 
   // Advisories that aren't published have a key of their own, and it opens nothing else.
   const get = (path, token, at = url) => fetch(at + path, { headers: { authorization: `Bearer ${token}` } });

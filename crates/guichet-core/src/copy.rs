@@ -10,22 +10,22 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// A copy is used for this long while something is going on in it, or if GitHub sends events.
-const LASTS: SignedDuration = SignedDuration::from_mins(5);
+pub(crate) const LASTS: SignedDuration = SignedDuration::from_mins(5);
 /// The same for whoever wants a fresh one.
 pub const LASTS_IF_FRESH: SignedDuration = SignedDuration::from_mins(1);
 /// Nobody makes guichet read a pull request again before this, whatever they ask for.
 pub const READ_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 /// GitHub may not show a change yet when it sends the event.
-const CHANGE_SETTLES: SignedDuration = SignedDuration::from_secs(10);
+pub(crate) const CHANGE_SETTLES: SignedDuration = SignedDuration::from_secs(10);
 /// A repository without any event for this long may not send them anymore.
 const EVENTS_LAST: SignedDuration = SignedDuration::from_hours(1);
 
 /// When GitHub last sent events.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rung {
-    /// About the pull request or the commit of the copy.
+    /// About the issue, pull request or discussion, or the commit of the copy.
     pub pull: Option<Timestamp>,
-    /// About anything in its repository that can change a pull request.
+    /// About anything in its repository.
     pub repo: Option<Timestamp>,
 }
 /// A shorter part of a commit's name could mean another commit.
@@ -345,7 +345,7 @@ fn is_fence(line: &str) -> bool {
 ///
 /// GitHub does show them in code. What they say is left out there too, because hidden text could
 /// be made to look like code, but a mark stays.
-fn visible_text(text: &str) -> String {
+pub(crate) fn visible_text(text: &str) -> String {
     let mut left = text;
     let mut out = String::with_capacity(text.len());
     let mut code = Code::default();
@@ -375,7 +375,7 @@ fn visible_text(text: &str) -> String {
 
 /// Where a line begins a comment in HTML that has no end. GitHub hides everything from there on,
 /// but not in code.
-fn open_comment(text: &str) -> Option<usize> {
+pub(crate) fn open_comment(text: &str) -> Option<usize> {
     let mut at = 0;
     let mut in_block = false;
     for line in text.split_inclusive('\n') {
@@ -416,7 +416,7 @@ pub fn beginning(text: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
-fn visible_line(text: &str) -> String {
+pub(crate) fn visible_line(text: &str) -> String {
     let text = text.replace(['\n', '\r', '\t'], " ");
     text.chars().filter(|c| !is_hidden(*c)).collect()
 }

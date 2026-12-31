@@ -20,7 +20,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
-pub use copies::Known;
+pub use copies::{Known, Shared};
 pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
 pub use database::{Memory, ready};
