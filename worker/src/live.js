@@ -121,10 +121,17 @@ const get = (id) => document.getElementById(id);
 let preferred;
 let displayed;
 let choices = [];
-// A dismissed row loses its comment and status. Keep its restore action
-// visible for the filter that showed it, until the query changes.
-const dismissed = new Set();
-let previousQuery = "";
+// Keep the original searchable text only while the server lists a restore
+// action. Requests may fail or overlap, so use the rendered result.
+let restoreText = new Map();
+function rememberRemoved(page) {
+  const next = new Map();
+  for (const { value } of page.querySelectorAll('#done input[name="item"], #ignored input[name="item"]')) {
+    const text = get("w" + value)?.textContent ?? restoreText.get(value);
+    if (text) next.set(value, text);
+  }
+  restoreText = next;
+}
 
 function describe(button) {
   const panel = get("detail");
@@ -206,8 +213,6 @@ function workspace(bookmarked = false) {
     else tab.removeAttribute("aria-current");
   }
   const query = filter.value.trim().toLowerCase();
-  if (query !== previousQuery) dismissed.clear();
-  previousQuery = query;
   const lists = get("lists");
   lists.classList.toggle("filtering", !!query);
   let matches = 0;
@@ -222,8 +227,8 @@ function workspace(bookmarked = false) {
       if (fold.matches("details") && (!secondary || query)) fold.open = true;
     }
     for (const row of group.querySelectorAll(".row, li")) {
-      const restore = secondary && dismissed.size && row.querySelector('input[name="item"]');
-      row.hidden = !!query && !dismissed.has(restore?.value) && !row.textContent.toLowerCase().includes(query);
+      const original = query && secondary ? restoreText.get(row.querySelector('input[name="item"]')?.value) : undefined;
+      row.hidden = !!query && !row.textContent.toLowerCase().includes(query) && !original?.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
       const button = row.querySelector(".inspect");
@@ -305,6 +310,7 @@ else workspace(true);
 
 function show({ page, title, at }) {
   inPlace(() => inFocus(() => {
+    rememberRemoved(page);
     match(root(), page);
     workspace();
   }));
@@ -419,8 +425,6 @@ document.addEventListener("submit", (event) => {
   const form = event.target;
   // It is about what the user sees now, whatever arrives before it is sent.
   const [path, body, mine, sent] = [form.getAttribute("action"), new URLSearchParams(new FormData(form)), ++started, Date.now()];
-  if (previousQuery && form.closest(".wait")) dismissed.add(body.get("item"));
-  else dismissed.delete(body.get("item"));
   form.querySelector("button").disabled = true;
   tapping++;
   taps = taps.then(() => tap(form, path, body, mine, sent));

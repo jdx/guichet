@@ -119,7 +119,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("Enter follows the selected match and a filtered dismissal keeps Undo", async (t) => {
-    const { tab: { run, until } } = await visit(t, many(2));
+    const world = await visit(t, many(2));
+    const { run, until } = world.tab;
     await run(`document.querySelector("#w2 .inspect").click();
       const search = document.getElementById("filter");
       search.focus();
@@ -127,9 +128,16 @@ describe("in a browser", { concurrency: true, skip }, () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
       search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
     assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
-    await run('document.querySelector("#w2 button").click()');
+    await run(`document.querySelector("#w2 button").click();
+      document.getElementById("filter").value = "answered";
+      document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))`);
     await until('document.querySelector("#done button")?.checkVisibility()');
     assert.equal(await run('document.querySelector("#done button").textContent'), "Undo");
+    world.down = true;
+    await run('document.querySelector("#done button").click()');
+    await until(`document.querySelector("#done button").textContent.includes("Try again")`);
+    await run('document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))');
+    assert.equal(await run('document.querySelector("#done button").checkVisibility()'), true);
   });
 
   test("a bookmarked pull can arrive after the first load", async (t) => {
