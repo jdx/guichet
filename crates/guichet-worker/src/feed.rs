@@ -12,9 +12,31 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub async fn answer(store: &Store, mut request: FeedRequest, now: Timestamp) -> Result<Feed> {
-    request.repo.make_ascii_lowercase();
-    if Link::parse(&format!("{}#1", request.repo)).is_none_or(|link| link.repo != request.repo) {
-        bail!("name an owner/repository");
+    if let Some(repo) = &mut request.repo {
+        repo.make_ascii_lowercase();
+        if Link::parse(&format!("{repo}#1")).is_none_or(|link| link.repo != *repo) {
+            bail!("name an owner/repository");
+        }
+        if request.owner.is_some() {
+            bail!("choose a repository or an owner");
+        }
+    }
+    if let Some(owner) = &mut request.owner {
+        owner.make_ascii_lowercase();
+        if owner.is_empty()
+            || !owner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            bail!("name a GitHub owner");
+        }
+    }
+    if request
+        .search
+        .as_ref()
+        .is_some_and(|q| q.trim().is_empty() || q.len() > 512)
+    {
+        bail!("search needs 1 to 512 bytes of title text");
     }
     store.feed(&request, now).await
 }
@@ -39,6 +61,13 @@ struct Node {
     updated_at: Timestamp,
     title: String,
     closed: bool,
+    comments: Comments,
+}
+
+#[derive(Deserialize)]
+struct Comments {
+    #[serde(rename = "totalCount")]
+    count: u64,
 }
 
 enum Read {
@@ -57,7 +86,7 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
     // While paging through older items, refresh the front too.
     let latest = if scan.cursor.is_some() {
         format!(
-            "latest:{field}(first:100,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{number updatedAt title closed}}}}"
+            "latest:{field}(first:100,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{number updatedAt title closed comments(first:1){{totalCount}}}}}}"
         )
     } else {
         String::new()
@@ -66,7 +95,7 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
         "query($owner:String!,$name:String!,$after:String){{
         repository(owner:$owner,name:$name){{isPrivate nameWithOwner enabled:{enabled}
         page:{field}(first:100,after:$after,orderBy:{{field:UPDATED_AT,direction:DESC}}){{
-        totalCount pageInfo{{hasNextPage endCursor}} nodes{{number updatedAt title closed}}}}
+        totalCount pageInfo{{hasNextPage endCursor}} nodes{{number updatedAt title closed comments(first:1){{totalCount}}}}}}
         {latest}}}}}"
     );
     let body = json!({"query":query,"variables":{"owner":owner,"name":name,"after":scan.cursor}});
@@ -166,6 +195,8 @@ async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> 
         .into_iter()
         .chain(latest)
         .map(|node| Entry {
+            repo: scan.repo.clone(),
+            comments: Some(node.comments.count),
             kind: scan.kind,
             number: node.number,
             title: visible_line(&node.title),
@@ -257,7 +288,7 @@ mod tests {
                 .map(|n| {
                     json!({
                         "number":if issues {n}else{500},"updatedAt":"2026-01-01T00:00:00Z",
-                        "title":"one\nline","closed":!issues,
+                        "title":"one\nline","comments":{"totalCount":0},"closed":!issues,
                     })
                 })
                 .collect::<Vec<_>>();
@@ -293,9 +324,10 @@ mod tests {
             ready(answer(
                 &store,
                 FeedRequest {
-                    repo: REPO.to_uppercase(),
+                    repo: Some(REPO.to_uppercase()),
                     open,
                     after,
+                    ..Default::default()
                 },
                 at(minute),
             ))

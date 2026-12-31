@@ -12,7 +12,7 @@
 ## Subcommands
 
 - [`guichet done [--seen <TIME>] [--undo] <LINK>`](./done.md)
-- [`guichet feed [FLAGS] <REPO>`](./feed.md)
+- [`guichet feed [FLAGS] [REPO]`](./feed.md)
 - [`guichet ignore [--undo] <LINK>`](./ignore.md)
 - [`guichet inbox [--all] [--json]`](./inbox.md)
 - [`guichet list`](./list.md)

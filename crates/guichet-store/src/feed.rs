@@ -2,7 +2,7 @@
 use crate::{Store, database::sql, one, parse};
 use guichet_core::{
     TopicKind,
-    feed::{Entry, Feed, FeedRequest},
+    feed::{Coverage, Entry, Feed, FeedRequest},
 };
 use jdx_err::{Result, bail};
 use jiff::Timestamp;
@@ -144,17 +144,25 @@ impl Store {
     ) -> Result<()> {
         let rows: Vec<_> = entries
             .iter()
-            .map(|e| (e.number, e.updated.as_millisecond(), e.closed, &e.title))
+            .map(|e| {
+                (
+                    e.number,
+                    e.updated.as_millisecond(),
+                    e.closed,
+                    &e.title,
+                    e.comments,
+                )
+            })
             .collect();
         let finished = started.is_some() && cursor.is_none();
         self.db.batch(&[
-            sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,seen)
-                  SELECT ?1,?2,value->>0,value->>1,value->>2,value->>3,?4 FROM json_each(?3)
+            sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,comments,seen)
+                  SELECT ?1,?2,value->>0,value->>1,value->>2,value->>3,value->>4,?4 FROM json_each(?3)
                   WHERE EXISTS(SELECT 1 FROM feeds WHERE repo=?1 AND kind=?2 AND attempted=?5)
                   ON CONFLICT(repo,kind,number) DO UPDATE SET updated=excluded.updated,
-                  closed=excluded.closed,title=excluded.title,seen=coalesce(excluded.seen,seen)
+                  closed=excluded.closed,title=excluded.title,comments=excluded.comments,seen=coalesce(excluded.seen,seen)
                   WHERE (excluded.seen IS NOT NULL AND seen IS NOT excluded.seen) OR updated<>excluded.updated
-                     OR closed<>excluded.closed OR title<>excluded.title",
+                     OR closed<>excluded.closed OR title<>excluded.title OR comments IS NOT excluded.comments",
                   scan.repo, scan.kind, serde_json::to_string(&rows)?, started, scan.attempted),
             sql!("UPDATE feeds SET checked=?3,dirty=iif(dirty>?3-10000,dirty,NULL),
                     started=iif(?5 IS NULL,NULL,?4),cursor=?5,total=?6,
@@ -174,121 +182,200 @@ impl Store {
         Ok(())
     }
 
+    /// Read a bounded window of summaries in the same snapshot as membership
+    /// and health. Only a request naming one repository can wake its reader.
     pub async fn feed(&self, request: &FeedRequest, now: Timestamp) -> Result<Feed> {
-        let mut before = (9_007_199_254_740_991_i64, 9_007_199_254_740_991_i64, "");
+        let repo = request.repo.as_deref();
+        let mut before = (9_007_199_254_740_991_i64, "", 9_007_199_254_740_991_i64, "");
         if let Some(after) = &request.after {
-            let parts: Vec<_> = after.split('.').collect();
-            let [time, number, kind] = parts.as_slice() else {
+            let parts: Vec<_> = after.splitn(4, '.').collect();
+            let [time, number, kind, rest @ ..] = parts.as_slice() else {
                 bail!("invalid feed cursor")
             };
-            before = (time.parse()?, number.parse()?, kind);
+            let name = match (repo, rest) {
+                (Some(name), []) => name,
+                (None, [name]) => name,
+                _ => bail!("invalid feed cursor"),
+            };
+            before = (time.parse()?, name, number.parse()?, kind);
         }
-        let rows = self
-            .db
-            .batch(&[
-                sql!(
-                    "INSERT INTO feeds(repo,kind,dirty)
+        let at = now.as_millisecond();
+        let mut statements = vec![];
+        if let Some(repo) = repo {
+            statements.push(sql!(
+                "INSERT INTO feeds(repo,kind,dirty)
                       SELECT repo,kind,0 FROM feed_repositories CROSS JOIN
                         (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') WHERE repo=?1
                       ON CONFLICT(repo,kind) DO UPDATE SET dirty=0
                       WHERE (checked IS NULL OR checked<=?2-300000) AND dirty IS NULL",
-                    request.repo,
-                    now.as_millisecond()
-                ),
-                sql!("UPDATE feed_repositories SET seed_at=NULL WHERE repo=?1 AND seed_at IS NOT NULL", request.repo),
-                sql!(
-                    "SELECT count(*) AS lists,(SELECT checked FROM feed_catalog) AS catalog,
-                  CASE WHEN count(checked)=2 THEN min(checked) END AS checked,
-                  CASE WHEN count(reconciled)=2 THEN min(reconciled) END AS reconciled,
-                  (coalesce(max(started IS NOT NULL OR dirty IS NOT NULL),0)
-                   OR EXISTS(SELECT 1 FROM feed_wakes WHERE repo=?1)) AS scanning,
-                  coalesce(max(failed),0) AS failed FROM feeds WHERE repo=?1",
-                    request.repo
-                ),
-                sql!(
-                    if request.open {
-                        "SELECT kind,number,updated,closed,title FROM feed_entries WHERE repo=?1
-                         AND (updated,number,kind)<(?2,?3,?4) AND closed=0
-                         ORDER BY updated DESC, number DESC, kind DESC LIMIT 101"
-                    } else {
-                        "SELECT kind,number,updated,closed,title FROM feed_entries WHERE repo=?1
-                         AND (updated,number,kind)<(?2,?3,?4)
-                         ORDER BY updated DESC, number DESC, kind DESC LIMIT 101"
-                    },
-                    request.repo,
-                    before.0,
-                    before.1,
-                    before.2
-                ),
-            ])
-            .await?;
+                repo,
+                at
+            ));
+            statements.push(sql!(
+                "UPDATE feed_repositories SET seed_at=NULL WHERE repo=?1 AND seed_at IS NOT NULL",
+                repo
+            ));
+        }
+        let offset = statements.len();
+        statements.push(sql!("SELECT checked FROM feed_catalog"));
+        // Slash sorts immediately before '0', so this range matches exactly owner/.
+        let (lo, hi) = match (repo, request.owner.as_deref()) {
+            (Some(name), _) => (name.to_owned(), format!("{name}/")),
+            (_, Some(owner)) => (format!("{owner}/"), format!("{owner}0")),
+            _ => (String::new(), "~".to_owned()),
+        };
+        statements.push(sql!(
+            "SELECT r.repo,
+                    CASE WHEN count(f.checked)=2 THEN min(f.checked) END AS checked,
+                    CASE WHEN count(f.reconciled)=2 THEN min(f.reconciled) END AS reconciled,
+                    (max(f.started IS NOT NULL OR f.dirty IS NOT NULL)
+                      OR EXISTS(SELECT 1 FROM feed_wakes WHERE repo=r.repo)) AS scanning,
+                    coalesce(max(f.failed),0) AS failed
+                  FROM feed_repositories r LEFT JOIN feeds f USING(repo)
+                  WHERE r.repo>=?1 AND r.repo<?2 AND (?3 IS NULL OR r.repo=?3)
+                  GROUP BY r.repo",
+            lo,
+            hi,
+            repo
+        ));
+        // Limit examined rows even for sparse matches. Continue after the last
+        // examined row, so an empty page can still lead to more results.
+        macro_rules! window {
+            ($scope:literal $(,$value:expr)?) => {
+                sql!(concat!("SELECT repo,kind,number,updated,closed,title,comments FROM feed_entries WHERE ",
+                    $scope, " (updated,repo,number,kind)<(?1,?2,?3,?4) AND updated>=?5
+                    ORDER BY updated DESC,repo DESC,number DESC,kind DESC LIMIT 501"),
+                    before.0,before.1,before.2,before.3,
+                    request.since.map_or(-9_007_199_254_740_991_i64, |time|time.as_millisecond())
+                    $(,$value)?)
+            }
+        }
+        statements.push(match (repo, request.owner.as_deref()) {
+            (Some(name), _) => window!("repo=?6 AND ", name),
+            (_, Some(owner)) => window!("substr(repo,1,instr(repo,'/')-1)=?6 AND ", owner),
+            _ => window!(""),
+        });
+        let rows = self.db.batch(&statements).await?;
+        #[derive(Deserialize)]
+        struct Catalog {
+            checked: Option<i64>,
+        }
+        let catalog: Catalog = one(&rows[offset])?;
+        if catalog.checked.is_none_or(|time| at - time > 1_200_000) {
+            bail!("the GitHub App repository list is unavailable or overdue");
+        }
+        let states = &rows[offset + 1];
+        if repo.is_some() && states.is_empty() {
+            bail!("the GitHub App hasn't listed this public repository")
+        }
         #[derive(Deserialize)]
         struct State {
-            lists: i64,
-            catalog: Option<i64>,
+            repo: String,
             checked: Option<i64>,
             reconciled: Option<i64>,
             scanning: i64,
             failed: i64,
         }
-        let state: State = one(&rows[2])?;
-        if state
-            .catalog
-            .is_none_or(|at| now.as_millisecond() - at > 1_200_000)
-        {
-            bail!("the GitHub App repository list is unavailable or overdue");
-        }
-        if state.lists != 2 {
-            bail!("the GitHub App hasn't listed this public repository")
-        }
-
-        let checked = state
-            .checked
-            .filter(|t| now.as_millisecond() - t <= 900_000)
-            .map(Timestamp::from_millisecond)
-            .transpose()?;
-        if state.failed != 0 {
-            bail!("the repository check failed or is overdue. Check the Worker and its GitHub App");
+        let mut included = std::collections::HashSet::new();
+        let mut stale = 0;
+        let mut checked = None;
+        let mut reconciled = None;
+        let mut scanning = false;
+        let mut incomplete = false;
+        for row in states {
+            let state: State = parse(row)?;
+            if repo.is_some() && state.failed != 0 {
+                bail!(
+                    "the repository check failed or is overdue. Check the Worker and its GitHub App"
+                );
+            }
+            let limit = if repo.is_some() { 900_000 } else { 86_400_000 };
+            let Some(time) = state
+                .checked
+                .filter(|time| state.failed == 0 && at - time <= limit)
+            else {
+                scanning = true;
+                continue;
+            };
+            included.insert(state.repo);
+            stale += usize::from(at - time > 900_000);
+            checked = Some(time.min(checked.unwrap_or(time)));
+            if let Some(scan) = state.reconciled {
+                reconciled = Some(scan.min(reconciled.unwrap_or(scan)));
+            } else {
+                incomplete = true
+            }
+            scanning |= state.scanning != 0;
         }
         let mut entries = Vec::new();
         let mut next = None;
-        if checked.is_some() {
-            for row in rows[3].iter().take(100) {
-                #[derive(Deserialize)]
-                struct Item {
-                    kind: TopicKind,
-                    number: u64,
-                    updated: i64,
-                    closed: i64,
-                    title: String,
+        let search = request.search.as_ref().map(|q| q.to_lowercase());
+        let candidates = &rows[offset + 2];
+        for (i, row) in candidates.iter().take(500).enumerate() {
+            #[derive(Deserialize)]
+            struct Item {
+                repo: String,
+                kind: TopicKind,
+                number: u64,
+                updated: i64,
+                closed: i64,
+                title: String,
+                comments: Option<u64>,
+            }
+            let item: Item = parse(row)?;
+            let updated = Timestamp::from_millisecond(item.updated)?;
+            if included.contains(&item.repo)
+                && (!request.open && !request.unanswered || item.closed == 0)
+                && request.since.is_none_or(|since| updated >= since)
+                && search
+                    .as_ref()
+                    .is_none_or(|q| item.title.to_lowercase().contains(q))
+            {
+                if request.unanswered && item.comments.is_none() {
+                    scanning = true;
                 }
-                let item: Item = parse(row)?;
-                entries.push(Entry {
-                    kind: item.kind,
-                    number: item.number,
-                    title: item.title,
-                    closed: item.closed != 0,
-                    updated: Timestamp::from_millisecond(item.updated)?,
-                });
-                if entries.len() == 100 && rows[3].len() > 100 {
-                    next = Some(format!(
-                        "{}.{}.{}",
-                        item.updated,
-                        item.number,
-                        row["kind"].as_str().unwrap_or_default()
-                    ));
+                if !request.unanswered || item.comments == Some(0) {
+                    entries.push(Entry {
+                        repo: item.repo.clone(),
+                        kind: item.kind,
+                        number: item.number,
+                        updated,
+                        closed: item.closed != 0,
+                        title: item.title,
+                        comments: item.comments,
+                    });
                 }
+            }
+            if entries.len() == 100 || i == 499 {
+                if candidates.len() > i + 1 && !included.is_empty() {
+                    let kind = match item.kind {
+                        TopicKind::Issue => "issue",
+                        TopicKind::Discussion => "discussion",
+                    };
+                    let suffix = if repo.is_none() {
+                        format!(".{}", item.repo)
+                    } else {
+                        String::new()
+                    };
+                    next = Some(format!("{}.{}.{kind}{suffix}", item.updated, item.number));
+                }
+                break;
             }
         }
         Ok(Feed {
-            checked,
-            reconciled: state
-                .reconciled
+            checked: checked.map(Timestamp::from_millisecond).transpose()?,
+            reconciled: reconciled
+                .filter(|_| !incomplete)
                 .map(Timestamp::from_millisecond)
                 .transpose()?,
-            scanning: state.scanning != 0 || state.reconciled.is_none(),
+            scanning: scanning || incomplete,
             entries,
             next,
+            coverage: repo.is_none().then_some(Coverage {
+                repositories: states.len(),
+                included: included.len(),
+                stale,
+            }),
         })
     }
 }
@@ -299,6 +386,105 @@ mod tests {
     use crate::{Ring, ready};
 
     #[test]
+    fn aggregate_skips_failed_and_expired_repositories_without_waking_them() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let repos = [
+            "example/a",
+            "example/b",
+            "example/c",
+            "example/d",
+            "elsewhere/e",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, repo)| (repo.to_string(), i as u64))
+        .collect::<Vec<_>>();
+        ready(store.catalog(&repos, now)).unwrap();
+        ready(store.db.batch(&[
+            sql!("INSERT INTO feeds(repo,kind,checked,reconciled,failed)
+                  SELECT repo,kind,?1-CASE repo WHEN 'example/a' THEN 960000 WHEN 'example/b' THEN 86400001 ELSE 0 END,
+                    ?1,repo='example/c' FROM feed_repositories CROSS JOIN
+                    (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') WHERE repo<>'example/d'", now.as_millisecond()),
+            sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,comments)
+                  SELECT repo,kind,1,?1,0,'Example',0 FROM feeds",now.as_millisecond())
+        ])).unwrap();
+        let request = FeedRequest {
+            owner: Some("example".into()),
+            ..Default::default()
+        };
+        let feed = ready(store.feed(&request, now)).unwrap();
+        let coverage = feed.coverage.unwrap();
+        assert_eq!(
+            (coverage.repositories, coverage.included, coverage.stale),
+            (4, 1, 1)
+        );
+        assert_eq!(feed.entries.len(), 2);
+        assert!(feed.entries.iter().all(|e| e.repo == "example/a"));
+        assert!(feed.scanning);
+        assert_eq!(
+            feed.checked.unwrap().as_millisecond(),
+            now.as_millisecond() - 960000
+        );
+        assert!(ready(store.due_feeds(now, true)).unwrap().is_empty());
+        let later = Timestamp::from_millisecond(now.as_millisecond() + 1200001).unwrap();
+        assert!(ready(store.feed(&request, later)).is_err());
+    }
+
+    #[test]
+    fn aggregate_pages_ties_and_advances_even_when_no_titles_match() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        ready(store.catalog(&[("example/a".into(), 1), ("example/b.rs".into(), 2)], now)).unwrap();
+        ready(store.db.batch(&[
+            sql!(
+                "INSERT INTO feeds(repo,kind,checked,reconciled)
+                  SELECT repo,kind,?1,?1 FROM feed_repositories CROSS JOIN
+                    (SELECT 'issue' AS kind UNION ALL SELECT 'discussion')",
+                now.as_millisecond()
+            ),
+            sql!(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<251)
+                  INSERT INTO feed_entries(repo,kind,number,updated,closed,title,comments)
+                  SELECT repo,'issue',n,?1,n=2,iif(n<=3,'100%','Example'),n=3
+                    FROM feed_repositories CROSS JOIN seq",
+                now.as_millisecond()
+            ),
+        ]))
+        .unwrap();
+        let mut request = FeedRequest::default();
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = ready(store.feed(&request, now)).unwrap();
+            for entry in page.entries {
+                assert!(seen.insert((entry.repo, entry.number)));
+            }
+            request.after = page.next;
+            if request.after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 502);
+        request.search = Some("%".into());
+        request.unanswered = true;
+        let first = ready(store.feed(&request, now)).unwrap();
+        assert_eq!(first.entries.len(), 1);
+        request.after = first.next;
+        assert!(request.after.is_some());
+        let last = ready(store.feed(&request, now)).unwrap();
+        assert_eq!(last.entries.len(), 1);
+        assert_eq!(last.entries[0].repo, "example/a");
+        assert_eq!(last.entries[0].number, 1);
+        assert!(last.next.is_none());
+        request.after = None;
+        request.search = Some("missing".into());
+        let empty = ready(store.feed(&request, now)).unwrap();
+        assert!(empty.entries.is_empty() && empty.next.is_some());
+        request.since = Some(Timestamp::from_millisecond(now.as_millisecond() + 1).unwrap());
+        assert!(ready(store.feed(&request, now)).unwrap().next.is_none());
+    }
+
+    #[test]
     fn cron_advances_old_work_while_events_keep_arriving() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::from_second(1_800_000_000).unwrap();
@@ -307,9 +493,10 @@ mod tests {
         let ask = |repo: &str| {
             ready(store.feed(
                 &FeedRequest {
-                    repo: repo.into(),
+                    repo: Some(repo.into()),
                     open: false,
                     after: None,
+                    ..Default::default()
                 },
                 now,
             ))
@@ -343,9 +530,10 @@ mod tests {
         let at = now + jiff::SignedDuration::from_mins(1);
         ready(store.catalog(&repos, at)).unwrap();
         let request = |repo: &str| FeedRequest {
-            repo: repo.into(),
+            repo: Some(repo.into()),
             open: false,
             after: None,
+            ..Default::default()
         };
         // Cron seeds r3 while its four slots are occupied by r1 and r2.
         for repo in ["example/r1", "example/r2"] {
@@ -390,17 +578,19 @@ mod tests {
             ready(store.save_feed(job, &[], 0, Some(job.attempted), None)).unwrap();
         }
         let request = FeedRequest {
-            repo: "example/repo999".into(),
+            repo: Some("example/repo999".into()),
             open: false,
             after: None,
+            ..Default::default()
         };
         let refresh = later + jiff::SignedDuration::from_mins(1);
         ready(store.catalog(&repos, refresh)).unwrap();
         assert!(ready(store.due_feeds(refresh, true)).unwrap().is_empty());
         let first = FeedRequest {
-            repo: "example/repo1".into(),
+            repo: Some("example/repo1".into()),
             open: false,
             after: None,
+            ..Default::default()
         };
         ready(store.feed(&first, refresh)).unwrap();
         let active = ready(store.due_feeds(refresh, true)).unwrap();

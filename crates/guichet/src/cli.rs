@@ -679,8 +679,20 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
-    /// A public repository selected in the GitHub App, such as example/widget
-    repo: String,
+    /// A public repository such as example/widget. Omit for all indexed repositories
+    repo: Option<String>,
+    /// Only repositories belonging to this account
+    #[usage(long)]
+    owner: Option<String>,
+    /// Only open items with no comments from anyone
+    #[usage(long)]
+    unanswered: bool,
+    /// Titles containing this text, ignoring case
+    #[usage(long)]
+    search: Option<String>,
+    /// Updated at or after this time, such as 2026-01-31T12:00:00Z or 2h ago (2h)
+    #[usage(long, value_name = "TIME")]
+    since: Option<String>,
     /// Only open issues and discussions
     #[usage(long)]
     open: bool,
@@ -694,8 +706,20 @@ struct ShowFeed {
 
 fn show_feed(args: ShowFeed) -> Result<()> {
     use guichet_core::feed::{Feed, FeedRequest};
+    let since = match args
+        .since
+        .as_deref()
+        .and_then(|s| s.parse::<SignedDuration>().ok())
+    {
+        Some(age) if age >= SignedDuration::ZERO => Some(Timestamp::now().checked_sub(age)?),
+        _ => since(args.since)?,
+    };
     let request = FeedRequest {
         repo: args.repo,
+        owner: args.owner,
+        unanswered: args.unanswered,
+        search: args.search,
+        since,
         open: args.open,
         after: args.after,
     };
@@ -703,6 +727,16 @@ fn show_feed(args: ShowFeed) -> Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&feed)?);
         return Ok(());
+    }
+    if let Some(scope) = &feed.coverage {
+        println!(
+            "Included {} of {} repositories ({} older than 15 minutes)",
+            scope.included, scope.repositories, scope.stale
+        );
+        if scope.included == 0 {
+            println!("No repository data available.");
+            return Ok(());
+        }
     }
     let Some(checked) = feed.checked else {
         println!("Repository refresh queued. Try again after the next scheduled check.");
@@ -713,7 +747,7 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         println!("Last full scan {at}");
     }
     if feed.scanning {
-        println!("Scan in progress. Some entries may be missing.");
+        println!("Some entries may be missing or awaiting refresh.");
     }
     for entry in feed.entries {
         let kind = match entry.kind {
@@ -723,7 +757,7 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         let state = if entry.closed { "closed" } else { "open" };
         println!(
             "{} {}#{} {kind} {state}  {}",
-            entry.updated, request.repo, entry.number, entry.title
+            entry.updated, entry.repo, entry.number, entry.title
         );
     }
     if let Some(next) = feed.next {
