@@ -44,7 +44,20 @@ impl Store {
         rows[2].iter().map(parse).collect()
     }
 
-    pub async fn feed_failed(&self, scan: &Scan, inaccessible: bool) -> Result<()> {
+    /// Retry the unfinished page on the next run, including after a timeout.
+    pub async fn retry_feed(&self, scan: &Scan) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE feeds SET failed=1 WHERE repo=?1 AND kind=?2 AND attempted=?3",
+                scan.repo,
+                scan.kind,
+                scan.attempted
+            )])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn restart_feed(&self, scan: &Scan, inaccessible: bool) -> Result<()> {
         // Invalidate both in-flight reads when the repository disappears. A later
         // successful check must start over, even if the totals happen to match.
         self.db

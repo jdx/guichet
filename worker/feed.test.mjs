@@ -17,7 +17,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     const issue = query.includes("page:issues(");
     const nodes = [{ number: issue ? 1 : 2, title: "Example", closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
     const page = { totalCount: 1, nodes, pageInfo: { hasNextPage: false } };
-    return [200, { data: { repository: { isPrivate: false, nameWithOwner: "example/widget", page } } }];
+    return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } }];
   };
   const server = await github.listen(process.env.GUICHET_TEST_FEED_PORT);
   t.after(() => server.close());
