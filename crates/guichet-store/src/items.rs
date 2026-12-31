@@ -109,6 +109,9 @@ impl Store {
     // moved. So `start` and `stop` look for its place once more, in their transaction.
 
     /// Claim an item for `who`. `take` ends another worker's claim first.
+    ///
+    /// If the same session has it already, it begins anew, because there is more to do. So
+    /// what was finished before doesn't end its claim.
     pub async fn start(
         &self,
         item: i64,
@@ -128,6 +131,16 @@ impl Store {
                 now.as_second(),
             ));
         }
+        statements.push(sql!(
+            "UPDATE claims SET ended_at = ?4 WHERE item_id =
+               (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL
+               AND ?3 <> '' AND (agent, session) = (?2, ?3)
+             RETURNING id",
+            item,
+            who.agent,
+            who.session,
+            now.as_second(),
+        ));
         // Look at it right away, and then from time to time, to see when it is closed. When
         // a discussion is closed, guichet has to know that it was open before.
         statements.push(sql!(
@@ -160,18 +173,14 @@ impl Store {
             item,
         ));
         let results = self.db.batch(&statements).await?;
-        let [.., created, held] = &results[..] else {
-            unreachable!("there are at least two statements");
+        let [.., renewed, _, created, held] = &results[..] else {
+            unreachable!("there are at least four statements");
         };
-        if !created.is_empty() {
-            return Ok(Start::Started);
-        }
-        let claim = claim(&one(held)?)?;
-        // Without a session, it could be another one of the same agent.
-        Ok(if claim.by == *who && !who.session.is_empty() {
-            Start::AlreadyYours
-        } else {
-            Start::Taken(claim)
+        Ok(match (created.is_empty(), renewed.is_empty()) {
+            (false, true) => Start::Started,
+            (false, false) => Start::AlreadyYours,
+            // Without a session, it could be another one of the same agent.
+            (true, _) => Start::Taken(claim(&one(held)?)?),
         })
     }
 
@@ -295,6 +304,24 @@ impl Store {
         Ok(())
     }
 
+    /// When each claim on an item ended, oldest first.
+    #[cfg(feature = "sqlite")]
+    pub async fn claims_of(&self, item: i64) -> Result<Vec<Option<i64>>> {
+        #[derive(Deserialize)]
+        struct Ended {
+            ended_at: Option<i64>,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT ended_at FROM claims WHERE item_id = ?1 ORDER BY id",
+                item,
+            )])
+            .await?;
+        let rows = results[0].iter().map(parse::<Ended>);
+        rows.map(|row| Ok(row?.ended_at)).collect()
+    }
+
     /// Everything that is being worked on, oldest first.
     pub async fn in_progress(&self) -> Result<Vec<InProgress>> {
         let results = self
@@ -369,7 +396,8 @@ mod tests {
         assert_eq!(start(&one, false, 10), Start::Started);
         assert_eq!(start(&one, false, 20), Start::AlreadyYours);
         assert_eq!(start(&one, true, 20), Start::AlreadyYours);
-        assert_eq!(start(&two, false, 30), Start::Taken(held(&one, 10)));
+        // It has more to do since then.
+        assert_eq!(start(&two, false, 30), Start::Taken(held(&one, 20)));
         assert_eq!(start(&two, true, 40), Start::Started);
         assert_eq!(start(&one, false, 50), Start::Taken(held(&two, 40)));
         assert_eq!(

@@ -22,10 +22,15 @@ and `stop --force`, because guichet can't tell two of the same name apart.
 Closing the issue, pull request or discussion ends the claim too. guichet sees that within
 about 30 minutes.
 
+A claim also ends by itself a day after its work is finished: you, or an agent with your account, have answered there,
+and every pull request linked in the answer is merged or closed. The day begins again when someone
+writes. [Work items](design-work-items.md#when-work-is-finished) has the details. If there is
+more to do after an answer, run `guichet start` again, so that the claim stays.
+
 ## If the other work has stopped
 
 Take it over with `start --take`, or end the claim with `stop --force`.
-While the item is open, [a claim doesn't expire](design-work-items.md#claims), because guichet can't see whether
+[Age alone doesn't end a claim](design-work-items.md#claims), because guichet can't see whether
 a session still runs.
 
 ## Let agents do it
