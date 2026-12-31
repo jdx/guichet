@@ -9,8 +9,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub use copy::{
-    Author, Check, Comment, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest, Review, Thread,
-    is_commit, is_hidden,
+    Author, Check, Comment, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
+    Review, Thread, is_commit, is_hidden,
 };
 pub use pulls::{
     Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge,

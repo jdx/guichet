@@ -1,6 +1,6 @@
 //! A pull request for a terminal, and for agents.
 
-use guichet_core::{Check, Post, PullCopy, READ_PAUSE, ago};
+use guichet_core::{Check, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ago};
 use jiff::Timestamp;
 
 /// How much of it to show.
@@ -43,12 +43,17 @@ pub fn text(pull: &PullCopy, shown: &Shown, now: Timestamp) -> String {
     ));
     if pull.is_open() && pull.mergeable == "UNKNOWN" {
         // A copy with a running check is used for longer.
-        let again = match pull.is_unfinished() {
-            true => "with --fresh in a minute".into(),
-            false => format!("in {} seconds", READ_PAUSE.as_secs()),
+        let (how, lasts) = match pull.is_unfinished() {
+            true => (" with --fresh", LASTS_IF_FRESH.as_secs() + 1),
+            false => ("", READ_PAUSE.as_secs()),
+        };
+        let left = lasts - now.duration_since(pull.read_at).as_secs();
+        let when = match left {
+            1.. => format!(" in {left} seconds"),
+            _ => String::new(),
         };
         out.push(format!(
-            "GitHub is still working out if it can be merged. Ask again {again}."
+            "GitHub is still working out if it can be merged. Ask again{how}{when}."
         ));
     }
     out.push(String::new());
@@ -235,9 +240,20 @@ THREADS: 1 open, 1 resolved; REVIEWS with text or a verdict: 1; COMMENTS: 1
         let second = new.lines().nth(1).unwrap();
         assert!(second.starts_with("This commit is new"), "{new}");
         assert!(new.contains("CHECKS: none yet"), "{new}");
-        assert!(new.contains("Ask again in 10 seconds"), "{new}");
-        let running = shown(|pull, _| pull.mergeable = "UNKNOWN".into());
-        assert!(running.contains("Ask again with --fresh in a minute"));
+        assert!(new.contains("Ask again."), "{new}");
+        // The hint depends on the age of the copy.
+        let mut unknown = pull();
+        unknown.mergeable = "UNKNOWN".into();
+        let hint = |pull: &PullCopy, second| {
+            let now = pull.read_at + jiff::SignedDuration::from_secs(second);
+            let text = text(pull, &Shown::default(), now);
+            let (_, hint) = text.split_once("Ask again").unwrap();
+            hint.lines().next().unwrap().to_string()
+        };
+        assert_eq!(hint(&unknown, 1), " with --fresh in 60 seconds.");
+        assert_eq!(hint(&unknown, 61), " with --fresh.");
+        unknown.checks.clear();
+        assert_eq!([4, 10].map(|s| hint(&unknown, s)), [" in 6 seconds.", "."]);
     }
 
     #[test]

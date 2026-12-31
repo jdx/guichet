@@ -328,6 +328,8 @@ struct Reader<'a, G, C> {
     number: u64,
     started: Timestamp,
     requests: Cell<u32>,
+    /// A later answer said that not everyone can see it anymore.
+    gone: Cell<Option<Found>>,
 }
 
 impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
@@ -352,7 +354,9 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         impl Problem {
             /// It is about the whole pull request, and not about something in it.
             fn is_missing(&self) -> bool {
-                self.kind.as_deref() == Some("NOT_FOUND") && self.path.len() <= 2
+                self.kind.as_deref() == Some("NOT_FOUND")
+                    && self.path.len() <= 2
+                    && self.path.first().is_some_and(|part| part == "repository")
             }
         }
         self.requests.set(self.requests.get() + 1);
@@ -403,6 +407,18 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         public_pull(&mut data)
     }
 
+    /// It must still be the pull request that the first answer was about.
+    fn same_head(&self, answer: Answer, head: &str) -> Result<Value> {
+        let gone = match answer {
+            Answer::Pull(pull) if part::<Newest>(&pull)?.head_ref_oid == head => return Ok(pull),
+            Answer::Pull(_) => bail!("a new commit was pushed while guichet read it"),
+            Answer::Private => Found::Private,
+            Answer::Unknown => Found::Unknown,
+        };
+        self.gone.set(Some(gone));
+        bail!("it was removed while guichet read it");
+    }
+
     /// The same for something that belongs to what was read before.
     async fn more<T: DeserializeOwned>(
         &self,
@@ -410,7 +426,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         after: Option<&str>,
         head: &str,
     ) -> Result<T> {
-        part(&same_head(self.pull(fields, after).await?, head)?)
+        part(&self.same_head(self.pull(fields, after).await?, head)?)
     }
 
     /// Read the other pages of a list.
@@ -463,10 +479,8 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
             let after = page_info.end_cursor.unwrap_or_default();
             let variables = json!({ "owner": owner, "name": name, "number": self.number,
                 "id": thread, "after": after });
-            let Some(mut data) = self.ask(query, variables).await? else {
-                bail!("a part of it is gone");
-            };
-            same_head(public_pull(&mut data)?, head)?;
+            let mut data = self.ask(query, variables).await?.unwrap_or_default();
+            self.same_head(public_pull(&mut data)?, head)?;
             let mut node = data.remove("node").unwrap_or_default();
             let more = node.get_mut("comments").map(Value::take);
             let more: Page<PostNode> = part(&more.unwrap_or_default())?;
@@ -498,17 +512,6 @@ fn public_pull(data: &mut Map<String, Value>) -> Result<Answer> {
     Ok(pull.map_or(Answer::Unknown, Answer::Pull))
 }
 
-/// It must still be the pull request that the first answer was about.
-fn same_head(answer: Answer, head: &str) -> Result<Value> {
-    let Answer::Pull(pull) = answer else {
-        bail!("it was removed while guichet read it");
-    };
-    if part::<Newest>(&pull)?.head_ref_oid != head {
-        bail!("a new commit was pushed while guichet read it");
-    }
-    Ok(pull)
-}
-
 /// The part of an answer that `T` is about.
 fn part<T: DeserializeOwned>(answer: &Value) -> Result<T> {
     T::deserialize(answer).wrap_err("GitHub's answer has an unexpected form")
@@ -536,6 +539,24 @@ pub(crate) async fn read(
     before: Option<(&str, Timestamp)>,
     clock: &impl Fn() -> Timestamp,
 ) -> Result<Found> {
+    let reader = Reader {
+        github,
+        clock,
+        repo,
+        number,
+        started: clock(),
+        requests: Cell::new(0),
+        gone: Cell::new(None),
+    };
+    let found = read_all(&reader, before).await;
+    // That isn't a failed read: nothing of it may stay, whoever has read it.
+    reader.gone.take().map_or(found, Ok)
+}
+
+async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
+    reader: &Reader<'_, G, C>,
+    before: Option<(&str, Timestamp)>,
+) -> Result<Found> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Threads {
@@ -549,15 +570,7 @@ pub(crate) async fn read(
     struct Comments {
         comments: Page<CommentNode>,
     }
-    let read_at = clock();
-    let reader = Reader {
-        github,
-        clock,
-        repo,
-        number,
-        started: read_at,
-        requests: Cell::new(0),
-    };
+    let read_at = reader.started;
     let lists = [List::Checks, List::Threads, List::Reviews, List::Comments];
     let lists = lists.map(|list| list.page("")).join(" ");
     let pull = match reader.pull(&format!("{HEAD} {lists}"), None).await? {
@@ -605,9 +618,10 @@ pub(crate) async fn read(
     let comments = reader.rest(comments, List::Comments, &head, page).await?;
 
     // Without the time for it, the copy says that GitHub doesn't know yet, which is true.
-    let has_time = clock().duration_since(read_at) < LATE && reader.requests.get() < MOST_REQUESTS;
+    let has_time =
+        (reader.clock)().duration_since(read_at) < LATE && reader.requests.get() < MOST_REQUESTS;
     if about.state == "OPEN" && about.merge.mergeable == "UNKNOWN" && has_time {
-        github.pause(UNTIL_MERGEABLE).await?;
+        reader.github.pause(UNTIL_MERGEABLE).await?;
         let fields = "mergeable mergeStateStatus";
         about.merge = reader.more(fields, None, &head).await?;
     }
@@ -620,7 +634,7 @@ pub(crate) async fn read(
     let head_at = seen.map_or(pushed, |(_, at)| at.min(pushed)).min(read_at);
     Ok(Found::Pull(Box::new(PullCopy {
         read_at,
-        repo: repo.into(),
+        repo: reader.repo.into(),
         number: about.number,
         title: about.title,
         url: about.url,
@@ -970,7 +984,8 @@ mod tests {
         // Any page of them can be missing, or have a new commit.
         for missing in 1..6 {
             let mut answers = answers();
-            answers[missing] = json!({ "data": { "repository": null, "node": null } });
+            answers[missing]["data"]["repository"]["pullRequest"] = json!({ "headRefOid": HEAD });
+            answers[missing]["data"]["node"] = Value::Null;
             assert_ne!(Fake::new(answers).problem(), "it was read", "{missing}");
         }
         for changed in 1..6 {
@@ -1204,6 +1219,61 @@ mod tests {
         let asked = ask(&fake, &store, 100, None, false).unwrap();
         assert_eq!(asked, ReadAnswer::Unknown);
         assert!(known().copy.is_none());
+    }
+
+    #[test]
+    fn it_can_become_private_during_a_read() {
+        let mut long = page(json!([post("a", "User", "1")]));
+        long["totalCount"] = 2.into();
+        long["pageInfo"] = json!({ "hasNextPage": true, "endCursor": "next" });
+        let mut talk = thread(false, json!([]));
+        talk["comments"] = long.clone();
+        let lists = [
+            json!({ "comments": page(json!([])), "reviewThreads": page(json!([talk])) }),
+            json!({ "commits": { "nodes": [{ "commit": { "oid": HEAD,
+                "statusCheckRollup": { "contexts": {
+                    "totalCount": 2, "pageInfo": long["pageInfo"],
+                    "nodes": [check("COMPLETED", Some("SUCCESS"))],
+                } } } }] } }),
+        ];
+        let mut private = reply(json!({ "headRefOid": HEAD }));
+        private["data"]["repository"]["isPrivate"] = true.into();
+        // That is what GitHub says to an app that isn't allowed to see it.
+        let missing = json!({ "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "No", "path": ["repository"] }] });
+        for list in lists {
+            for (last, expected) in [
+                (&private, ReadAnswer::Private),
+                (&missing, ReadAnswer::Unknown),
+            ] {
+                let store = Store::in_memory().unwrap();
+                let fake = Fake::new([reply(with(list.clone())), last.clone()]);
+                // A look has saved a copy after this read began.
+                let copy = Fake::new([reply(running())]).copy();
+                let copy = PullCopy {
+                    read_at: time(105),
+                    ..copy
+                };
+                ready(store.save_copy("example/widget", 7, &copy, None)).unwrap();
+                let request = ReadRequest {
+                    link: "example/widget#7".into(),
+                    commit: Some("fedcba9".into()),
+                    fresh: false,
+                };
+                let answer = ready(answer(&fake, &store, &request, || time(120))).unwrap();
+                assert_eq!(answer, expected);
+                let known = ready(store.copy("example/widget", 7, time(120))).unwrap();
+                assert!(known.copy.is_none() && known.error.is_none());
+            }
+        }
+        // A thread that is gone is only a failed read.
+        let mut deleted = reply(json!({ "headRefOid": HEAD }));
+        deleted["errors"] = json!([{ "type": "NOT_FOUND", "message": "Gone", "path": ["node"] }]);
+        let fake = Fake::new([
+            reply(with(json!({ "reviewThreads": page(json!([talk])) }))),
+            deleted,
+        ]);
+        assert_eq!(fake.problem(), "GitHub answered: Gone");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// A copy is used for this long while something is going on in it.
 const LASTS: SignedDuration = SignedDuration::from_mins(5);
 /// The same for whoever wants a fresh one.
-const LASTS_IF_FRESH: SignedDuration = SignedDuration::from_mins(1);
+pub const LASTS_IF_FRESH: SignedDuration = SignedDuration::from_mins(1);
 /// Nobody makes guichet read a pull request again before this, whatever they ask for.
 pub const READ_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 /// A shorter part of a commit's name could mean another commit.
