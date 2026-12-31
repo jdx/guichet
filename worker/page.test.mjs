@@ -258,7 +258,7 @@ test("the page shows what is being worked on", () => {
 test("the page shows how it knows that nothing is missing", () => {
   const page = (comparison, more) => text(html(row({}, { comparison, ...more })));
   for (const none of [undefined, null]) {
-    assert.match(page(none), /separate check hasn't run yet/);
+    assert.match(page(none), /no result of a second, separate check/);
     assert.doesNotMatch(page(none), /overdue/);
   }
   const found = { at: at(NOW - 7200), missing: 0, late: 0, unread: 0 };

@@ -320,7 +320,7 @@ function proof(row, now, time, releases) {
     fact(
       comparison
         ? `A second, separate check found ${found(comparison)} ${ago(compared, now)}${overdue ? ". It is overdue" : ""}`
-        : "The second, separate check hasn't run yet",
+        : "There is no result of a second, separate check",
     );
   }
   fact(row.last_check ? `The last successful check was ${ago(row.last_check, now)}` : "No check was successful yet");

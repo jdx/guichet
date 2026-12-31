@@ -333,6 +333,13 @@ impl Store {
         Ok(row)
     }
 
+    /// Forget what the independent check found, because it doesn't run anymore. Nobody would
+    /// ever replace its last result, so that would stay a doubt, or be overdue, for good.
+    pub async fn forget_comparison(&self) -> Result<()> {
+        self.db.batch(&[sql!("DELETE FROM comparison")]).await?;
+        Ok(())
+    }
+
     /// Save what the independent check found. It looks at all its records each time,
     /// so this replaces what it found before.
     pub async fn compared(&self, found: Comparison, now: Timestamp) -> Result<()> {
@@ -1030,6 +1037,11 @@ mod tests {
         assert!(doubt.ends_with("x; and 10 more."));
         assert!(doubt.len() < 20 * 203 + 100);
         assert!(found(0, 0).is_overdue(at(12 * 3600 + 1)));
+
+        ready(store.forget_comparison()).unwrap();
+        assert_eq!(status(), (None, false));
+        ready(store.compared(found(80, 1), at(100))).unwrap();
+        assert_eq!(status(), (Some(found(80, 1)), true));
     }
 
     #[test]

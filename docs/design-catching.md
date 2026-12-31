@@ -181,6 +181,14 @@ that are missing, such as `example/widget#7`. If anything isn't saved, guichet i
 anymore, and the page and `guichet status` name it. guichet's own checks don't depend on this one, so
 if it is overdue, the page and `guichet status` only say so.
 
+It is optional. If you stop running it, run `scripts/independent-check stop ~/.config/guichet`
+once, with the directory of your `config.toml`. guichet then forgets its last result, which would
+otherwise stay a doubt or be overdue for good. The page follows with the next full read, as it does
+for each result.
+
+`stop` needs the `token` file. Run it before you delete that file to
+[keep the token on another computer](start.md#keep-the-token-on-another-computer).
+
 ## Access to GitHub
 
 GitHub only lets classic tokens read notifications. The `notifications` scope is
