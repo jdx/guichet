@@ -47,7 +47,7 @@ export async function activity(params, timeZone, read) {
     `<option value="${value}"${state === value ? " selected" : ""}>${label}</option>`).join("");
   const form = `<form class="filters" action="/activity">
     <label>Title<input type="search" name="search" value="${escape(search ?? "")}" placeholder="Search activity"></label>
-    <label>Owner<input name="owner" pattern="[A-Za-z0-9\\-]+" value="${escape(owner ?? "")}" placeholder="All owners"></label>
+    <label>Owner<input name="owner" pattern="\\s*[A-Za-z0-9\\-]*\\s*" value="${escape(owner ?? "")}" placeholder="All owners"></label>
     <label>Updated since (UTC)<input name="since" type="date" value="${escape(since ?? "")}"></label>
     <label>Kind<select name="kind">${kinds}</select></label>
     <label>State<select name="state">${options}</select></label>

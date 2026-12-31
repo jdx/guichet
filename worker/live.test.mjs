@@ -121,6 +121,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { origin } = await visit(t, []);
     const tab = await browser.tab(origin + "/activity?owner=example&kind=discussion&after=1.1.issue.example/widget");
     await tab.until('!document.querySelector("#save-view").hidden');
+    await tab.run('document.querySelector("[name=owner]").value = " example "');
+    assert.ok(await tab.run('document.querySelector(".filters").checkValidity()'));
     const save = `document.querySelector("#view-name").value = "<img> & friends";
       document.querySelector("#save-view button").click()`;
     await tab.run(save);
