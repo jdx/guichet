@@ -141,7 +141,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("Ship colors both sides of a hunk and tour excerpts without changing patch text", async (t) => {
-    const world = await visit(t, []);
+    // Worker startup takes real time. FASTER would turn its 3s deadline into 50ms.
+    const world = await visit(t, [], { script: "" });
     const { run, until } = world.tab;
     const patch = '@@ -1,3 +1,2 @@\n-/* before\n const count = 2;\n-*/\n+const tag = "<script>";\n@@ -30 +29 @@\n-old()\n+render()';
     world.steps = [{ file: "view.js", side: "new", line: 2, symbol: "tag", why: "Keep text", test: "Browser" }];
