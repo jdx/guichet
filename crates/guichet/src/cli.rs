@@ -358,6 +358,9 @@ fn show_topic(args: ShowTopic) -> Result<()> {
     }
 }
 
+/// The answer is there already, and only a hint is missing.
+const LONGEST_LIST: Duration = Duration::from_secs(5);
+
 fn wait_for_pull(args: WaitForPull) -> Result<()> {
     struct Real {
         client: Client,
@@ -432,6 +435,14 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         _ => Until::Finished,
     };
     let Ended { pull, waiting_for } = wait::wait(&mut world, until, &args.except, timeout)?;
+    // Not with --until-needed, which begins after this one and is started again and again.
+    // What others wrote comes last, so this has to be before it.
+    if let Ok(by) = worker(None) {
+        let claims = || world.client.get_within("list", LONGEST_LIST).ok();
+        for hint in remind::after_wait(&pull, &by, claims) {
+            eprintln!("{hint}\n");
+        }
+    }
     print_pull(&pull, &world.approval, &shown, args.json)?;
     if let Some(waiting_for) = waiting_for {
         eprintln!(

@@ -116,7 +116,7 @@ impl TopicCopy {
 
 /// A text without what GitHub hides. Behind a comment in HTML that has no end, that is all the
 /// rest. A mark shows where it was.
-fn visible_body(text: &str) -> String {
+pub(crate) fn visible_body(text: &str) -> String {
     let text = visible_text(text);
     match open_comment(&text) {
         Some(at) => format!("{}<!-- … -->", &text[..at]),

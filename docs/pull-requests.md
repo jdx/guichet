@@ -80,6 +80,30 @@ Your Worker has to be at least as new as the command. With one that is too old, 
 and fails. If only the failed checks are missing in its answer, `--fail-fast` fails, and without it the
 command doesn't name them early.
 
+### A missing link
+
+If your session has [claimed](working.md) an issue or a discussion in the same repository, and the
+description of the open pull request doesn't link it, `guichet wait` says so before it shows the pull request:
+
+```
+You have claimed example/widget#7, and the description of this pull request doesn't link it. If the pull request is about it:
+  - put this on its own line in the description (`Refs` instead of `Fixes` if it does only a part):
+    Fixes https://github.com/example/widget/discussions/7
+  - then reply there with a link to the pull request
+```
+
+What counts as a link:
+
+- **For a discussion,** only `Fixes` or `Refs` with the whole address.
+- **For an issue,** everything that GitHub closes it for, such as `Closes #7` or a link that was made
+  in the sidebar, and `Refs` too.
+
+Text in code, quotes and hidden comments doesn't count. This is only a hint: it goes to the error
+output, and the exit code stays the same. You may have claimed the item for something else.
+
+guichet says nothing if it can't tell, such as when it doesn't recognize your session or couldn't read
+the description or the claims. `--until-needed` never says it, because it is started again and again.
+
 ## Watching it until it needs something
 
 Once a pull request is finished, a check can still fail, someone can write, or it can get a conflict.

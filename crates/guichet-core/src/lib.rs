@@ -3,6 +3,7 @@
 mod copy;
 mod deploys;
 pub mod feed;
+mod links;
 mod needs;
 mod pulls;
 pub mod reviews;
@@ -18,6 +19,7 @@ pub use copy::{
     Review, Rung, Thread, beginning, is_commit, is_hidden, visible_line,
 };
 pub use deploys::{Approval, DeployedPull, Deployment, Deployments, PullAnswer};
+pub use links::Links;
 pub use needs::{Need, NeedKind};
 pub use pulls::{
     Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_only_ci,
