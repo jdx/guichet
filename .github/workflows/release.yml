@@ -192,7 +192,7 @@ jobs:
     steps:
       # With the built-in token, the merge would start no checks on main, and the
       # next release couldn't start from it.
-      - uses: jdx/octroi@3b7e9f2d1bdd6930947e760093d9ede1afb5cc0c # v0.1.0
+      - uses: jdx/octroi@0434f8ba3aa5d49acdfd54c88392d45c60d6ead9 # main, after v0.1.0
         id: octroi
         with:
           url: ${{ vars.OCTROI_URL }}
