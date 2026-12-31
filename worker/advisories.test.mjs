@@ -1,0 +1,110 @@
+// Which security advisories guichet lists, and what it says about those that it can't read.
+
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { advisories, owners } from "./src/advisories.js";
+
+// Cloudflare has it, but not every version of Node.js.
+Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
+const GITHUB_APP_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+
+const repository = (full_name, change) => ({ full_name, private: false, archived: false, fork: false, ...change });
+const advisory = (n, state, change) => ({
+  ghsa_id: `GHSA-0000-0000-000${n}`,
+  html_url: `https://github.com/example/widget/security/advisories/GHSA-0000-0000-000${n}`,
+  state,
+  summary: `Made-up report ${n}`,
+  created_at: `2026-01-0${n}T00:00:00Z`,
+  ...change,
+});
+
+/** A GitHub with these answers, by path: a body, or `[status, body]`, or a function of the request. */
+async function github(t, answers) {
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    let body = "";
+    for await (const part of request) body += part;
+    requests.push({ method: request.method, path: url.pathname, body, authorization: request.headers.authorization });
+    let found = answers[url.pathname];
+    if (typeof found === "function") found = found(url);
+    const [status, sent, headers] = Number.isInteger(found?.[0]) ? found : [found ? 200 : 404, found ?? {}];
+    response.writeHead(status, headers).end(JSON.stringify(sent));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const env = { GITHUB_APP_ID: "made-up-app", GITHUB_APP_KEY, GITHUB_API: `http://127.0.0.1:${server.address().port}` };
+  return { env, requests };
+}
+
+const granted = (token, permission = "read") => [201, { token, permissions: { metadata: "read", repository_advisories: permission } }];
+
+test("it lists what isn't published, of every account", async (t) => {
+  const { env, requests } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/orgs/example-org/installation": { id: 6, repository_selection: "selected" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/app/installations/6/access_tokens": granted("six"),
+    "/installation/repositories": { repositories: [repository("example/widget"), repository("example/secret", { private: true })] },
+    "/users/example-org/repos": [repository("example/widget"), repository("example-org/new"), repository("example-org/old", { archived: true }), repository("example-org/copy", { fork: true })],
+    "/repos/example/widget/security-advisories": (url) => {
+      if (url.searchParams.get("after")) return [advisory(1, "triage"), advisory(4, "someday")];
+      const link = `<${url.origin}${url.pathname}?per_page=100&after=x>; rel="next"`;
+      const reported = { description: "Made up", credits: [{ login: "reporter" }], vulnerabilities: [{ package: { name: "widget" }, patched_versions: "2", vulnerable_functions: [] }] };
+      return [200, [advisory(2, "draft", reported), advisory(3, "published"), advisory(5, "closed")], { link }];
+    },
+  });
+  const one = await advisories(env, ["example"]);
+  assert.deepEqual([one.complete, one.repositories_read, one.skipped, one.missing], [true, 1, 0, []]);
+  assert.deepEqual(one.advisories.map(({ summary, state }) => [summary, state]), [["Made-up report 1", "triage"], ["Made-up report 2", "draft"], ["Made-up report 4", "someday"]]);
+  assert.deepEqual(one.advisories[1].vulnerabilities, [{ package: { name: "widget" }, vulnerable_version_range: undefined, patched_versions: "2" }]);
+  assert.doesNotMatch(JSON.stringify(one), /reporter/);
+  // Its token can only do this, and nothing but the request for it is a POST.
+  const posts = requests.filter(({ method }) => method !== "GET");
+  assert.deepEqual(posts.map(({ path, body }) => [path, JSON.parse(body)]), [["/app/installations/5/access_tokens", { permissions: { metadata: "read", repository_advisories: "read" } }]]);
+
+  const org = await advisories(env, ["example-org"]);
+  assert.deepEqual([org.complete, org.skipped, org.missing], [false, 2, [{ name: "example-org/new", reason: "the app isn't installed on this repository" }]]);
+  assert.equal(requests.at(-1).authorization, "Bearer six");
+});
+
+test("it never looks like nothing if something couldn't be read", async (t) => {
+  const answers = {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/broken"), repository("example/widget")] },
+    "/repos/example/broken/security-advisories": [403, {}],
+    "/repos/example/widget/security-advisories": [advisory(1, "triage")],
+  };
+  const { env } = await github(t, answers);
+  const ask = () => advisories(env, ["example", "nobody"]);
+  const found = await ask();
+  assert.equal(found.complete, false);
+  assert.equal(found.advisories.length, 1);
+  assert.deepEqual(found.missing, [
+    { name: "example/broken", reason: "GitHub answered 403" },
+    { name: "nobody", reason: "the app isn't installed on this account" },
+  ]);
+
+  const reason = async () => (await ask()).missing.find(({ name }) => name === "example").reason;
+  // The account hasn't accepted the permission, or GitHub gives a token without it.
+  for (const answer of [[422, {}], [201, { token: "five", permissions: { metadata: "read" } }]]) {
+    answers["/app/installations/5/access_tokens"] = answer;
+    assert.match(await reason(), /can't read security advisories here/);
+  }
+  answers["/app/installations/5/access_tokens"] = granted("five");
+  answers["/installation/repositories"] = [200, { repositories: [] }, { link: '<https://elsewhere.example/>; rel="next"' }];
+  assert.match(await reason(), /unexpected form/);
+  answers["/users/example/installation"] = { id: 5, suspended_at: "2026-01-01T00:00:00Z" };
+  assert.match(await reason(), /is suspended/);
+  await assert.rejects(advisories({}, ["example"]), /needs guichet's GitHub App/);
+});
+
+test("accounts are names, separated by commas", () => {
+  assert.deepEqual(owners("Example, example-org,example"), ["example", "example-org"]);
+  for (const text of [null, "", "example,", "example/widget", "../user", "a?b", "-a", Array.from({ length: 11 }, (_, n) => `a${n}`).join()]) {
+    assert.equal(owners(text), undefined, text);
+  }
+});

@@ -16,6 +16,7 @@ export GUICHET_TEST_APP_GITHUB_PORT=$((port + 4))
 export GUICHET_TEST_APP_STATE=$dir/app-state GUICHET_TEST_APP_KEY=$dir/app.pem
 cat >"$dir/env" <<ENV
 TOKEN_SHA256=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+ADVISORIES_TOKEN_SHA256=$(printf %s made-up-advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 GITHUB_TOKEN=made-up-github-token
 ENV
 openssl genpkey -quiet -algorithm RSA -out "$GUICHET_TEST_APP_KEY"
@@ -54,7 +55,7 @@ sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1)) "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE"
 start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUICHET_TEST_APP_STATE" \
   --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
-node --test worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs || {
+node --test worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))"
   exit 1
 }

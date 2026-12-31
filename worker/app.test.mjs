@@ -129,7 +129,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   db.exec("UPDATE app_login SET me_at = 0");
   for (const [change, why] of [
     [{ refuses: true }, /GitHub App can&#39;t log in.*It failed first just now.*doesn&#39;t accept the app&#39;s key/],
-    [{ refuses: false, installed: [] }, /exactly one account/],
+    [{ refuses: false, installed: [] }, /installed on an account/],
     [{ installed: [{ id: 5, suspended_at: "2027-01-01T00:00:00Z" }] }, /is suspended/],
   ]) {
     Object.assign(app, change);
@@ -141,7 +141,8 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     const { error } = db.prepare("SELECT error FROM checks ORDER BY id DESC LIMIT 1").get();
     assert.equal(error, null, "catching goes on");
   }
-  app.installed = [{ id: 5 }];
+  // With several accounts, it is always the same one, whatever GitHub's order is.
+  app.installed = [{ id: 9 }, { id: 5 }, { id: 3, suspended_at: "2027-01-01T00:00:00Z" }];
   seen = await check();
   assert.deepEqual([seen.ok, app.tokens], [true, 4]);
   assert.doesNotMatch(await page(), /GitHub App/);
@@ -278,6 +279,35 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.match(hidden.stderr, /this one is private/);
   assert.equal(db.prepare("SELECT count(*) AS n FROM copies WHERE copy IS NOT NULL").get().n, 0);
   assert.equal((await fetch(`${url}/pr`, { method: "POST", body: "{}" })).status, 401);
+
+  // Advisories that aren't published have a key of their own, and it opens nothing else.
+  const get = (path, token, at = url) => fetch(at + path, { headers: { authorization: `Bearer ${token}` } });
+  const KEY = "made-up-advisories-key";
+  for (const token of ["", "wrong", process.env.GUICHET_TEST_TOKEN]) {
+    assert.equal((await get("/advisories?owners=example", token)).status, 401);
+  }
+  for (const path of ["/status", "/list", "/inbox"]) assert.equal((await get(path, KEY)).status, 401);
+  assert.equal((await fetch(`${url}/start`, { method: "POST", body: "{}", headers: { authorization: `Bearer ${KEY}` } })).status, 401);
+  for (const query of ["", "?owners=", "?owners=example/widget"]) assert.equal((await get(`/advisories${query}`, KEY)).status, 400);
+  const withoutApp = await get("/advisories?owners=example", KEY, process.env.GUICHET_TEST_URL);
+  assert.equal(withoutApp.status, 500);
+  assert.match((await withoutApp.json()).error, /needs guichet's GitHub App/);
+  const draft = { ghsa_id: "GHSA-xxxx-xxxx-xxxx", state: "draft", summary: "A made-up draft" };
+  github.app = ({ path }) => {
+    const pages = {
+      "/users/example/installation": [200, { id: 5, repository_selection: "all" }],
+      "/app/installations/5/access_tokens": [201, { token: "advisory-token", permissions: { repository_advisories: "read" } }],
+      "/installation/repositories": [200, { repositories: [{ full_name: "example/widget", private: false }] }],
+      "/repos/example/widget/security-advisories": [200, [draft]],
+    };
+    return Promise.resolve(pages[path] ?? [404, {}]);
+  };
+  const listed = await get("/advisories?owners=example", KEY);
+  assert.deepEqual([listed.status, listed.headers.get("cache-control")], [200, "no-store"]);
+  assert.partialDeepStrictEqual(await listed.json(), { complete: true, advisories: [draft] });
+  const nothing = await get("/advisories?owners=somebody", KEY);
+  assert.equal(nothing.status, 502);
+  assert.deepEqual((await nothing.json()).missing, [{ name: "somebody", reason: "the app isn't installed on this account" }]);
 });
 
 async function database() {
