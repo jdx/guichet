@@ -9,6 +9,7 @@ mod session;
 mod socket;
 mod topic;
 mod wait;
+mod watch;
 
 use jdx_err::{PanicHook, Renderer};
 use std::process::ExitCode;

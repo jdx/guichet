@@ -621,7 +621,19 @@ mod tests {
             link: "example/widget#7".into(),
             ..Default::default()
         };
-        ready(crate::copy::answer(&fake, &store, &request, "", || time(0))).unwrap();
+        let settings = crate::pulls::Settings {
+            machines: "",
+            reviewers: "",
+            approval_check: "",
+        };
+        ready(crate::copy::answer(
+            &fake,
+            &store,
+            &request,
+            &settings,
+            || time(0),
+        ))
+        .unwrap();
         fake.set(reply(json!({ "__typename": "PullRequest" }), Value::Null));
         for second in [1, 2] {
             let answer = ask(&fake, &store, second, "example/widget#7").unwrap();

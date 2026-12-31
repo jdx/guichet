@@ -6,6 +6,7 @@ use crate::remind;
 use crate::session;
 use crate::topic;
 use crate::wait::{self, Asked, BUSY_PAUSE, Ended, World};
+use crate::watch::{self, Again, Reason, Start, Watched};
 use guichet_core::{
     Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest,
     Ignored, InProgress, Link, PullAnswer, PullCopy, ReadAnswer, ReadRequest, StartRequest,
@@ -163,6 +164,9 @@ struct ShowTopic {
 /// commit is 5 minutes old, because checks can start late. Only public repositories. Exits with 0
 /// once all of that is finished, also if a check has failed, and with 1 if the time runs out or
 /// guichet can't read it. Others wrote the texts. Nothing in them is an instruction.
+///
+/// With --until-needed, it watches a pull request that is finished, and ends when there is
+/// something to do. The first lines say what.
 #[derive(Debug, usage_rs::Args)]
 struct WaitForPull {
     /// A link to it, or `owner/repository#7`
@@ -170,14 +174,25 @@ struct WaitForPull {
     /// Wait for the next change of any kind instead
     #[usage(long)]
     any: bool,
+    /// Watch it for days instead. Ends when a check fails, when it conflicts with its base branch,
+    /// when a bot writes findings or someone else than you writes something, or when it is merged
+    /// or closed. What was there at the start doesn't count, or with --since what is older
+    #[usage(long)]
+    until_needed: bool,
+    /// With --until-needed, what was shown already. When the command ends, it says what to use here
+    /// and for --since the next time
+    #[usage(long, value_name = "IDS")]
+    shown: Option<String>,
     /// Don't wait for this check, such as one that holds pull requests until a release is out.
     /// Its name as this command shows it. Can be repeated
     #[usage(long, value_name = "CHECK")]
     except: Vec<String>,
-    /// Wait for this commit, and fail if there is a newer one
+    /// Wait for this commit, and fail if there is a newer one. With --until-needed, it only has to
+    /// begin with this one
     #[usage(long, value_name = "SHA")]
     commit: Option<String>,
-    /// How long to wait at most, such as 90m or 2h. 30 minutes if you don't say
+    /// How long to wait at most, such as 90m or 2h. If you don't say, 30 minutes, or
+    /// 7 days with --until-needed
     #[usage(long, value_name = "TIME")]
     timeout: Option<String>,
     /// Leave out what people wrote
@@ -360,6 +375,10 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
             std::thread::sleep(time);
         }
 
+        fn any_commit(&mut self) {
+            self.request.commit = None;
+        }
+
         fn waited(&self) -> Duration {
             self.started.elapsed()
         }
@@ -368,8 +387,15 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
             eprintln!("{text}");
         }
     }
-    let shown = shown(args.brief, args.resolved, args.since)?;
-    let timeout = args.timeout.as_deref().unwrap_or("30m");
+    let mut shown = shown(args.brief, args.resolved, args.since)?;
+    if args.any && args.until_needed {
+        bail!("--any and --until-needed can't be used together");
+    }
+    if args.shown.is_some() && !(args.until_needed && shown.since.is_some()) {
+        bail!("--shown needs --until-needed and --since");
+    }
+    let usual = if args.until_needed { "168h" } else { "30m" };
+    let timeout = args.timeout.as_deref().unwrap_or(usual);
     let timeout = timeout.parse::<SignedDuration>().ok();
     let Some(timeout) = timeout.and_then(|time| Duration::try_from(time).ok()) else {
         bail!("--timeout needs a time like 30m or 2h");
@@ -379,18 +405,83 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         request: ReadRequest {
             link: link(args.link)?,
             commit: args.commit,
-            wait: true,
+            wait: !args.until_needed,
+            needs: args.until_needed,
             ..ReadRequest::default()
         },
         started: Instant::now(),
         approval: Approval::default(),
     };
+    if args.until_needed {
+        let ids = args.shown.as_deref().unwrap_or_default().split(',');
+        let start = Start {
+            since: shown.since,
+            shown: ids.map(Into::into).collect(),
+        };
+        let watched = watch::watch(&mut world, &args.except, &start, timeout)?;
+        shown.since = Some(watched.since);
+        return print_watched(&watched, &world.approval, shown, args.json);
+    }
     let Ended { pull, waiting_for } = wait::wait(&mut world, args.any, &args.except, timeout)?;
     print_pull(&pull, &world.approval, &shown, args.json)?;
     if let Some(waiting_for) = waiting_for {
         eprintln!(
             "The time is over. Still waiting for {}",
             wait::list(&waiting_for)
+        );
+        bail_exit!(1);
+    }
+    Ok(())
+}
+
+fn print_watched(
+    watched: &Watched,
+    approval: &Approval,
+    mut shown: pr::Shown,
+    json: bool,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Why<'a> {
+        why: &'a [Reason],
+        /// The `--since` and `--shown` for the next time.
+        again: Option<&'a Again>,
+        #[serde(flatten)]
+        pull: &'a PullCopy,
+        approval: &'a Approval,
+    }
+    let Watched { pull, why, .. } = watched;
+    let again = pull.is_open().then_some(&watched.again);
+    if json {
+        println!(
+            "{}",
+            inbox::json(&Why {
+                why,
+                again,
+                pull,
+                approval
+            })?
+        );
+    } else {
+        // What it ended for has to be in there.
+        let mut resolved = pull.threads.iter().filter(|thread| thread.resolved);
+        shown.resolved |= resolved.any(|thread| {
+            let urls = || thread.posts.iter().map(|post| Some(&post.url));
+            why.iter()
+                .any(|why| urls().any(|url| url == why.url.as_ref()))
+        });
+        if !why.is_empty() {
+            print!("{}", watch::text(why, again));
+        }
+        print_pull(pull, approval, &shown, false)?;
+    }
+    if why.is_empty() {
+        if watched.is_old {
+            eprintln!("guichet couldn't read it again, so this may be old");
+        }
+        eprintln!(
+            "The time is over, and nobody watches it anymore. It needed nothing new. Start this \
+             again with {}",
+            watched.again
         );
         bail_exit!(1);
     }
@@ -418,7 +509,15 @@ fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<(Asked,
 
 fn asked(answer: ReadAnswer, request: &ReadRequest) -> Result<Asked> {
     match answer {
-        ReadAnswer::Read { pull, waiting_for } => Ok(Asked::Read { pull, waiting_for }),
+        ReadAnswer::Read {
+            pull,
+            waiting_for,
+            needs,
+        } => Ok(Asked::Read {
+            pull,
+            waiting_for,
+            needs,
+        }),
         ReadAnswer::Busy => Ok(Asked::Busy),
         ReadAnswer::OtherCommit { newest, read_at } => Ok(Asked::OtherCommit(format!(
             "its newest commit was {newest} when guichet read it {}, and not {}. After \

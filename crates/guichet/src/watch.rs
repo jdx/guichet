@@ -1,0 +1,612 @@
+//! Watching a pull request until someone has to do something about it, maybe for days. The Worker
+//! says what it may need, and this only looks for what is new in there.
+
+use crate::wait::{Asked, BUSY_PAUSE, PAUSE, PUSH_SHOWS, World, list};
+use guichet_core::{Need, NeedKind, PullCopy};
+use jdx_err::{Result, WrapErr, bail};
+use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
+use std::fmt::{Display, Formatter};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Duration;
+
+/// Many of these run at the same time, each for hours.
+const LONG_PAUSE: Duration = Duration::from_secs(60);
+/// The network can be gone for a while. After this long, whoever started it has to know that
+/// nobody is watching.
+const LONGEST_GAP: Duration = Duration::from_secs(60 * 60);
+/// GitHub may not have shown something yet when it was read right after.
+const SHOWS_LATE: SignedDuration = SignedDuration::from_secs(10);
+
+/// Why it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reason {
+    pub what: &'static str,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// What whoever starts this knows already.
+#[derive(Debug, Default)]
+pub struct Start {
+    /// Everything that is older. Without it, everything that is there at the start.
+    pub since: Option<Timestamp>,
+    /// The [`id`]s of what isn't older, but was shown.
+    pub shown: Vec<String>,
+}
+
+/// How to start it again, so that nothing is missed or repeated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Again {
+    pub since: Timestamp,
+    pub shown: Vec<String>,
+}
+
+impl Again {
+    /// `open` are IDs that GitHub says nothing about at the moment.
+    fn new(known: &[Need], open: &[String], pull: &PullCopy) -> Self {
+        let since = pull.read_at;
+        let is_new = |need: &&Need| !is_older(need, since);
+        Self {
+            since,
+            shown: (known.iter().filter(is_new).map(id))
+                .chain(open.iter().cloned())
+                .collect(),
+        }
+    }
+}
+
+impl Display for Again {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "--since {}", self.since)?;
+        match self.shown.is_empty() {
+            true => Ok(()),
+            false => write!(f, " --shown {}", self.shown.join(",")),
+        }
+    }
+}
+
+/// Whether it was there before `since`, and not so shortly before that GitHub may not have shown
+/// it. GitHub doesn't say since when there is a conflict.
+fn is_older(need: &Need, since: Timestamp) -> bool {
+    need.at.is_some_and(|at| at < since - SHOWS_LATE)
+}
+
+/// Another version of Rust may make another one of it. Then it only counts as new once more.
+fn id(need: &Need) -> String {
+    let mut hash = DefaultHasher::new();
+    let what = reason(need).what;
+    (what, &need.name, &need.url, need.at).hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+pub struct Watched {
+    pub pull: Box<PullCopy>,
+    /// Empty if the time ran out.
+    pub why: Vec<Reason>,
+    /// What was written since then can be new to whoever started this.
+    pub since: Timestamp,
+    pub again: Again,
+    /// The last reads failed, so this may be old.
+    pub is_old: bool,
+}
+
+/// Watch it until it is merged or closed, or needs something that it didn't need at the start.
+/// `start` can say what was known at the start.
+pub fn watch(
+    world: &mut impl World,
+    except: &[String],
+    start: &Start,
+    timeout: Duration,
+) -> Result<Watched> {
+    /// The first read, and the newest one.
+    struct Seen {
+        first: Timestamp,
+        known: Vec<Need>,
+        /// While GitHub works out again whether there is a conflict: the IDs of those that were known.
+        open: Vec<String>,
+        pull: Box<PullCopy>,
+    }
+    let since = start.since;
+    let mut seen: Option<Seen> = None;
+    let mut other_commit = None;
+    let mut failing_since = None;
+    loop {
+        let left = timeout.saturating_sub(world.waited());
+        if left.is_zero() {
+            let Some(Seen {
+                first,
+                known,
+                open,
+                pull,
+            }) = seen
+            else {
+                let why = other_commit.as_deref();
+                let why = why.unwrap_or("guichet couldn't read the pull request");
+                bail!("the time is over, and {why}");
+            };
+            return Ok(Watched {
+                again: Again::new(&known, &open, &pull),
+                pull,
+                why: Vec::new(),
+                since: since.unwrap_or(first),
+                is_old: failing_since.is_some(),
+            });
+        }
+        match world.ask(false, left) {
+            Ok(Asked::Read { needs: None, .. }) => {
+                bail!("your Worker is too old for `--until-needed`. Deploy the newest one first")
+            }
+            Ok(Asked::Read {
+                pull,
+                needs: Some(mut needs),
+                ..
+            }) => {
+                failing_since = None;
+                // Whoever watches may push again.
+                world.any_commit();
+                needs.retain(|need| need.what != NeedKind::Check || !except.contains(&need.name));
+                let first = seen.as_ref().map_or(pull.read_at, |seen| seen.first);
+                let is_known = |need: &&Need| match (&seen, since) {
+                    (Some(seen), _) => {
+                        let is_open = || seen.open.contains(&id(need));
+                        seen.known.contains(need) || need.what == NeedKind::Conflict && is_open()
+                    }
+                    (None, Some(since)) => is_older(need, since) || start.shown.contains(&id(need)),
+                    (None, None) => true,
+                };
+                let new: Vec<_> = needs.iter().filter(|need| !is_known(need)).collect();
+                let open: Vec<String> = match &seen {
+                    _ if pull.mergeable != "UNKNOWN" => Vec::new(),
+                    None => start.shown.clone(),
+                    Some(seen) => {
+                        let known = seen.known.iter();
+                        let conflicts = known.filter(|need| need.what == NeedKind::Conflict);
+                        conflicts.map(id).chain(seen.open.clone()).collect()
+                    }
+                };
+                if !pull.is_open() || !new.is_empty() {
+                    let oldest = new.iter().filter_map(|need| need.at).min();
+                    let since = since.unwrap_or(first);
+                    return Ok(Watched {
+                        why: over(&pull)
+                            .into_iter()
+                            .chain(new.into_iter().map(reason))
+                            .collect(),
+                        again: Again::new(&needs, &open, &pull),
+                        since: oldest.map_or(since, |oldest| oldest.min(since)),
+                        pull,
+                        is_old: false,
+                    });
+                }
+                if seen.is_none() {
+                    let known: Vec<_> = needs.iter().map(|need| reason(need).text).collect();
+                    let known = match known.is_empty() {
+                        true => String::new(),
+                        false => format!(". Known already: {}", list(&known)),
+                    };
+                    world.say(format!("Watching until it needs something{known}"));
+                }
+                // What is gone and comes back is new again, such as a check that fails twice.
+                seen = Some(Seen {
+                    first,
+                    known: needs,
+                    open,
+                    pull,
+                });
+            }
+            Ok(Asked::Busy) => {
+                let left = timeout.saturating_sub(world.waited());
+                world.pause(left.min(BUSY_PAUSE));
+                continue;
+            }
+            Ok(Asked::OtherCommit(why)) => {
+                if world.waited() >= PUSH_SHOWS {
+                    bail!("{why}");
+                }
+                failing_since = None;
+                other_commit = Some(why);
+            }
+            // It had no more time, so that says nothing about guichet.
+            Err(_) if world.waited() >= timeout => continue,
+            Err(err) => {
+                let is_first = failing_since.is_none();
+                let now = world.waited();
+                let failing = now - *failing_since.get_or_insert(now);
+                // At the start, it is more likely about the request or the setup.
+                let longest = match seen {
+                    Some(_) => LONGEST_GAP,
+                    None => PUSH_SHOWS,
+                };
+                if failing >= longest {
+                    let again =
+                        (seen.as_ref()).map(|seen| Again::new(&seen.known, &seen.open, &seen.pull));
+                    let again = again.map(|again| format!(". Start it again with {again}"));
+                    let again = again.unwrap_or_default();
+                    return Err(err)
+                        .wrap_err(format!("nobody watches this pull request anymore{again}"));
+                }
+                if is_first {
+                    world.say(format!("Trying again: {err:#}"));
+                }
+            }
+        }
+        let left = timeout.saturating_sub(world.waited());
+        world.pause(left.min(match seen {
+            Some(_) => LONG_PAUSE,
+            None => PAUSE,
+        }));
+    }
+}
+
+fn over(pull: &PullCopy) -> Option<Reason> {
+    let (what, text) = match &*pull.state {
+        "OPEN" => return None,
+        "MERGED" => ("merged", "It was merged"),
+        _ => ("closed", "It was closed without a merge"),
+    };
+    Some(Reason {
+        what,
+        text: text.into(),
+        url: None,
+    })
+}
+
+fn reason(need: &Need) -> Reason {
+    let name = &need.name;
+    let (what, text) = match need.what {
+        NeedKind::Check => ("check", format!("A check failed: {name}")),
+        NeedKind::Conflict => ("conflict", format!("It conflicts with {name}")),
+        NeedKind::Findings => ("findings", format!("{name} may have written findings")),
+        NeedKind::Person => ("person", format!("{name} wrote something")),
+        NeedKind::Other => (
+            "other",
+            format!("Something that this version doesn't know: {name}"),
+        ),
+    };
+    Reason {
+        what,
+        text,
+        url: need.url.clone(),
+    }
+}
+
+/// Before the pull request itself. Once it is merged or closed, there is nothing to go on with.
+pub fn text(why: &[Reason], again: Option<&Again>) -> String {
+    let mut out = String::from("Ended because of this:\n");
+    for Reason { text, url, .. } in why {
+        let url = url.as_ref().map(|url| format!("  {url}"));
+        out += &format!("  {text}{}\n", url.unwrap_or_default());
+    }
+    if let Some(again) = again {
+        out += &format!("Once you have handled it, start this again with {again}\n");
+    }
+    out + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use NeedKind::*;
+    use jdx_err::err;
+    use serde_json::json;
+    use std::cell::Cell;
+
+    /// 2027-01-15T08:00:00Z, when it is read first.
+    const START: i64 = 1_800_000_000;
+    const HOUR: u64 = 3600;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(START + second).unwrap()
+    }
+
+    /// What guichet answers from a second on.
+    type Answer = (u64, Box<dyn Fn() -> Result<Asked>>);
+
+    #[derive(Default)]
+    struct Fake {
+        answers: Vec<Answer>,
+        waited: u64,
+        asked: Vec<u64>,
+        said: Vec<String>,
+        any_commit: bool,
+        /// A real clock never shows the same time twice.
+        looks: Cell<u64>,
+    }
+
+    impl World for Fake {
+        fn ask(&mut self, _: bool, _: Duration) -> Result<Asked> {
+            self.asked.push(self.waited);
+            let mut answers = self.answers.iter().rev();
+            let (_, answer) = answers.find(|(from, _)| *from <= self.waited).unwrap();
+            answer()
+        }
+
+        fn pause(&mut self, time: Duration) {
+            self.waited += time.as_secs_f64().round() as u64;
+        }
+
+        fn any_commit(&mut self) {
+            self.any_commit = true;
+        }
+
+        fn waited(&self) -> Duration {
+            self.looks.set(self.looks.get() + 1);
+            Duration::from_secs(self.waited) + Duration::from_nanos(self.looks.get())
+        }
+
+        fn say(&mut self, text: String) {
+            self.said.push(text);
+        }
+    }
+
+    fn need(what: NeedKind, name: &str, second: i64) -> Need {
+        Need {
+            what,
+            name: name.into(),
+            url: Some(format!("https://example.com/{name}")),
+            at: (what != Conflict).then(|| at(second)),
+        }
+    }
+
+    fn pull(state: &str, mergeable: &str) -> Box<PullCopy> {
+        let pull = json!({
+            "read_at": at(0), "repo": "example/widget", "number": 7, "title": "Example", "url": "",
+            "state": state, "draft": false, "mergeable": mergeable, "merge_state": "CLEAN",
+            "review": null, "branch": "topic", "onto": "main", "head": "abc", "head_at": at(0),
+            "updated_at": at(0), "checks": [], "threads": [], "reviews": [], "comments": [],
+        });
+        serde_json::from_value(pull).unwrap()
+    }
+
+    fn read(second: u64, state: &'static str, mergeable: &'static str, needs: &[Need]) -> Answer {
+        let needs = needs.to_vec();
+        let answer = move || {
+            Ok(Asked::Read {
+                pull: pull(state, mergeable),
+                waiting_for: None,
+                needs: Some(needs.clone()),
+            })
+        };
+        (second, Box::new(answer))
+    }
+
+    fn open(second: u64, needs: &[Need]) -> Answer {
+        read(second, "OPEN", "MERGEABLE", needs)
+    }
+
+    fn down(second: u64) -> Answer {
+        (second, Box::new(|| Err(err!("down"))))
+    }
+
+    fn run_since(since: Option<i64>, answers: Vec<Answer>) -> (Fake, Result<Watched>) {
+        let start = Start {
+            since: since.map(at),
+            shown: Vec::new(),
+        };
+        run_from(&start, answers)
+    }
+
+    fn run_from(start: &Start, answers: Vec<Answer>) -> (Fake, Result<Watched>) {
+        let mut fake = Fake {
+            answers,
+            ..Fake::default()
+        };
+        let except = ["gate".to_string()];
+        let time = Duration::from_secs(24 * HOUR);
+        let watched = watch(&mut fake, &except, start, time);
+        (fake, watched)
+    }
+
+    /// When it ended, and why.
+    fn run(answers: Vec<Answer>) -> (u64, Vec<String>) {
+        let (fake, watched) = run_since(None, answers);
+        let why = watched.unwrap().why.into_iter().map(|why| why.text);
+        (fake.waited, why.collect())
+    }
+
+    const OVER: u64 = 24 * HOUR;
+
+    #[test]
+    fn it_ends_for_what_is_new() {
+        for (need, why) in [
+            (need(Check, "test", 100), "A check failed: test"),
+            (need(Conflict, "main", 0), "It conflicts with main"),
+            (need(Findings, "bot", 100), "bot may have written findings"),
+            (need(Person, "ann", 100), "ann wrote something"),
+        ] {
+            let ended = run(vec![open(0, &[]), open(120, &[need])]);
+            assert_eq!(ended, (120, vec![why.into()]));
+        }
+        for (state, why) in [
+            ("MERGED", "It was merged"),
+            ("CLOSED", "It was closed without a merge"),
+        ] {
+            let ended = run(vec![open(0, &[]), read(120, state, "UNKNOWN", &[])]);
+            assert_eq!(ended, (120, vec![why.into()]));
+            assert_eq!(run(vec![read(0, state, "UNKNOWN", &[])]).0, 0);
+        }
+    }
+
+    #[test]
+    fn it_doesnt_end_for_anything_else() {
+        let known = [
+            need(Check, "test", -100),
+            need(Conflict, "main", 0),
+            need(Person, "ann", -100),
+        ];
+        let gate = need(Check, "gate", 200);
+        // What was there at the start, less of it, and a check that is left out.
+        let answers = vec![
+            open(0, &known),
+            open(300, &[known[0].clone(), gate]),
+            open(600, &[]),
+        ];
+        assert_eq!(run(answers), (OVER, vec![]));
+        let (fake, watched) = run_since(None, vec![open(0, &known)]);
+        assert!(watched.unwrap().why.is_empty());
+        let known = "Known already: A check failed: test; It conflicts with main; ann wrote";
+        assert!(fake.said[0].contains(known), "{:?}", fake.said);
+        assert!(fake.any_commit, "a push doesn't end it");
+        // Once a minute.
+        assert_eq!(fake.asked.len() as u64, 24 * 60);
+    }
+
+    #[test]
+    fn what_happens_again_is_new() {
+        let failed = |second| need(Check, "test", second);
+        // It ran again, and nobody saw it running.
+        let answers = vec![open(0, &[failed(-100)]), open(300, &[failed(200)])];
+        assert_eq!(run(answers).0, 300);
+        let conflict = [need(Conflict, "main", 0)];
+        let conflicts = |second| read(second, "OPEN", "CONFLICTING", &conflict);
+        let answers = vec![conflicts(0), open(300, &[]), conflicts(600)];
+        assert_eq!(run(answers).0, 600);
+        // GitHub only works it out again.
+        let unknown = |second| read(second, "OPEN", "UNKNOWN", &[]);
+        assert_eq!(
+            run(vec![conflicts(0), unknown(300), conflicts(600)]).0,
+            OVER
+        );
+        assert_eq!(run(vec![unknown(0), conflicts(300)]).0, 300);
+    }
+
+    #[test]
+    fn since_says_what_was_known() {
+        let ended = |since, need| {
+            let (fake, watched) = run_since(Some(since), vec![open(0, &[need])]);
+            let watched = watched.unwrap();
+            (fake.waited, watched.since)
+        };
+        let person = || need(Person, "ann", -100);
+        assert_eq!(ended(-50, person()), (OVER, at(-50)));
+        assert_eq!(ended(-200, person()), (0, at(-200)));
+        // GitHub may not have shown it right away. It is shown then, although it is older.
+        assert_eq!(ended(-95, person()), (0, at(-100)));
+        // Nobody knows since when.
+        assert_eq!(ended(-50, need(Conflict, "main", 0)).0, 0);
+    }
+
+    #[test]
+    fn it_shows_what_it_ended_for() {
+        let late = need(Person, "ann", -30);
+        let (_, watched) = run_since(None, vec![open(0, &[]), open(60, &[late])]);
+        assert_eq!(watched.as_ref().unwrap().since, at(-30));
+        let Watched { why, again, .. } = watched.unwrap();
+        let ended = "Ended because of this:\n  ann wrote something  https://example.com/ann\n";
+        assert_eq!(text(&why, None), format!("{ended}\n"));
+        assert_eq!(
+            text(&why, Some(&again)),
+            format!(
+                "{ended}Once you have handled it, start this again with --since 2027-01-15T08:00:00Z\n\n"
+            )
+        );
+    }
+
+    #[test]
+    fn starting_it_again_misses_nothing_and_repeats_nothing() {
+        // The copy is the same for some minutes, and has all of this in it.
+        let handled = [
+            need(Check, "old", -100),
+            need(Conflict, "main", 0),
+            need(Findings, "bot", -6),
+        ];
+        let (_, watched) = run_since(None, vec![open(0, &[]), open(60, &handled)]);
+        let again = watched.unwrap().again;
+        assert_eq!((again.since, again.shown.len()), (at(0), 2));
+        let run = |needs: &[Need]| {
+            let start = Start {
+                since: Some(again.since),
+                shown: again.shown.clone(),
+            };
+            let (fake, watched) = run_from(&start, vec![open(0, needs)]);
+            let why = watched.unwrap().why.into_iter().map(|why| why.text);
+            (fake.waited, why.collect::<Vec<_>>())
+        };
+        assert_eq!(run(&handled), (OVER, vec![]));
+        // GitHub shows this one late, although it is as old, or older.
+        for second in [-6, -7] {
+            let late = [&handled[..], &[need(Person, "ann", second)]].concat();
+            assert_eq!(run(&late), (0, vec!["ann wrote something".into()]));
+        }
+        // GitHub works out again whether there is a conflict, at the start or when it ends.
+        let start = Start {
+            since: Some(again.since),
+            shown: again.shown.clone(),
+        };
+        let unknown = |second, needs: &[Need]| read(second, "OPEN", "UNKNOWN", needs);
+        let others = [handled[0].clone(), handled[2].clone()];
+        let later = vec![
+            unknown(0, &others),
+            unknown(60, &others),
+            open(120, &handled),
+        ];
+        assert_eq!(run_from(&start, later).0.waited, OVER);
+        let answers = vec![open(0, &handled), unknown(60, &[need(Person, "ann", 50)])];
+        let (fake, watched) = run_from(&start, answers);
+        assert_eq!(fake.waited, 60);
+        let shown = watched.unwrap().again.shown;
+        assert!(shown.contains(&id(&handled[1])), "{shown:?}");
+        // Its thread was closed, and is open again.
+        let answers = vec![unknown(0, &handled[..1]), unknown(60, &others)];
+        assert_eq!(run_from(&start, answers).0.waited, 60);
+        // It was solved in between.
+        let answers = vec![unknown(0, &[]), open(60, &[]), open(120, &handled[1..2])];
+        assert_eq!(run_from(&start, answers).0.waited, 120);
+        // It was edited, or there is a conflict with another commit.
+        assert_eq!(run(&[need(Findings, "bot", 5)]).0, 0);
+        assert_eq!(run(&[need(Conflict, "other", 0)]).0, 0);
+    }
+
+    #[test]
+    fn a_failure_doesnt_end_it_soon() {
+        let failed = need(Check, "test", 100);
+        let answers = || vec![open(0, &[]), down(60)];
+        let mut passes = answers();
+        passes.push(open(50 * 60, &[failed]));
+        assert_eq!(run(passes).0, 50 * 60);
+        let (fake, watched) = run_since(None, answers());
+        let error = format!("{:#}", watched.err().unwrap());
+        assert!(error.contains("nobody watches") && error.contains("down"));
+        assert_eq!(fake.waited, 60 + HOUR);
+        // At the start too, but not for as long.
+        assert_eq!(run(vec![down(0), open(30, &[])]).0, OVER);
+        let (fake, watched) = run_since(None, vec![down(0)]);
+        assert!(watched.is_err());
+        assert_eq!(fake.waited, 120);
+        let (_, watched) = run_since(None, vec![open(0, &[]), down(OVER - 120)]);
+        assert!(watched.unwrap().is_old);
+    }
+
+    #[test]
+    fn it_begins_with_the_commit_that_was_pushed() {
+        let other = || -> Answer { (0, Box::new(|| Ok(Asked::OtherCommit("another".into())))) };
+        let (fake, watched) = run_since(None, vec![other(), open(30, &[])]);
+        assert!(watched.is_ok() && fake.any_commit);
+        let (fake, watched) = run_since(None, vec![other()]);
+        assert_eq!(watched.err().unwrap().to_string(), "another");
+        assert!(fake.waited == 120 && !fake.any_commit);
+        let busy = (0, Box::new(|| Ok(Asked::Busy)) as _);
+        assert_eq!(run(vec![busy, open(4, &[])]).0, OVER);
+    }
+
+    #[test]
+    fn an_old_worker_doesnt_say_that_it_needs_nothing() {
+        let old = || {
+            Ok(Asked::Read {
+                pull: pull("OPEN", "MERGEABLE"),
+                waiting_for: None,
+                needs: None,
+            })
+        };
+        let (_, watched) = run_since(None, vec![(0, Box::new(old))]);
+        let error = watched.err().unwrap().to_string();
+        assert!(error.contains("too old"), "{error}");
+        // One that is newer than this command can know more.
+        let need: Need =
+            serde_json::from_value(json!({ "what": "new", "name": "a", "url": null, "at": null }))
+                .unwrap();
+        assert_eq!(run(vec![open(0, &[]), open(60, &[need])]).0, 60);
+    }
+}

@@ -5,6 +5,9 @@
 //! own. Every page is read, or the read has failed: a check or a finding that is missing must
 //! never look like one that isn't there.
 
+use crate::look::People;
+use crate::needs;
+use crate::pulls::Settings;
 use guichet_core::{
     Author, Check, Comment, Link, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest, Review,
     Rung, Thread, is_commit,
@@ -52,7 +55,7 @@ impl List {
         match self {
             Self::Checks => format!(
                 "commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100{after}){{{PAGE} \
-                 nodes{{__typename ...on CheckRun{{name status conclusion startedAt detailsUrl \
+                 nodes{{__typename ...on CheckRun{{name status conclusion startedAt completedAt detailsUrl \
                  isRequired(pullRequestNumber:$number) checkSuite{{app{{slug}} workflowRun{{workflow{{name}}}}}}}} \
                  ...on StatusContext{{context state createdAt targetUrl \
                  isRequired(pullRequestNumber:$number)}}}}}}}}}}}}}}"
@@ -180,6 +183,7 @@ enum Context {
         status: String,
         conclusion: Option<String>,
         started_at: Option<Timestamp>,
+        completed_at: Option<Timestamp>,
         details_url: Option<String>,
         is_required: bool,
         check_suite: Option<Suite>,
@@ -216,6 +220,11 @@ struct Workflow {
     name: String,
 }
 
+/// Whether a commit status has this state for good.
+fn is_over(state: &str) -> bool {
+    !matches!(state, "PENDING" | "EXPECTED")
+}
+
 impl Context {
     fn began(&self) -> Option<Timestamp> {
         match self {
@@ -230,10 +239,11 @@ impl Context {
                 name,
                 status,
                 conclusion,
+                started_at,
+                completed_at,
                 details_url,
                 is_required,
                 check_suite,
-                ..
             } => {
                 let (run, app) = match check_suite {
                     Some(suite) => (suite.workflow_run, suite.app),
@@ -250,6 +260,7 @@ impl Context {
                         false => status,
                     },
                     ended,
+                    ended_at: completed_at.or(started_at).filter(|_| ended),
                     required: is_required,
                     url: details_url,
                     app: app.map(|app| app.slug),
@@ -258,12 +269,13 @@ impl Context {
             Self::StatusContext {
                 context,
                 state,
+                created_at,
                 target_url,
                 is_required,
-                ..
             } => Check {
                 name: context,
-                ended: !matches!(state.as_str(), "PENDING" | "EXPECTED"),
+                ended_at: is_over(&state).then_some(created_at),
+                ended: is_over(&state),
                 state,
                 required: is_required,
                 url: target_url,
@@ -737,27 +749,49 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
 }
 
 /// Answer someone who wants to read a pull request, from the copy if that is new enough.
-/// `approval_check` waits for the user, so nobody else waits for it.
+/// The check for the approval waits for the user, so nobody else waits for it.
 ///
 /// If guichet can't read it, this is an error, even if there is an older copy.
 pub async fn answer(
     github: &impl GitHub,
     store: &Store,
     request: &ReadRequest,
-    approval_check: &str,
+    settings: &Settings<'_>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<ReadAnswer> {
     let mut answer = find(github, store, request, &clock).await?;
-    if let ReadAnswer::Read { pull, waiting_for } = &mut answer
-        && request.wait
+    if let ReadAnswer::Read {
+        pull,
+        waiting_for,
+        needs,
+    } = &mut answer
     {
-        let now = clock();
-        let reviewers = store.reviewers(pull.repo_id, now).await?;
-        *waiting_for = Some(pull.waiting_for(&reviewers, approval_check, now));
+        // Bots mark their texts in a way that people don't see.
+        let mut written = None;
+        if request.needs {
+            // Without it, the user's own words would look like someone else's.
+            let Some((me, _)) = store.me().await? else {
+                bail!(
+                    "guichet doesn't know your name on GitHub, so it can't tell your words from others'. It needs GITHUB_TOKEN for that, and learns the name in its next check"
+                );
+            };
+            written = Some(needs::written(pull, &People::new(&me, settings.machines)));
+        }
+        **pull = pull.clone().cleaned();
+        *needs = written.map(|written| {
+            let state = needs::state(pull, settings.approval_check);
+            state.into_iter().chain(written).collect()
+        });
+        if request.wait {
+            let now = clock();
+            let reviewers = store.reviewers(pull.repo_id, now).await?;
+            *waiting_for = Some(pull.waiting_for(&reviewers, settings.approval_check, now));
+        }
     }
     Ok(answer)
 }
 
+/// The same, with what people don't see on GitHub still in the texts.
 async fn find(
     github: &impl GitHub,
     store: &Store,
@@ -835,8 +869,9 @@ fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
             read_at: copy.read_at,
         },
         _ => ReadAnswer::Read {
-            pull: Box::new(copy.cleaned()),
+            pull: Box::new(copy),
             waiting_for: None,
+            needs: None,
         },
     }
 }
@@ -940,9 +975,14 @@ pub(crate) mod example {
 mod tests {
     use super::example::*;
     use super::*;
-    use crate::pulls::APPROVAL_CHECK;
+    use crate::pulls::{APPROVAL_CHECK, REVIEWERS};
     use guichet_store::ready;
 
+    const SETTINGS: Settings<'_> = Settings {
+        machines: "robot",
+        reviewers: REVIEWERS,
+        approval_check: APPROVAL_CHECK,
+    };
     /// 2027-01-15T08:00:00Z
     const START: i64 = 1_800_000_000;
     const HEAD: &str = "abcdef0123456789";
@@ -1199,9 +1239,7 @@ mod tests {
             fresh,
             ..ReadRequest::default()
         };
-        ready(answer(fake, store, &request, APPROVAL_CHECK, || {
-            time(second)
-        }))
+        ready(answer(fake, store, &request, &SETTINGS, || time(second)))
     }
 
     fn read_at(answer: Result<ReadAnswer>) -> i64 {
@@ -1374,10 +1412,8 @@ mod tests {
                     commit: Some("fedcba9".into()),
                     ..ReadRequest::default()
                 };
-                let answer = ready(answer(&fake, &store, &request, APPROVAL_CHECK, || {
-                    time(120)
-                }))
-                .unwrap();
+                let answer =
+                    ready(answer(&fake, &store, &request, &SETTINGS, || time(120))).unwrap();
                 assert_eq!(answer, expected);
                 let known = ready(store.copy::<PullCopy>("example/widget", 7, time(120))).unwrap();
                 assert!(known.copy.is_none() && known.error.is_none());
@@ -1409,7 +1445,7 @@ mod tests {
                 wait,
                 ..ReadRequest::default()
             };
-            let answer = answer(&fake, &store, &request, APPROVAL_CHECK, || time(later));
+            let answer = answer(&fake, &store, &request, &SETTINGS, || time(later));
             match ready(answer).unwrap() {
                 ReadAnswer::Read { waiting_for, .. } => waiting_for,
                 other => panic!("{other:?}"),
@@ -1424,6 +1460,58 @@ mod tests {
             ["CI / test", "a review by reviewer"]
         );
         assert_eq!(fake.count(), 1);
+    }
+
+    #[test]
+    fn whoever_watches_hears_what_it_needs() {
+        let store = Store::in_memory().unwrap();
+        let mut failed = check("COMPLETED", Some("FAILURE"));
+        failed["completedAt"] = "2027-01-15T06:05:00Z".into();
+        let mut comments = [
+            post("me", "User", "Hi"),
+            post("robot", "User", "Hi"),
+            post("ann", "User", "Hi"),
+        ];
+        for comment in &mut comments {
+            comment["isMinimized"] = false.into();
+        }
+        // Only the hidden mark says that this review has no findings of its own.
+        let mut review = post("cursor", "Bot", "<!-- BUGBOT_REVIEW -->\nNo issues");
+        review["state"] = "COMMENTED".into();
+        let fake = Fake::new([reply(with(json!({
+            "commits": checks(HEAD, json!([failed])), "comments": page(json!(comments)),
+            "reviews": page(json!([review])),
+        })))]);
+        let ask = |needs| {
+            let request = ReadRequest {
+                link: "example/widget#7".into(),
+                needs,
+                ..ReadRequest::default()
+            };
+            match ready(answer(&fake, &store, &request, &SETTINGS, || time(5))).unwrap() {
+                ReadAnswer::Read {
+                    pull,
+                    waiting_for: None,
+                    needs,
+                } => (pull.reviews[0].post.body.clone(), needs),
+                other => panic!("{other:?}"),
+            }
+        };
+        let unknown = ReadRequest {
+            link: "example/widget#7".into(),
+            needs: true,
+            ..ReadRequest::default()
+        };
+        let unknown = ready(answer(&fake, &store, &unknown, &SETTINGS, || time(5)));
+        assert!(unknown.unwrap_err().to_string().contains("your name"));
+        ready(store.save_me("me", time(0))).unwrap();
+        let (body, needs) = ask(true);
+        assert_eq!(body, "No issues");
+        let needs = needs.unwrap();
+        let names: Vec<_> = needs.iter().map(|need| &*need.name).collect();
+        assert_eq!(names, ["CI / test", "ann"]);
+        assert_eq!(needs[0].at.unwrap().to_string(), "2027-01-15T06:05:00Z");
+        assert_eq!(ask(false).1, None);
     }
 
     #[test]

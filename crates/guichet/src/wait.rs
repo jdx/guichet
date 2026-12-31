@@ -1,15 +1,15 @@
 //! Waiting for a pull request. This only asks guichet's Worker, which reads it on GitHub when
 //! something may have changed.
 
-use guichet_core::PullCopy;
+use guichet_core::{Need, PullCopy};
 use jdx_err::{Result, bail};
 use std::time::Duration;
 
-const PAUSE: Duration = Duration::from_secs(15);
+pub const PAUSE: Duration = Duration::from_secs(15);
 /// Someone else's read ends soon.
 pub const BUSY_PAUSE: Duration = Duration::from_secs(2);
 /// GitHub can take this long to show a push.
-const PUSH_SHOWS: Duration = Duration::from_secs(120);
+pub const PUSH_SHOWS: Duration = Duration::from_secs(120);
 /// Failures for longer than this don't pass by themselves.
 const LONGEST_FAILURE: Duration = Duration::from_secs(600);
 
@@ -19,6 +19,8 @@ pub enum Asked {
         pull: Box<PullCopy>,
         /// `None` if the Worker doesn't say.
         waiting_for: Option<Vec<String>>,
+        /// The same, for [`crate::watch`].
+        needs: Option<Vec<Need>>,
     },
     /// The newest commit is another one, in words.
     OtherCommit(String),
@@ -31,6 +33,8 @@ pub trait World {
     /// now.
     fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked>;
     fn pause(&mut self, time: Duration);
+    /// From now on, the newest commit can be any.
+    fn any_commit(&mut self) {}
     /// How long this has been waiting.
     fn waited(&self) -> Duration;
     fn say(&mut self, text: String);
@@ -78,6 +82,7 @@ pub fn wait(
             Ok(Asked::Read {
                 pull,
                 waiting_for: Some(mut waiting_for),
+                ..
             }) => {
                 failing_since = None;
                 waiting_for.retain(|name| !except.contains(name));
@@ -222,6 +227,7 @@ mod tests {
         Ok(Asked::Read {
             pull: pull.unwrap(),
             waiting_for: Some(waiting_for.iter().map(ToString::to_string).collect()),
+            needs: None,
         })
     }
 
@@ -290,6 +296,7 @@ mod tests {
             Ok(Asked::Read {
                 pull,
                 waiting_for: None,
+                needs: None,
             })
         };
         let (_, ended) = run(false, 600, vec![(0, old)]);
@@ -388,6 +395,7 @@ mod tests {
         Ok(Asked::Read {
             pull,
             waiting_for: Some(Vec::new()),
+            needs: None,
         })
     }
 

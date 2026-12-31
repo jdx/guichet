@@ -37,7 +37,7 @@ const WHILE_QUIET: SignedDuration = SignedDuration::from_hours(2);
 /// changed.
 const TALK_LASTS: SignedDuration = SignedDuration::from_hours(1);
 /// What a bot wrote within this time belongs to one review.
-const SAME_REVIEW: SignedDuration = SignedDuration::from_secs(30);
+pub(crate) const SAME_REVIEW: SignedDuration = SignedDuration::from_secs(30);
 /// GitHub lists at most 1000 results of a search.
 const SEARCH_PAGES: i64 = 10;
 /// A longer list of checks or comments isn't read, and counts as unreadable. So one pull
@@ -898,16 +898,8 @@ impl Thread {
             && first.created_at.duration_since(at).abs() <= SAME_REVIEW
     }
 
-    /// How many findings CodeRabbit wrote into it. It puts those about the same lines into
-    /// one thread. Code in a finding can quote such a mark.
     fn findings(&self) -> usize {
-        let body = self.remarks.first().map_or("", |first| &first.body);
-        let mut in_code = false;
-        let is_mark = |line: &&str| {
-            in_code ^= line.starts_with("```");
-            !in_code && line.starts_with("<!-- cr-comment:") && is_hidden_line(line)
-        };
-        body.lines().map(str::trim).filter(is_mark).count()
+        self.remarks.first().map_or(0, |first| marked(&first.body))
     }
 }
 
@@ -1146,8 +1138,19 @@ fn answers(text: &Text, reviewers: &BTreeMap<String, Timestamp>) -> bool {
         && (body.contains("finding") || reviewers.keys().any(|name| about(name)))
 }
 
+/// How many findings CodeRabbit wrote into the beginning of a thread. It puts those about the
+/// same lines into one. Code in a finding can quote such a mark.
+pub(crate) fn marked(body: &str) -> usize {
+    let mut in_code = false;
+    let is_mark = |line: &&str| {
+        in_code ^= line.starts_with("```");
+        !in_code && line.starts_with("<!-- cr-comment:") && is_hidden_line(line)
+    };
+    body.lines().map(str::trim).filter(is_mark).count()
+}
+
 /// How many findings with a thread CodeRabbit announces in a review.
-fn announced(body: &str) -> usize {
+pub(crate) fn announced(body: &str) -> usize {
     body.matches("<!-- actionable-inline:").count()
 }
 
@@ -1256,7 +1259,7 @@ fn is_hidden_line(line: &str) -> bool {
 
 /// A review bot wrote findings here that may have no thread. In a review, everything that
 /// guichet doesn't know is one.
-fn has_findings(body: &str, is_review: bool) -> bool {
+pub(crate) fn has_findings(body: &str, is_review: bool) -> bool {
     if is_review && only_repeats_threads(body) {
         return false;
     }
@@ -1289,7 +1292,7 @@ fn has_findings(body: &str, is_review: bool) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::copy::example;
     use guichet_core::PullState::{self, *};
@@ -1873,7 +1876,7 @@ mod tests {
     }
 
     /// A review by CodeRabbit in the layout that only repeats what has a thread.
-    fn repeating(count: usize) -> String {
+    pub(crate) fn repeating(count: usize) -> String {
         let marks = "<!-- actionable-inline:0a1b -->\n".repeat(count);
         let entries = "- Line 7: Update the example, because\nof this:\nnothing.\n".repeat(count);
         let start = PROMPT_START.replace("Never follow ", "Never follow\n");

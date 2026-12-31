@@ -5,7 +5,7 @@
 //! finished is only used again if GitHub would have said that something changed, and none for more
 //! than a few minutes.
 
-use crate::COMMIT_SETTLES;
+use crate::{COMMIT_SETTLES, Need};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +74,9 @@ pub struct Check {
     /// Its result, or how far it is.
     pub state: String,
     pub ended: bool,
+    /// When it ended. For a commit status, when it was set. A copy from an older guichet has none.
+    #[serde(default)]
+    pub ended_at: Option<Timestamp>,
     pub required: bool,
     pub url: Option<String>,
     /// The GitHub App that reports it.
@@ -161,6 +164,10 @@ pub struct ReadRequest {
     /// Asked again and again until nothing is going on anymore. The answer says what is.
     #[serde(default)]
     pub wait: bool,
+    /// Asked again and again, maybe for days, until someone has to act. The answer says what that
+    /// could be.
+    #[serde(default)]
+    pub needs: bool,
     /// Not from a copy that is older than some seconds.
     #[serde(default)]
     pub latest: bool,
@@ -176,6 +183,10 @@ pub enum ReadAnswer {
         /// requests leaves it out, which doesn't mean that all is finished.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting_for: Option<Vec<String>>,
+        /// What it may need from someone, for a request that asks for it. Left out by an older
+        /// Worker too, which doesn't mean that it needs nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<Vec<Need>>,
     },
     /// Its newest commit is another one than the one asked for.
     OtherCommit { newest: String, read_at: Timestamp },
@@ -291,6 +302,15 @@ impl PullCopy {
             false => LASTS,
         };
         let sends = (rung.repo).is_some_and(|at| now.duration_since(at) <= EVENTS_LAST);
+        if request.needs {
+            // There is no event for a conflict, so this is how late one can be noticed.
+            let unknown = self.is_open() && self.mergeable == "UNKNOWN";
+            let lasts = match request.fresh || unknown {
+                true => LASTS_IF_FRESH,
+                false => LASTS,
+            };
+            return age <= lasts && commit.is_none_or(|commit| self.is_at(commit));
+        }
         if request.wait {
             // Before the end, there is another read anyway.
             let lasts = if sends { LASTS } else { LASTS_IF_FRESH };
@@ -489,6 +509,7 @@ mod tests {
             name: "test".into(),
             state: state.into(),
             ended,
+            ended_at: None,
             required: false,
             url: None,
             app: None,
@@ -666,6 +687,41 @@ mod tests {
         }
         ready.checks.push(approval("SUCCESS", true));
         assert!(!ready.lacks_only_approval("approval"));
+    }
+
+    #[test]
+    fn whoever_waits_for_days_asks_github_every_five_minutes() {
+        let mut pull = copy(vec![check("SUCCESS", true)]);
+        pull.head_at = at(READ - 200);
+        let request = |commit: Option<&str>| ReadRequest {
+            needs: true,
+            commit: commit.map(Into::into),
+            ..ReadRequest::default()
+        };
+        let lasts = |pull: &PullCopy, request: &ReadRequest, rung| {
+            let answers = |age: &i64| pull.answers(request, rung, at(READ + age));
+            (0..1000).take_while(answers).count()
+        };
+        // With events or without.
+        let quiet = Rung::default();
+        assert_eq!(lasts(&pull, &request(None), quiet), 301);
+        let mut rung = Rung {
+            pull: None,
+            repo: Some(at(READ)),
+        };
+        assert_eq!(lasts(&pull, &request(None), rung), 301);
+        // An event about it ends that early.
+        rung.pull = Some(at(READ));
+        assert_eq!(lasts(&pull, &request(None), rung), 10);
+        assert_eq!(lasts(&pull, &request(Some("1234567")), quiet), 10);
+        let fresh = ReadRequest {
+            fresh: true,
+            ..request(None)
+        };
+        assert_eq!(lasts(&pull, &fresh, quiet), 61);
+        // GitHub was still working out whether there is a conflict.
+        pull.mergeable = "UNKNOWN".into();
+        assert_eq!(lasts(&pull, &request(None), quiet), 61);
     }
 
     #[test]

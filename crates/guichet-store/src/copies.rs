@@ -32,9 +32,11 @@ impl Shared for PullCopy {
         self.read_at
     }
 
-    /// Without the repository's number, it lacks the checks' apps too.
+    /// Without the repository's number, it lacks the checks' apps too. Another one lacks the times
+    /// at which checks ended.
     fn is_whole(&self) -> bool {
         self.repo_id != 0
+            && (self.checks.iter()).all(|check| !check.ended || check.ended_at.is_some())
     }
 }
 
@@ -281,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_without_the_repositorys_number_is_read_again() {
+    fn a_copy_that_lacks_something_is_read_again() {
         let store = Store::in_memory().unwrap();
         let mut old = copy(100, "old");
         old.repo_id = 0;
@@ -290,6 +292,14 @@ mod tests {
         assert!(ready(store.begin_read(REPO, 7, at(101), at(160))).unwrap());
         ready(store.save_copy(REPO, 7, &copy(101, "new"), Some(at(160)))).unwrap();
         assert_eq!(known(&store, 102).0.as_deref(), Some("new"));
+        // The same for a check that has ended at an unknown time.
+        for (ended, title) in [(true, None), (false, Some("check"))] {
+            let mut old = copy(103 + i64::from(!ended), "check");
+            let check = json!({ "name": "test", "state": "", "ended": ended, "required": true, "url": null });
+            old.checks = vec![serde_json::from_value(check).unwrap()];
+            ready(store.save_copy(REPO, 7, &old, None)).unwrap();
+            assert_eq!(known(&store, 105).0.as_deref(), title);
+        }
     }
 
     #[test]
