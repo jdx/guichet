@@ -416,7 +416,7 @@ pub fn beginning(text: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
-pub(crate) fn visible_line(text: &str) -> String {
+pub fn visible_line(text: &str) -> String {
     let text = text.replace(['\n', '\r', '\t'], " ");
     text.chars().filter(|c| !is_hidden(*c)).collect()
 }

@@ -21,6 +21,15 @@ It comes back when someone writes there again. Agents: only do this when the use
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
+cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
+    flag --open help="Only open issues and discussions"
+    flag --after help="Continue from the previous page" {
+        arg <AFTER>
+    }
+    flag --json help="Output in JSON format"
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <REPO> help="A public repository selected in the GitHub App, such as example/widget"
+}
 cmd ignore help="Never list something again as waiting for you, whoever writes there" {
     long_help #"""
 Never list something again as waiting for you, whoever writes there

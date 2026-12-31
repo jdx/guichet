@@ -26,6 +26,10 @@ export class Host {
     return JSON.stringify(results.map(({ results }) => results));
   }
 
+  hasUser() {
+    return Boolean(this.#env.GITHUB_TOKEN);
+  }
+
   /** Whether there is a GitHub App for lookups. */
   hasApp() {
     return Boolean(this.#app);
@@ -44,6 +48,38 @@ export class Host {
     const headers = known && { [isTag ? "if-none-match" : "if-modified-since"]: known };
     const read = (token) => this.#send(path, token, { method: "GET", headers });
     return JSON.stringify(asApp ? await this.#asApp(read) : await read(this.#env.GITHUB_TOKEN));
+  }
+
+  /** Publish only complete installation lists. A page that moved while we
+   * were reading must never make us discard an existing feed. */
+  async repositories() {
+    const repos = new Map();
+    for await (const token of this.#app.installations()) {
+      const seen = new Set();
+      let total;
+      for (let page = 1; ; page++) {
+        const result = await this.#send(`installation/repositories?per_page=100&page=${page}`, token, { method: "GET" });
+        if (result.status !== 200) {
+          this.#app.forget(token);
+          throw new Error("cannot list the app's repositories");
+        }
+        const { total_count, repositories } = JSON.parse(result.body);
+        total ??= total_count;
+        if (!Number.isSafeInteger(total) || total !== total_count || !Array.isArray(repositories)) {
+          throw new Error("the repository count changed");
+        }
+        for (const { id, full_name, private: hidden, visibility } of repositories) {
+          if (!Number.isSafeInteger(id) || seen.has(id) || typeof hidden !== "boolean" || typeof full_name !== "string") {
+            throw new Error("incomplete repository list");
+          }
+          seen.add(id);
+          if (!hidden && visibility === "public") repos.set(full_name.toLowerCase(), id);
+        }
+        if (seen.size === total) break;
+        if (seen.size > total || repositories.length !== 100) throw new Error("incomplete repository list");
+      }
+    }
+    return JSON.stringify([...repos]);
   }
 
   /** Ask GitHub's GraphQL API, which only takes POST. This is always with the app's token. It

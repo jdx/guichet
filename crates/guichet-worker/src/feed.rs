@@ -1,0 +1,353 @@
+//! The app reads summaries for selected repositories. Webhooks only wake the reader.
+use guichet_core::{
+    Link, TopicKind,
+    feed::{Entry, Feed, FeedRequest},
+    visible_line,
+};
+use guichet_github::GitHub;
+use guichet_store::{Store, feed::Scan};
+use jdx_err::{OptionExt, Result, bail};
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub async fn answer(store: &Store, mut request: FeedRequest, now: Timestamp) -> Result<Feed> {
+    request.repo.make_ascii_lowercase();
+    if Link::parse(&format!("{}#1", request.repo)).is_none_or(|link| link.repo != request.repo) {
+        bail!("name an owner/repository");
+    }
+    store.feed(&request, now).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    total_count: usize,
+    nodes: Vec<Node>,
+    page_info: Info,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Info {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Node {
+    number: u64,
+    updated_at: Timestamp,
+    title: String,
+    closed: bool,
+}
+
+enum Read {
+    Disabled,
+    Inaccessible,
+    InvalidCursor,
+    Found(Page, Vec<Node>),
+}
+
+async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
+    let (owner, name) = scan.repo.split_once('/').wrap_err("invalid repository")?;
+    let (field, enabled) = match scan.kind {
+        TopicKind::Issue => ("issues", "hasIssuesEnabled"),
+        TopicKind::Discussion => ("discussions", "hasDiscussionsEnabled"),
+    };
+    // While paging through older items, refresh the front too.
+    let latest = if scan.cursor.is_some() {
+        format!(
+            "latest:{field}(first:100,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{number updatedAt title closed}}}}"
+        )
+    } else {
+        String::new()
+    };
+    let query = format!(
+        "query($owner:String!,$name:String!,$after:String){{
+        repository(owner:$owner,name:$name){{isPrivate nameWithOwner enabled:{enabled}
+        page:{field}(first:100,after:$after,orderBy:{{field:UPDATED_AT,direction:DESC}}){{
+        totalCount pageInfo{{hasNextPage endCursor}} nodes{{number updatedAt title closed}}}}
+        {latest}}}}}"
+    );
+    let body = json!({"query":query,"variables":{"owner":owner,"name":name,"after":scan.cursor}});
+    let response = github.query(&body.to_string()).await?;
+    if response.status != 200 {
+        bail!("GitHub refused the feed request")
+    }
+    let mut result: Value = serde_json::from_str(&response.body)?;
+    if scan.cursor.is_some()
+        && result["errors"].as_array().is_some_and(|errors| {
+            errors.iter().any(|error| {
+                error["type"] == "INVALID_CURSOR_ARGUMENTS"
+                    || error["message"]
+                        .as_str()
+                        .is_some_and(|message| message.to_ascii_lowercase().contains("cursor"))
+            })
+        })
+    {
+        return Ok(Read::InvalidCursor);
+    }
+    // An error on a non-null connection can null out the repository too. Ask
+    // just for its settings before deciding whether that list is disabled.
+    if result["data"]["repository"].is_null() && !result["errors"].is_null() {
+        let query = format!(
+            "query($owner:String!,$name:String!){{
+            repository(owner:$owner,name:$name){{isPrivate nameWithOwner enabled:{enabled}}}}}"
+        );
+        let body = json!({"query":query,"variables":{"owner":owner,"name":name}});
+        let response = github.query(&body.to_string()).await?;
+        if response.status != 200 {
+            bail!("GitHub refused the repository settings request")
+        }
+        result = serde_json::from_str(&response.body)?;
+    }
+    let repo = &result["data"]["repository"];
+    if repo["isPrivate"] == true
+        || (repo.is_null()
+            && result["errors"]
+                .as_array()
+                .is_some_and(|errors| errors.iter().any(|e| e["type"] == "NOT_FOUND")))
+    {
+        return Ok(Read::Inaccessible);
+    }
+    if repo["isPrivate"] != false {
+        bail!("GitHub didn't return a public repository");
+    }
+    if !repo["nameWithOwner"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(&scan.repo))
+    {
+        return Ok(Read::Inaccessible);
+    }
+    if repo["enabled"] == false {
+        return Ok(Read::Disabled);
+    }
+    if !result["errors"].is_null() || repo["enabled"] != true {
+        bail!("GitHub didn't return a complete feed page");
+    }
+    let page = serde_json::from_value(repo["page"].clone())?;
+    let latest = if scan.cursor.is_some() {
+        serde_json::from_value(repo["latest"]["nodes"].clone())?
+    } else {
+        vec![]
+    };
+    Ok(Read::Found(page, latest))
+}
+
+async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> {
+    let (page, latest) = match read(github, scan).await? {
+        Read::Disabled => {
+            return store
+                .save_feed(scan, &[], 0, Some(scan.attempted), None)
+                .await;
+        }
+        Read::Inaccessible => return store.restart_feed(scan, true).await,
+        Read::InvalidCursor => return store.restart_feed(scan, false).await,
+        Read::Found(page, latest) => (page, latest),
+    };
+    let full = scan.started.is_some()
+        || scan.total != Some(page.total_count)
+        || scan
+            .reconciled
+            .is_none_or(|last| scan.attempted - last >= 6 * 3_600_000)
+        || !page.page_info.has_next_page;
+    let started = full.then_some(scan.started.unwrap_or(scan.attempted));
+    let cursor = if full && page.page_info.has_next_page {
+        let cursor = page.page_info.end_cursor.as_deref().unwrap_or_default();
+        if page.nodes.is_empty() || cursor.is_empty() || Some(cursor) == scan.cursor.as_deref() {
+            return store.restart_feed(scan, false).await;
+        }
+        Some(cursor)
+    } else {
+        None
+    };
+    let entries = page
+        .nodes
+        .into_iter()
+        .chain(latest)
+        .map(|node| Entry {
+            kind: scan.kind,
+            number: node.number,
+            title: visible_line(&node.title),
+            updated: node.updated_at,
+            closed: node.closed,
+        })
+        .collect::<Vec<_>>();
+    store
+        .save_feed(scan, &entries, page.total_count, started, cursor)
+        .await
+}
+
+pub async fn sync(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
+    let mut result = Ok(());
+    if store.needs_catalog(now).await? {
+        match github.repositories().await {
+            Ok(repos) => store.catalog(&repos, now).await?,
+            // Keep working from the last complete listing while it's still fresh.
+            Err(error) => result = Err(error),
+        }
+    }
+    drain(github, store, now, false).await?;
+    result
+}
+
+pub async fn drain(
+    github: &impl GitHub,
+    store: &Store,
+    now: Timestamp,
+    urgent: bool,
+) -> Result<()> {
+    let mut result = Ok(());
+    for scan in store.due_feeds(now, urgent).await? {
+        if let Err(error) = update(github, store, &scan).await {
+            store.retry_feed(&scan).await?;
+            result = Err(error);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guichet_github::Response;
+    use guichet_store::ready;
+    use std::cell::Cell;
+
+    const REPO: &str = "example/widget";
+    struct App {
+        count: Cell<usize>,
+        private: Cell<bool>,
+        discussions_off: Cell<bool>,
+        timeout: Cell<bool>,
+        listing_down: Cell<bool>,
+        calls: Cell<usize>,
+    }
+    impl GitHub for App {
+        async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+            if self.listing_down.get() {
+                bail!("listing failed")
+            }
+            Ok(vec![(REPO.to_owned(), 1)])
+        }
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("only GraphQL")
+        }
+        async fn query(&self, body: &str) -> Result<Response> {
+            if self.timeout.get() {
+                bail!("request timed out")
+            }
+            self.calls.set(self.calls.get() + 1);
+            let request: Value = serde_json::from_str(body)?;
+            let query = request["query"].as_str().unwrap();
+            assert!(query.starts_with("query("));
+            assert_eq!(request["variables"]["owner"], "example");
+            let second = request["variables"]["after"] == "next";
+            let issues = query.contains("page:issues(");
+            if self.discussions_off.get() && query.contains("page:discussions(") {
+                return Ok(Response::new(
+                    200,
+                    &[],
+                    json!({"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}).to_string(),
+                ));
+            }
+            let count = if issues { self.count.get() } else { 1 };
+            let nodes = (1..=count)
+                .rev()
+                .map(|n| {
+                    json!({
+                        "number":if issues {n}else{500},"updatedAt":"2026-01-01T00:00:00Z",
+                        "title":"one\nline","closed":!issues,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let (first, last) = nodes.split_at(count.min(100));
+            let repository = json!({
+                "enabled":issues || !self.discussions_off.get(),"isPrivate":self.private.get(),"nameWithOwner":"Example/Widget",
+                "page":{"totalCount":count,"nodes":if second {last}else{first},
+                        "pageInfo":{"hasNextPage":!second && !last.is_empty(),"endCursor":"next"}},
+                "latest":{"nodes":first}
+            });
+            Ok(Response::new(
+                200,
+                &[],
+                json!({"data":{"repository":repository}}).to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn backfill_refresh_and_retire() {
+        let store = Store::in_memory().unwrap();
+        let app = App {
+            count: Cell::new(101),
+            private: Cell::new(false),
+            discussions_off: Cell::new(false),
+            timeout: Cell::new(false),
+            listing_down: Cell::new(false),
+            calls: Cell::new(0),
+        };
+        let at = |minute: i64| Timestamp::from_second(1_800_000_000 + 60 * minute).unwrap();
+        let run = |minute| ready(sync(&app, &store, at(minute))).unwrap();
+        let get = |minute, open, after| {
+            ready(answer(
+                &store,
+                FeedRequest {
+                    repo: REPO.to_uppercase(),
+                    open,
+                    after,
+                },
+                at(minute),
+            ))
+        };
+        run(0);
+        assert_eq!(app.calls.get(), 0);
+        assert!(get(0, false, None).unwrap().checked.is_none());
+        run(0);
+        assert!(get(0, false, None).unwrap().scanning);
+        app.timeout.set(true);
+        assert!(ready(sync(&app, &store, at(1))).is_err());
+        assert!(get(1, false, None).is_err());
+        app.timeout.set(false);
+        run(2);
+        let first = get(2, false, None).unwrap();
+        assert!(!first.scanning);
+        assert_eq!(first.entries.len(), 100);
+        assert_eq!(first.entries[0].kind, TopicKind::Discussion);
+        assert_eq!(first.entries[0].title, "one line");
+        let last = get(2, false, first.next).unwrap();
+        assert_eq!(last.entries.len(), 2);
+        assert_eq!(last.entries[1].number, 1);
+        assert!(last.next.is_none());
+        assert_eq!(get(2, true, None).unwrap().entries[0].number, 101);
+        run(2);
+        assert_eq!(app.calls.get(), 3);
+        let event = r#"{"repository":{"id":1,"full_name":"Example/Widget","private":false},"issue":{"number":101}}"#;
+        ready(crate::event::take(&store, "issues", event, at(2))).unwrap();
+        app.count.set(1);
+        run(3);
+        assert_eq!(app.calls.get(), 4);
+        assert_eq!(get(3, true, None).unwrap().entries.len(), 1);
+        assert!(get(8, false, None).unwrap().scanning);
+        app.discussions_off.set(true);
+        run(9);
+        let issues = get(9, false, None).unwrap();
+        assert_eq!(issues.entries.len(), 1);
+        assert_eq!(issues.entries[0].kind, TopicKind::Issue);
+        app.listing_down.set(true);
+        assert!(get(14, false, None).unwrap().scanning);
+        assert!(ready(sync(&app, &store, at(15))).is_err());
+        assert_eq!(get(15, false, None).unwrap().checked, Some(at(15)));
+        assert!(get(20, false, None).unwrap().scanning);
+        let calls = app.calls.get();
+        assert!(ready(sync(&app, &store, at(21))).is_err());
+        assert_eq!(app.calls.get(), calls);
+        assert!(get(21, false, None).is_err());
+        app.listing_down.set(false);
+        app.private.set(true);
+        run(22);
+        assert!(get(22, false, None).is_err());
+        ready(store.catalog(&[], at(23))).unwrap();
+        assert!(get(23, false, None).is_err());
+    }
+}

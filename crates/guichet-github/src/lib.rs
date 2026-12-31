@@ -22,6 +22,11 @@ pub trait GitHub {
         bail!("only guichet's GitHub App may ask this")
     }
 
+    /// All public repositories selected across the app's active installations.
+    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+        bail!("listing repositories requires the app")
+    }
+
     /// Give GitHub time to work something out.
     async fn pause(&self, _time: Duration) -> Result<()> {
         Ok(())
@@ -37,6 +42,10 @@ impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
         (**self).query(body).await
     }
 
+    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+        (**self).repositories().await
+    }
+
     async fn pause(&self, time: Duration) -> Result<()> {
         (**self).pause(time).await
     }
@@ -49,6 +58,10 @@ impl<T: GitHub + ?Sized> GitHub for &T {
 
     async fn query(&self, body: &str) -> Result<Response> {
         (**self).query(body).await
+    }
+
+    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+        (**self).repositories().await
     }
 
     async fn pause(&self, time: Duration) -> Result<()> {

@@ -44,24 +44,52 @@ export class App {
     if (known?.token === token) known = undefined;
   }
 
+  async #installed(login) {
+    const active = [];
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      const batch = await this.#ask(`app/installations?per_page=100&page=${page}`, login);
+      if (!Array.isArray(batch)) throw new Error(UNREADABLE);
+      for (const { id, suspended_at } of batch) {
+        if (!Number.isSafeInteger(id) || seen.has(id)) throw new Error(UNREADABLE);
+        seen.add(id);
+        if (!suspended_at) active.push(id);
+      }
+      if (batch.length < 100) break;
+    }
+    return { active: active.sort((a, b) => a - b), empty: !seen.size };
+  }
+
   async #renew() {
     const login = await this.#login();
-    const installed = await this.#ask("app/installations?per_page=100", login);
-    if (!Array.isArray(installed) || !installed.every(({ id }) => Number.isSafeInteger(id))) throw new Error(UNREADABLE);
-    if (!installed.length) throw new Error("the app has to be installed on an account");
-    // Each of them can read everything that is public. The oldest is always the same one, so the
-    // others don't change whose limit guichet uses.
-    const [oldest] = installed.filter(({ suspended_at }) => !suspended_at).sort((a, b) => a.id - b.id);
+    const { active: [oldest], empty } = await this.#installed(login);
+    if (empty) throw new Error("the app has to be installed on an account");
     if (!oldest) throw new Error("the app's installation is suspended");
+    return this.#metadata(login, oldest, true);
+  }
+
+  async #metadata(login, id, oldest) {
     // Even if the app gets more permissions, the token can't do more than this.
     const body = JSON.stringify({ permissions: { metadata: "read" } });
-    const { token, expires_at } = await this.#ask(`app/installations/${oldest.id}/access_tokens`, login, body);
+    const { token, expires_at } = await this.#ask(`app/installations/${id}/access_tokens`, login, body);
     const until = Date.parse(expires_at) - SPARE;
-    if (typeof token !== "string" || !token || !(until > Date.now())) {
-      throw new Error(UNREADABLE);
-    }
-    known = { id: this.#id, key: this.#key, token, until };
+    if (typeof token !== "string" || !token || !(until > Date.now())) throw new Error(UNREADABLE);
+    // Use the oldest installation's limit consistently for public lookups.
+    if (oldest) known = { id: this.#id, key: this.#key, token, until, installation: id };
     return token;
+  }
+
+  /** Only metadata tokens go to the host, even for installations with advisory permissions. */
+  async *installations() {
+    const login = await this.#login();
+    const { active: installed } = await this.#installed(login);
+    for (const id of installed) {
+      if (known?.installation === id && known.id === this.#id && known.key === this.#key && Date.now() < known.until) {
+        yield known.token;
+      } else {
+        yield await this.#metadata(login, id, id === installed[0]);
+      }
+    }
   }
 
   /** A token that can read the security advisories of the account's repositories, also those that
