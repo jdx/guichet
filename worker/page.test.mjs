@@ -437,3 +437,26 @@ test("quiet activity keeps the oldest check visible and warns about overdue or e
   assert.match(late, /Excluded 1 with failed checks/);
   assert.match(late, /older than 12 hours and 15 minutes/);
 });
+
+test("feed sync distinguishes partial data and expired samples from idle work", async () => {
+  const { syncPage } = await import("./src/sync.js");
+  const now = Date.UTC(2026, 0, 2, 10);
+  const progress = { repositories: 100, backfilled: 90, failed: 0, queue_bound: false };
+  const hour = { first: now - 600000, last_scheduled: now, scheduled: 10, batches: 0,
+    rows_read: 12000, rows_written: 15, unavailable: 0, observed: now - 60000,
+    remaining: 0, quota: 5000, resets: now + 60000 };
+  const render = (hours, configured = true) => syncPage({ configured, progress, hours, recent: 5 }, now).text();
+  assert.match(await render([], false), /Configure the GitHub App/);
+  assert.match(await render([]), /No scheduled run recorded/);
+  const html = await render([hour]);
+  assert.match(html, /Estimated finish<\/dt><dd>2026-01-02 10:20:00 UTC/);
+  assert.match(html, /0 of 5,000/);
+  assert.match(html, /Scheduled scans only/);
+  assert.match(html, /12,000/);
+  progress.failed = 1;
+  const partial = await render([{ ...hour, unavailable: 1, resets: now }]);
+  assert.match(partial, /Checks failed for 1 repository/);
+  assert.match(partial, /Estimated finish<\/dt><dd>Unavailable/);
+  assert.match(partial, /Sample expired/);
+  assert.match(partial, /Rows read<\/dt><dd>Unavailable/);
+});

@@ -594,7 +594,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     seen.headline,
     nonce,
     `<header class="top"><b>guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
-    `<div class="bar"><h1 id="headline">${linked}</h1><div class="links"><a class="button" href="/activity">Repository activity</a><a class="button" href="/preview/report">View sample report</a></div><input id="filter" type="search" placeholder="Filter this view   /" aria-label="Filter this view"></div>` +
+    `<div class="bar"><h1 id="headline">${linked}</h1><div class="links"><a class="button" href="/activity">Repository activity</a><a class="button" href="/sync">Feed sync</a><a class="button" href="/preview/report">View sample report</a></div><input id="filter" type="search" placeholder="Filter this view   /" aria-label="Filter this view"></div>` +
     `<div class="desk"><div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>` +
     `<aside id="detail" aria-label="Item details" hidden></aside></div>${checks}` +
     `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,

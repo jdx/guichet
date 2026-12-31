@@ -532,6 +532,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
     assert.equal(await get(url, "/diff.js", headers), 401);
     assert.equal(await get(url, "/syntax.js", headers), 401);
     assert.equal(await get(url, "/activity", headers), 401);
+    assert.equal(await get(url, "/sync", headers), 401);
     for (const path of ["/merge/plan", "/merge/auto", "/merge/now"]) {
       assert.equal((await fetch(url + path, { method: "POST", headers, body: "{}" })).status, 401);
     }

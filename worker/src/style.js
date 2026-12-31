@@ -24,6 +24,15 @@ a { color: var(--act); text-underline-offset: .18em; }
 h1, h2, p, ul { margin: 0; padding: 0; }
 ul { list-style: none; }
 .wrap { max-width: 96rem; margin: auto; padding: 0 3vw 2rem; }
+.sync { max-width: 72rem; margin: auto; font-variant-numeric: tabular-nums; }
+.sync .coverage { margin: 1rem 0 2rem; }
+.sync strong { font-size: 1.7rem; letter-spacing: -.04em; }
+.sync progress { width: 100%; display: block; height: 1.1rem; margin: .6rem 0; accent-color: var(--act); }
+.sync .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 2rem; }
+.sync section { margin: 0; }
+.sync dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); margin: .5rem 0; }
+.sync dt, .sync dd { margin: 0; padding: .5rem; border-bottom: 1px solid var(--line); }
+.sync dd { text-align: right; font-weight: 550; }
 .top, nav, nav a, .bar, .does, .buttons { display: flex; align-items: center; }
 .top, .bar { justify-content: space-between; gap: 1rem; }
 .top { border-bottom: 1px solid var(--line); }

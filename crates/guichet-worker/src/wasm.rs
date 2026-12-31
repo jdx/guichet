@@ -50,6 +50,12 @@ extern "C" {
     #[wasm_bindgen(method, js_name = hasApp)]
     fn has_app(this: &Host) -> bool;
 
+    #[wasm_bindgen(method)]
+    fn usage(this: &Host) -> String;
+
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn warn(message: &str);
+
     #[wasm_bindgen(method, js_name = hasFeedQueue)]
     fn has_feed_queue(this: &Host) -> bool;
 
@@ -363,6 +369,14 @@ pub async fn api(
                 needed_app(&host)?;
                 json(&crate::feed::answer(&store, request(&body)?, clock()).await?)
             }
+            "/sync" => {
+                let now = clock();
+                let progress = store.feed_status(now, host.has_feed_queue()).await?;
+                let (hours, recent) = store.sync_usage(now).await?;
+                json(&serde_json::json!({
+                    "configured":host.has_app(), "progress":progress, "hours":hours, "recent":recent
+                }))
+            }
             "/status" => {
                 let now = clock();
                 let mut report = status(&store, now).await?;
@@ -418,24 +432,42 @@ fn request<T: DeserializeOwned>(body: &str) -> Result<T> {
     serde_json::from_str(body).wrap_err("the request is unreadable")
 }
 
+// A missed sample must never retry a successful queue batch or hide a collection error.
+async fn observe(host: &Host, store: &Store, queue: bool) {
+    let save = async {
+        store
+            .record_usage(clock(), queue, request(&host.usage())?)
+            .await
+    };
+    if save.await.is_err() {
+        warn("Could not record background sync usage");
+    }
+}
+
+async fn scheduled(host: &Host, store: &Store, standalone: bool) -> Result<()> {
+    if standalone {
+        store.forget_events(clock()).await?;
+        let refused = if host.has_app() {
+            host.log_in().await.err().map(|err| reason(&err))
+        } else {
+            Some("this needs a GitHub App".to_owned())
+        };
+        store.app_login(refused.as_deref(), clock()).await?;
+        if refused.is_some() {
+            bail!("the app could not log in. See the status page")
+        }
+    }
+    crate::feed::sync(&needed_app(host)?, store, clock()).await
+}
+
 /// Repository collection runs independently of notification checks.
 #[wasm_bindgen]
 pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
     let run = async {
         let store = store(&host).await?;
-        if standalone {
-            store.forget_events(clock()).await?;
-            let refused = if host.has_app() {
-                host.log_in().await.err().map(|err| reason(&err))
-            } else {
-                Some("this needs a GitHub App".to_owned())
-            };
-            store.app_login(refused.as_deref(), clock()).await?;
-            if refused.is_some() {
-                bail!("the app could not log in. See the status page")
-            }
-        }
-        crate::feed::sync(&needed_app(&host)?, &store, clock()).await
+        let result = scheduled(&host, &store, standalone).await;
+        observe(&host, &store, false).await;
+        result
     };
     run.await.map_err(thrown)
 }
@@ -444,7 +476,11 @@ pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
 #[wasm_bindgen]
 pub async fn refresh(host: Host) -> Result<(), JsError> {
     let run = async {
-        crate::feed::drain(&needed_app(&host)?, &store(&host).await?, clock(), true).await
+        let store = store(&host).await?;
+        let result =
+            async { crate::feed::drain(&needed_app(&host)?, &store, clock(), true).await }.await;
+        observe(&host, &store, true).await;
+        result
     };
     run.await.map_err(thrown)
 }

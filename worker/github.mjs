@@ -38,7 +38,7 @@ export class GitHub {
     if (this.down) return response.writeHead(503).end();
     const login = this.app?.(this.requests.at(-1), request);
     if (login) {
-      login.then(([status, body]) => response.writeHead(status).end(JSON.stringify(body)));
+      login.then(([status, body, extra]) => response.writeHead(status, extra).end(JSON.stringify(body)));
       return;
     }
     if (["/notifications", "/user"].includes(url.pathname)) {
