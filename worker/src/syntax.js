@@ -24,11 +24,19 @@ function grammar(path) {
 function color(lines, indexes, syntax, old, ranges) {
   if (!syntax || !indexes.length) return;
   let code = indexes.map((i) => lines[i].slice(1)).join("\n");
-  // A closing tag first suggests the hunk starts inside PHP. Give Prism
-  // the missing opener on a line of its own and skip that synthetic row.
-  const insidePhp = syntax === "php" && code.match(/<\?|\?>/)?.[0] === "?>";
-  if (insidePhp) code = "<?php\n" + code;
-  let row = insidePhp ? -1 : 0;
+  let row = 0;
+  if (syntax === "php") {
+    // A literal ?> in markup or a continued comment isn't a mode switch.
+    // Only supply a missing opener for a statement followed by a transition
+    // back into PHP. Skip the extra row when mapping offsets to the patch.
+    const open = code.indexOf("<?");
+    const close = code.indexOf("?>");
+    if (open < 0 && /^\s*<[a-z!/]/i.test(code)) syntax = "markup";
+    if (close >= 0 && close < open && /^[^<]*[;{}]\s*$/.test(code.slice(0, close))) {
+      code = "<?php\n" + code;
+      row = -1;
+    }
+  }
   let column = 1; // leave the diff marker alone
   function visit(tokens, type) {
     if (Array.isArray(tokens)) {
