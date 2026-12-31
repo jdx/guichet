@@ -155,6 +155,17 @@ impl Store {
             })
             .collect();
         let finished = started.is_some() && cursor.is_none();
+        // When the whole list fits on this page, we already have its membership.
+        // Only paged scans need to stamp each entry to remember previous pages.
+        let numbers = (finished && scan.started.is_none()).then(|| {
+            entries
+                .iter()
+                .map(|e| e.number)
+                .collect::<std::collections::BTreeSet<_>>()
+        });
+        let seen = started.filter(|_| numbers.is_none());
+        let distinct = numbers.as_ref().map(|ids| ids.len());
+        let membership = numbers.as_ref().map(serde_json::to_string).transpose()?;
         self.db.batch(&[
             sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,comments,seen)
                   SELECT ?1,?2,value->>0,value->>1,value->>2,value->>3,value->>4,?4 FROM json_each(?3)
@@ -163,14 +174,14 @@ impl Store {
                   closed=excluded.closed,title=excluded.title,comments=excluded.comments,seen=coalesce(excluded.seen,seen)
                   WHERE (excluded.seen IS NOT NULL AND seen IS NOT excluded.seen) OR updated<>excluded.updated
                      OR closed<>excluded.closed OR title<>excluded.title OR comments IS NOT excluded.comments",
-                  scan.repo, scan.kind, serde_json::to_string(&rows)?, started, scan.attempted),
+                  scan.repo, scan.kind, serde_json::to_string(&rows)?, seen, scan.attempted),
             sql!("UPDATE feeds SET checked=?3,
                     started=iif(?5 IS NULL,NULL,?4),cursor=?5,total=?6,
-                    failed=CASE WHEN ?7 THEN
+                    failed=CASE WHEN ?8 IS NOT NULL THEN ?8<>?6 WHEN ?7 THEN
                       (SELECT count(*) FROM feed_entries WHERE repo=?1 AND kind=?2 AND seen=?4)<>?6
                       ELSE 0 END
                   WHERE repo=?1 AND kind=?2 AND attempted=?3",
-                  scan.repo, scan.kind, scan.attempted, started, cursor, total, finished),
+                  scan.repo, scan.kind, scan.attempted, started, cursor, total, finished, distinct),
             // A positive dirty time comes from a webhook. Zero is a reader or
             // the other list seeded alongside a wake. Count only a check that
             // can retire the wake, using database time at save, not scan start.
@@ -185,9 +196,11 @@ impl Store {
                   scan.repo, scan.kind, scan.attempted),
             sql!("UPDATE feeds SET reconciled=?3 WHERE repo=?1 AND kind=?2 AND attempted=?3 AND ?4 AND NOT failed",
                   scan.repo, scan.kind, scan.attempted, finished),
-            sql!("DELETE FROM feed_entries WHERE repo=?1 AND kind=?2 AND seen IS NOT ?3 AND ?4
-                  AND EXISTS(SELECT 1 FROM feeds WHERE repo=?1 AND kind=?2 AND reconciled=?5)",
-                  scan.repo, scan.kind, started, finished, scan.attempted),
+            sql!("DELETE FROM feed_entries WHERE repo=?1 AND kind=?2 AND ?4
+                  AND EXISTS(SELECT 1 FROM feeds WHERE repo=?1 AND kind=?2 AND attempted=?5 AND reconciled=?5 AND NOT failed)
+                  AND CASE WHEN ?6 IS NULL THEN seen IS NOT ?3
+                      ELSE number NOT IN (SELECT value FROM json_each(?6)) END",
+                  scan.repo, scan.kind, started, finished, scan.attempted, membership),
         ]).await?;
         Ok(())
     }
@@ -408,6 +421,86 @@ impl Store {
 mod tests {
     use super::*;
     use crate::{Ring, ready};
+
+    #[test]
+    fn one_page_checks_membership_without_marking_unchanged_entries() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let repo = "example/widget";
+        ready(store.catalog(&[(repo.into(), 1)], now)).unwrap();
+        let scan = |minute| {
+            let at = now + jiff::SignedDuration::from_mins(minute);
+            ready(store.due_feeds(at, false))
+                .unwrap()
+                .into_iter()
+                .find(|s| matches!(s.kind, TopicKind::Issue))
+                .unwrap()
+        };
+        let save = |job: &Scan, ids: &[u64], total, cursor| {
+            let entries = ids
+                .iter()
+                .map(|&number| {
+                    serde_json::from_value::<Entry>(serde_json::json!({
+                        "repo": repo,
+                        "kind": "issue",
+                        "number": number,
+                        "title": "Example",
+                        "updated": now,
+                        "closed": false,
+                        "comments": 0,
+                    }))
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            ready(store.save_feed(
+                job,
+                &entries,
+                total,
+                Some(job.started.unwrap_or(job.attempted)),
+                cursor,
+            ))
+            .unwrap();
+        };
+        let stored = || {
+            let rows = ready(
+                store
+                    .db
+                    .batch(&[sql!("SELECT number,seen FROM feed_entries ORDER BY number")]),
+            )
+            .unwrap();
+            rows[0]
+                .iter()
+                .map(|row| (row["number"].as_u64().unwrap(), row["seen"].as_i64()))
+                .collect::<Vec<_>>()
+        };
+        let first = scan(1);
+        save(&first, &[1], 2, Some("next"));
+        let end = scan(2);
+        save(&end, &[2], 2, None);
+        let marked = vec![(1, Some(first.attempted)), (2, Some(first.attempted))];
+        assert_eq!(stored(), marked);
+
+        // Request a refresh. A repeated number cannot stand in for a missing one.
+        let request = FeedRequest {
+            repo: Some(repo.into()),
+            ..Default::default()
+        };
+        ready(store.feed(&request, now + jiff::SignedDuration::from_mins(8))).unwrap();
+        let incomplete = scan(8);
+        save(&incomplete, &[1, 1], 2, None);
+        assert_eq!(stored(), marked);
+        let retry = scan(9);
+        save(&retry, &[2, 3], 2, None);
+        assert_eq!(stored(), [(2, Some(first.attempted)), (3, None)]);
+        // A superseded page cannot delete newer results.
+        save(&incomplete, &[], 0, None);
+        assert_eq!(stored().len(), 2);
+        let later = now + jiff::SignedDuration::from_mins(15);
+        ready(store.catalog(&[(repo.into(), 1)], later)).unwrap();
+        ready(store.feed(&request, later)).unwrap();
+        save(&scan(15), &[], 0, None);
+        assert!(stored().is_empty());
+    }
 
     #[test]
     fn aggregate_skips_failed_and_expired_repositories_without_waking_them() {
