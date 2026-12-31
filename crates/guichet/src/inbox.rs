@@ -64,6 +64,8 @@ struct Row {
     /// Why it is there. What isn't ready has a list of reasons, which `meta` has too.
     why: Option<Value>,
     meta: Option<String>,
+    /// How the last word begins.
+    text: Option<String>,
     next: Option<Button>,
 }
 
@@ -156,6 +158,9 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     out.list(&waiting.list, all, |out, row| {
         out.line(2, &format!("{}: {}", row.why(), row.title));
         out.line(4, row.meta());
+        if let Some(text) = &row.text {
+            out.line(4, &format!("“{text}”"));
+        }
         out.line(4, &row.url);
     });
 
@@ -330,6 +335,17 @@ mod tests {
             assert!(all.contains(shown), "{all}");
         }
         assert!(!all.contains("--all") && !all.contains("1 more"), "{all}");
+    }
+
+    #[test]
+    fn the_last_word_is_quoted() {
+        let mut answer = answer();
+        answer["waiting"]["rows"][0]["text"] = "It works,\nthanks!".into();
+        let shown = text(answer, true).unwrap();
+        assert!(
+            shown.contains("1 h ago\n    “It works,\u{fffd}thanks!”\n    https://"),
+            "{shown}"
+        );
     }
 
     #[test]

@@ -74,9 +74,9 @@ export function pull(number, change = {}) {
 export const SETTINGS = { APPROVALS: "https://approve.example example/widget example/gadget" };
 
 const WAITING = [
-  item(1, { number: 2231, title: "Let a task name the tools it needs", by: "mira-okt", age: 3 * HOUR }),
+  item(1, { number: 2231, title: "Let a task name the tools it needs", by: "mira-okt", age: 3 * HOUR, text: "A task that needs a tool can't say so today, so it fails on a new machine until someone installs it by hand. I'd like a list of tools in the task itself. They would be installed right before the first run, and other tasks wouldn't see them. What I tried so far is a second task that installs them…" }),
   item(2, { number: 418, repo: "example/lathe", path: "discussions", title: "Is the checksum file trusted before the signature is checked?", by: "tobias-wren", age: 6 * HOUR }),
-  item(3, { number: 97, repo: "example/gadget", title: "Cache isn't used on network drives", by: "sofie-lund", age: DAY, answered: true }),
+  item(3, { number: 97, repo: "example/gadget", title: "Cache isn't used on network drives", by: "sofie-lund", age: DAY, answered: true, text: "Tested on 3.7.2. It's <fixed>, thanks!" }),
   item(4, { number: 131, repo: "example/gadget", path: "pull", title: "Remove the old lock file format", by: "hb-renner", age: 2 * DAY, answered: true, mine: true }),
   item(5, { number: 52, repo: "example/sprocket", title: "Crash when the home folder is missing", by: "ana-reis", age: 4 * DAY, answered: true, closed: true }),
 ];

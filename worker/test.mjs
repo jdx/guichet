@@ -62,6 +62,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
     closed_at: null,
+    body: "It <fails>\nsince today",
   };
   github.pages["/repos/example/widget/issues/80/comments"] = [
     { user: { login: "robot", type: "User" }, created_at: "2026-01-02T00:00:00Z" },
@@ -115,7 +116,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   now = await status();
   assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
   const html = await (await fetch(`${signedIn}/`)).text();
-  assert.match(html, /Never answered<\/span><a class="title" href="[^"]+issues\/80">Example 80 [^<]+<\/a>.*#80 · someone, /);
+  assert.match(html, /Never answered<\/span><a class="title" href="[^"]+issues\/80">Example 80 [^<]+<\/a>.*#80 · someone, .*<q class="said">It &#60;fails&#62; since today<\/q>/);
   // It is old, so one look is enough.
   const isReady = /1 ready to merge<.*quiet\/pull\/9">Quiet.*\+41 −9.*Merge on GitHub/;
   assert.match(html, isReady);

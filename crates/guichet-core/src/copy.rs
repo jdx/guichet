@@ -373,6 +373,31 @@ fn visible_text(text: &str) -> String {
     lines.join("\n").trim_end().into()
 }
 
+/// So much of a text is shown where there is only room for its beginning.
+const BEGINNING: usize = 280;
+
+/// How a text begins, on one line. Quotes of what someone else wrote are left out, unless there
+/// is nothing else. `None` if nothing in it can be seen.
+pub fn beginning(text: &str) -> Option<String> {
+    let text = visible_text(text);
+    let words = |with_quotes: bool| {
+        let lines = text.lines().map(str::trim_start);
+        let lines = lines.filter(|line| (with_quotes || !line.starts_with('>')) && !is_fence(line));
+        lines
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let line = Some(words(false))
+        .filter(|line| !line.is_empty())
+        .unwrap_or_else(|| words(true));
+    if line.chars().count() <= BEGINNING {
+        return Some(line).filter(|line| !line.is_empty());
+    }
+    let cut: String = line.chars().take(BEGINNING - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
 fn visible_line(text: &str) -> String {
     let text = text.replace(['\n', '\r', '\t'], " ");
     text.chars().filter(|c| !is_hidden(*c)).collect()
@@ -381,6 +406,24 @@ fn visible_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_beginning_of_a_text_is_one_line_without_quotes() {
+        for (text, seen) in [
+            ("Thanks,\r\n\r\nit  works!", Some("Thanks, it works!")),
+            ("> Does it work?\n\nIt does.", Some("It does.")),
+            ("> Only a quote", Some("> Only a quote")),
+            ("Fails:\n```sh\nwidget run\n```", Some("Fails: widget run")),
+            ("<!-- a form -->\nHello\u{202e}\u{1b}[2J", Some("Hello[2J")),
+            ("<!-- a form -->\n \n", None),
+            ("", None),
+        ] {
+            assert_eq!(beginning(text).as_deref(), seen, "{text:?}");
+        }
+        assert_eq!(beginning(&"é".repeat(280)), Some("é".repeat(280)));
+        let long = format!("{} {}", "é".repeat(278), "é".repeat(9));
+        assert_eq!(beginning(&long), Some(format!("{}…", "é".repeat(278))));
+    }
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(second).unwrap()

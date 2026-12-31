@@ -89,6 +89,11 @@ the user. No AI is involved:
   doesn't make the page unsure, because nobody waits for the user there. It has no
   effect on the lists of the user's pull requests.
 
+For each item on the list, guichet saves how the last word begins, at most 280 characters. It
+gets that in the same answer from GitHub that says who wrote, so it takes no more requests. When
+it sees that the user has answered or closed the item, it removes that text. An item that is
+marked as done keeps it until something changes there.
+
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some
 seconds to show a review. The user's own answers send no notification. So it looks
@@ -272,10 +277,10 @@ that the rules above need. Whoever asks gets it without that.
 
 ## Text from strangers
 
-Titles are written by anyone, and could be written to mislead an agent. The commands
-that agents run to claim something print only the repository, number and link, never a title. Only
+Titles and comments are written by anyone, and could be written to mislead an agent. The commands
+that agents run to claim something print only the repository, number and link, never such text. Only
 the page, `guichet inbox`, which prints what is on it, and [`guichet pr`](pull-requests.md#what-others-wrote)
-show titles. The commands replace or leave out characters that could control the terminal or turn
+show it. The commands replace or leave out characters that could control the terminal or turn
 text around.
 
 ## Not there yet

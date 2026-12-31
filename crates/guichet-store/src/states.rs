@@ -80,6 +80,8 @@ pub struct State {
     pub answered: Option<bool>,
     /// Who had the last word, and when. Machines don't count.
     pub word: Option<(String, Timestamp)>,
+    /// How that begins, if someone waits.
+    pub text: Option<String>,
     /// The latest time at which it is known to have been open.
     pub open_at: Option<Timestamp>,
     /// The user opened it.
@@ -149,6 +151,9 @@ pub struct WaitingItem {
     pub title: Option<String>,
     pub by: String,
     pub since: Timestamp,
+    /// How the last word begins, also written by anyone. `None` if it has no text, or if guichet
+    /// hasn't read it since it saves that.
+    pub text: Option<String>,
     pub closed: bool,
     pub answered: Option<bool>,
     pub mine: Option<bool>,
@@ -265,7 +270,7 @@ impl Store {
             ),
             Look::Seen(state) => sql!(
                 "UPDATE states SET due_at = ?3, notified = 0, etag = ?4, error = NULL, hidden = 0, closed = ?5,
-                   answered = ?6, word_by = ?7, word_at = ?8,
+                   answered = ?6, word_by = ?7, word_at = ?8, word_text = ?12,
                    -- The user may have said that there is nothing to do during the look.
                    waiting = iif(?8 <= done_until, 0, ?9), open_at = ?10, mine = ?11,
                    -- Closing it can be an answer too. Then there is nothing to bring back.
@@ -282,6 +287,7 @@ impl Store {
                 i64::from(state.waiting),
                 state.open_at.map(Timestamp::as_second),
                 i64::from(state.mine),
+                state.text.clone(),
             ),
         };
         let mut statements = Vec::new();
@@ -444,6 +450,7 @@ impl Store {
             title: Option<String>,
             word_by: String,
             word_at: i64,
+            word_text: Option<String>,
             closed: i64,
             answered: Option<i64>,
             mine: Option<i64>,
@@ -484,7 +491,7 @@ impl Store {
             .batch(&[
                 sql!(
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-                       st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
+                       st.word_by, max(st.word_at) AS word_at, st.word_text, st.closed, st.answered,
                        st.mine, NOT st.waiting AS done,
                        c.agent, c.session, c.started_at,
                        (SELECT a.payload ->> '$.subject.title'
@@ -583,6 +590,7 @@ impl Store {
                 title: row.title,
                 by: row.word_by,
                 since: Timestamp::from_second(row.word_at)?,
+                text: row.word_text,
                 closed: row.closed != 0,
                 answered: row.answered.map(|answered| answered != 0),
                 mine: row.mine.map(|mine| mine != 0),

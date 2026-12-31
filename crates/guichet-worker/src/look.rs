@@ -5,6 +5,7 @@
 
 use crate::budget::{Lookups, MOST_REQUESTS};
 use crate::work::follow;
+use guichet_core::beginning;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
 use jdx_err::{Result, WrapErr, bail};
@@ -83,6 +84,8 @@ struct Thing {
     state: String,
     comments: i64,
     created_at: Timestamp,
+    #[serde(default)]
+    body: Option<String>,
     /// GitHub doesn't have this for discussions.
     #[serde(default)]
     closed_at: Option<Timestamp>,
@@ -95,12 +98,16 @@ pub(crate) struct Post {
     /// A review that isn't submitted yet has no time.
     #[serde(alias = "submitted_at")]
     pub created_at: Option<Timestamp>,
+    /// A review can be without one, if all it says is on the code.
+    #[serde(default)]
+    pub body: Option<String>,
 }
 
 /// What a person wrote.
 pub(crate) struct Word {
     pub who: String,
     pub at: Timestamp,
+    pub text: Option<String>,
 }
 
 pub(crate) struct People<'a> {
@@ -145,6 +152,7 @@ impl<'a> People<'a> {
         Some(Word {
             who,
             at: post.created_at?,
+            text: post.body,
         })
     }
 }
@@ -206,6 +214,7 @@ async fn look(
     let post = Post {
         user: thing.user,
         created_at: Some(opening),
+        body: thing.body,
     };
     let mut words = Vec::from_iter(people.word(post));
     let last = (thing.comments + PER_PAGE - 1) / PER_PAGE;
@@ -236,6 +245,9 @@ async fn look(
                 // If this can't tell, it is better to show too much.
                 None => !state.closed || word.at > state.open_at.unwrap_or(opening),
             };
+        // Nobody reads the others.
+        let text = word.text.filter(|_| state.waiting);
+        state.text = text.as_deref().and_then(beginning);
         state.word = Some((word.who, word.at));
     }
     Ok(Look::Seen(state))
@@ -373,6 +385,7 @@ mod tests {
                 "state": if closed.is_some() { "closed" } else { "open" },
                 "comments": comments.len(),
                 "created_at": time(100),
+                "body": "Opened",
                 "updated_at": time(updated.unwrap_or(100)),
                 "closed_at": closed.filter(|_| !path.starts_with("discussions")).map(time),
             });
@@ -416,6 +429,13 @@ mod tests {
             waiting.failed as usize + waiting.unseen.len()
         }
 
+        /// The text of the only item that waits.
+        fn text(&self) -> Option<String> {
+            let mut items = ready(self.store.waiting(time(0))).unwrap().items;
+            assert_eq!(items.len(), 1);
+            items.remove(0).text
+        }
+
         fn waiting(&self) -> Vec<(String, i64, Option<bool>)> {
             let waiting = ready(self.store.waiting(time(0))).unwrap();
             let items = waiting.items.into_iter();
@@ -426,9 +446,13 @@ mod tests {
     }
 
     fn posts(list: &[(&str, i64)], name: &str) -> String {
-        let posts = list
-            .iter()
-            .map(|(by, at)| format!(r#"{{"user":{},"{name}":"{}"}}"#, user(by), time(*at)));
+        let posts = list.iter().map(|(by, at)| {
+            let user = user(by);
+            format!(
+                r#"{{"user":{user},"{name}":"{}","body":"Said at {at}"}}"#,
+                time(*at)
+            )
+        });
         format!("[{}]", posts.collect::<Vec<_>>().join(","))
     }
 
@@ -753,6 +777,32 @@ mod tests {
         world.notify("PullRequest", 7, 1000);
         world.run(1000).unwrap();
         assert_eq!(world.waiting(), [("someone".to_string(), 220, Some(true))]);
+        assert_eq!(world.text().as_deref(), Some("Said at 220"));
+    }
+
+    #[test]
+    fn the_last_word_is_saved_while_someone_waits() {
+        let world = World::new();
+        let see = |second, comments: &[(&str, i64)]| {
+            world.thing("issues/7", "someone", None, comments);
+            world.notify("Issue", 7, second);
+            world.run(second).unwrap();
+        };
+        see(1000, &[]);
+        assert_eq!(world.text().as_deref(), Some("Opened"));
+        see(2000, &[("other", 1500), ("ci[bot]", 1600)]);
+        assert_eq!(world.text().as_deref(), Some("Said at 1500"));
+        // Nothing changed, so it stays.
+        world.run(2600).unwrap();
+        assert_eq!(world.text().as_deref(), Some("Said at 1500"));
+        // GitHub says null for an empty one.
+        let last = [("other", 2700)];
+        world.thing("issues/7", "someone", None, &last);
+        let empty = posts(&last, "created_at").replace(r#""Said at 2700""#, "null");
+        world.answer("issues/7/comments?per_page=100&page=1", empty);
+        world.notify("Issue", 7, 2700);
+        world.run(2700).unwrap();
+        assert_eq!((world.waiting().len(), world.text()), (1, None));
     }
 
     #[test]
