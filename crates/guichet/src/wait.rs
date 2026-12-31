@@ -83,6 +83,8 @@ pub fn wait(
     let mut first: Option<Box<PullCopy>> = None;
     // The failed checks in the last state.
     let mut known: Vec<Need> = Vec::new();
+    // Whether it has said how many findings it doesn't end early for.
+    let mut told_old = false;
     let mut latest = false;
     let mut other_commit = None;
     let mut failing_since = None;
@@ -130,9 +132,25 @@ pub fn wait(
                 let (old, new): (Vec<&Need>, Vec<&Need>) =
                     open.iter().partition(|need| start.knows(need, since));
                 let oldest = new.iter().filter_map(|need| need.at).min();
-                let is_late = oldest.is_some_and(|at| pull.read_at >= at + LONGEST_REVIEW);
+                // With `--since`, a finding can be older than the commit that the bots review now.
+                let is_late = !pull.is_commit_new()
+                    && oldest.is_some_and(|at| {
+                        pull.read_at >= at.max(pull.commit_began()) + LONGEST_REVIEW
+                    });
                 let is_reviewed = !new.is_empty() && (reviewing.is_empty() || is_late);
                 let ends_early = is_reviewed || until == Until::Failure && !failed.is_empty();
+                if !any && !waiting_for.is_empty() && !old.is_empty() && !told_old {
+                    told_old = true;
+                    let before = match start.since {
+                        Some(_) => "--since",
+                        None => "the newest commit",
+                    };
+                    world.say(format!(
+                        "Findings from before {before} that may still be open: {}. This doesn't end \
+                         early for them",
+                        old.len()
+                    ));
+                }
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
                     false => waiting_for.is_empty() || ends_early,
@@ -180,17 +198,6 @@ pub fn wait(
                     // The first copy was from a guichet that didn't ask.
                     first.auto_merge = first.auto_merge.or(pull.auto_merge);
                 } else {
-                    if last.is_none() && !old.is_empty() {
-                        let before = match start.since {
-                            Some(_) => "--since",
-                            None => "the newest commit",
-                        };
-                        world.say(format!(
-                            "Findings from before {before} that may still be open: {}. This doesn't \
-                             end early for them",
-                            old.len()
-                        ));
-                    }
                     say_failed(world, &failed, &known);
                     known = failed;
                 }
@@ -576,6 +583,29 @@ mod tests {
             reviewed(5, &["test", "gate"], &["gate"], &[("bot", 180)])
         })];
         assert_eq!(run(false, 600, answers).0.waited, 0);
+    }
+
+    #[test]
+    fn a_new_commit_gets_its_time_for_reviews() {
+        // The finding is from long before the push, but newer than `--since`.
+        let start = Start::new(Some("2027-01-15T05:00:00Z".parse().unwrap()), None);
+        let run = |answer| run_from(&start, Until::Finished, 60, 0, vec![(0, answer)]);
+        let early = || reviewed(1, &["slow"], &["slow"], &[("bot", -1200)]);
+        assert!(run(early).1.unwrap().waiting_for.is_some());
+        let later = || reviewed(14, &["slow"], &["slow"], &[("bot", -1200)]);
+        assert!(run(later).1.unwrap().waiting_for.is_some());
+        let late = || reviewed(15, &["slow"], &["slow"], &[("bot", -1200)]);
+        assert_eq!(run(late).1.unwrap().waiting_for, None);
+    }
+
+    #[test]
+    fn older_findings_are_counted_even_if_it_ends_at_once() {
+        let both = || reviewed(9, &["test"], &[], &[("old", -60), ("bot", 180)]);
+        let (fake, ended) = run(false, 60, vec![(0, both)]);
+        assert_eq!((fake.waited, ended.unwrap().waiting_for), (0, None));
+        let counted = |said: &&String| said.starts_with("Findings from before the newest commit");
+        assert_eq!(fake.said.iter().filter(counted).count(), 1);
+        assert!(fake.said[0].contains("open: 1."), "{:?}", fake.said);
     }
 
     #[test]

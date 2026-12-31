@@ -237,7 +237,11 @@ impl PullCopy {
     /// nobody read the pull request right after the push.
     pub fn commit_began(&self) -> Timestamp {
         let checks = self.checks.iter().filter_map(|check| check.started_at);
-        checks.fold(self.head_at, Timestamp::min)
+        // A commit status only says when it was set last, but a review names its commit.
+        let reviews = self.reviews.iter();
+        let reviews = reviews.filter(|review| review.commit.as_ref() == Some(&self.head));
+        let reviews = reviews.map(|review| review.post.at);
+        checks.chain(reviews).fold(self.head_at, Timestamp::min)
     }
 
     /// Something is still going on, and nobody would take it for finished.
@@ -696,6 +700,20 @@ mod tests {
         pull.checks[0].started_at = Some(at(300));
         pull.checks[1].started_at = Some(at(400));
         assert_eq!(pull.commit_began(), at(300));
+        let review = |commit: &str, second| Review {
+            state: "COMMENTED".into(),
+            commit: Some(commit.into()),
+            post: Post {
+                id: None,
+                by: None,
+                at: at(second),
+                edited_at: None,
+                url: String::new(),
+                body: String::new(),
+            },
+        };
+        pull.reviews = vec![review("0123456", 100), review(&pull.head, 200)];
+        assert_eq!(pull.commit_began(), at(200));
     }
 
     #[test]

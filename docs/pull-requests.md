@@ -156,12 +156,12 @@ It ended early for these findings. After a push, start it again with the new com
 ```
 
 **A bot that is slow, paused or at its limit doesn't hold findings back for long.** About 15 minutes after the
-first new finding was written, the command ends without it, and names it under `Not finished yet`. Until there is a
+first new finding was written, or after the push if that came later, the command ends without it, and names it under `Not finished yet`. Until there is a
 finding, the command waits for the bot as usual.
 
 **No finding ends it again and again:**
 
-- Without `--since`, only findings since the first check of the newest commit began are new. With `--since`,
+- Without `--since`, only findings since the first check or review of the newest commit are new. With `--since`,
   those since then are.
 - If you have answered in a thread, it doesn't count, even if it isn't resolved. If the bot answers after
   that, it is new.
