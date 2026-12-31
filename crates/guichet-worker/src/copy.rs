@@ -692,14 +692,14 @@ pub async fn answer(
     let Known {
         copy: known,
         error,
-        rung_at,
+        rung,
     } = store.copy(repo, *number, now).await?;
     if let Some(error) = error {
         bail!("{}", failed(&error));
     }
     if let Some(copy) = known
         .as_ref()
-        .filter(|copy| copy.answers(request, rung_at, now))
+        .filter(|copy| copy.answers(request, rung, now))
     {
         return Ok(about(copy.clone(), request));
     }

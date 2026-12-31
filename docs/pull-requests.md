@@ -35,11 +35,13 @@ everything is finished could be acted on. So they don't last equally long:
 | What the copy says | guichet uses it again for |
 | --- | --- |
 | A check is running | 5 minutes, or 1 minute with `--fresh` |
-| Anything else, such as that all checks are finished, that there are none yet, or that it is merged | 10 seconds, for those who ask at the same time |
+| Anything else, such as that all checks are finished, that there are none yet, or that it is merged | 10 seconds, for those who ask at the same time. As long as with a running check if [GitHub sends events](start.md#events) from there |
 | Another newest commit than the one in `--commit` | 10 seconds. Then the command fails, and names the newest commit |
 
-If [GitHub sends events](start.md#events) and one says that something has changed since, a copy
-is used for only 10 seconds.
+Where GitHub sends events, one that says that something has changed ends this early. Then a copy is
+used for only 10 seconds. The same goes for a finished one if the last event of the repository was
+more than an hour ago, if the commit is new, or if GitHub doesn't know yet whether it can be merged.
+There is no event for that, so whether it can be merged is as old as the answer.
 
 After that, guichet reads the pull request again before it answers. Nothing makes it read the same
 one twice within 10 seconds. If a commit is new, the second line says that checks and reviews of

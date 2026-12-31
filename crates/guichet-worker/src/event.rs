@@ -18,6 +18,7 @@ struct Event {
 
 #[derive(Deserialize)]
 struct Repository {
+    id: u64,
     full_name: String,
     private: bool,
 }
@@ -37,6 +38,25 @@ struct Issue {
 #[derive(Deserialize)]
 struct CheckRun {
     head_sha: String,
+    /// Those with this commit, except from forks. Some can be in other repositories.
+    #[serde(default)]
+    pull_requests: Vec<Checked>,
+}
+
+#[derive(Deserialize)]
+struct Checked {
+    number: u64,
+    base: Base,
+}
+
+#[derive(Deserialize)]
+struct Base {
+    repo: BaseRepository,
+}
+
+#[derive(Deserialize)]
+struct BaseRepository {
+    id: u64,
 }
 
 /// The pull requests that an event is about. Empty if it is about something else, or if the
@@ -48,10 +68,18 @@ fn rings(body: &str) -> Result<Vec<Ring>> {
     };
     let issue = event.issue.filter(|issue| issue.pull_request.is_some());
     let numbers = (event.pull_request.map(|pull| pull.number).into_iter())
-        .chain(issue.map(|issue| issue.number))
+        .chain(issue.map(|issue| issue.number));
+    let (commit, checked) = match event.check_run {
+        Some(run) => (Some(run.head_sha), run.pull_requests),
+        None => (event.sha, Vec::new()),
+    };
+    // After a push, a check can be the first to tell, and the copy has another commit then.
+    let checked = checked
+        .iter()
+        .filter(|pull| pull.base.repo.id == repository.id);
+    let numbers = numbers
+        .chain(checked.map(|pull| pull.number))
         .collect::<Vec<_>>();
-    // A check can name pull requests of other repositories, so only its commit counts.
-    let commit = event.check_run.map(|run| run.head_sha).or(event.sha);
     if numbers.is_empty() && commit.is_none() {
         return Ok(Vec::new());
     }
@@ -96,8 +124,11 @@ mod tests {
             ),
             (json!({ "issue": { "number": 7 } }), vec![]),
             (
-                json!({ "check_run": { "head_sha": "abc", "pull_requests": [{ "number": 9 }] } }),
-                ring(&[], Some("abc")),
+                json!({ "check_run": { "head_sha": "abc", "pull_requests": [
+                    { "number": 8, "base": { "repo": { "id": 1 } } },
+                    { "number": 9, "base": { "repo": { "id": 2 } } },
+                ] } }),
+                ring(&[8], Some("abc")),
             ),
             (
                 json!({ "sha": "abc", "state": "success" }),
@@ -106,7 +137,8 @@ mod tests {
             (json!({ "zen": "Example" }), vec![]),
         ];
         for (mut event, expected) in cases {
-            event["repository"] = json!({ "full_name": "example/widget", "private": false });
+            event["repository"] =
+                json!({ "id": 1, "full_name": "example/widget", "private": false });
             assert_eq!(rings(&event.to_string()).unwrap(), expected, "{event}");
             event["repository"]["private"] = true.into();
             assert_eq!(rings(&event.to_string()).unwrap(), vec![], "{event}");
