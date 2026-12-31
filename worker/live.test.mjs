@@ -157,7 +157,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.querySelector(".tour .focus-line .string")');
     assert.equal(await run('document.querySelector(".tour .focus-line .string").textContent'), '"<script>"');
     assert.equal(await run('document.querySelector(".diff details:nth-child(2) pre").textContent'), patch + "\n");
-    assert.equal(await run('document.querySelector(".diff .deletion .comment").textContent'), "/* before");
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .deletion .comment")].map(t => t.textContent)'), ["/* before", "*/"]);
     assert.equal(await run('document.querySelector(".diff .keyword").textContent'), "const");
     assert.equal(await run('document.querySelector(".diff .function").textContent'), "old");
     assert.equal(await run('document.querySelector(".diff script, .tour script, .hunk .token, .diff details:first-child .token, .diff details:last-child .token")'), null);
@@ -165,6 +165,24 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.querySelector(".diff details:last-child .keyword")');
     assert.equal(await run('getComputedStyle(document.querySelector(".diff .token")).display'), "inline");
     assert.equal(await run('document.querySelector(".diff details:nth-child(2)").open'), true);
+  });
+
+  test("Ship colors embedded code without marking words in the surrounding text as keywords", async (t) => {
+    const world = await visit(t, [], { script: "" });
+    const { run, until } = world.tab;
+    const files = ["jsx", "tsx", "php"].map((ext) => ({
+      filename: "view." + ext, status: "added", additions: 1, deletions: 0,
+      patch: "@@ -0,0 +1 @@\n+" + (ext === "php"
+        ? '<p class="intro">for if</p><?php echo $name; ?>'
+        : "const greeting = <p>this is for you</p>;"),
+    }));
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: files.length, files });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('document.querySelectorAll(".diff details").length === 3');
+    await run('document.querySelectorAll(".diff details").forEach(file => file.open = true)');
+    await until('[...document.querySelectorAll(".diff details")].every(file => file.querySelector(".token"))');
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .keyword")].map(t => t.textContent)'), ["const", "const", "echo"]);
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 
   test("Ship loads a text diff on demand and never joins different revisions", async (t) => {

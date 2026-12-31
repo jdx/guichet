@@ -16,14 +16,14 @@ const languages = {
 function grammar(path) {
   const name = path.split("/").pop().toLowerCase();
   const ext = name.slice(name.lastIndexOf(".") + 1);
-  return Object.hasOwn(languages, ext) ? Prism.languages[languages[ext]] : null;
+  return Object.hasOwn(languages, ext) ? languages[ext] : null;
 }
 
 // Tokenize one side of one hunk at a time. Context belongs to both sides
 // for parsing, and takes its colors from the new side when displayed.
 function color(lines, indexes, syntax, old, ranges) {
   if (!syntax || !indexes.length) return;
-  const source = indexes.map((i) => lines[i].slice(1)).join("\n");
+  const code = indexes.map((i) => lines[i].slice(1)).join("\n");
   let row = 0;
   let column = 1; // leave the diff marker alone
   function visit(tokens, type) {
@@ -46,7 +46,12 @@ function color(lines, indexes, syntax, old, ranges) {
       visit(tokens.content, tokens.type);
     }
   }
-  visit(Prism.tokenize(source, syntax));
+  // PHP separates markup before tokenization. JSX and TSX restore prose after it.
+  const env = { code, language: syntax, grammar: Prism.languages[syntax] };
+  Prism.hooks.run("before-tokenize", env);
+  env.tokens = Prism.tokenize(env.code, env.grammar);
+  Prism.hooks.run("after-tokenize", env);
+  visit(env.tokens);
 }
 
 self.onmessage = ({ data: { filename, previous, patch } }) => {
