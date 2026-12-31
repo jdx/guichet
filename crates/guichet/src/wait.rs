@@ -124,11 +124,11 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
             }
             Err(err) => {
                 latest = false;
-                let is_first = failing_since.is_none();
-                if is_first && world.waited() >= timeout {
+                if world.waited() >= timeout {
                     // It had no more time, so that says nothing about guichet.
                     continue;
                 }
+                let is_first = failing_since.is_none();
                 let since = *failing_since.get_or_insert(world.waited());
                 if last.is_none() && other_commit.is_none()
                     || world.waited() - since >= LONGEST_FAILURE
@@ -334,6 +334,12 @@ mod tests {
         let (fake, ended) = run(false, 40, answers);
         assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
         assert!(fake.said.last().unwrap().contains("may be old"));
+        // Not even if they have failed for so long that it would give up.
+        let answers = || -> Vec<Answer> { vec![(0, || read("a", &["test"])), (15, down)] };
+        let (fake, ended) = run_slow(false, 625, 1, answers());
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 625);
+        assert!(run_slow(false, 626, 1, answers()).1.is_err());
     }
 
     #[test]
