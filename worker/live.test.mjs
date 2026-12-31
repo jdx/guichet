@@ -100,6 +100,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.items = [item(20), ...world.items.map((it) => it.id === 11 ? item(11, { title: "<new>" }) : it)];
     await until(`${title} === "<new>"`);
     assert.equal(await run('document.querySelector("#detail new")'), null);
+    world.items = world.items.map((it) => it.id === 11 ? { ...it, id: 31 } : it);
+    await until('document.querySelector("#w31.selected") !== null');
     await run(`const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true }))`);
     assert.equal(await run(title), "Example 12");
     world.items.unshift(item(120));

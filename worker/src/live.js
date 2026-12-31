@@ -173,7 +173,8 @@ function describe(button) {
 function select(button, remember = true) {
   get("lists").querySelector(".selected")?.classList.remove("selected");
   button?.parentElement.classList.add("selected");
-  displayed = button?.parentElement.id;
+  const row = button?.parentElement;
+  displayed = row && { id: row.id, url: row.querySelector("a").href };
   if (remember) preferred = displayed;
   describe(button);
 }
@@ -223,10 +224,15 @@ function workspace(bookmarked = false) {
     }
   }
   get("no-results").hidden = !query || matches > 0;
-  if (bookmarked) preferred = /^(pr-|claim-|w[0-9])/.test(fragment) ? fragment : undefined;
-  const wanted = choices.find((button) => button.parentElement.id === preferred);
-  const fallback = choices.find((button) => button.parentElement.id === displayed);
-  select(wanted ?? fallback ?? choices[0], !preferred && !query);
+  if (bookmarked) preferred = /^(pr-|claim-|w[0-9])/.test(fragment) ? { id: fragment } : undefined;
+  // A move can replace the local item or change the GitHub link. Refresh
+  // both identifiers on a match so subsequent moves keep following it.
+  const find = (subject) => subject && (
+    choices.find((button) => button.parentElement.id === subject.id) ??
+    (subject.url && choices.find((button) => button.parentElement.querySelector("a").href === subject.url))
+  );
+  const wanted = find(preferred);
+  select(wanted ?? find(displayed) ?? choices[0], !!wanted || (!preferred && !query));
 }
 
 function navigate() {
