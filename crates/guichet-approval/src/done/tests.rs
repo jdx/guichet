@@ -54,6 +54,7 @@ fn post(number: u64, author: Option<Account>, minute: i64, body: &str) -> Post {
         body: body.into(),
         commit: None,
         review: false,
+        part_of: None,
     }
 }
 
@@ -880,4 +881,115 @@ fn capital_letters_in_a_login_do_not_matter() {
     assert!(matches!(judge("own"), Verdict::Ask(_)));
     // Not even with the same name.
     assert!(!rules().is_owner(&bot("owner").unwrap()));
+}
+
+#[test]
+fn a_review_that_repeats_its_threads_has_no_findings_of_its_own() {
+    const REVIEW: &str = include_str!("../../../guichet-core/src/reviews/review.md");
+    const MARK: &str = "\n<!-- cr-indicator-types:potential_issue -->\n<!-- cr-comment:v1:0a -->";
+    let without = "coderabbitai wrote findings without a thread";
+    let link = "https://github.com/example/widget/pull/7#pullrequestreview-7";
+    let rabbit = || bot("coderabbitai");
+    let repeats = |body: &str| review(7, rabbit(), 14, OLD, body);
+    // One with that many findings, which began with that review.
+    let began = |review: &str, marks: usize| {
+        let mut thread = thread(rabbit(), OLD, "Fixed in b.");
+        thread.posts[0].body += &MARK.repeat(marks);
+        thread.posts[0].part_of = Some(review.into());
+        thread
+    };
+    let own = |marks| began("pullrequestreview-7", marks);
+    let with = |body: &str, threads: Vec<Thread>| {
+        after(|_, seen| {
+            seen.posts.push(repeats(body));
+            seen.threads = threads;
+        })
+    };
+    let two = REVIEW
+        .replace("posted: [1]", "posted: [2]")
+        .replace("0a1b -->", "0a1b -->\n<!-- actionable-inline:0c -->")
+        .replace("nothing.\n", "nothing.\n- Line 9: Rename it.\n");
+    assert_eq!(with(REVIEW, vec![own(1)]), Verdict::Mark);
+    // Two findings about the same lines share a thread.
+    assert_eq!(with(&two, vec![own(2)]), Verdict::Mark);
+    assert_eq!(with(&two, vec![own(1), own(1)]), Verdict::Mark);
+
+    // A thread is missing, or isn't known to be from this review.
+    let mut unknown = own(1);
+    unknown.posts[0].part_of = None;
+    let mut other = own(1);
+    other.posts[0].author = bot("cursor");
+    // An answer in a thread is part of a review too, but didn't begin it.
+    let mut answer = began("pullrequestreview-5", 1);
+    answer.posts[1].part_of = Some("pullrequestreview-7".into());
+    answer.posts[1].body += MARK;
+    for (body, threads) in [
+        (REVIEW, vec![]),
+        (REVIEW, vec![own(0)]),
+        (REVIEW, vec![own(2)]),
+        (&two, vec![own(1)]),
+        (REVIEW, vec![began("pullrequestreview-70", 1)]),
+        (REVIEW, vec![unknown]),
+        (REVIEW, vec![other]),
+        (REVIEW, vec![answer]),
+    ] {
+        waits(without, |_, seen| {
+            seen.posts.push(repeats(body));
+            seen.threads = threads;
+        });
+    }
+    // Also in the older layout.
+    let old = "<!-- coderabbit-ai-generated:v1 -->\n## Review comments\n\
+               <li>One<!-- actionable-inline:0a --></li>";
+    assert_eq!(with(old, vec![own(1)]), Verdict::Mark);
+    waits(without, |_, seen| seen.posts.push(repeats(old)));
+    // Only a review has threads. A comment can quote the mark.
+    let quoted = after(|_, seen| {
+        let body = "Like `<!-- actionable-inline:0a -->`.";
+        seen.posts.push(post(8, rabbit(), 14, body));
+    });
+    assert_eq!(quoted, Verdict::Mark);
+    // An answer that links to the review counts as for others.
+    let answered = after(|_, seen| {
+        let fixed = post(8, person("owner"), 15, &format!("Fixed in b: {link}"));
+        seen.posts.extend([repeats(REVIEW), fixed]);
+    });
+    assert_eq!(answered, Verdict::Mark);
+
+    // Its threads don't cover what has none.
+    for kind in [
+        "Outside diff comments:",
+        "Nitpick comments:",
+        "Architecture findings:",
+        "Additional comments:",
+        "Something new:",
+    ] {
+        let more = format!("\n{kind}\nReview comments at @b.rs:\n- Line 1: Fix.\n\nAfter");
+        let more = REVIEW.replace("\nAfter", &more);
+        assert!(more.contains(kind));
+        waits(without, |_, seen| {
+            seen.posts.push(repeats(&more));
+            seen.threads = vec![own(1)];
+        });
+    }
+
+    // The threads themselves still count.
+    waits("aren't resolved: 1", |_, seen| {
+        seen.posts.push(repeats(REVIEW));
+        seen.threads = vec![own(1)];
+        seen.threads[0].resolved = false;
+    });
+    asks("closed without a fix", |_, seen| {
+        seen.posts.push(repeats(REVIEW));
+        seen.threads = vec![own(1)];
+        seen.threads[0].posts[1].body = "Not changing this.".into();
+    });
+
+    // A go-ahead doesn't excuse a finding that has an open thread.
+    let (_, mut seen) = world();
+    seen.posts = vec![repeats(REVIEW)];
+    assert_eq!(excused(&seen, &rules()), [without]);
+    seen.threads = vec![own(1)];
+    seen.threads[0].resolved = false;
+    assert!(excused(&seen, &rules()).is_empty());
 }

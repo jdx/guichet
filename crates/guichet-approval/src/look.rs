@@ -48,7 +48,8 @@ query($owner: String!, $name: String!, $number: Int!,
         pageInfo { hasNextPage endCursor }
         nodes { id isResolved resolvedBy { login }
           comments(first: 50) { totalCount nodes { url createdAt lastEditedAt body
-            author { __typename login } editor { __typename login } originalCommit { oid } } }
+            author { __typename login } editor { __typename login } originalCommit { oid }
+            pullRequestReview { url } } }
         }
       }
     }
@@ -222,6 +223,14 @@ struct PostData {
     /// Only a comment on the code has one.
     #[serde(default)]
     original_commit: Option<Oid>,
+    /// The review that such a comment came with.
+    #[serde(default)]
+    pull_request_review: Option<Url>,
+}
+
+#[derive(Deserialize)]
+struct Url {
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -611,9 +620,13 @@ fn post(data: PostData, review: bool) -> Post {
     let author = data.author.map(account);
     // A person can have the name of a bot.
     let edited_by = data.editor.map(account);
+    // The rest of the link changes with the name of the repository.
+    let anchor = |url: String| match url.rsplit_once('#') {
+        Some((_, end)) => end.into(),
+        None => url,
+    };
     Post {
-        // The rest of the link changes with the name of the repository.
-        anchor: (data.url.rsplit_once('#')).map_or(data.url.clone(), |(_, end)| end.into()),
+        anchor: anchor(data.url),
         // An edit by nobody could be by anybody.
         edited_by_other: data.last_edited_at.is_some()
             && (edited_by.is_none() || edited_by != author),
@@ -623,6 +636,7 @@ fn post(data: PostData, review: bool) -> Post {
         body: data.body,
         commit: data.commit.or(data.original_commit).map(|c| c.oid),
         review,
+        part_of: data.pull_request_review.map(|review| anchor(review.url)),
     }
 }
 

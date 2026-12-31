@@ -6,6 +6,7 @@
 //! the owner.
 
 use crate::risk::risks;
+use guichet_core::reviews::{announced, has_findings, in_thread};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -112,6 +113,8 @@ pub struct Post {
     /// The commit that a review or a comment on the code was written for.
     pub commit: Option<String>,
     pub review: bool,
+    /// The [`Post::anchor`] of the review that a comment on the code came with.
+    pub part_of: Option<String>,
 }
 
 impl Post {
@@ -240,7 +243,12 @@ pub fn judge(go: &GoAhead, seen: &Seen, rules: &Rules) -> Verdict {
     } else if word(go, seen, rules) == Some(Word::NeedsOwner) {
         ask.push("an agent says that it needs you".into());
     }
-    findings(go, seen, rules, &mut ask, &mut wait);
+    let open = seen.threads.iter().filter(|t| !t.resolved).count();
+    if open > 0 {
+        wait.push(format!("review threads that aren't resolved: {open}"));
+    }
+    closed_threads(go, seen, rules, &mut ask);
+    unthreaded(go, seen, rules, &mut ask, &mut wait);
     checks(seen, rules, &mut wait, &mut late);
 
     if seen.draft {
@@ -287,14 +295,9 @@ pub fn excused(seen: &Seen, rules: &Rules) -> Vec<String> {
     if word(&nothing, seen, rules) == Some(Word::NeedsOwner) {
         found.push("an agent says that it needs you".into());
     }
-    let threads = Seen {
-        // Those that are open still have to be resolved.
-        threads: (seen.threads.iter().filter(|t| t.resolved))
-            .cloned()
-            .collect(),
-        ..seen.clone()
-    };
-    findings(&nothing, &threads, rules, &mut found, &mut open);
+    // Threads that are open still have to be resolved.
+    closed_threads(&nothing, seen, rules, &mut found);
+    unthreaded(&nothing, seen, rules, &mut found, &mut open);
     found.append(&mut open);
     let mut counted: Vec<(String, usize)> = Vec::new();
     for what in found {
@@ -518,7 +521,18 @@ fn newest<'a>(posts: impl Iterator<Item = &'a Post> + Clone) -> Vec<&'a Post> {
     posts.filter(|post| Some(post.written()) == last).collect()
 }
 
-fn findings(
+/// Look for threads that were resolved without a reason that counts.
+fn closed_threads(go: &GoAhead, seen: &Seen, rules: &Rules, ask: &mut Vec<String>) {
+    for thread in seen.threads.iter().filter(|thread| thread.resolved) {
+        let known = (thread.posts.iter()).all(|post| go.posts.contains(&post.key()));
+        if !(known && go.resolved.contains(&thread.id)) && !is_settled(thread, seen, rules) {
+            ask.push("a review thread was closed without a fix or the reviewer's agreement".into());
+        }
+    }
+}
+
+/// Look for findings that have no thread. The answer has to link to where they are.
+fn unthreaded(
     go: &GoAhead,
     seen: &Seen,
     rules: &Rules,
@@ -526,25 +540,11 @@ fn findings(
     wait: &mut Vec<String>,
 ) {
     let by_owner = |post: &Post| (post.author.as_ref()).is_some_and(|by| rules.is_owner(by));
-    let mut open = 0;
-    for thread in &seen.threads {
-        let known = thread
-            .posts
-            .iter()
-            .all(|post| go.posts.contains(&post.key()));
-        if !thread.resolved {
-            open += 1;
-        } else if !(known && go.resolved.contains(&thread.id)) && !is_settled(thread, seen, rules) {
-            ask.push("a review thread was closed without a fix or the reviewer's agreement".into());
-        }
-    }
-    if open > 0 {
-        wait.push(format!("review threads that aren't resolved: {open}"));
-    }
-
-    // Findings that have no thread. The answer has to link to where they are.
     for post in (seen.posts.iter()).filter(|post| post.by_bot(&rules.reviewers)) {
-        if go.posts.contains(&post.key()) || !has_findings(&post.body, post.review) {
+        if go.posts.contains(&post.key())
+            || (!has_findings(&post.body, post.review)
+                && (!post.review || has_its_threads(post, seen)))
+        {
             continue;
         }
         let name = post.author.as_ref().map_or("", |by| &by.login);
@@ -569,6 +569,20 @@ fn findings(
             ask.push(format!("findings of {name} without a thread weren't fixed"));
         }
     }
+}
+
+/// Whether every finding that CodeRabbit announces in `post` is in a thread that began with
+/// it, open or resolved. If the numbers differ, one may be without a thread.
+fn has_its_threads(post: &Post, seen: &Seen) -> bool {
+    let first = seen
+        .threads
+        .iter()
+        .filter_map(|thread| thread.posts.first());
+    let own = first.filter(|first| {
+        first.author == post.author && first.part_of.as_ref() == Some(&post.anchor)
+    });
+    let announced = announced(&post.body);
+    announced == 0 || own.map(|first| in_thread(&first.body)).sum::<usize>() == announced
 }
 
 /// `anchor` is the whole end of a link in `text`, and not only the start of a longer one.
@@ -623,35 +637,6 @@ fn is_settled_for(author: &Account, thread: &Thread, seen: &Seen, rules: &Rules)
                 .is_some_and(|commit| *commit != seen.commit)
         });
     agreed || fixed
-}
-
-/// A review bot wrote findings here that may have no thread. In a review, everything
-/// that isn't known is one. The notification Worker has rules like these for its list.
-fn has_findings(body: &str, is_review: bool) -> bool {
-    let lower = body.to_lowercase();
-    let named = [
-        "architecture findings",
-        "outside the diff",
-        "outside diff",
-        "nitpick comments",
-        "additional comments",
-        "## actionable comments",
-    ];
-    if named.iter().any(|name| lower.contains(name)) {
-        return true;
-    }
-    if !is_review || body.trim().is_empty() {
-        return false;
-    }
-    let known = [
-        "<!-- coderabbit-ai-generated",
-        "<!-- BUGBOT_REVIEW",
-        "<!-- greptile-",
-    ];
-    let headings = ["## Review comments", "#### Inline Comments"];
-    let mut lines = body.lines().map(str::trim);
-    !(known.iter()).any(|start| body.trim_start().starts_with(start))
-        || lines.any(|line| line.starts_with("##") && !headings.contains(&line))
 }
 
 fn checks(seen: &Seen, rules: &Rules, wait: &mut Vec<String>, late: &mut Vec<String>) {

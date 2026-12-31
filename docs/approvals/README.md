@@ -292,6 +292,10 @@ nothing has to be taken back if something comes up earlier.
 It waits for CI, for the review bots, for open review threads and for findings without a
 thread. It also waits for auto-merge, and until nothing has changed for two minutes.
 
+CodeRabbit repeats in each review what it wrote into threads. That alone doesn't count as
+findings without a thread, if the review has nothing else and all the findings that it
+announces are in threads that began with it. Anything that the program doesn't know counts.
+
 It comes back to you, and stays that way, if
 
 - someone other than you or the listed bots writes something,
