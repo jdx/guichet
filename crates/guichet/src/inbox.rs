@@ -1,8 +1,9 @@
 //! What guichet's page shows, for a terminal. The Worker decides what is listed, in which
 //! order and why: `view` in `worker/src/page.js`.
 
+use guichet_core::is_hidden;
 use jdx_err::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Deserialize)]
@@ -114,7 +115,7 @@ struct Fact {
 }
 
 /// The Worker's answer as JSON. Nothing in it is left out, also if this command doesn't know it.
-pub fn json(answer: &Value) -> Result<String> {
+pub fn json(answer: &impl Serialize) -> Result<String> {
     let text = serde_json::to_string_pretty(answer)?;
     let mut json = String::with_capacity(text.len());
     for c in text.chars() {
@@ -295,13 +296,6 @@ impl Lines {
             self.is_folded = true;
         }
     }
-}
-
-/// It controls the terminal, changes the direction of the text around it, or is invisible and
-/// could hide something from people that an agent reads.
-fn is_hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 #[cfg(test)]

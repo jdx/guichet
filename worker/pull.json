@@ -1,0 +1,111 @@
+{
+  "number": 7,
+  "title": "Add a lever",
+  "url": "https://github.com/example/widget/pull/7",
+  "state": "OPEN",
+  "isDraft": false,
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": null,
+  "headRefName": "topic",
+  "baseRefName": "main",
+  "headRefOid": "abcdef0123456789",
+  "updatedAt": "NOW",
+  "commits": {
+    "nodes": [
+      {
+        "commit": {
+          "oid": "abcdef0123456789",
+          "statusCheckRollup": {
+            "contexts": {
+              "totalCount": 2,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "__typename": "CheckRun",
+                  "name": "lint",
+                  "status": "COMPLETED",
+                  "conclusion": "SUCCESS",
+                  "startedAt": "NOW",
+                  "detailsUrl": "https://example.com/1",
+                  "isRequired": true,
+                  "checkSuite": {
+                    "workflowRun": null
+                  }
+                },
+                {
+                  "__typename": "CheckRun",
+                  "name": "test",
+                  "status": "IN_PROGRESS",
+                  "conclusion": null,
+                  "startedAt": "NOW",
+                  "detailsUrl": "https://example.com/1",
+                  "isRequired": true,
+                  "checkSuite": {
+                    "workflowRun": null
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "T1",
+        "isResolved": false,
+        "isOutdated": false,
+        "path": "src/lever.rs",
+        "line": 3,
+        "originalLine": 3,
+        "comments": {
+          "totalCount": 1,
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "nodes": [
+            {
+              "databaseId": 1,
+              "author": {
+                "login": "reviewer",
+                "__typename": "Bot"
+              },
+              "body": "A bug.<!-- only for bots -->",
+              "url": "https://github.com/example/widget/pull/7#1",
+              "createdAt": "NOW",
+              "lastEditedAt": null
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "reviews": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "comments": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  }
+}

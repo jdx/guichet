@@ -1,5 +1,6 @@
 //! Types shared by the guichet crates.
 
+mod copy;
 mod pulls;
 mod runs;
 mod work;
@@ -7,7 +8,13 @@ mod work;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-pub use pulls::{Around, Blocker, CHANGE_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge};
+pub use copy::{
+    Author, Check, Comment, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
+    Review, Thread, is_commit, is_hidden,
+};
+pub use pulls::{
+    Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge,
+};
 pub use runs::{RunCheck, WorkflowRun, WorkflowRuns, replaced, workflow_runs_of};
 pub use work::{
     Claim, Done, DoneRequest, IgnoreRequest, Ignored, InProgress, Item, Link, Start, StartRequest,

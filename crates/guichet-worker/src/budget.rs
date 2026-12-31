@@ -10,6 +10,7 @@ use guichet_store::Store;
 use jdx_err::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 /// As many as fit into [`LONGEST`].
 pub(crate) const MOST_REQUESTS: u32 = 100;
@@ -33,6 +34,8 @@ pub struct Careful<G> {
     /// How many of those this run may make. GitHub's first answer tells.
     share: Cell<Option<i64>>,
     low: Cell<bool>,
+    /// The same for GraphQL, which has another limit.
+    few_queries: Cell<bool>,
 }
 
 impl<G: GitHub> Careful<G> {
@@ -45,12 +48,14 @@ impl<G: GitHub> Careful<G> {
             paid: Cell::new(0),
             share: Cell::new(None),
             low: Cell::new(false),
+            few_queries: Cell::new(false),
         }
     }
 
     /// It is time to stop.
     pub(crate) fn is_spent(&self, now: Timestamp) -> bool {
         self.low.get()
+            || self.few_queries.get()
             || self.requests.get() >= self.most.get()
             || self
                 .share
@@ -86,6 +91,31 @@ impl<G: GitHub> GitHub for Careful<G> {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
         self.requests.set(self.requests.get() + 1);
         let res = self.github.get(path, etag).await?;
+        self.count(&res);
+        Ok(res)
+    }
+
+    async fn query(&self, body: &str) -> Result<Response> {
+        self.requests.set(self.requests.get() + 1);
+        let res = self.github.query(body).await?;
+        // This limit is for whoever asks for a pull request too.
+        if let (Some(limit), Some(left)) = (
+            res.number("x-ratelimit-limit"),
+            res.number("x-ratelimit-remaining"),
+        ) && left < limit / LEAVE
+        {
+            self.few_queries.set(true);
+        }
+        Ok(res)
+    }
+
+    async fn pause(&self, time: Duration) -> Result<()> {
+        self.github.pause(time).await
+    }
+}
+
+impl<G> Careful<G> {
+    fn count(&self, res: &Response) {
         // Searches have a limit of their own.
         let counts = res.header("x-ratelimit-resource") != Some("search");
         let limit = res.number("x-ratelimit-limit").filter(|_| counts);
@@ -101,7 +131,6 @@ impl<G: GitHub> GitHub for Careful<G> {
                 self.share.set(Some(free * 60 / seconds * BURST));
             }
         }
-        Ok(res)
     }
 }
 
@@ -198,6 +227,17 @@ impl<G: GitHub> GitHub for Lookups<G> {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
         self.budget().get(path, etag).await
     }
+
+    async fn query(&self, body: &str) -> Result<Response> {
+        match &self.app {
+            Some(app) => app.query(body).await,
+            None => bail!("only guichet's GitHub App may ask this"),
+        }
+    }
+
+    async fn pause(&self, time: Duration) -> Result<()> {
+        self.budget().pause(time).await
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +258,10 @@ mod tests {
             ];
             let status = if path == "same" { 304 } else { 200 };
             Ok(Response::new(status, &headers, String::new()))
+        }
+
+        async fn query(&self, _: &str) -> Result<Response> {
+            self.get("graphql", None).await
         }
     }
 
@@ -286,6 +330,22 @@ mod tests {
         ask(&github, 1);
         github.begin_second_half();
         assert!(github.is_spent(now));
+    }
+
+    #[test]
+    fn looks_leave_graphql_to_whoever_asks() {
+        let now = Timestamp::UNIX_EPOCH;
+        let spent = |left| {
+            let github = Careful::new(Limit(left, 1800), now);
+            ready(github.query("")).unwrap();
+            // It isn't taken from the other limit.
+            assert_eq!((github.paid.get(), github.share.get()), (0, None));
+            github.is_spent(now)
+        };
+        assert_eq!([1666, 1665].map(spent), [false, true]);
+        // Without an app, nobody can.
+        let github = Lookups::new(Limit(5000, 1800), None, now);
+        assert!(ready(github.query("")).is_err());
     }
 
     #[test]

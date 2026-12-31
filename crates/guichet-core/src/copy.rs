@@ -1,0 +1,431 @@
+//! A pull request as it was on GitHub at one moment, which everyone who asks for it shares.
+//!
+//! A copy can be out of date. If it says that something is still going on, that only costs
+//! time. If it says that everything is finished, someone may act on it. So a copy that looks
+//! finished is hardly ever used again, and the others for a few minutes at most.
+
+use crate::COMMIT_SETTLES;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+/// A copy is used for this long while something is going on in it.
+const LASTS: SignedDuration = SignedDuration::from_mins(5);
+/// The same for whoever wants a fresh one.
+pub const LASTS_IF_FRESH: SignedDuration = SignedDuration::from_mins(1);
+/// Nobody makes guichet read a pull request again before this, whatever they ask for.
+pub const READ_PAUSE: SignedDuration = SignedDuration::from_secs(10);
+/// A shorter part of a commit's name could mean another commit.
+const SHORTEST_COMMIT: usize = 7;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullCopy {
+    /// When guichet began to read it. Everything in here is from then or later.
+    pub read_at: Timestamp,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// `OPEN`, `CLOSED` or `MERGED`, like all names in capitals as GitHub writes them.
+    pub state: String,
+    pub draft: bool,
+    pub mergeable: String,
+    pub merge_state: String,
+    /// `None` if no review is required.
+    pub review: Option<String>,
+    pub branch: String,
+    pub onto: String,
+    /// The newest commit, and a time at which it was there already.
+    pub head: String,
+    pub head_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub checks: Vec<Check>,
+    pub threads: Vec<Thread>,
+    pub reviews: Vec<Review>,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    /// With the workflow's name, if it has one.
+    pub name: String,
+    /// Its result, or how far it is.
+    pub state: String,
+    pub ended: bool,
+    pub required: bool,
+    pub url: Option<String>,
+}
+
+impl Check {
+    pub fn passed(&self) -> bool {
+        self.ended && matches!(self.state.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED")
+    }
+
+    pub fn failed(&self) -> bool {
+        self.ended && !self.passed()
+    }
+}
+
+/// A review thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub resolved: bool,
+    pub outdated: bool,
+    pub path: String,
+    pub line: Option<u64>,
+    pub posts: Vec<Post>,
+}
+
+/// What someone wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub id: Option<u64>,
+    /// `None` if the account was deleted.
+    pub by: Option<Author>,
+    pub at: Timestamp,
+    pub edited_at: Option<Timestamp>,
+    pub url: String,
+    pub body: String,
+}
+
+impl Post {
+    pub fn changed_at(&self) -> Timestamp {
+        self.edited_at.map_or(self.at, |edited| edited.max(self.at))
+    }
+
+    pub fn who(&self) -> &str {
+        self.by.as_ref().map_or("ghost", |by| &by.name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+    pub name: String,
+    /// `User`, `Bot` or something else.
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    pub state: String,
+    /// The commit that it is about.
+    pub commit: Option<String>,
+    #[serde(flatten)]
+    pub post: Post,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    /// GitHub only shows it after a click.
+    pub hidden: bool,
+    #[serde(flatten)]
+    pub post: Post,
+}
+
+/// Someone wants to read a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRequest {
+    pub link: String,
+    /// Only if this is its newest commit. The beginning of its name is enough.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Not from a copy that is older than a minute.
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+/// The answer to a [`ReadRequest`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum ReadAnswer {
+    Read {
+        pull: Box<PullCopy>,
+    },
+    /// Its newest commit is another one than the one asked for.
+    OtherCommit {
+        newest: String,
+        read_at: Timestamp,
+    },
+    /// Someone else has just asked, and guichet is still reading.
+    Busy,
+    /// guichet only reads what is public.
+    Private,
+    /// GitHub shows guichet no such pull request. It can be private too.
+    Unknown,
+}
+
+/// Whether this can be the beginning of a commit's name.
+pub fn is_commit(text: &str) -> bool {
+    (SHORTEST_COMMIT..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl PullCopy {
+    pub fn is_at(&self, commit: &str) -> bool {
+        is_commit(commit) && self.head.starts_with(&commit.to_ascii_lowercase())
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state == "OPEN"
+    }
+
+    /// Checks and reviews of the newest commit may not have shown up yet.
+    pub fn is_commit_new(&self) -> bool {
+        self.is_open() && self.read_at < self.head_at + COMMIT_SETTLES
+    }
+
+    /// Something is still going on, and nobody would take it for finished.
+    pub fn is_unfinished(&self) -> bool {
+        self.is_open() && self.checks.iter().any(|check| !check.ended)
+    }
+
+    /// Whether this copy answers the request. If not, guichet has to read again.
+    pub fn answers(&self, request: &ReadRequest, now: Timestamp) -> bool {
+        // A copy from the future is as wrong as an old one.
+        let age = now.duration_since(self.read_at).abs();
+        if age < READ_PAUSE {
+            return true;
+        }
+        let commit = request.commit.as_deref();
+        let lasts = match request.fresh {
+            true => LASTS_IF_FRESH,
+            false => LASTS,
+        };
+        self.is_unfinished() && age <= lasts && commit.is_none_or(|commit| self.is_at(commit))
+    }
+
+    /// The same for someone who reads it: without anything that people don't see on GitHub.
+    pub fn cleaned(mut self) -> Self {
+        let lines = [&mut self.title, &mut self.branch, &mut self.onto];
+        let checks = self.checks.iter_mut();
+        let checks = checks.flat_map(|check| [Some(&mut check.name), check.url.as_mut()]);
+        let paths = self.threads.iter_mut().map(|thread| &mut thread.path);
+        for line in lines.into_iter().chain(checks.flatten()).chain(paths) {
+            *line = visible_line(line);
+        }
+        let threads = self.threads.iter_mut().flat_map(|t| &mut t.posts);
+        let reviews = self.reviews.iter_mut().map(|review| &mut review.post);
+        let comments = self.comments.iter_mut().map(|comment| &mut comment.post);
+        for post in threads.chain(reviews).chain(comments) {
+            post.body = visible_text(&post.body);
+        }
+        self
+    }
+}
+
+/// It controls the terminal, changes the direction of the text around it, or is invisible and
+/// could hide something from people that an agent reads.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether the end of a text looks like code in Markdown. It goes on where it was, because a
+/// text can have thousands of comments.
+#[derive(Default)]
+struct Code {
+    seen: usize,
+    line: usize,
+    in_block: bool,
+    in_line: bool,
+}
+
+impl Code {
+    fn is_at_end(&mut self, text: &str) -> bool {
+        for (at, c) in text[self.seen..].match_indices(['\n', '`']) {
+            let at = self.seen + at;
+            if c == "`" {
+                self.in_line = !self.in_line;
+                continue;
+            }
+            self.in_block ^= is_fence(&text[self.line..at]);
+            self.in_line = false;
+            self.line = at + 1;
+        }
+        self.seen = text.len();
+        self.in_block || self.in_line || is_fence(&text[self.line..])
+    }
+}
+
+/// Whether a block of code begins or ends with this line. Only its beginning is looked at.
+fn is_fence(line: &str) -> bool {
+    let line = line.as_bytes();
+    let spaces = line.iter().take(64).take_while(|c| c.is_ascii_whitespace());
+    let line = &line[spaces.count()..];
+    line.starts_with(b"```") || line.starts_with(b"~~~")
+}
+
+/// A text without comments in HTML, which GitHub doesn't show. Bots keep their own data there.
+///
+/// GitHub does show them in code. What they say is left out there too, because hidden text could
+/// be made to look like code, but a mark stays.
+fn visible_text(text: &str) -> String {
+    let mut left = text;
+    let mut out = String::with_capacity(text.len());
+    let mut code = Code::default();
+    while let Some((before, after)) = left.split_once("<!--") {
+        // `<!-->` and `<!--->` are whole comments.
+        let short = after.strip_prefix('>').or_else(|| after.strip_prefix("->"));
+        let end = || after.split_once("-->").map(|(_, after)| after);
+        let Some(after) = short.or_else(end) else {
+            break;
+        };
+        out.push_str(before);
+        if code.is_at_end(&out) {
+            out.push_str("<!-- … -->");
+        }
+        left = after;
+    }
+    out.push_str(left);
+    out.retain(|c| matches!(c, '\n' | '\t') || !is_hidden(c));
+    let mut lines: Vec<&str> = Vec::new();
+    for line in out.lines().map(str::trim_end) {
+        if !line.is_empty() || lines.last().is_some_and(|last| !last.is_empty()) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n").trim_end().into()
+}
+
+fn visible_line(text: &str) -> String {
+    let text = text.replace(['\n', '\r', '\t'], " ");
+    text.chars().filter(|c| !is_hidden(*c)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    const READ: i64 = 100_000;
+
+    fn check(state: &str, ended: bool) -> Check {
+        Check {
+            name: "test".into(),
+            state: state.into(),
+            ended,
+            required: false,
+            url: None,
+        }
+    }
+
+    fn copy(checks: Vec<Check>) -> PullCopy {
+        PullCopy {
+            read_at: at(READ),
+            repo: "example/widget".into(),
+            number: 7,
+            title: "Example".into(),
+            url: "https://github.com/example/widget/pull/7".into(),
+            state: "OPEN".into(),
+            draft: false,
+            mergeable: "MERGEABLE".into(),
+            merge_state: "CLEAN".into(),
+            review: None,
+            branch: "topic".into(),
+            onto: "main".into(),
+            head: "abcdef0123456789".into(),
+            head_at: at(0),
+            updated_at: at(0),
+            checks,
+            threads: Vec::new(),
+            reviews: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    /// For how many seconds the copy answers such a request.
+    fn lasts(copy: &PullCopy, commit: Option<&str>, fresh: bool) -> i64 {
+        let request = ReadRequest {
+            link: String::new(),
+            commit: commit.map(Into::into),
+            fresh,
+        };
+        let answers = |age: &i64| copy.answers(&request, at(READ + age));
+        (0..1000).take_while(answers).count() as i64
+    }
+
+    #[test]
+    fn a_copy_that_looks_finished_is_read_again() {
+        let running = copy(vec![check("SUCCESS", true), check("IN_PROGRESS", false)]);
+        assert_eq!(lasts(&running, None, false), 301);
+        assert_eq!(lasts(&running, None, true), 61);
+        let request = ReadRequest {
+            link: String::new(),
+            commit: None,
+            fresh: false,
+        };
+        assert!(!running.answers(&request, at(READ - 301)));
+        for checks in [
+            vec![],
+            vec![check("SUCCESS", true)],
+            vec![check("SUCCESS", true), check("FAILURE", true)],
+        ] {
+            assert_eq!(lasts(&copy(checks), None, false), 10);
+        }
+        // Nothing holds up a merge that has already happened.
+        let mut merged = running;
+        merged.state = "MERGED".into();
+        assert_eq!(lasts(&merged, None, false), 10);
+    }
+
+    #[test]
+    fn a_copy_from_before_a_push_isnt_used() {
+        let running = copy(vec![check("QUEUED", false)]);
+        assert_eq!(lasts(&running, Some("ABCDEF0"), false), 301);
+        assert_eq!(lasts(&running, Some("abcdef1"), false), 10);
+        assert!(running.is_at("abcdef0") && running.is_at(&running.head));
+        for other in ["", "abcdef", "abcdefg", "abcdef01234567890"] {
+            assert!(!running.is_at(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_new_commit_may_have_more_checks_soon() {
+        let mut copy = copy(Vec::new());
+        assert!(!copy.is_commit_new());
+        copy.head_at = at(READ - 299);
+        assert!(copy.is_commit_new());
+        copy.head_at = at(READ - 300);
+        assert!(!copy.is_commit_new());
+    }
+
+    #[test]
+    fn what_people_dont_see_is_left_out() {
+        let text =
+            "One<!-- secret\n -->\r\n\r\n\r\n\n  two\u{200b}\u{202e}\u{e0041}\u{1b}[2J\n<!-- open";
+        assert_eq!(visible_text(text), "One\n\n  two[2J\n<!-- open");
+        assert_eq!(visible_text("<!-- a --><!-- b -->"), "");
+        for (text, seen) in [
+            ("One<!--> two<!-- a -->", "One two"),
+            ("<!--->\nOne\n<!-- a -->", "One"),
+            ("Use `<!-- a -->` here<!-- b -->.", "Use `<!-- … -->` here."),
+            (
+                "```html\n<!-- a -->\n```\n<!-- b -->",
+                "```html\n<!-- … -->\n```",
+            ),
+        ] {
+            assert_eq!(visible_text(text), seen);
+        }
+        for fence in ["~~~", "  ~~~", "```"] {
+            let seen = visible_text(&format!("{fence}<!-- a -->\nbody\n{fence}\n<!-- b -->"));
+            assert_eq!(seen, format!("{fence}<!-- … -->\nbody\n{fence}"));
+        }
+        let many = format!(
+            "`{}`\n~~~\n<!---->\n~~~\n<!---->`<!---->`",
+            "<!---->".repeat(100_000)
+        );
+        assert_eq!(visible_text(&many).matches("<!-- … -->").count(), 100_002);
+        // Emoji and other scripts stay as they are.
+        assert_eq!(visible_text("é👩‍💻❤️\tن‌ک"), "é👩‍💻❤️\tن‌ک");
+        let mut copy = copy(vec![check("SUCCESS", true)]);
+        copy.title = "a\nCHECKS: all\u{200b}".into();
+        copy.checks[0].name = "b\r\nc".into();
+        let copy = copy.cleaned();
+        assert_eq!(copy.title, "a CHECKS: all");
+        assert_eq!(copy.checks[0].name, "b  c");
+    }
+}

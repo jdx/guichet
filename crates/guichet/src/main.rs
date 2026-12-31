@@ -2,6 +2,7 @@ mod cli;
 mod client;
 mod config;
 mod inbox;
+mod pr;
 mod session;
 #[cfg(unix)]
 mod socket;

@@ -28,7 +28,8 @@ impl Client {
             bail!("the address of the Worker has to start with https://");
         }
         let mut settings = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
+            // Reading a long pull request takes the Worker that long.
+            .timeout_global(Some(Duration::from_secs(60)))
             // A redirect leads to a login page or to another server.
             .max_redirects(0)
             .max_redirects_will_error(false)

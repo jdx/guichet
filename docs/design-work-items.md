@@ -182,9 +182,13 @@ missing. If a bot hasn't reviewed anything there yet, guichet can't miss it.
 
 ### Findings
 
-GitHub's REST API doesn't say if a review thread is resolved. Only the GraphQL API does,
-which takes nothing but `POST`, and [guichet only sends `GET`](design-catching.md#access-to-github).
-So a thread counts as open until one of these is true:
+With [an app](design-catching.md#the-app-for-lookups), a review thread is open until it is resolved
+on GitHub. That is in [the copy](#a-copy-for-everyone) that guichet reads at each look.
+
+Without one, guichet doesn't know that. GitHub's REST API doesn't say it, only the GraphQL API does.
+That takes nothing but `POST`, and with the user's login,
+[guichet only sends `GET`](design-catching.md#access-to-github). The same goes for a repository
+that isn't public. There, a thread counts as open until one of these is true:
 
 - The user had the last word in it. Agents write with the user's account.
 - The bot that began it has marked it as addressed or withdrawn, as CodeRabbit does.
@@ -217,8 +221,10 @@ both cases, a third of it stays free. The Worker spreads the rest over the
 hour, up to about 100 requests a minute. If there is a lot to do at once, it may use
 twice its even share, and gets less later.
 
-A look takes about seven requests, and three if nothing was written since the last one. A
-list of more than 300 checks or comments counts as unreadable, so that one pull request can't
+With an app, a look takes about five requests, one of them for GraphQL, which has an hourly limit
+of its own. Looks leave a third of that too, for those who [ask](pull-requests.md). Without an app,
+it is about seven requests, and three if nothing was written since the last look. A
+list of more than 300 checks or comments counts as unreadable then, so that one pull request can't
 use up the budget. When guichet looks again depends on what it found:
 
 | | Next look |
@@ -232,12 +238,39 @@ use up the budget. When guichet looks again depends on what it found:
 `crates/guichet-worker/src/load.rs` simulates a hundred open pull requests with steady
 changes, and checks that this keeps up.
 
+## A copy for everyone
+
+[`guichet pr`](pull-requests.md) and the looks above read a pull request in the same way,
+with GraphQL and the app's login, and store the whole copy. Usually that takes one request, also for
+hundreds of comments.
+
+- **A copy is whole, or there is none.** guichet reads every page of every list and compares the
+  number of entries with what GitHub says. If a part is missing, GitHub reports any problem, a new
+  commit arrives in between, or it takes more than 20 requests, the read has failed. So a finding
+  can't be missing without a word.
+- **Its age counts from the beginning of the read.** [How long it is used](pull-requests.md#how-old-an-answer-is)
+  depends on what it says.
+- **One read runs at a time.** Whoever asks meanwhile waits for it. Only a look can read at the same
+  time. A copy never replaces a newer one, and a read that fails doesn't delete one.
+- **A failed read deletes the copy,** also if it was a look that failed. Nothing that was read before
+  that is saved anymore. After a failed `guichet pr`, nobody tries again for 10 seconds.
+- **Nothing private is stored.** guichet asks for the text and whether the repository is private in
+  one request, and drops all of it if it is. That also deletes a copy from before. Only the name and
+  number that someone asked for and the time stay, so that a slower read can't bring the copy back.
+  They are deleted when guichet saves a copy of any pull request that it began to read more than 5
+  minutes later. Until then, they stay.
+- A copy that nobody has read again for two days is deleted, and one of more than 1.9 MB isn't kept.
+
+The database keeps the text as GitHub sent it, because bots mark their comments with invisible text
+that the rules above need. Whoever asks gets it without that.
+
 ## Text from strangers
 
 Titles are written by anyone, and could be written to mislead an agent. The commands
-that agents run for their work print only the repository, number and link, never a title. Only
-the page and `guichet inbox`, which prints what is on it, show titles. The command replaces
-characters that could control the terminal or turn text around.
+that agents run to claim something print only the repository, number and link, never a title. Only
+the page, `guichet inbox`, which prints what is on it, and [`guichet pr`](pull-requests.md#what-others-wrote)
+show titles. The commands replace or leave out characters that could control the terminal or turn
+text around.
 
 ## Not there yet
 

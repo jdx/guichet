@@ -56,7 +56,8 @@ repositories. guichet refuses to use it if other users of the computer can read 
 
 GitHub allows you 5,000 requests an hour, for all your programs together, and guichet can need
 more than a thousand. With a GitHub App of your own, it uses the app's limit instead for
-[everything but the notification list](design-catching.md#the-app-for-lookups). This is optional.
+[everything but the notification list](design-catching.md#the-app-for-lookups). This is optional,
+but [`guichet pr`](pull-requests.md) needs it.
 
 1. [Create the app](https://github.com/settings/apps/new?url=https://guichet.jdx.dev&public=false&webhook_active=false).
    Give it a name that nobody else has. Under **Repository permissions**, set **Metadata** to
@@ -112,7 +113,7 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore"]
+   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr"]
    ```
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.

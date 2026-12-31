@@ -12,6 +12,8 @@ export class GitHub {
   down = false;
   /** The user's hourly limit is used up. */
   usedUp = false;
+  /** So long GraphQL takes, in milliseconds. */
+  delay = 0;
   /** What `app` answers for a path of the app's login. */
   app;
 
@@ -44,6 +46,10 @@ export class GitHub {
       response.setHeader("x-ratelimit-remaining", this.usedUp ? 0 : 5000);
       response.setHeader("x-ratelimit-reset", Math.floor(Date.now() / 1000) + 1800);
       if (this.usedUp) return response.writeHead(403).end("{}");
+    }
+    if (url.pathname === "/graphql") {
+      setTimeout(() => response.end(JSON.stringify(this.pages["/graphql"])), this.delay);
+      return;
     }
     if (url.pathname !== "/notifications") {
       const found = this.pages[url.pathname];
