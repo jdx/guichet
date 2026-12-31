@@ -153,24 +153,19 @@ function kind({ closed, mine, answered, url }) {
 }
 
 function waitingView(item, now) {
-  const { id, name, url, by, since, closed, claim, ignored = false } = item;
-  // Both are only there for Undo.
-  const done = item.done || ignored;
+  const { id, name, url, by, since, closed, claim } = item;
   const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
   const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
-  return { id, done, ignored, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
+  return { id, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
 }
 
 const itemForm = (path, label, id, title, more = "") =>
   `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
 
-function waitingRow({ id, done, ignored, why, title, url, since, meta }) {
+function waitingRow({ id, why, title, url, since, meta }) {
   const text = escape(title);
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
   const form = (path, label, more) => itemForm(path, label, id, title, more);
-  if (done) {
-    return `<div class="row gone" id="w${escape(id)}"><span>${ignored ? "Ignored" : "Taken off the list"}: ${text}</span>${form(ignored ? "/unignore" : "/undo", "Undo")}</div>`;
-  }
   return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span><div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div></div>`;
 }
 
@@ -262,13 +257,10 @@ const approveButton = ({ label, url, note }) =>
 
 /** A list. Everything from row `more.from` on is behind a line that says how many there are. */
 function listView(rows, shown, text) {
-  // What is done is only there for Undo.
-  const total = rows.filter(({ done }) => !done).length;
+  const total = rows.length;
   // One or two more take no more room than that line.
   if (total <= shown + 2) return { count: total, rows, more: null };
-  let left = shown;
-  const from = rows.findIndex(({ done }) => !done && left-- === 0);
-  return { count: total, rows, more: { from, text: text(total - shown) } };
+  return { count: total, rows, more: { from: shown, text: text(total - shown) } };
 }
 
 function listRows(id, { rows, more }, row) {
@@ -358,14 +350,16 @@ export function view(row, now, timeZone, settings = {}) {
   const missed = doubts(row, now);
   const unsure = [...missed, ...holes(row, now)];
   const sure = !unsure.length;
-  const { items = [], behind = 0, unseen = [], security = [], ignored = [] } = row.waiting ?? {};
+  const { items: listed = [], behind = 0, unseen = [], security = [], ignored = [] } = row.waiting ?? {};
+  // What is done is only there for Undo.
+  const [items, done] = [listed.filter(({ done }) => !done), listed.filter(({ done }) => done)];
   // The user releases when they choose, so a release never needs them here.
   const { releases, ready, stuck, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
 
   const isFirst = !row.report || behind >= FIRST_START;
   const more = (n) => `${number(n)} more`;
-  const oldest = Math.min(...items.filter(({ done, ignored }) => !done && !ignored).map(({ since }) => seconds(since)));
+  const oldest = Math.min(...items.map(({ since }) => seconds(since)));
   const lists = {
     waiting: {
       reports: reportsView(security, now),
@@ -424,6 +418,13 @@ export function view(row, now, timeZone, settings = {}) {
           })),
         }
       : null,
+    done: done.length
+      ? {
+          text: `${number(done.length)} just taken off the list`,
+          note: "Each is here for 10 minutes. It is back on the list if someone writes there again.",
+          rows: done.map(({ id, name, url, title, by, since }) => ({ id, title: title ?? name, name, url, by, since, meta: `${name} · ${by}, ${ago(seconds(since), now)}` })),
+        }
+      : null,
     ignored: ignored.length
       ? {
           text: `${number(ignored.length)} ignored`,
@@ -437,7 +438,7 @@ export function view(row, now, timeZone, settings = {}) {
 
 export function render(row, now, timeZone, nonce, settings = {}) {
   const seen = view(row, now, timeZone, settings);
-  const { waiting, ready, stuck, unseen, rest, work, ignored, proof } = seen;
+  const { waiting, ready, stuck, unseen, rest, work, done, ignored, proof } = seen;
   const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
   const doubt = seen.doubt
     ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
@@ -454,6 +455,12 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const links = (rows) =>
     rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
   const folds = [];
+  // One that can be taken back, each with its button.
+  const undoable = (id, { text, note, rows }, path, label) => {
+    const items = links(rows).map((link, i) => link + itemForm(path, label, rows[i].id, rows[i].title));
+    folds.push(fold(id, text, `<p class="note">${note}</p>${list(items)}`));
+  };
+  if (done) undoable("done", done, "/undo", "Undo");
   if (unseen) folds.push(fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`));
   if (rest) {
     const rows = links(rest.rows);
@@ -461,10 +468,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     folds.push(fold("rest", rest.text, list(rows)));
   }
   folds.push(work ? fold("work", work.text, list(links(work.rows)), work.open) : `<p class="note" id="work">Nothing is being worked on.</p>`);
-  if (ignored) {
-    const rows = links(ignored.rows).map((link, i) => link + itemForm("/unignore", "Stop ignoring", ignored.rows[i].id, ignored.rows[i].title));
-    folds.push(fold("ignored", ignored.text, `<p class="note">${ignored.note}</p>${list(rows)}`));
-  }
+  if (ignored) undoable("ignored", ignored, "/unignore", "Stop ignoring");
   const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
   folds.push(
     fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts)),

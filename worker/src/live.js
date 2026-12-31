@@ -176,6 +176,14 @@ async function tap(form, path, body, mine, sent) {
   calm(sent).then(() => answered(form, next, mine));
 }
 
+/** Where the focus can go after a tap: the row itself, or the nearest one if it is gone. */
+function near(form) {
+  const rows = [...root().querySelectorAll(".row")];
+  const at = rows.indexOf(form.closest(".row"));
+  if (at < 0) return [form.closest("[id]").id];
+  return [...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id);
+}
+
 /** Show the answer to a tap. Without `next`, there was none. */
 function answered(form, next, mine) {
   const button = form.querySelector("button");
@@ -186,11 +194,12 @@ function answered(form, next, mine) {
       button.textContent = "Didn't work. Try again";
       if (mine === started) outdated();
     } else if (mine === started) {
-      const row = form.closest("[id]")?.id;
+      const ids = near(form);
       // The button lost the focus when it was disabled. Now the user may have it elsewhere.
       const isLost = [document.body, button].includes(document.activeElement);
       show(next);
-      if (isLost) document.getElementById(row)?.querySelector("button")?.focus({ preventScroll: true });
+      const buttons = ids.map((id) => document.getElementById(id)?.querySelector("button"));
+      if (isLost) buttons.find(Boolean)?.focus({ preventScroll: true });
       wait += next.at - Date.now();
     }
   } finally {

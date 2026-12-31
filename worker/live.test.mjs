@@ -187,12 +187,12 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { run, until } = world.tab;
     const press = (id) => run(`document.querySelector("#w${id} button").click()`);
     await Promise.all([press(2), press(3)]);
-    await until(`document.querySelectorAll(".gone").length === 2`);
-    assert.match(await run(`document.getElementById("w2").textContent`), /^Taken off the list: Example 2Undo$/);
-    assert.equal(await run(`document.activeElement.closest(".row").id`), "w3");
+    await until(`document.querySelectorAll("#done li").length === 2`);
+    assert.equal(await run(`document.getElementById("w2") ?? document.getElementById("w3")`), null);
+    assert.equal(await run(`document.activeElement.closest(".row").id`), "w4", "the focus is on the nearest row");
     assert.equal(await run(`document.querySelector("h1").textContent`), "8 waiting for you");
-    await press(2);
-    await until(`document.querySelectorAll(".gone").length === 1`);
+    await run(`document.querySelector("#done button").click()`);
+    await until(`document.querySelectorAll("#done li").length === 1 && !!document.getElementById("w2")`);
     assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
     assert.equal(await run("window.same"), true);
 
@@ -202,7 +202,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
 
     // The same without the script. The browser has to say where the form is from.
     await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
-    await until(`!window.same && document.querySelectorAll(".gone").length === 2`);
+    await until(`!window.same && document.querySelectorAll("#done li").length === 2`);
     assert.deepEqual(world.origins, Array(4).fill(world.origin));
   });
 
@@ -213,7 +213,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`for (const id of [1, 2, 3]) document.querySelector("#w" + id + " button").click()`);
     // Someone writes before the answers to the first ones arrive.
     world.items = world.items.map((it) => (it.id === 3 ? { ...it, since: at(NOW - 60) } : it));
-    await until(`document.querySelectorAll(".gone").length === 3`);
+    await until(`document.querySelectorAll("#done li").length === 3`);
     assert.deepEqual(world.sent, [1, 2, 3].map((id) => [id, NOW - 3600]));
   });
 
@@ -236,7 +236,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("the answer to a tap waits while the user touches something else", async (t) => {
     const world = await visit(t, many(4));
     const { run, until } = world.tab;
-    const gone = `document.querySelectorAll(".gone").length`;
+    const gone = `document.querySelectorAll("#done li").length`;
     const { loads } = world;
     world.slow = 200;
     await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click(); ${TOUCH}`);
@@ -270,10 +270,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await eventually(() => world.loads > loads, "the answer is there");
     await sleep(100);
     await run("clearInterval(touching)");
-    await until(`document.querySelectorAll(".gone").length === 1`);
-    assert.equal(await run(focused), "w1");
+    await until(`document.querySelectorAll("#done li").length === 1`);
+    assert.equal(await run(focused), "w2");
     await run(`${tap(2)}; document.querySelector("#w3 a.title").focus()`);
-    await until(`document.querySelectorAll(".gone").length === 2`);
+    await until(`document.querySelectorAll("#done li").length === 2`);
     assert.equal(await run(focused), "w3");
   });
 
@@ -283,7 +283,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Longer than the time between two updates.
     world.slow = 1500;
     await run(`document.querySelector("#w1 button").click()`);
-    await until(`document.querySelectorAll(".gone").length === 1`);
+    await until(`document.querySelectorAll("#done li").length === 1`);
     assert.equal(world.meanwhile, 0, "it would show the list from before the tap");
     // Afterwards, it goes on.
     world.items = many(3);
