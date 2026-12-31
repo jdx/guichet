@@ -66,6 +66,33 @@ a while, the command tries again for 10 minutes.
 Your Worker has to be at least as new as the command. With one that is too old, the command says so
 and fails.
 
+## What waits for you
+
+If only [your approval](approvals/README.md) is missing, `guichet pr` and `guichet wait` show the link
+to it, the same as [the page](page.md#link-to-approvals):
+
+```
+Only the user's approval is missing, as far as the checks and threads say.
+  Approve: https://approve.example.org/confirm?pr=…
+```
+
+There is no link while someone or a review bot waits for an answer, as on the page. There is none
+either if guichet isn't linked to an approval page, or if the pull request is on top of others and
+guichet doesn't know that those are ready.
+
+Once it is merged, they show which [deployments](page.md#deployments-to-approve) of the merge commit
+wait for you:
+
+```
+deploy waits for the user's approval to deploy to live. It began to wait 3 minutes ago
+  Approve: https://github.com/example/widget/actions/runs/501
+```
+
+Right after a merge, its workflow runs may not have begun to wait yet. Then the answer says how many
+haven't ended, and [`guichet inbox`](page.md) lists the deployment once it waits. With `--json`, all of
+this is in `approval`. guichet reads it on GitHub for each answer about a merged pull request, so it is
+never from an old copy. If it can't, the answer says why.
+
 ## How old an answer is
 
 The first line says which commit the answer is about, and when guichet read it:

@@ -7,12 +7,13 @@ use crate::session;
 use crate::topic;
 use crate::wait::{self, Asked, BUSY_PAUSE, Ended, World};
 use guichet_core::{
-    Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest, Ignored,
-    InProgress, Link, PullCopy, ReadAnswer, ReadRequest, StartRequest, Started, Status,
-    StopRequest, Stopped, TopicAnswer, TopicCopy, TopicRequest, Worker, ago,
+    Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest,
+    Ignored, InProgress, Link, PullAnswer, PullCopy, ReadAnswer, ReadRequest, StartRequest,
+    Started, Status, StopRequest, Stopped, TopicAnswer, TopicCopy, TopicRequest, Worker, ago,
 };
 use jdx_err::{Result, WrapErr, bail, bail_exit};
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
 use std::time::{Duration, Instant};
 
 /// Collects work from any source, sorts it and shows only what needs you
@@ -292,8 +293,9 @@ fn show_pull(args: ShowPull) -> Result<()> {
     let client = client()?;
     let started = Instant::now();
     loop {
-        match ask(&client, &request, Duration::MAX)? {
-            Asked::Read { pull, .. } => return print_pull(&pull, &shown, args.json),
+        let (asked, approval) = ask(&client, &request, Duration::MAX)?;
+        match asked {
+            Asked::Read { pull, .. } => return print_pull(&pull, &approval, &shown, args.json),
             Asked::OtherCommit(why) => bail!("{why}"),
             Asked::Busy if started.elapsed() < LONGEST_READ => std::thread::sleep(BUSY_PAUSE),
             Asked::Busy => bail!("guichet is still reading it for someone else"),
@@ -341,11 +343,17 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         client: Client,
         request: ReadRequest,
         started: Instant,
+        /// It belongs to the last answer, like the pull request that is shown at the end.
+        approval: Approval,
     }
     impl World for Real {
         fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked> {
             self.request.latest = latest;
-            ask(&self.client, &self.request, time)
+            let (asked, approval) = ask(&self.client, &self.request, time)?;
+            if matches!(asked, Asked::Read { .. }) {
+                self.approval = approval;
+            }
+            Ok(asked)
         }
 
         fn pause(&mut self, time: Duration) {
@@ -375,9 +383,10 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
             ..ReadRequest::default()
         },
         started: Instant::now(),
+        approval: Approval::default(),
     };
     let Ended { pull, waiting_for } = wait::wait(&mut world, args.any, &args.except, timeout)?;
-    print_pull(&pull, &shown, args.json)?;
+    print_pull(&pull, &world.approval, &shown, args.json)?;
     if let Some(waiting_for) = waiting_for {
         eprintln!(
             "The time is over. Still waiting for {}",
@@ -401,8 +410,14 @@ fn since(time: Option<String>) -> Result<Option<Timestamp>> {
     time.wrap_err("--since needs a time like 2026-01-31T12:00:00Z")
 }
 
-fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<Asked> {
-    match client.post_within("pr", request, time)? {
+/// What the user can approve about it comes along.
+fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<(Asked, Approval)> {
+    let PullAnswer { answer, approval } = client.post_within("pr", request, time)?;
+    asked(answer, request).map(|asked| (asked, approval))
+}
+
+fn asked(answer: ReadAnswer, request: &ReadRequest) -> Result<Asked> {
+    match answer {
         ReadAnswer::Read { pull, waiting_for } => Ok(Asked::Read { pull, waiting_for }),
         ReadAnswer::Busy => Ok(Asked::Busy),
         ReadAnswer::OtherCommit { newest, read_at } => Ok(Asked::OtherCommit(format!(
@@ -424,11 +439,17 @@ fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<Asked> 
     }
 }
 
-fn print_pull(pull: &PullCopy, shown: &pr::Shown, json: bool) -> Result<()> {
+fn print_pull(pull: &PullCopy, approval: &Approval, shown: &pr::Shown, json: bool) -> Result<()> {
+    #[derive(Serialize)]
+    struct Whole<'a> {
+        #[serde(flatten)]
+        pull: &'a PullCopy,
+        approval: &'a Approval,
+    }
     if json {
-        println!("{}", inbox::json(pull)?);
+        println!("{}", inbox::json(&Whole { pull, approval })?);
     } else {
-        print!("{}", pr::text(pull, shown, Timestamp::now()));
+        print!("{}", pr::text(pull, approval, shown, Timestamp::now()));
     }
     Ok(())
 }

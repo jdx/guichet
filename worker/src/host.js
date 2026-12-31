@@ -2,6 +2,7 @@
 // This is the only place that uses the user's GitHub token. `app.js` has the app's login.
 
 import { App } from "./app.js";
+import { deploymentSite, waitingDeployments } from "./deployments.js";
 
 export const GITHUB = "https://api.github.com";
 // `TURN` in `crates/guichet-worker` leaves time for this.
@@ -28,6 +29,16 @@ export class Host {
 
   hasUser() {
     return Boolean(this.#env.GITHUB_TOKEN);
+  }
+
+  /** Where the user approves deployments, if a setting says so. */
+  deploymentSite() {
+    return deploymentSite(this.#env.DEPLOYMENTS).address;
+  }
+
+  /** What waits for them there. */
+  async waitingDeployments() {
+    return waitingDeployments(this.#env);
   }
 
   /** Whether there is a GitHub App for lookups. */

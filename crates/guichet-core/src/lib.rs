@@ -1,6 +1,7 @@
 //! Types shared by the guichet crates.
 
 mod copy;
+mod deploys;
 pub mod feed;
 mod pulls;
 mod runs;
@@ -14,6 +15,7 @@ pub use copy::{
     Author, Check, Comment, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
     Review, Rung, Thread, beginning, is_commit, is_hidden, visible_line,
 };
+pub use deploys::{Approval, DeployedPull, Deployment, Deployments, PullAnswer};
 pub use pulls::{
     Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge,
 };

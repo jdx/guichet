@@ -1,0 +1,929 @@
+//! Deployments that wait for the user. GitHub says which workflow runs wait, and for what:
+//!
+//! - **The user is one of the reviewers.** They approve it on the page of the run.
+//! - **A GitHub App has to allow it,** such as that of communique's release site. GitHub doesn't
+//!   say where the user tells the App. If a setting names the site, that knows what waits for the
+//!   user and has a page for each.
+//! - **Anything else** is only counted, because the user can't approve it.
+//!
+//! guichet only reads both, and can't approve anything.
+
+use crate::budget::Lookups;
+use crate::look::read;
+use crate::pulls::escape;
+use crate::work::follow;
+use guichet_core::{DeployedPull, Deployment, Deployments};
+use guichet_github::GitHub;
+use guichet_store::Store;
+use jdx_err::{Result, WrapErr, bail};
+use jiff::{SignedDuration, Timestamp};
+use serde::Deserialize;
+use std::cell::OnceCell;
+
+/// Without a word from GitHub, a repository is looked at this often.
+const OTHERWISE: SignedDuration = SignedDuration::from_mins(30);
+const AFTER_FAILURE: SignedDuration = SignedDuration::from_mins(5);
+/// While something waits, it is between these two, and longer the longer it waits.
+const WHILE_NEW: SignedDuration = SignedDuration::from_mins(2);
+const WHILE_OLD: SignedDuration = SignedDuration::from_mins(10);
+/// So many repositories in one run, so that the other lists get their turn.
+const MOST_REPOS: usize = 10;
+/// Each of them takes a request or two.
+const MOST_RUNS: usize = 10;
+
+/// The user's own site, where they approve what waits for its GitHub App.
+/// See <https://communique.jdx.dev/guide/release-site.html>.
+#[allow(async_fn_in_trait)] // nothing here moves between threads
+pub trait Site {
+    /// Its address without a path. `None` if the user has none.
+    fn address(&self) -> Option<String>;
+
+    /// Its list of what waits for the user, as JSON.
+    async fn waiting(&self) -> Result<String>;
+}
+
+/// What waits there.
+#[derive(Debug, Clone, Deserialize)]
+struct Release {
+    repository: String,
+    commit: String,
+    /// Its own page.
+    url: String,
+}
+
+impl Release {
+    /// The workflow run that it is only for. The site ends the key of such a release with
+    /// `"RUN/ATTEMPT"]`. If it has another form, the commit has to be enough.
+    fn run(&self) -> Option<u64> {
+        let (_, only) = self.url.strip_suffix("%22%5D")?.rsplit_once("%22")?;
+        only.split_once("%2F")?.0.parse().ok()
+    }
+}
+
+/// Asks the site only if something waits for an App, and only once.
+pub struct Asked<S> {
+    site: S,
+    releases: OnceCell<std::result::Result<Vec<Release>, String>>,
+}
+
+impl<S: Site> Asked<S> {
+    pub fn new(site: S) -> Self {
+        let releases = OnceCell::new();
+        Self { site, releases }
+    }
+
+    async fn releases(&self, address: &str) -> &std::result::Result<Vec<Release>, String> {
+        if self.releases.get().is_none() {
+            let found = self.read(address).await.map_err(|err| format!("{err:#}"));
+            let _ = self.releases.set(found);
+        }
+        self.releases.get().expect("it was set above")
+    }
+
+    async fn read(&self, address: &str) -> Result<Vec<Release>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            waiting: Vec<Release>,
+        }
+        let answer = self.site.waiting().await?;
+        let answer: Answer =
+            serde_json::from_str(&answer).wrap_err("its answer has an unexpected form")?;
+        let is_there = |release: &Release| release.url.starts_with(&format!("{address}/"));
+        if !answer.waiting.iter().all(is_there) {
+            bail!("its answer has a link to another site");
+        }
+        Ok(answer.waiting)
+    }
+}
+
+/// A run of a workflow, as GitHub's REST API lists it.
+#[derive(Debug, Deserialize)]
+struct Run {
+    id: u64,
+    name: Option<String>,
+    html_url: String,
+    head_sha: String,
+    status: Option<String>,
+    /// Whoever started it, or started it again.
+    triggering_actor: Option<Account>,
+    /// A run that waits doesn't change.
+    updated_at: Timestamp,
+}
+
+#[derive(Debug, Deserialize)]
+struct Runs {
+    total_count: usize,
+    workflow_runs: Vec<Run>,
+}
+
+/// An environment that a run waits for.
+#[derive(Debug, Deserialize)]
+struct Pending {
+    environment: Environment,
+    /// In minutes. It stays the same when the time has passed.
+    #[serde(default)]
+    wait_timer: u32,
+    #[serde(default)]
+    wait_timer_started_at: Option<Timestamp>,
+    #[serde(default)]
+    reviewers: Vec<Reviewer>,
+}
+
+impl Pending {
+    /// Whether it still waits for time to pass.
+    fn is_early(&self, now: Timestamp) -> bool {
+        let time = SignedDuration::from_mins(self.wait_timer.into());
+        let ended = |started: Timestamp| started + time <= now;
+        self.wait_timer > 0 && !self.wait_timer_started_at.is_some_and(ended)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Environment {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Reviewer {
+    reviewer: Account,
+}
+
+#[derive(Debug, Deserialize)]
+struct Account {
+    /// A team has none. GitHub doesn't show guichet who is in it.
+    login: Option<String>,
+}
+
+/// Where the user approves something, and why that isn't its own page.
+struct Place {
+    url: String,
+    note: Option<String>,
+}
+
+/// One look at the runs of a repository.
+struct Look<'a, G, S> {
+    github: &'a G,
+    site: &'a Asked<S>,
+    repo: &'a str,
+    me: &'a str,
+    /// What waited before.
+    known: &'a [Deployment],
+    /// The pull request that brought the commit, if whoever asks knows it.
+    pull: Option<DeployedPull>,
+    /// Whether it looks at all runs that wait there, and not only at those of a commit.
+    is_all: bool,
+    now: Timestamp,
+}
+
+impl<G: GitHub, S: Site> Look<'_, G, S> {
+    async fn at(&self, runs: Vec<Run>) -> Result<Deployments> {
+        let mut found = Deployments::default();
+        let (waiting, others): (Vec<_>, Vec<_>) =
+            (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
+        let going = |run: &&Run| run.status.as_deref() != Some("completed");
+        found.running = others.iter().filter(going).count();
+        if waiting.len() > MOST_RUNS {
+            found.error = Some(format!(
+                "{} workflow runs wait there, and guichet only reads the newest {MOST_RUNS}",
+                waiting.len()
+            ));
+        }
+        let commits: Vec<_> = waiting.iter().map(|run| run.head_sha.clone()).collect();
+        for run in waiting.into_iter().take(MOST_RUNS) {
+            let path = format!(
+                "repos/{}/actions/runs/{}/pending_deployments",
+                self.repo, run.id
+            );
+            // Empty if it has just gone on.
+            let pending: Vec<Pending> = read(&follow(self.github, &path, None).await?)
+                .wrap_err("guichet couldn't read what a workflow run waits for")?;
+            // Only read if it is listed, and once for all environments.
+            let brought = OnceCell::new();
+            for one in pending {
+                match self.place(&run, &one, &commits, &mut found.error).await? {
+                    Some(place) => {
+                        let deployment =
+                            self.deployment(&run, one.environment.name, place, &brought);
+                        found.waiting.push(deployment.await?);
+                    }
+                    None => found.others += 1,
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Where the user approves it. `None` if it isn't for them, as far as guichet can tell.
+    async fn place(
+        &self,
+        run: &Run,
+        pending: &Pending,
+        commits: &[String],
+        error: &mut Option<String>,
+    ) -> Result<Option<Place>> {
+        let is_me = |login: &String| login.eq_ignore_ascii_case(self.me);
+        let mut logins = pending.reviewers.iter().map(|r| &r.reviewer.login);
+        if logins.any(|login| login.as_ref().is_some_and(is_me)) {
+            let started = run.triggering_actor.as_ref();
+            let is_own = started.is_some_and(|by| by.login.as_ref().is_some_and(is_me));
+            if is_own && !self.may_review_own(&pending.environment.name).await? {
+                return Ok(None);
+            }
+            let url = run.html_url.clone();
+            return Ok(Some(Place { url, note: None }));
+        }
+        if !pending.reviewers.is_empty() || pending.is_early(self.now) {
+            return Ok(None);
+        }
+        Ok(self.place_of_app(run, commits, error).await)
+    }
+
+    /// Whether the user may approve what they have started themselves.
+    async fn may_review_own(&self, environment: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Rules {
+            #[serde(default)]
+            protection_rules: Vec<Rule>,
+        }
+        #[derive(Deserialize)]
+        struct Rule {
+            #[serde(default)]
+            prevent_self_review: bool,
+        }
+        let path = format!("repos/{}/environments/{}", self.repo, escape(environment));
+        let rules: Rules = read(&follow(self.github, &path, None).await?)
+            .wrap_err("guichet couldn't read who may approve a deployment")?;
+        Ok(!rules
+            .protection_rules
+            .iter()
+            .any(|rule| rule.prevent_self_review))
+    }
+
+    async fn place_of_app(
+        &self,
+        run: &Run,
+        commits: &[String],
+        error: &mut Option<String>,
+    ) -> Option<Place> {
+        // In their own repository, nobody else would approve it.
+        let (owner, _) = self.repo.split_once('/').unwrap_or_default();
+        let is_mine = owner.eq_ignore_ascii_case(self.me);
+        let Some(address) = self.site.site.address() else {
+            let note = "A GitHub App has to allow it, and guichet doesn't know where you approve \
+                        that. The setting DEPLOYMENTS can tell";
+            return is_mine.then(|| Place {
+                url: run.html_url.clone(),
+                note: Some(note.into()),
+            });
+        };
+        let list = |note: String| Place {
+            url: format!("{address}/"),
+            note: Some(note),
+        };
+        let releases = match self.site.releases(&address).await {
+            Ok(releases) => releases,
+            Err(why) => {
+                let why = format!("the site where you approve deployments can't be read: {why}");
+                error.get_or_insert(why);
+                let note = "guichet couldn't get the link to its own page";
+                return is_mine.then(|| list(note.into()));
+            }
+        };
+        let here = |release: &&Release| release.repository.eq_ignore_ascii_case(self.repo);
+        let own = |url: &String| Place {
+            url: url.clone(),
+            note: None,
+        };
+        let mut here: Vec<_> = releases.iter().filter(here).collect();
+        let unclear = || Some(list("guichet can't tell which release there it is".into()));
+        let named = here.iter().filter(|release| release.run() == Some(run.id));
+        match named.collect::<Vec<_>>()[..] {
+            [] => {}
+            [release] => return Some(own(&release.url)),
+            _ => return unclear(),
+        }
+        // What is only for another run is out of the question.
+        here.retain(|release| release.run().is_none());
+        let same = here.iter().filter(|release| release.commit == run.head_sha);
+        match same.collect::<Vec<_>>()[..] {
+            [] => {}
+            [release] => return Some(own(&release.url)),
+            _ => return unclear(),
+        }
+        // A workflow can release another commit than the one that it runs on.
+        let others = here
+            .iter()
+            .filter(|release| !commits.contains(&release.commit));
+        match others.map(|release| &release.url).collect::<Vec<_>>()[..] {
+            [] => None,
+            [url] if self.is_all => Some(Place {
+                url: url.clone(),
+                note: Some(
+                    "The release there is for another commit, so check that it is the right one"
+                        .into(),
+                ),
+            }),
+            _ => unclear(),
+        }
+    }
+
+    async fn deployment(
+        &self,
+        run: &Run,
+        environment: String,
+        Place { url, note }: Place,
+        brought: &OnceCell<Option<DeployedPull>>,
+    ) -> Result<Deployment> {
+        let known = || self.known.iter().filter(|known| known.run_id == run.id);
+        // A run can wait for one environment after another.
+        let waited = known().find(|known| known.environment == environment);
+        let pull = match (&self.pull, known().next()) {
+            (Some(pull), _) => Some(pull.clone()),
+            (None, Some(known)) => known.pull.clone(),
+            (None, None) => {
+                if brought.get().is_none() {
+                    let _ = brought.set(self.pull_of(&run.head_sha).await?);
+                }
+                brought.get().cloned().flatten()
+            }
+        };
+        let deployment = Deployment {
+            repo: self.repo.into(),
+            workflow: run.name.clone().unwrap_or_else(|| "a workflow".into()),
+            environment,
+            commit: run.head_sha.clone(),
+            pull,
+            since: waited.map_or(run.updated_at, |known| known.since.min(run.updated_at)),
+            url,
+            run: run.html_url.clone(),
+            run_id: run.id,
+            note,
+        };
+        Ok(deployment.cleaned())
+    }
+
+    /// The pull request that brought a commit into its branch.
+    async fn pull_of(&self, commit: &str) -> Result<Option<DeployedPull>> {
+        #[derive(Deserialize)]
+        struct Brought {
+            number: u64,
+            title: String,
+            merge_commit_sha: Option<String>,
+        }
+        let path = format!("repos/{}/commits/{commit}/pulls?per_page=30", self.repo);
+        let pulls: Vec<Brought> = read(&follow(self.github, &path, None).await?)
+            .wrap_err("guichet couldn't read which pull request a commit is from")?;
+        let mut pulls = pulls.into_iter();
+        let pull = pulls.find(|pull| pull.merge_commit_sha.as_deref() == Some(commit));
+        Ok(pull.map(|Brought { number, title, .. }| DeployedPull { number, title }))
+    }
+}
+
+async fn runs(github: &impl GitHub, repo: &str, filter: &str) -> Result<Runs> {
+    let path = format!("repos/{repo}/actions/runs?{filter}&per_page=100");
+    read(&follow(github, &path, None).await?).wrap_err("guichet couldn't read the workflow runs")
+}
+
+/// When to look again if GitHub sends no event.
+fn again(waiting: &[Deployment], others: usize, now: Timestamp) -> SignedDuration {
+    let newest = waiting.iter().map(|deployment| deployment.since).max();
+    // The user may be next, such as after a time that has to pass.
+    let otherwise = if others > 0 { WHILE_OLD } else { OTHERWISE };
+    newest.map_or(otherwise, |since| {
+        (now.duration_since(since) / 6).clamp(WHILE_NEW, WHILE_OLD)
+    })
+}
+
+/// Look at the repositories that are due. What can't be read is saved, for the page to say so.
+pub async fn run(
+    github: &Lookups<impl GitHub>,
+    store: &Store,
+    site: &Asked<impl Site>,
+    clock: impl Fn() -> Timestamp,
+) -> Result<()> {
+    let due = store.due_deploys(clock(), MOST_REPOS).await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let me = github.me(store, clock()).await?;
+    for (i, at) in due.iter().enumerate() {
+        let now = clock();
+        // The first always has its turn. One look takes few requests, because it reads few runs.
+        if github.is_spent(now) || (i > 0 && github.is_quarter_spent(now)) {
+            break;
+        }
+        let look = Look {
+            github,
+            site,
+            repo: &at.repo,
+            me: &me,
+            known: &at.waiting,
+            pull: None,
+            is_all: true,
+            now,
+        };
+        let found = match runs(github, &at.repo, "status=waiting").await {
+            Ok(runs) => look.at(runs.workflow_runs).await,
+            Err(err) => Err(err),
+        };
+        match found {
+            Ok(Deployments {
+                waiting,
+                others,
+                error,
+                ..
+            }) => {
+                let next = match error {
+                    Some(_) => AFTER_FAILURE,
+                    None => again(&waiting, others, now),
+                };
+                store
+                    .looked_at_deploys(at, &waiting, others, error.as_deref(), now, now + next)
+                    .await?;
+            }
+            Err(err) => {
+                let why = format!("{err:#}");
+                store.deploys_failed(at, &why, now + AFTER_FAILURE).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The deployments that a merge has started.
+pub async fn of_merge(
+    github: &impl GitHub,
+    store: &Store,
+    site: &Asked<impl Site>,
+    repo: &str,
+    commit: Option<&str>,
+    pull: DeployedPull,
+    now: Timestamp,
+) -> Deployments {
+    let found = async {
+        let Some(commit) = commit else {
+            bail!("GitHub doesn't show the merge commit");
+        };
+        let Some((me, _)) = store.me().await? else {
+            bail!("guichet doesn't know your name on GitHub yet");
+        };
+        let Runs {
+            total_count,
+            workflow_runs,
+        } = runs(github, repo, &format!("head_sha={commit}")).await?;
+        let missing = total_count > workflow_runs.len();
+        let look = Look {
+            github,
+            site,
+            repo,
+            me: &me,
+            known: &[],
+            pull: Some(pull),
+            is_all: false,
+            now,
+        };
+        let mut found = look.at(workflow_runs).await?;
+        if missing {
+            let why = "the commit has more workflow runs than guichet reads";
+            found.error.get_or_insert(why.into());
+        }
+        Ok(found)
+    };
+    found.await.unwrap_or_else(|err| Deployments {
+        error: Some(format!("{err:#}")),
+        ..Deployments::default()
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use guichet_github::Response;
+    use guichet_store::{Deploys, ready};
+    use serde_json::{Value, json};
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    const START: i64 = 1_800_000_000;
+    const WAITING: &str = "repos/me/widget/actions/runs?status=waiting&per_page=100";
+    const PENDING: &str = "repos/me/widget/actions/runs/1/pending_deployments";
+    const PULLS: &str = "repos/me/widget/commits/abc/pulls?per_page=30";
+    const OF_MERGE: &str = "repos/me/widget/actions/runs?head_sha=abc&per_page=100";
+
+    fn time(minute: i64) -> Timestamp {
+        Timestamp::from_second(START + 60 * minute).unwrap()
+    }
+
+    #[derive(Default)]
+    pub struct Pages {
+        pub pages: RefCell<HashMap<String, Value>>,
+        pub requests: RefCell<Vec<String>>,
+    }
+
+    impl Pages {
+        pub fn set(&self, path: &str, page: Value) {
+            self.pages.borrow_mut().insert(path.into(), page);
+        }
+    }
+
+    impl GitHub for Pages {
+        async fn get(&self, path: &str, _: Option<&str>) -> Result<Response> {
+            self.requests.borrow_mut().push(path.into());
+            let page = self.pages.borrow().get(path).cloned();
+            let status = if page.is_some() { 200 } else { 404 };
+            let body = page.unwrap_or_default().to_string();
+            Ok(Response::new(status, &[], body))
+        }
+    }
+
+    /// The site, if there is one, and what it answers.
+    #[derive(Default)]
+    pub struct Fake {
+        pub answer: Option<Result<Value>>,
+        asked: Cell<usize>,
+    }
+
+    impl Site for &Fake {
+        fn address(&self) -> Option<String> {
+            let address = "https://releases.example.org".to_string();
+            self.answer.is_some().then_some(address)
+        }
+
+        async fn waiting(&self) -> Result<String> {
+            self.asked.set(self.asked.get() + 1);
+            match self.answer.as_ref().unwrap() {
+                Ok(answer) => Ok(answer.to_string()),
+                Err(err) => bail!("{err}"),
+            }
+        }
+    }
+
+    fn site(releases: &[(&str, &str)]) -> Fake {
+        let waiting = releases.iter().map(|(commit, page)| {
+            json!({ "repository": "Me/widget", "commit": commit, "jobs": 1,
+                "url": format!("https://releases.example.org/release?key={page}") })
+        });
+        Fake {
+            answer: Some(Ok(json!({ "waiting": waiting.collect::<Value>() }))),
+            ..Fake::default()
+        }
+    }
+
+    pub fn workflow_run(id: u64, commit: &str, status: &str) -> Value {
+        json!({ "id": id, "name": "deploy", "head_sha": commit, "status": status,
+            "html_url": format!("https://github.com/me/widget/actions/runs/{id}"),
+            "updated_at": time(-12) })
+    }
+
+    pub fn list(runs: &[Value]) -> Value {
+        json!({ "total_count": runs.len(), "workflow_runs": runs })
+    }
+
+    fn pending(timer: u32, reviewers: Value) -> Value {
+        json!([{ "environment": { "name": "live" }, "wait_timer": timer,
+            "wait_timer_started_at": time(-12), "reviewers": reviewers }])
+    }
+
+    fn user(login: &str) -> Value {
+        json!([{ "type": "User", "reviewer": { "login": login } }])
+    }
+
+    /// GitHub with one run that waits for `what`.
+    fn github(what: Value) -> Pages {
+        let github = Pages::default();
+        github.set("user", json!({ "login": "me", "type": "User" }));
+        github.set(WAITING, list(&[workflow_run(1, "abc", "waiting")]));
+        github.set(PENDING, what);
+        let pull = |number, commit: &str| json!({ "number": number, "title": "Add\u{202e} a lever", "merge_commit_sha": commit });
+        github.set(PULLS, json!([pull(6, "def"), pull(7, "abc")]));
+        github
+    }
+
+    struct World {
+        github: Pages,
+        store: Store,
+    }
+
+    impl World {
+        fn new(github: Pages) -> Self {
+            let store = Store::in_memory().unwrap();
+            ready(store.deploy_changed("me/widget", time(-1))).unwrap();
+            Self { github, store }
+        }
+
+        /// Look at that minute, and then at what the page gets.
+        fn look(&self, site: &Fake, minute: i64) -> Deploys {
+            let clock = || time(minute);
+            let lookups = Lookups::new(&self.github, None, clock());
+            ready(run(&lookups, &self.store, &Asked::new(site), clock)).unwrap();
+            ready(self.store.deploys(time(minute))).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_reviewer_gets_the_link_to_the_run() {
+        let world = World::new(github(pending(0, user("Me"))));
+        let found = world.look(&Fake::default(), 0);
+        let run = "https://github.com/me/widget/actions/runs/1";
+        assert_eq!(
+            found.waiting,
+            [Deployment {
+                repo: "me/widget".into(),
+                workflow: "deploy".into(),
+                environment: "live".into(),
+                commit: "abc".into(),
+                pull: Some(DeployedPull {
+                    number: 7,
+                    title: "Add a lever".into()
+                }),
+                since: time(-12),
+                url: run.into(),
+                run: run.into(),
+                run_id: 1,
+                note: None,
+            }]
+        );
+        assert_eq!((found.others, found.failed.len()), (0, 0));
+        // Both environments of a run are from the same one.
+        let mut both = pending(0, user("me"));
+        let mut docs = both[0].clone();
+        docs["environment"]["name"] = "docs".into();
+        both.as_array_mut().unwrap().push(docs);
+        let two = World::new(github(both));
+        assert_eq!(two.look(&Fake::default(), 0).waiting.len(), 2);
+        let asked = two.github.requests.borrow();
+        assert_eq!(asked.iter().filter(|path| *path == PULLS).count(), 1);
+        // It is known already which pull request that was, and looks are rare.
+        world.github.requests.borrow_mut().clear();
+        world.look(&Fake::default(), 1);
+        assert!(world.github.requests.borrow().is_empty());
+        world.look(&Fake::default(), 2);
+        assert_eq!(*world.github.requests.borrow(), ["user", WAITING, PENDING]);
+    }
+
+    #[test]
+    fn an_approved_or_replaced_run_leaves_the_list() {
+        // It goes on, or was cancelled for a newer one, which doesn't wait yet.
+        for (runs, pending_) in [(vec![], None), (vec![1], Some(json!([])))] {
+            let world = World::new(github(pending(0, user("me"))));
+            assert_eq!(world.look(&Fake::default(), 0).waiting.len(), 1);
+            let runs: Vec<_> = (runs.into_iter())
+                .map(|id| workflow_run(id, "abc", "waiting"))
+                .collect();
+            world.github.set(WAITING, list(&runs));
+            if let Some(pending) = pending_ {
+                world.github.set(PENDING, pending);
+            }
+            assert_eq!(world.look(&Fake::default(), 2), Deploys::default());
+        }
+        // The newer one waits instead.
+        let world = World::new(github(pending(0, user("me"))));
+        world.look(&Fake::default(), 0);
+        let newer = "repos/me/widget/actions/runs/2/pending_deployments";
+        world.github.set(newer, pending(0, user("me")));
+        world
+            .github
+            .set(WAITING, list(&[workflow_run(2, "abc", "waiting")]));
+        let found = world.look(&Fake::default(), 2).waiting;
+        assert_eq!(found.iter().map(|d| d.run_id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn what_someone_else_approves_is_only_counted() {
+        let team = json!([{ "type": "Team", "reviewer": { "slug": "owners" } }]);
+        for what in [
+            pending(0, user("ann")),
+            pending(0, team),
+            pending(30, json!([])),
+        ] {
+            let world = World::new(github(what));
+            let site = site(&[("abc", "1")]);
+            let found = world.look(&site, 0);
+            assert_eq!((found.waiting.len(), found.others), (0, 1));
+            assert_eq!(site.asked.get(), 0);
+        }
+    }
+
+    #[test]
+    fn what_the_user_started_can_need_someone_else() {
+        for (prevented, expected) in [(true, (0, 1)), (false, (1, 0))] {
+            let mut what = pending(0, user("me"));
+            what[0]["environment"]["name"] = "live/eu".into();
+            let world = World::new(github(what));
+            let mut run = workflow_run(1, "abc", "waiting");
+            run["triggering_actor"] = json!({ "login": "Me" });
+            world.github.set(WAITING, list(&[run]));
+            let rules = json!({ "protection_rules": [{ "type": "branch_policy" },
+                { "type": "required_reviewers", "prevent_self_review": prevented }] });
+            let path = "repos/me/widget/environments/live%2Feu";
+            world.github.set(path, rules);
+            assert_eq!(list_at(&world, 0), expected);
+        }
+    }
+
+    #[test]
+    fn whoever_starts_a_run_again_counts() {
+        let world = World::new(github(pending(0, user("me"))));
+        let started = |by: &str| {
+            let mut run = workflow_run(1, "abc", "waiting");
+            run["triggering_actor"] = json!({ "login": by });
+            world.github.set(WAITING, list(&[run]));
+        };
+        started("ann");
+        assert_eq!(list_at(&world, 0), (1, 0));
+        started("me");
+        let rules = json!({ "protection_rules": [{ "prevent_self_review": true }] });
+        world.github.set("repos/me/widget/environments/live", rules);
+        assert_eq!(list_at(&world, 10), (0, 1));
+    }
+
+    /// How many are listed, and how many are only counted.
+    fn list_at(world: &World, minute: i64) -> (usize, usize) {
+        let found = world.look(&Fake::default(), minute);
+        (found.waiting.len(), found.others)
+    }
+
+    #[test]
+    fn what_waits_for_an_app_leads_to_the_site() {
+        let page = |id: &str| format!("https://releases.example.org/release?key={id}");
+        let look = |releases: &[(&str, &str)]| {
+            let world = World::new(github(pending(0, json!([]))));
+            let mut found = world.look(&site(releases), 0);
+            let links = found.waiting.pop().map(|d| (d.url, d.note.is_some()));
+            (links, found.others)
+        };
+        assert_eq!(
+            look(&[("def", "2"), ("abc", "1")]),
+            (Some((page("1"), false)), 0)
+        );
+        // It releases another commit than the one that it runs on.
+        assert_eq!(look(&[("def", "2")]), (Some((page("2"), true)), 0));
+        let all = Some(("https://releases.example.org/".into(), true));
+        assert_eq!(look(&[("def", "2"), ("012", "3")]), (all.clone(), 0));
+        // Two for the same commit, unless their pages say for which run they are.
+        assert_eq!(look(&[("abc", "2"), ("abc", "3")]), (all.clone(), 0));
+        let [other, this] = ["12", "1"].map(|run| format!("%5B7%2C%22{run}%2F1%22%5D"));
+        assert_eq!(
+            look(&[("abc", &other), ("abc", &this)]),
+            (Some((page(&this), false)), 0)
+        );
+        assert_eq!(look(&[("abc", &other)]), (None, 1));
+        let again = this.replace("%2F1", "%2F2");
+        assert_eq!(look(&[("abc", &this), ("abc", &again)]), (all, 0));
+        // The user has just approved it, or it isn't one for that site.
+        assert_eq!(look(&[]), (None, 1));
+    }
+
+    #[test]
+    fn after_the_time_it_waits_for_the_app() {
+        let world = World::new(github(pending(30, json!([]))));
+        let site = site(&[("abc", "1")]);
+        let look = |minute| {
+            let found = world.look(&site, minute);
+            (found.waiting.len(), found.others)
+        };
+        // It began 12 minutes before.
+        assert_eq!([0, 10, 20].map(look), [(0, 1), (0, 1), (1, 0)]);
+    }
+
+    #[test]
+    fn the_next_environment_has_its_own_time() {
+        let world = World::new(github(pending(0, user("me"))));
+        assert_eq!(world.look(&Fake::default(), 0).waiting[0].since, time(-12));
+        let mut run = workflow_run(1, "abc", "waiting");
+        run["updated_at"] = json!(time(1));
+        world.github.set(WAITING, list(&[run]));
+        let since = |minute| world.look(&Fake::default(), minute).waiting[0].since;
+        assert_eq!(since(2), time(-12));
+        let mut next = pending(0, user("me"));
+        next[0]["environment"]["name"] = "docs".into();
+        world.github.set(PENDING, next);
+        assert_eq!(since(20), time(1));
+    }
+
+    #[test]
+    fn other_lists_get_their_turn() {
+        let world = World::new(github(pending(0, user("me"))));
+        let busy = "repos/me/busy/actions/runs?status=waiting&per_page=100";
+        let runs: Vec<_> = (1..=10)
+            .map(|id| workflow_run(id, "abc", "waiting"))
+            .collect();
+        for repo in ["busy", "also"] {
+            world.github.set(&busy.replace("busy", repo), list(&runs));
+            for id in 1..=10 {
+                let path = format!("repos/me/{repo}/actions/runs/{id}/pending_deployments");
+                world.github.set(&path, pending(0, user("me")));
+            }
+            let pulls = format!("repos/me/{repo}/commits/abc/pulls?per_page=30");
+            world.github.set(&pulls, json!([]));
+            ready(world.store.deploy_changed(&format!("me/{repo}"), time(-2))).unwrap();
+        }
+        world.look(&Fake::default(), 0);
+        let due = ready(world.store.due_deploys(time(0), 9)).unwrap();
+        let left: Vec<_> = due.into_iter().map(|due| due.repo).collect();
+        assert_eq!(left, ["me/widget"]);
+    }
+
+    #[test]
+    fn without_the_site_the_page_says_so() {
+        let world = World::new(github(pending(0, json!([]))));
+        let found = world.look(&Fake::default(), 0);
+        assert!(found.waiting[0].url.ends_with("/actions/runs/1"));
+        assert!(
+            found.waiting[0]
+                .note
+                .as_ref()
+                .unwrap()
+                .contains("DEPLOYMENTS")
+        );
+
+        let elsewhere = json!({ "waiting": [{ "repository": "me/widget", "commit": "abc",
+            "url": "https://releases.example.org.example.com/" }] });
+        for (answer, why) in [
+            (bail_("it answered 503"), "can't be read: it answered 503"),
+            (Ok(json!({})), "unexpected form"),
+            (Ok(elsewhere), "another site"),
+        ] {
+            let world = World::new(github(pending(0, json!([]))));
+            let site = Fake {
+                answer: Some(answer),
+                ..Fake::default()
+            };
+            let found = world.look(&site, 0);
+            assert_eq!(found.waiting[0].url, "https://releases.example.org/");
+            assert!(found.failed[0].why.contains(why), "{found:?}");
+            // It is tried again after 5 minutes.
+            assert_eq!(ready(world.store.due_deploys(time(4), 9)).unwrap().len(), 0);
+            assert_eq!(ready(world.store.due_deploys(time(5), 9)).unwrap().len(), 1);
+        }
+    }
+
+    fn bail_(why: &str) -> Result<Value> {
+        bail!("{why}")
+    }
+
+    #[test]
+    fn a_repository_that_cant_be_read_is_named() {
+        let world = World::new(github(pending(0, user("me"))));
+        world.look(&Fake::default(), 0);
+        for path in [PENDING, WAITING] {
+            world.github.pages.borrow_mut().remove(path);
+            ready(world.store.deploy_changed("me/widget", time(9))).unwrap();
+            let found = world.look(&Fake::default(), 10);
+            // What waited before may still do.
+            assert_eq!((found.waiting.len(), found.failed.len()), (1, 1));
+            assert_eq!(found.failed[0].repo, "me/widget");
+            assert!(found.failed[0].why.contains("404"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_knows_its_deployments() {
+        let world = World::new(github(pending(0, user("me"))));
+        let from = |site: &Fake, commit: Option<&str>| {
+            let pull = DeployedPull {
+                number: 7,
+                title: "Mine".into(),
+            };
+            let site = Asked::new(site);
+            ready(of_merge(
+                &world.github,
+                &world.store,
+                &site,
+                "me/widget",
+                commit,
+                pull,
+                time(0),
+            ))
+        };
+        let of_merge = |commit| from(&Fake::default(), commit);
+        assert!(of_merge(Some("abc")).error.unwrap().contains("your name"));
+        ready(world.store.save_me("me", time(0))).unwrap();
+        assert!(of_merge(None).error.unwrap().contains("merge commit"));
+        assert!(of_merge(Some("abc")).error.unwrap().contains("404"));
+        let runs = [
+            workflow_run(1, "abc", "waiting"),
+            workflow_run(2, "abc", "in_progress"),
+            workflow_run(3, "abc", "completed"),
+        ];
+        world.github.set(OF_MERGE, list(&runs));
+        let found = of_merge(Some("abc"));
+        assert_eq!((found.waiting.len(), found.running), (1, 1));
+        assert_eq!(found.waiting[0].pull.as_ref().unwrap().title, "Mine");
+        assert_eq!(found.error, None);
+        let mut long = list(&runs);
+        long["total_count"] = 101.into();
+        world.github.set(OF_MERGE, long);
+        assert!(
+            of_merge(Some("abc"))
+                .error
+                .unwrap()
+                .contains("more workflow runs")
+        );
+        // The release there can be the one of another run that waits, which isn't read here.
+        world.github.set(PENDING, pending(0, json!([])));
+        let found = from(&site(&[("def", "2")]), Some("abc"));
+        assert_eq!(found.waiting[0].url, "https://releases.example.org/");
+        assert!(found.waiting[0].note.is_some());
+    }
+}

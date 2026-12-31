@@ -66,13 +66,18 @@ impl<G: GitHub> Careful<G> {
 
     /// The same for what comes first in a run, so that time and requests are left for the rest.
     pub(crate) fn is_half_spent(&self, now: Timestamp) -> bool {
+        self.is_part_spent(2, now)
+    }
+
+    /// Whether one part in so many is used up.
+    fn is_part_spent(&self, parts: u32, now: Timestamp) -> bool {
         self.is_spent(now)
-            || self.requests.get() >= MOST_REQUESTS / 2
-            || now.duration_since(self.started) > LONGEST / 2
+            || self.requests.get() >= MOST_REQUESTS / parts
+            || now.duration_since(self.started) > LONGEST / parts as i32
             || self
                 .share
                 .get()
-                .is_some_and(|share| self.paid.get() >= share / 2)
+                .is_some_and(|share| self.paid.get() >= share / i64::from(parts))
     }
 
     /// What comes next has its half of the requests, even if what came first has used more
@@ -170,6 +175,11 @@ impl<G: GitHub> Lookups<G> {
 
     pub(crate) fn is_half_spent(&self, now: Timestamp) -> bool {
         self.budget().is_half_spent(now)
+    }
+
+    /// For what comes before the first half, and takes from it.
+    pub(crate) fn is_quarter_spent(&self, now: Timestamp) -> bool {
+        self.budget().is_part_spent(4, now)
     }
 
     pub(crate) fn begin_second_half(&self) {

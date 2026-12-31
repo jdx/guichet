@@ -1,6 +1,6 @@
 //! A pull request for a terminal, and for agents.
 
-use guichet_core::{Check, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ago};
+use guichet_core::{Approval, Check, Deployments, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ago};
 use jiff::Timestamp;
 
 /// How much of it to show.
@@ -16,7 +16,7 @@ pub struct Shown {
 
 /// The first line says which commit it is about and when guichet read it. What others wrote is
 /// indented, so none of it can look like a part of this.
-pub fn text(pull: &PullCopy, shown: &Shown, now: Timestamp) -> String {
+pub fn text(pull: &PullCopy, approval: &Approval, shown: &Shown, now: Timestamp) -> String {
     let mut out: Vec<String> = Vec::new();
     let read = ago(pull.read_at, now);
     out.push(format!(
@@ -55,6 +55,14 @@ pub fn text(pull: &PullCopy, shown: &Shown, now: Timestamp) -> String {
         out.push(format!(
             "GitHub is still working out if it can be merged. Ask again{how}{when}."
         ));
+    }
+    if let Some(link) = &approval.approve {
+        out.push(format!(
+            "Only the user's approval is missing, as far as the checks and threads say.\n  Approve: {link}"
+        ));
+    }
+    if let Some(found) = &approval.deployments {
+        deployments(found, now, &mut out);
     }
     out.push(String::new());
     checks(&pull.checks, &mut out);
@@ -124,6 +132,45 @@ pub fn text(pull: &PullCopy, shown: &Shown, now: Timestamp) -> String {
         ));
     }
     out.join("\n") + "\n"
+}
+
+/// What the merge has started, and where the user approves it.
+fn deployments(found: &Deployments, now: Timestamp, out: &mut Vec<String>) {
+    for one in &found.waiting {
+        out.push(format!(
+            "{} waits for the user's approval to deploy to {}. It began to wait {}",
+            one.workflow,
+            one.environment,
+            ago(one.since, now)
+        ));
+        if let Some(note) = &one.note {
+            out.push(format!("  {note}."));
+        }
+        let label = if one.note.is_none() {
+            "Approve"
+        } else {
+            "Look"
+        };
+        out.push(format!("  {label}: {}", one.url));
+    }
+    if found.others > 0 {
+        out.push(format!(
+            "Deployments that wait for something else, as far as guichet can tell: {}",
+            found.others
+        ));
+    }
+    if found.running > 0 {
+        out.push(format!(
+            "Workflow runs of the merge commit that haven't ended: {}. A deployment can still begin \
+             to wait. `guichet inbox` lists it then.",
+            found.running
+        ));
+    }
+    if let Some(error) = &found.error {
+        out.push(format!(
+            "guichet may not know every deployment that waits after the merge: {error}"
+        ));
+    }
 }
 
 fn checks(checks: &[Check], out: &mut Vec<String>) {
@@ -212,7 +259,7 @@ mod tests {
     fn shown(change: impl Fn(&mut PullCopy, &mut Shown)) -> String {
         let (mut pull, mut shown) = (pull(), Shown::default());
         change(&mut pull, &mut shown);
-        text(&pull, &shown, time(2))
+        text(&pull, &Approval::default(), &shown, time(2))
     }
 
     #[test]
@@ -246,7 +293,7 @@ THREADS: 1 open, 1 resolved; REVIEWS with text or a verdict: 1; COMMENTS: 1
         unknown.mergeable = "UNKNOWN".into();
         let hint = |pull: &PullCopy, second| {
             let now = pull.read_at + jiff::SignedDuration::from_secs(second);
-            let text = text(pull, &Shown::default(), now);
+            let text = text(pull, &Approval::default(), &Shown::default(), now);
             let (_, hint) = text.split_once("Ask again").unwrap();
             hint.lines().next().unwrap().to_string()
         };
@@ -254,6 +301,43 @@ THREADS: 1 open, 1 resolved; REVIEWS with text or a verdict: 1; COMMENTS: 1
         assert_eq!(hint(&unknown, 61), " with --fresh.");
         unknown.checks.clear();
         assert_eq!([4, 10].map(|s| hint(&unknown, s)), [" in 6 seconds.", "."]);
+    }
+
+    #[test]
+    fn what_waits_for_the_user_has_a_link() {
+        let lines = |approval: serde_json::Value| {
+            let approval = serde_json::from_value(approval).unwrap();
+            let text = text(&pull(), &approval, &Shown::default(), time(2));
+            let (above, _) = text.split_once("\n\nCHECKS").unwrap();
+            above.lines().skip(4).collect::<Vec<_>>().join("\n")
+        };
+        assert_eq!(lines(json!({})), "");
+        let link = "https://approve.example.org/confirm?pr=1";
+        assert_eq!(
+            lines(json!({ "approve": link })),
+            format!(
+                "Only the user's approval is missing, as far as the checks and threads say.\n  Approve: {link}"
+            )
+        );
+        let one = |url: &str, note: Option<&str>| {
+            json!({ "repo": "example/widget", "workflow": "deploy", "environment": "live",
+                "commit": "abc", "pull": null, "since": time(-1), "url": url, "run": "", "run_id": 1, "note": note })
+        };
+        let found = json!({ "waiting": [one("https://a.example/1", None), one("https://b.example/", Some("No link"))],
+            "others": 1, "running": 2, "error": "no" });
+        assert_eq!(
+            lines(json!({ "deployments": found })),
+            "deploy waits for the user's approval to deploy to live. It began to wait 3 minutes ago
+  Approve: https://a.example/1
+deploy waits for the user's approval to deploy to live. It began to wait 3 minutes ago
+  No link.
+  Look: https://b.example/
+Deployments that wait for something else, as far as guichet can tell: 1
+Workflow runs of the merge commit that haven't ended: 2. A deployment can still begin to wait. `guichet inbox` lists it then.
+guichet may not know every deployment that waits after the merge: no"
+        );
+        let nothing = json!({ "waiting": [], "others": 0, "running": 0, "error": null });
+        assert_eq!(lines(json!({ "deployments": nothing })), "");
     }
 
     #[test]

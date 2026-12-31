@@ -172,6 +172,8 @@ less than 10 seconds old. This is optional too.
 4. GitHub asks you to accept the new permissions. Then install the app on the public
    repositories that you want events from. No others send any.
 
+**Check run** also tells guichet when a [deployment waits for you](page.md#deployments-to-approve).
+
 [`guichet status`](status.md#events) shows what arrives. To stop it, turn **Webhook** off and delete
 the secret.
 

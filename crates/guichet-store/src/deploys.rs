@@ -1,0 +1,316 @@
+//! Deployments that wait for the user, for each repository.
+
+use crate::database::sql;
+use crate::{Statement, Store, parse};
+use guichet_core::Deployment;
+use jdx_err::Result;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+const FORGOTTEN: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// So often is it noted that a repository is still in use.
+const NOTED: SignedDuration = SignedDuration::from_hours(24);
+/// GitHub may not show a change yet when it sends the event.
+const SETTLES: SignedDuration = SignedDuration::from_secs(10);
+/// Looks can be late by this much.
+const BEHIND: SignedDuration = SignedDuration::from_mins(15);
+
+/// A repository to look at.
+#[derive(Debug, Clone)]
+pub struct DueDeploys {
+    pub repo: String,
+    due_at: i64,
+    /// What waited at the last look.
+    pub waiting: Vec<Deployment>,
+}
+
+/// For the page.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Deploys {
+    /// What the user can approve, the oldest first.
+    pub waiting: Vec<Deployment>,
+    /// So many wait for something or someone else.
+    pub others: usize,
+    /// Where guichet couldn't read everything, and why.
+    pub failed: Vec<Unread>,
+    /// So many repositories should have been looked at by now.
+    pub behind: usize,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Unread {
+    pub repo: String,
+    pub why: String,
+}
+
+/// The user has open pull requests there, so something can be deployed there too.
+pub(crate) fn seen(now: Timestamp) -> Statement {
+    sql!(
+        "INSERT INTO deploys (repo, seen_at, due_at)
+         SELECT DISTINCT repo, ?1, ?1 FROM pulls WHERE true
+         ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < ?2",
+        now.as_second(),
+        (now - NOTED).as_second(),
+    )
+}
+
+/// A look that finds something waiting counts as seen. One that can't be read stays for another
+/// week, so that the page says it, but not forever: it may have been deleted.
+pub(crate) fn forget(now: Timestamp) -> Statement {
+    sql!(
+        "DELETE FROM deploys WHERE seen_at < iif(error IS NULL, ?1, ?2)",
+        (now - FORGOTTEN).as_second(),
+        (now - FORGOTTEN * 2).as_second(),
+    )
+}
+
+/// What waited, from the database. One from another version of guichet may be unreadable. The
+/// next look replaces it.
+fn waiting(text: Option<&str>) -> Option<Vec<Deployment>> {
+    text.map_or(Some(Vec::new()), |text| serde_json::from_str(text).ok())
+}
+
+impl Store {
+    /// GitHub says that a job there has begun to wait, or doesn't wait anymore. A look that is
+    /// going on now may have missed that, so there is another one in any case.
+    pub async fn deploy_changed(&self, repo: &str, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO deploys (repo, seen_at, due_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at,
+                   due_at = excluded.due_at",
+                repo,
+                now.as_second(),
+                (now + SETTLES).as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// The repositories to look at now, at most `most`.
+    pub async fn due_deploys(&self, now: Timestamp, most: usize) -> Result<Vec<DueDeploys>> {
+        #[derive(Deserialize)]
+        struct DueRow {
+            repo: String,
+            due_at: i64,
+            waiting: Option<String>,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT repo, due_at, waiting FROM deploys WHERE due_at <= ?1
+                 ORDER BY due_at, repo LIMIT ?2",
+                now.as_second(),
+                most as i64,
+            )])
+            .await?;
+        let due = |row| -> Result<DueDeploys> {
+            let row: DueRow = parse(row)?;
+            Ok(DueDeploys {
+                repo: row.repo,
+                due_at: row.due_at,
+                waiting: waiting(row.waiting.as_deref()).unwrap_or_default(),
+            })
+        };
+        results[0].iter().map(due).collect()
+    }
+
+    /// Save what a look found, and when to look again. If GitHub has said meanwhile that something
+    /// changed, or another look was faster, this one is out of date, and nothing is saved.
+    pub async fn looked_at_deploys(
+        &self,
+        at: &DueDeploys,
+        waiting: &[Deployment],
+        others: usize,
+        error: Option<&str>,
+        now: Timestamp,
+        again: Timestamp,
+    ) -> Result<()> {
+        let waiting = match waiting {
+            [] => None,
+            some => Some(serde_json::to_string(some)?),
+        };
+        self.db
+            .batch(&[sql!(
+                "UPDATE deploys SET waiting = ?2, others = ?3, error = ?4, due_at = ?6,
+                   seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
+                 WHERE repo = ?1 AND due_at = ?5",
+                at.repo,
+                waiting,
+                others as i64,
+                error,
+                at.due_at,
+                again.as_second(),
+                now.as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// Nothing could be read, so what waited before may still wait.
+    pub async fn deploys_failed(
+        &self,
+        at: &DueDeploys,
+        error: &str,
+        again: Timestamp,
+    ) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE deploys SET error = ?2, due_at = ?4 WHERE repo = ?1 AND due_at = ?3",
+                at.repo,
+                error,
+                at.due_at,
+                again.as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn deploys(&self, now: Timestamp) -> Result<Deploys> {
+        #[derive(Deserialize)]
+        struct DeployRow {
+            repo: String,
+            due_at: i64,
+            waiting: Option<String>,
+            others: usize,
+            error: Option<String>,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT repo, due_at, waiting, others, error FROM deploys ORDER BY repo"
+            )])
+            .await?;
+        let mut deploys = Deploys::default();
+        for row in &results[0] {
+            let row: DeployRow = parse(row)?;
+            let found = waiting(row.waiting.as_deref());
+            let unknown = found.is_none().then(|| "it has to be read again".into());
+            if let Some(why) = row.error.or(unknown) {
+                let repo = row.repo;
+                deploys.failed.push(Unread { repo, why });
+            }
+            deploys.waiting.extend(found.unwrap_or_default());
+            deploys.others += row.others;
+            deploys.behind += usize::from(row.due_at < (now - BEHIND).as_second());
+        }
+        deploys.waiting.sort_by_key(|deployment| deployment.since);
+        Ok(deploys)
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::{Found, ready};
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn deployment(run_id: u64, since: i64) -> Deployment {
+        Deployment {
+            repo: "example/widget".into(),
+            workflow: "deploy".into(),
+            environment: "live".into(),
+            commit: "abc".into(),
+            pull: None,
+            since: at(since),
+            url: String::new(),
+            run: String::new(),
+            run_id,
+            note: None,
+        }
+    }
+
+    fn due(store: &Store, second: i64) -> Vec<DueDeploys> {
+        ready(store.due_deploys(at(second), 10)).unwrap()
+    }
+
+    #[test]
+    fn a_change_during_a_look_isnt_lost() {
+        let store = Store::in_memory().unwrap();
+        ready(store.deploy_changed("Example/Widget", at(100))).unwrap();
+        assert!(due(&store, 109).is_empty());
+        let look = due(&store, 110).remove(0);
+        // Another way to write its name is the same repository.
+        ready(store.deploy_changed("example/widget", at(111))).unwrap();
+        let found = [deployment(2, 60), deployment(1, 50)];
+        let save = |look: &DueDeploys, found: &[Deployment], others| {
+            ready(store.looked_at_deploys(look, found, others, None, at(121), at(900))).unwrap();
+        };
+        save(&look, &[deployment(3, 1)], 0);
+        let next = due(&store, 121).remove(0);
+        assert!(next.waiting.is_empty(), "it is from before the change");
+        save(&next, &found, 1);
+        // Another look at the same time was slower.
+        save(&next, &[], 0);
+        ready(store.deploys_failed(&next, "no", at(130))).unwrap();
+        assert!(due(&store, 899).is_empty());
+
+        let page = ready(store.deploys(at(900))).unwrap();
+        let runs: Vec<_> = page.waiting.iter().map(|d| d.run_id).collect();
+        assert_eq!((runs, page.others, page.behind), (vec![1, 2], 1, 0));
+        assert_eq!(ready(store.deploys(at(1801))).unwrap().behind, 1);
+    }
+
+    #[test]
+    fn a_failure_is_said_and_keeps_what_waited() {
+        let store = Store::in_memory().unwrap();
+        ready(store.deploy_changed("example/widget", at(0))).unwrap();
+        let look = due(&store, 10).remove(0);
+        ready(store.looked_at_deploys(&look, &[deployment(1, 0)], 0, None, at(10), at(20)))
+            .unwrap();
+        let look = due(&store, 20).remove(0);
+        ready(store.deploys_failed(&look, "no", at(30))).unwrap();
+        let page = ready(store.deploys(at(20))).unwrap();
+        assert_eq!((page.waiting.len(), &*page.failed[0].why), (1, "no"));
+        let look = due(&store, 30).remove(0);
+        ready(store.looked_at_deploys(&look, &[], 0, None, at(30), at(40))).unwrap();
+        let page = ready(store.deploys(at(30))).unwrap();
+        assert_eq!(page, Deploys::default());
+    }
+
+    #[test]
+    fn repositories_come_from_the_search_and_go_after_a_week() {
+        let store = Store::in_memory().unwrap();
+        let search_some = |repos: &[&str], partial, second| {
+            let found = repos.iter().zip(1..).map(|(repo, number)| Found {
+                repo: repo.to_string(),
+                number,
+                title: String::new(),
+                updated_at: at(0),
+            });
+            let found: Vec<_> = found.collect();
+            ready(store.searched(&found, partial, at(second), at(second))).unwrap();
+        };
+        let search = |repos: &[&str], second| search_some(repos, false, second);
+        let repos = |second| {
+            let due = due(&store, second).into_iter();
+            due.map(|due| due.repo).collect::<Vec<_>>()
+        };
+        const DAY: i64 = 24 * 60 * 60;
+        search(&["example/a", "example/b", "example/b"], 0);
+        assert_eq!(repos(0), ["example/a", "example/b"]);
+        search(&["example/b"], DAY);
+        // What a partial search leaves out is still open.
+        search_some(&[], true, 2 * DAY + 1);
+        search(&[], 7 * DAY + 1);
+        assert_eq!(repos(7 * DAY + 1), ["example/b"]);
+        // Where something waits, it stays, also if that is for someone else.
+        for (day, found, others) in [(8, vec![deployment(1, 0)], 0), (14, vec![], 1)] {
+            let look = due(&store, day * DAY).remove(0);
+            let now = at(day * DAY);
+            ready(store.looked_at_deploys(&look, &found, others, None, now, now)).unwrap();
+            search(&[], (day + 6) * DAY);
+            assert_eq!(repos((day + 6) * DAY), ["example/b"]);
+        }
+        // If it can't be read, the page says so for longer, but not forever.
+        let look = due(&store, 20 * DAY).remove(0);
+        ready(store.deploys_failed(&look, "no", at(20 * DAY))).unwrap();
+        search(&[], 27 * DAY);
+        assert_eq!(repos(27 * DAY), ["example/b"]);
+        search(&[], 29 * DAY);
+        assert!(repos(29 * DAY).is_empty());
+    }
+}
