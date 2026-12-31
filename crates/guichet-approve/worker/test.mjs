@@ -234,13 +234,18 @@ async function serve(t, settings = {}) {
     INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey, GUICHET: "https://guichet.example.org/", ...settings,
   };
   writeFileSync(join(dir, ".dev.vars"), Object.entries(vars).map(([k,v]) => k+"='"+v+"'").join("\n"));
-  const child = spawn("wrangler", ["dev", "--local", "--port", "0", "--inspector-port", "0"], {
+  const child = spawn("wrangler", ["dev", "--local", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0"], {
     cwd: dir,
     // Wrangler lists the Workers that run here. Other runs have one with the same name.
     env: { ...process.env, WRANGLER_REGISTRY_PATH: join(dir, "registry") },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  t.after(() => child.kill());
+  const stopped = once(child, "exit");
+  // Otherwise a connection that is still open leads the next test to this Worker.
+  t.after(() => {
+    child.kill();
+    return stopped;
+  });
   let log = "";
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { log += chunk; });
   async function request(path, body, from = origin, signal) {
@@ -248,7 +253,7 @@ async function serve(t, settings = {}) {
     return fetch(origin + path, body !== undefined ? { method: "POST", headers, body: JSON.stringify(body), signal } : {});
   }
   for (let i=0; i<60; i++) {
-    worker = Number(/Ready on http:\/\/localhost:(\d+)/.exec(log)?.[1]);
+    worker = Number(/Ready on http:\/\/127\.0\.0\.1:(\d+)/.exec(log)?.[1]);
     if (worker && await request("/").catch(() => null)) break;
     if (child.exitCode !== null) break;
     await delay(300);

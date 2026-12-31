@@ -17,7 +17,7 @@ cleanup() {
 trap cleanup EXIT
 for _ in {1..60}; do
   kill -0 "$pid" 2>/dev/null || break
-  url=$(sed -n 's|.*Ready on http://127.0.0.1:\([0-9]*\).*|http://127.0.0.1:\1|p' "$dir/log")
+  url=$(sed -n 's|.*Ready on \(http://127.0.0.1:[0-9]*\).*|\1|p' "$dir/log")
   if [[ -n $url && $(curl -fs --max-time 2 "$url/ready") == "${dir##*/}" ]]; then
     node worker/scale/day.mjs "$url" "${dir##*/}" || { tail -40 "$dir/log"; exit 1; }
     exit 0

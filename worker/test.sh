@@ -38,7 +38,8 @@ port() {
 start() {
   local log=$dir/log-$1
   : >"$log"
-  wrangler dev worker/src/index.js --config "$2" --port "$3" --inspector-port 0 --persist-to "$5" \
+  # `localhost` can be two addresses, and each would get its own free port.
+  wrangler dev worker/src/index.js --config "$2" --ip 127.0.0.1 --port "$3" --inspector-port 0 --persist-to "$5" \
     --env-file "$dir/env" --var "GITHUB_API:http://127.0.0.1:$4" \
     --var MACHINES:robot --var "APPROVALS:https://approve.example example/widget" \
     --var "ADVISORIES_TOKEN_SHA256:$advisories" \
@@ -46,7 +47,7 @@ start() {
   local worker=$!
   workers+=("$worker")
   for _ in {1..60}; do
-    url=$(sed -n 's|.*Ready on http://localhost:\([0-9]*\).*|http://127.0.0.1:\1|p' "$log")
+    url=$(sed -n 's|.*Ready on \(http://127.0.0.1:[0-9]*\).*|\1|p' "$log")
     [[ -n $url ]] && curl --silent --output /dev/null "$url" && return
     kill -0 "$worker" 2>/dev/null || break
     sleep 0.5
