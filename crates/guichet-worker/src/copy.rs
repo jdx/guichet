@@ -26,6 +26,8 @@ const LONGEST: SignedDuration = SignedDuration::from_secs(20);
 const TURN: SignedDuration = SignedDuration::from_secs(60);
 /// GitHub only works out whether something can be merged once someone asks for it.
 const UNTIL_MERGEABLE: Duration = Duration::from_secs(3);
+/// After that long, there is no time left to wait for it.
+const LATE: SignedDuration = SignedDuration::from_secs(12);
 
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
     headRefName baseRefName updatedAt";
@@ -384,12 +386,6 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
 
     /// Ask for these fields of the pull request.
     async fn pull(&self, fields: &str, after: Option<&str>) -> Result<Answer> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Repository {
-            is_private: bool,
-            pull_request: Option<Value>,
-        }
         let (owner, name) = self.repo.split_once('/').unwrap_or_default();
         let declared = after.map_or("", |_| ",$after:String!");
         let query = format!(
@@ -404,17 +400,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         let Some(mut data) = self.ask(query, variables).await? else {
             return Ok(Answer::Unknown);
         };
-        let repository = data.remove("repository").unwrap_or_default();
-        let Some(repository) = part::<Option<Repository>>(&repository)? else {
-            return Ok(Answer::Unknown);
-        };
-        // The app can see more than the public if it is installed there.
-        if repository.is_private {
-            return Ok(Answer::Private);
-        }
-        Ok(repository
-            .pull_request
-            .map_or(Answer::Unknown, Answer::Pull))
+        public_pull(&mut data)
     }
 
     /// The same for something that belongs to what was read before.
@@ -424,13 +410,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         after: Option<&str>,
         head: &str,
     ) -> Result<T> {
-        let Answer::Pull(pull) = self.pull(fields, after).await? else {
-            bail!("it was removed while guichet read it");
-        };
-        if part::<Newest>(&pull)?.head_ref_oid != head {
-            bail!("a new commit was pushed while guichet read it");
-        }
-        part(&pull)
+        part(&same_head(self.pull(fields, after).await?, head)?)
     }
 
     /// Read the other pages of a list.
@@ -465,7 +445,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
     }
 
     /// The same for what was written in a thread.
-    async fn posts(&self, thread: &str, first: Page<PostNode>) -> Result<Vec<Post>> {
+    async fn posts(&self, thread: &str, first: Page<PostNode>, head: &str) -> Result<Vec<Post>> {
         let Page {
             total_count,
             mut page_info,
@@ -473,14 +453,22 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         } = first;
         while page_info.has_next_page {
             let query = format!(
-                "query($id:ID!,$after:String!){{node(id:$id){{...on PullRequestReviewThread{{{}}}}}}}",
+                "query($owner:String!,$name:String!,$number:Int!,$id:ID!,$after:String!){{\
+                 repository(owner:$owner,name:$name){{isPrivate \
+                 pullRequest(number:$number){{headRefOid}}}} \
+                 node(id:$id){{...on PullRequestReviewThread{{{}}}}}}}",
                 replies(",after:$after")
             );
+            let (owner, name) = self.repo.split_once('/').unwrap_or_default();
             let after = page_info.end_cursor.unwrap_or_default();
-            let variables = json!({ "id": thread, "after": after });
-            let data = self.ask(query, variables).await?;
-            let more = data
-                .and_then(|mut data| data.get_mut("node")?.get_mut("comments").map(Value::take));
+            let variables = json!({ "owner": owner, "name": name, "number": self.number,
+                "id": thread, "after": after });
+            let Some(mut data) = self.ask(query, variables).await? else {
+                bail!("a part of it is gone");
+            };
+            same_head(public_pull(&mut data)?, head)?;
+            let mut node = data.remove("node").unwrap_or_default();
+            let more = node.get_mut("comments").map(Value::take);
             let more: Page<PostNode> = part(&more.unwrap_or_default())?;
             nodes.extend(more.nodes);
             page_info = more.page_info;
@@ -488,6 +476,37 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         let nodes = complete(nodes, total_count)?;
         Ok(nodes.into_iter().map(Post::from).collect())
     }
+}
+
+/// The pull request in an answer, if everyone can see it.
+fn public_pull(data: &mut Map<String, Value>) -> Result<Answer> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Repository {
+        is_private: bool,
+        pull_request: Option<Value>,
+    }
+    let repository = data.remove("repository").unwrap_or_default();
+    let Some(repository) = part::<Option<Repository>>(&repository)? else {
+        return Ok(Answer::Unknown);
+    };
+    // The app can see more than the public if it is installed there.
+    if repository.is_private {
+        return Ok(Answer::Private);
+    }
+    let pull = repository.pull_request;
+    Ok(pull.map_or(Answer::Unknown, Answer::Pull))
+}
+
+/// It must still be the pull request that the first answer was about.
+fn same_head(answer: Answer, head: &str) -> Result<Value> {
+    let Answer::Pull(pull) = answer else {
+        bail!("it was removed while guichet read it");
+    };
+    if part::<Newest>(&pull)?.head_ref_oid != head {
+        bail!("a new commit was pushed while guichet read it");
+    }
+    Ok(pull)
 }
 
 /// The part of an answer that `T` is about.
@@ -570,7 +589,7 @@ pub(crate) async fn read(
     let mut threads = Vec::new();
     for node in nodes {
         threads.push(Thread {
-            posts: reader.posts(&node.id, node.comments).await?,
+            posts: reader.posts(&node.id, node.comments, &head).await?,
             id: node.id,
             resolved: node.is_resolved,
             outdated: node.is_outdated,
@@ -585,7 +604,9 @@ pub(crate) async fn read(
     let page = |more: Comments| Some(more.comments);
     let comments = reader.rest(comments, List::Comments, &head, page).await?;
 
-    if about.state == "OPEN" && about.merge.mergeable == "UNKNOWN" {
+    // Without the time for it, the copy says that GitHub doesn't know yet, which is true.
+    let has_time = clock().duration_since(read_at) < LATE && reader.requests.get() < MOST_REQUESTS;
+    if about.state == "OPEN" && about.merge.mergeable == "UNKNOWN" && has_time {
         github.pause(UNTIL_MERGEABLE).await?;
         let fields = "mergeable mergeStateStatus";
         about.merge = reader.more(fields, None, &head).await?;
@@ -659,13 +680,14 @@ pub async fn answer(
     if let Some(copy) = known.as_ref().filter(|copy| copy.answers(request, now)) {
         return Ok(about(copy.clone(), request));
     }
-    if !store.begin_read(repo, *number, now, now + TURN).await? {
+    let turn = now + TURN;
+    if !store.begin_read(repo, *number, now, turn).await? {
         return Ok(ReadAnswer::Busy);
     }
     let before = known.as_ref().map(|copy| (&*copy.head, copy.head_at));
     match read(github, repo, *number, before, &clock).await {
         Ok(Found::Pull(copy)) => {
-            store.save_copy(repo, *number, &copy).await?;
+            store.save_copy(repo, *number, &copy, Some(turn)).await?;
             Ok(about(*copy, request))
         }
         Ok(Found::Private) => {
@@ -679,7 +701,9 @@ pub async fn answer(
         Err(err) => {
             let why = format!("{err:#}");
             let until = clock() + READ_PAUSE;
-            store.read_failed(repo, *number, &why, until).await?;
+            store
+                .read_failed(repo, *number, &why, (now, turn), until)
+                .await?;
             bail!("{}", failed(&why));
         }
     }
@@ -915,6 +939,11 @@ mod tests {
             }
             reply(last)
         };
+        let replies = |comments: Value| {
+            let mut more = reply(json!({ "headRefOid": HEAD }));
+            more["data"]["node"] = json!({ "comments": comments });
+            more
+        };
         let answers = || {
             [
                 reply(with(begin.clone())),
@@ -923,7 +952,7 @@ mod tests {
                     "reviewThreads",
                     page(json!([thread(false, json!([post("a", "User", "3")]))])),
                 ),
-                json!({ "data": { "node": { "comments": page(json!([post("a", "User", "2")])) } } }),
+                replies(page(json!([post("a", "User", "2")]))),
                 rest("reviews", page(json!([review.clone()]))),
                 rest("comments", page(json!([comment.clone()]))),
             ]
@@ -944,7 +973,7 @@ mod tests {
             answers[missing] = json!({ "data": { "repository": null, "node": null } });
             assert_ne!(Fake::new(answers).problem(), "it was read", "{missing}");
         }
-        for changed in [1, 2, 4, 5] {
+        for changed in 1..6 {
             let mut answers = answers();
             answers[changed]["data"]["repository"]["pullRequest"]["headRefOid"] = "new".into();
             assert!(
@@ -1009,6 +1038,20 @@ mod tests {
         let fake = Fake::new([reply(with(unknown.clone())), reply(known)]);
         assert_eq!(fake.copy().merge_state, "DIRTY");
         assert_eq!((fake.count(), fake.pauses.get()), (2, 1));
+        // The other pages took so long that no time is left. The rest is still an answer.
+        let unknown_reply = reply(with(unknown.clone()));
+        let fake = Fake::new([unknown_reply]);
+        let calls = Cell::new(0);
+        let clock = || {
+            time(if calls.replace(calls.get() + 1) < 2 {
+                0
+            } else {
+                18
+            })
+        };
+        let found = ready(read(&fake, "example/widget", 7, None, &clock)).unwrap();
+        assert!(matches!(found, Found::Pull(copy) if copy.mergeable == "UNKNOWN"));
+        assert_eq!((fake.count(), fake.pauses.get()), (1, 0));
         // GitHub never says it once it is merged.
         let mut merged = with(unknown);
         merged["state"] = "MERGED".into();

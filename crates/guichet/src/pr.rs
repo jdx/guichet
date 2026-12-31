@@ -42,9 +42,13 @@ pub fn text(pull: &PullCopy, shown: &Shown, now: Timestamp) -> String {
         pull.onto,
     ));
     if pull.is_open() && pull.mergeable == "UNKNOWN" {
-        let seconds = READ_PAUSE.as_secs();
+        // A copy with a running check is used for longer.
+        let again = match pull.is_unfinished() {
+            true => "with --fresh in a minute".into(),
+            false => format!("in {} seconds", READ_PAUSE.as_secs()),
+        };
         out.push(format!(
-            "GitHub is still working out if it can be merged. Ask again in {seconds} seconds."
+            "GitHub is still working out if it can be merged. Ask again {again}."
         ));
     }
     out.push(String::new());
@@ -232,6 +236,8 @@ THREADS: 1 open, 1 resolved; REVIEWS with text or a verdict: 1; COMMENTS: 1
         assert!(second.starts_with("This commit is new"), "{new}");
         assert!(new.contains("CHECKS: none yet"), "{new}");
         assert!(new.contains("Ask again in 10 seconds"), "{new}");
+        let running = shown(|pull, _| pull.mergeable = "UNKNOWN".into());
+        assert!(running.contains("Ask again with --fresh in a minute"));
     }
 
     #[test]

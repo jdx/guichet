@@ -370,7 +370,7 @@ async fn read_copy(
     let found = copy::read(github, &at.repo, at.number, before, clock).await;
     match found.wrap_err("guichet couldn't read what was written")? {
         copy::Found::Pull(copy) => {
-            store.save_copy(&at.repo, at.number, &copy).await?;
+            store.save_copy(&at.repo, at.number, &copy, None).await?;
             Ok(Some(*copy))
         }
         copy::Found::Private | copy::Found::Unknown => {

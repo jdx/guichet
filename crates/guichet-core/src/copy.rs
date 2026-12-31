@@ -174,7 +174,7 @@ impl PullCopy {
     }
 
     /// Something is still going on, and nobody would take it for finished.
-    fn is_unfinished(&self) -> bool {
+    pub fn is_unfinished(&self) -> bool {
         self.is_open() && self.checks.iter().any(|check| !check.ended)
     }
 

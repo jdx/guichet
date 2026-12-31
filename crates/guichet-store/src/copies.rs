@@ -79,20 +79,38 @@ impl Store {
 
     /// Save what was read, unless a newer copy is there. One that is too long isn't kept, so
     /// everyone who asks for it reads it again.
-    pub async fn save_copy(&self, repo: &str, number: u64, copy: &PullCopy) -> Result<()> {
+    ///
+    /// `turn` is the `until` of [`Store::begin_read`], and ends with this. Without one, someone
+    /// else may be reading, and goes on.
+    pub async fn save_copy(
+        &self,
+        repo: &str,
+        number: u64,
+        copy: &PullCopy,
+        turn: Option<Timestamp>,
+    ) -> Result<()> {
         let text = serde_json::to_string(copy)?;
         let read_at = copy.read_at.as_second();
         self.db
             .batch(&[
+                // With an error, nobody is reading. It only says when to try again.
                 sql!(
                     "INSERT INTO copies (repo, number, read_at, copy) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT (repo, number) DO UPDATE SET read_at = excluded.read_at,
-                       copy = excluded.copy, busy_until = 0, error = NULL
+                       copy = excluded.copy, error = NULL,
+                       busy_until = CASE WHEN error IS NULL THEN busy_until ELSE 0 END
                      WHERE coalesce(read_at, 0) <= excluded.read_at",
                     key(repo),
                     number as i64,
                     read_at,
                     (text.len() <= LONGEST).then_some(text),
+                ),
+                sql!(
+                    "UPDATE copies SET busy_until = 0
+                     WHERE repo = ?1 AND number = ?2 AND busy_until = ?3 AND error IS NULL",
+                    key(repo),
+                    number as i64,
+                    turn.map_or(0, Timestamp::as_second),
                 ),
                 sql!(
                     "DELETE FROM copies WHERE max(coalesce(read_at, 0), busy_until) < ?1",
@@ -103,23 +121,31 @@ impl Store {
         Ok(())
     }
 
-    /// A read failed. The copy from before is gone then, so it can't pass for an answer. Nobody
-    /// tries again before `until`.
+    /// The read that `began` then has failed. The copy from before is gone then, so it can't
+    /// pass for an answer, and nobody tries again before `until`. A copy that someone else has
+    /// read since stays. Nothing happens if the `turn` was over, because someone else has it.
     pub async fn read_failed(
         &self,
         repo: &str,
         number: u64,
         error: &str,
+        (began, turn): (Timestamp, Timestamp),
         until: Timestamp,
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE copies SET error = ?3, busy_until = ?4, copy = NULL, read_at = NULL
-                 WHERE repo = ?1 AND number = ?2",
+                "UPDATE copies SET (error, busy_until, copy, read_at) =
+                   (SELECT ?3, ?4, NULL, NULL WHERE coalesce(copies.read_at, 0) < ?5
+                    UNION ALL
+                    SELECT NULL, 0, copies.copy, copies.read_at
+                    WHERE coalesce(copies.read_at, 0) >= ?5)
+                 WHERE repo = ?1 AND number = ?2 AND busy_until = ?6 AND error IS NULL",
                 key(repo),
                 number as i64,
                 error,
                 until.as_second(),
+                began.as_second(),
+                turn.as_second(),
             )])
             .await?;
         Ok(())
@@ -176,10 +202,10 @@ mod tests {
         assert!(begin("example/other", 100));
         // It never ended.
         assert!(begin(REPO, 160));
-        ready(store.save_copy(REPO, 7, &copy(160, "one"))).unwrap();
+        ready(store.save_copy(REPO, 7, &copy(160, "one"), Some(at(220)))).unwrap();
         assert_eq!(known(&store, 161), (Some("one".into()), None));
         assert!(begin(REPO, 162));
-        ready(store.read_failed(REPO, 7, "no", at(172))).unwrap();
+        ready(store.read_failed(REPO, 7, "no", (at(162), at(222)), at(172))).unwrap();
         assert_eq!(known(&store, 171), (None, Some("no".into())));
         assert!(!begin(REPO, 171));
         assert_eq!(known(&store, 172), (None, None));
@@ -188,10 +214,46 @@ mod tests {
     }
 
     #[test]
+    fn a_look_and_a_read_dont_disturb_each_other() {
+        let store = Store::in_memory().unwrap();
+        let begin = |second| ready(store.begin_read(REPO, 7, at(second), at(second + 60))).unwrap();
+        let save = |second, title: &str, turn: Option<i64>| {
+            ready(store.save_copy(REPO, 7, &copy(second, title), turn.map(at))).unwrap();
+        };
+        let fail = |began, turn, until| {
+            let turn = (at(began), at(turn));
+            ready(store.read_failed(REPO, 7, "no", turn, at(until))).unwrap();
+        };
+        // A look saves its copy while someone reads. That read goes on, and then fails.
+        assert!(begin(100));
+        save(105, "look", None);
+        assert!(!begin(110), "the read still runs");
+        fail(100, 160, 125);
+        assert_eq!(known(&store, 115), (Some("look".into()), None));
+        // The same if it ends well, but is older than what the look saved.
+        assert!(begin(200));
+        save(205, "newer", None);
+        save(200, "read", Some(260));
+        assert_eq!(known(&store, 210).0.as_deref(), Some("newer"));
+        assert!(begin(210));
+        // That one took too long, and someone else reads now.
+        assert!(begin(270));
+        fail(210, 270, 290);
+        assert_eq!(known(&store, 280), (Some("newer".into()), None));
+        assert!(!begin(280));
+        // After a failure, a look can read it.
+        fail(270, 330, 295);
+        assert_eq!(known(&store, 290), (None, Some("no".into())));
+        save(291, "again", None);
+        assert_eq!(known(&store, 292), (Some("again".into()), None));
+        assert!(begin(292));
+    }
+
+    #[test]
     fn an_older_copy_doesnt_replace_a_newer_one() {
         let store = Store::in_memory().unwrap();
         let save = |second, title: &str| {
-            ready(store.save_copy(REPO, 7, &copy(second, title))).unwrap();
+            ready(store.save_copy(REPO, 7, &copy(second, title), None)).unwrap();
             known(&store, second).0
         };
         assert_eq!(save(200, "new").as_deref(), Some("new"));
@@ -204,10 +266,10 @@ mod tests {
     fn copies_dont_stay_forever() {
         let store = Store::in_memory().unwrap();
         let day = 24 * 60 * 60;
-        ready(store.save_copy(REPO, 7, &copy(day, "one"))).unwrap();
-        ready(store.save_copy(REPO, 8, &copy(3 * day, "two"))).unwrap();
+        ready(store.save_copy(REPO, 7, &copy(day, "one"), None)).unwrap();
+        ready(store.save_copy(REPO, 8, &copy(3 * day, "two"), None)).unwrap();
         assert!(known(&store, 0).0.is_some());
-        ready(store.save_copy(REPO, 8, &copy(3 * day + 1, "two"))).unwrap();
+        ready(store.save_copy(REPO, 8, &copy(3 * day + 1, "two"), None)).unwrap();
         assert!(known(&store, 0).0.is_none());
         ready(store.forget_copy("Example/widget", 8)).unwrap();
         assert!(ready(store.copy(REPO, 8, at(0))).unwrap().copy.is_none());
