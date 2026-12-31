@@ -39,13 +39,16 @@ impl Links {
                     continue;
                 }
                 let to = pair[1].trim_end_matches(|c: char| !c.is_alphanumeric());
-                let link = match to.starts_with('#') {
-                    true => Link::parse(&format!("{repo}{to}")),
-                    false => Link::parse(to),
+                let address = to.strip_prefix('<').unwrap_or(to);
+                let link = match address.starts_with('#') {
+                    true => Link::parse(&format!("{repo}{address}")),
+                    false => Link::parse(address),
                 };
-                // The action takes an indented line for code, also in a list.
+                // The action takes an indented line for code, also in a list. It doesn't know
+                // addresses in angle brackets.
                 let is_enough = |link: &Link| {
-                    !link.discussion || !line.is_indented && matches!(&*word, "refs" | "fixes")
+                    !link.discussion
+                        || address == to && !line.is_indented && matches!(&*word, "refs" | "fixes")
                 };
                 if let Some(link) = link.filter(is_enough) {
                     links.add(repo, link);
@@ -75,6 +78,13 @@ impl Links {
     }
 }
 
+/// Whether a block of HTML is one whose text isn't read as such.
+fn is_html_code(block: &str) -> bool {
+    let block = block.trim_start().to_ascii_lowercase();
+    let tags = ["<pre", "<script", "<style", "<textarea"];
+    tags.iter().any(|tag| block.starts_with(tag))
+}
+
 /// A line of plain text in Markdown.
 #[derive(Default)]
 struct Line {
@@ -83,21 +93,27 @@ struct Line {
     is_indented: bool,
 }
 
-/// What Markdown shows as plain text: no code, quotes or HTML. A mark is in place of whatever
-/// else is within a line, so that the words around it don't look like neighbors.
+/// What Markdown shows as plain text: no code or quotes. A mark is in place of whatever else is
+/// within a line, so that the words around it don't look like neighbors.
 fn plain_lines(markdown: &str) -> Vec<Line> {
     let mut lines = vec![Line::default()];
     let mut hidden = 0;
+    let mut in_code = false;
     let mut end = 0;
+    // A wrong range from the parser may cost a link, but never the whole pull request.
+    let part = |from, to| markdown.get(from..to).unwrap_or_default();
     for (event, range) in Parser::new(markdown).into_offset_iter() {
         match event {
             Event::Start(Tag::BlockQuote(_) | Tag::CodeBlock(_)) => hidden += 1,
             Event::End(TagEnd::BlockQuote(_) | TagEnd::CodeBlock) => hidden -= 1,
-            Event::Text(_) if hidden == 0 => {
+            // Text between tags is still shown, except as code.
+            Event::Start(Tag::HtmlBlock) => in_code = is_html_code(part(range.start, range.end)),
+            Event::End(TagEnd::HtmlBlock) => in_code = false,
+            Event::Text(_) | Event::Html(_) if hidden == 0 && !in_code => {
                 let is_new = lines.last().is_none_or(|line| line.text.is_empty());
-                if is_new || markdown[end..range.start].contains('\n') {
-                    let begin = markdown[..range.start].rfind('\n').map_or(0, |at| at + 1);
-                    let start = &markdown[begin..range.start];
+                if is_new || part(end, range.start).contains('\n') || part(0, end).ends_with('\n') {
+                    let begin = part(0, range.start).rfind('\n').map_or(0, |at| at + 1);
+                    let start = part(begin, range.end);
                     lines.push(Line {
                         text: String::new(),
                         is_indented: start.starts_with("    ") || start.starts_with('\t'),
@@ -105,9 +121,13 @@ fn plain_lines(markdown: &str) -> Vec<Line> {
                 }
                 if let Some(line) = lines.last_mut() {
                     if range.start > end {
-                        line.text.push_str(" ` ");
+                        // An address can be in angle brackets.
+                        line.text.push_str(match part(end, range.start) {
+                            "<" => "<",
+                            _ => " ` ",
+                        });
                     }
-                    line.text.push_str(&markdown[range.clone()]);
+                    line.text.push_str(part(range.start, range.end));
                 }
                 end = range.end;
             }
@@ -154,6 +174,8 @@ mod tests {
             "A `\n- Refs #7\n- `".into(),
             "Text\n    `a\nb` refs #7".into(),
             "<!-- a form --> Refs #7".into(),
+            format!("Refs <{ISSUE}>"),
+            "<details>\nRefs #7\n</details>".into(),
             "Refs Example/widget#7 and `a_b`".into(),
         ] {
             assert!(has("Issue", &body), "{body}");
@@ -166,6 +188,7 @@ mod tests {
         for body in [
             format!("Fixes {DISCUSSION}"),
             format!("Text.\n* refs: {DISCUSSION}."),
+            format!("<details>\n<summary>More</summary>\nFixes {DISCUSSION}\n</details>"),
             format!("`a` Fixes {DISCUSSION}#discussioncomment-1"),
         ] {
             assert!(has("Discussion", &body), "{body}");
@@ -174,6 +197,7 @@ mod tests {
         for body in [
             format!("Requested in {DISCUSSION}"),
             format!("Closes {DISCUSSION}"),
+            format!("Fixes <{DISCUSSION}>"),
             format!("- Work:\n    - Refs {DISCUSSION}"),
             "Fixes #7".into(),
             "Refs example/widget#7".into(),
