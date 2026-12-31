@@ -377,8 +377,9 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         }
         let reply = reply.wrap_err("GitHub's answer is unreadable")?;
         if let Some(problem) = reply.errors.first() {
-            // Anything else that GitHub doesn't show could be a check or a finding.
-            if reply.errors.iter().all(Problem::is_missing) {
+            // Then everything in it is missing too. Anything else that GitHub doesn't show could
+            // be a check or a finding.
+            if reply.errors.iter().any(Problem::is_missing) {
                 return Ok(None);
             }
             bail!("GitHub answered: {}", problem.message);
@@ -1239,8 +1240,9 @@ mod tests {
         let mut private = reply(json!({ "headRefOid": HEAD }));
         private["data"]["repository"]["isPrivate"] = true.into();
         // That is what GitHub says to an app that isn't allowed to see it.
-        let missing = json!({ "data": { "repository": null },
-            "errors": [{ "type": "NOT_FOUND", "message": "No", "path": ["repository"] }] });
+        let missing = json!({ "data": { "repository": null, "node": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "No", "path": ["node"] },
+                { "type": "NOT_FOUND", "message": "No", "path": ["repository"] }] });
         for list in lists {
             for (last, expected) in [
                 (&private, ReadAnswer::Private),
