@@ -708,7 +708,7 @@ pub async fn answer(
     {
         let now = clock();
         let reviewers = store.reviewers(pull.repo_id, now).await?;
-        *waiting_for = pull.waiting_for(&reviewers, approval_check, now);
+        *waiting_for = Some(pull.waiting_for(&reviewers, approval_check, now));
     }
     Ok(answer)
 }
@@ -778,7 +778,7 @@ fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
         },
         _ => ReadAnswer::Read {
             pull: Box::new(copy.cleaned()),
-            waiting_for: Vec::new(),
+            waiting_for: None,
         },
     }
 }
@@ -1354,11 +1354,14 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        assert_eq!(waiting_for(true), ["CI / test"]);
-        assert_eq!(waiting_for(false), [""; 0]);
+        assert_eq!(waiting_for(true).unwrap(), ["CI / test"]);
+        assert_eq!(waiting_for(false), None);
         ready(store.saw_reviewer(1, "reviewer", time(0))).unwrap();
         ready(store.saw_reviewer(2, "other", time(0))).unwrap();
-        assert_eq!(waiting_for(true), ["CI / test", "a review by reviewer"]);
+        assert_eq!(
+            waiting_for(true).unwrap(),
+            ["CI / test", "a review by reviewer"]
+        );
         assert_eq!(fake.count(), 1);
     }
 

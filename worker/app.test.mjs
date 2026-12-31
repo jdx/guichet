@@ -244,12 +244,12 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   };
   db.exec(`INSERT INTO reviewers VALUES (77, 'reviewer', ${Math.floor(Date.now() / 1000)})`);
   state(false, "ci");
-  const over = await wait("--timeout", "1s");
+  const over = await wait("--timeout", "4s");
   assert.equal(over.code, 1, over.stderr);
   assert.match(over.stdout, /^Commit abcdef0123456789 /);
   assert.match(over.stderr, /The time is over\. Still waiting for .*lint.*; a review by reviewer/);
   state(true, "ci");
-  assert.match((await wait("--timeout", "1s")).stderr, /Still waiting for a review by reviewer\n$/);
+  assert.match((await wait("--timeout", "4s")).stderr, /Still waiting for a review by reviewer\n$/);
   state(true, "reviewer");
   const ended = await wait();
   assert.deepEqual([ended.code, ended.stderr], [0, ""]);

@@ -52,6 +52,9 @@ the pull request again when [GitHub says that something has changed](start.md#ev
 every 5 minutes, or every minute if no events come from that repository. If your Worker or GitHub can't be reached for
 a while, the command tries again for 10 minutes.
 
+Your Worker has to be at least as new as the command. With one that is too old, the command says so
+and fails.
+
 ## How old an answer is
 
 The first line says which commit the answer is about, and when guichet read it:

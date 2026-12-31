@@ -246,6 +246,7 @@ fn show_inbox(args: ShowInbox) -> Result<()> {
 
 /// Someone else's read is over by then, also if it failed without a word.
 const LONGEST_READ: Duration = Duration::from_secs(70);
+const BUSY_PAUSE: Duration = Duration::from_secs(2);
 
 fn show_pull(args: ShowPull) -> Result<()> {
     let shown = shown(args.brief, args.resolved, args.since)?;
@@ -255,7 +256,7 @@ fn show_pull(args: ShowPull) -> Result<()> {
         fresh: args.fresh,
         ..ReadRequest::default()
     };
-    match ask(&client()?, &request)? {
+    match ask(&client()?, &request, LONGEST_READ)? {
         Asked::Read { pull, .. } => print_pull(&pull, &shown, args.json),
         Asked::OtherCommit(why) => bail!("{why}"),
     }
@@ -268,9 +269,9 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         started: Instant,
     }
     impl World for Real {
-        fn ask(&mut self, latest: bool) -> Result<Asked> {
+        fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked> {
             self.request.latest = latest;
-            ask(&self.client, &self.request)
+            ask(&self.client, &self.request, time.min(LONGEST_READ))
         }
 
         fn pause(&mut self, time: Duration) {
@@ -322,15 +323,16 @@ fn shown(brief: bool, resolved: bool, since: Option<String>) -> Result<pr::Shown
     })
 }
 
-fn ask(client: &Client, request: &ReadRequest) -> Result<Asked> {
+fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<Asked> {
     let started = Instant::now();
     loop {
-        match client.post("pr", request)? {
+        let left = time.saturating_sub(started.elapsed());
+        match client.post_within("pr", request, left)? {
             ReadAnswer::Read { pull, waiting_for } => {
                 return Ok(Asked::Read { pull, waiting_for });
             }
-            ReadAnswer::Busy if started.elapsed() < LONGEST_READ => {
-                std::thread::sleep(Duration::from_secs(2));
+            ReadAnswer::Busy if started.elapsed() + BUSY_PAUSE < time => {
+                std::thread::sleep(BUSY_PAUSE);
             }
             ReadAnswer::Busy => bail!("guichet is still reading it for someone else"),
             ReadAnswer::OtherCommit { newest, read_at } => {

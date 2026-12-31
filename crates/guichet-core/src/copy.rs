@@ -166,9 +166,10 @@ pub struct ReadRequest {
 pub enum ReadAnswer {
     Read {
         pull: Box<PullCopy>,
-        /// What isn't finished yet, for a request that waits.
-        #[serde(default)]
-        waiting_for: Vec<String>,
+        /// What isn't finished yet, for a request that waits. A Worker that doesn't know such
+        /// requests leaves it out, which doesn't mean that all is finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_for: Option<Vec<String>>,
     },
     /// Its newest commit is another one than the one asked for.
     OtherCommit { newest: String, read_at: Timestamp },
