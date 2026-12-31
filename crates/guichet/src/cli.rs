@@ -2,6 +2,7 @@ use crate::client::Client;
 use crate::config::Config;
 use crate::inbox;
 use crate::pr;
+use crate::remind;
 use crate::session;
 use crate::topic;
 use crate::wait::{self, Asked, BUSY_PAUSE, Ended, World};
@@ -193,7 +194,8 @@ struct WaitForPull {
 
 /// Claim an issue, pull request or discussion before working on it
 ///
-/// Exits with 1 if someone else has it. Nothing on GitHub is changed.
+/// Exits with 1 if someone else has it. Nothing on GitHub is changed. For an issue or a
+/// discussion, it also prints the line that links it in a pull request.
 #[derive(Debug, usage_rs::Args)]
 struct StartWork {
     /// A link to it, or `owner/repository#7`
@@ -455,11 +457,12 @@ fn start(args: StartWork) -> Result<()> {
         by: worker(args.agent)?,
         take: args.take,
     };
-    match client()?.post("start", &request)? {
+    let answer: Started = client()?.post("start", &request)?;
+    match &answer {
         Started::Started { item } => println!("Started {item}. It is yours: {}", item.url()),
         Started::AlreadyYours { item } => println!("{item} is already yours: {}", item.url()),
         Started::Taken { item, claim } => {
-            println!("{item} is taken: {}", describe(&claim, Timestamp::now()));
+            println!("{item} is taken: {}", describe(claim, Timestamp::now()));
             println!("Don't work on it too. Use --take only if that work has stopped.");
             bail_exit!(1);
         }
@@ -468,6 +471,9 @@ fn start(args: StartWork) -> Result<()> {
              private repository that never sent a notification",
             request.link
         ),
+    }
+    if let Some(reminder) = remind::after_start(&answer) {
+        println!("{reminder}");
     }
     Ok(())
 }

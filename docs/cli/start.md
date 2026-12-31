@@ -5,7 +5,7 @@
 
 Claim an issue, pull request or discussion before working on it
 
-Exits with 1 if someone else has it. Nothing on GitHub is changed.
+Exits with 1 if someone else has it. Nothing on GitHub is changed. For an issue or a discussion, it also prints the line that links it in a pull request.
 
 ## Arguments
 - **`<LINK>`** — A link to it, or `owner/repository#7`

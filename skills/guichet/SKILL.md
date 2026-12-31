@@ -32,6 +32,15 @@ run it again before you have run `stop`, and ask the user if you can't tell whos
   if the user says so. Age alone doesn't end a claim, so an old one may be left
   over from a session that has ended. guichet can't tell, so ask.
 
+For an issue or a discussion, `start` also prints a line such as
+`Fixes https://github.com/example/widget/issues/7`. When you open a pull request that resolves the
+item, copy it into the description, on a line of its own. Use `Refs` instead of `Fixes` if the pull
+request does only a part. Don't use other words, such as "Requested in": nothing acts on them.
+
+GitHub doesn't show the pull request on a discussion, so reply there with a link to it, if you may
+write there. The merge doesn't close a discussion either, unless an action in the repository reads
+the line. So don't say that it will.
+
 Run `stop` when the work is finished or given up. Closing the item on GitHub ends the
 claim too, within about 30 minutes.
 

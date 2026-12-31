@@ -28,6 +28,25 @@ writes. [Work items](design-work-items.md#when-work-is-finished) has the details
 more to do after an answer, run `guichet start` again, so that the claim stays. With `--agent NAME`, run
 `stop --force` for your own claim first.
 
+## Link it in the pull request
+
+After you claim an issue or a discussion, `guichet start` prints the line that links it, ready
+to copy into the description of your pull request:
+
+```
+Started example/widget#7. It is yours: https://github.com/example/widget/discussions/7
+When you open a pull request that resolves it:
+  - put this on its own line in the description (`Refs` instead of `Fixes` if it does only a part):
+    Fixes https://github.com/example/widget/discussions/7
+  - then reply there with a link to the pull request
+```
+
+For an issue, it leaves out the reply, because GitHub shows a linked pull request there by itself.
+
+GitHub closes an issue when a pull request with `Fixes` is merged into the default branch, unless
+the repository has turned that off. It never does that for a discussion: someone has to close it, or
+an action in the repository that reads the line.
+
 ## If the other work has stopped
 
 Take it over with `start --take`, or end the claim with `stop --force`.
