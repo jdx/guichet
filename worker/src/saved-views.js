@@ -7,7 +7,7 @@ const filters = document.querySelector(".filters");
 
 function query(values) {
   const result = new URLSearchParams();
-  for (const field of ["owner", "search", "kind", "state", "since", "repository", "author", "label", "assignee", "bot"]) {
+  for (const field of ["owner", "search", "unread", "kind", "state", "since", "repository", "author", "label", "assignee", "bot"]) {
     const value = values.get(field)?.trim();
     if (value && !(value === "all" && (field === "kind" || field === "state" || field === "bot"))) result.set(field, value);
   }

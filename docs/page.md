@@ -305,6 +305,11 @@ Filter names and values stay in this browser's local storage, including after
 signing out. Anyone sharing this browser profile can read them. The shortcuts
 work even when local storage is disabled.
 
+Choose **Unread only** to hide updates you have marked read. **Mark read**
+applies to one item and **Mark page read** applies to the displayed results.
+The page and CLI share read status on this Worker. New timestamps show up
+as unread again. Opening a page or a link has no effect on GitHub notifications.
+
 Choose a kind or leave **All activity** selected to include pull requests and
 failed workflows on main in the same order. Those two sources rely on webhooks
 from the past seven days. Guichet shows the last pull request summary received

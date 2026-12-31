@@ -253,6 +253,7 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
             Some((
                 repo.id,
                 guichet_core::feed::Entry {
+                    receipt: None,
                     metadata: Some(guichet_core::feed::Metadata {
                         author: pull.user.as_ref().map(|u| u.login.clone()),
                         bot: pull

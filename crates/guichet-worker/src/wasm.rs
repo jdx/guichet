@@ -365,6 +365,10 @@ pub async fn api(
                 &crate::diff::submit(&needed_app(&host)?, &store, request(&body)?, clock()).await?,
             ),
             "/diff" => json(&crate::diff::answer(&needed_app(&host)?, request(&body)?).await?),
+            "/feed-read" => {
+                let page: Vec<guichet_core::feed::Receipt> = request(&body)?;
+                json(&store.mark_feed_read(&page).await?)
+            }
             "/feed" => {
                 needed_app(&host)?;
                 json(&crate::feed::answer(&store, request(&body)?, clock()).await?)

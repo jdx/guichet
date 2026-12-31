@@ -48,6 +48,7 @@ export async function activity(params, timeZone, read) {
   const fields = [["repository", "Repository", "owner/repo"], ["author", "Author", "Login"],
     ["label", "Label", "Exact name"], ["assignee", "Assignee", "Login"]];
   const extra = {};
+  const unread = params.get("unread") === "1";
   const bot = params.get("bot") || "all";
   if (bot !== "all") extra.bot = bot;
   const inputs = fields.map(([key, label, hint]) => {
@@ -61,6 +62,7 @@ export async function activity(params, timeZone, read) {
     <label>Updated since (UTC)<input name="since" type="date" value="${escape(since ?? "")}"></label>
     <label>Kind<select name="kind">${kinds}</select></label>
     <label>State<select name="state">${options}</select></label>
+    <label class="unread-only"><input type="checkbox" name="unread" value="1"${unread ? " checked" : ""}> Unread only</label>
     <details class="more-filters"${Object.keys(extra).length ? " open" : ""}>
       <summary>More filters</summary>
       <p class="note">Prefix a name with ! to exclude it. Only entries with known filter data can match.</p>
@@ -90,7 +92,7 @@ export async function activity(params, timeZone, read) {
   }
   let feed;
   try {
-    feed = await read({ ...extra, kind, owner, search, since: since && `${since}T00:00:00Z`, after,
+    feed = await read({ ...extra, ...(unread ? { unread: true } : {}), kind, owner, search, since: since && `${since}T00:00:00Z`, after,
       open: state === "open", unanswered: state === "unanswered" });
   } catch (error) {
     return send(503, `<p class="doubt">Unable to load activity. ${escape(error?.message ?? error)}</p>`);
@@ -109,6 +111,11 @@ export async function activity(params, timeZone, read) {
   ].filter(Boolean).join(" ");
   const source = ["all", "pull_request", "workflow"].includes(kind)
     ? '<p class="note">Pull requests and failed workflows on main come from the last seven days of webhooks. Missed deliveries can leave gaps.</p>' : "";
+  // Each form submits exactly the revisions that were on screen.
+  const mark = (marks, label, name) => `<form class="read-activity" method="post" action="/activity/read?${escape(params.toString())}">
+    <button name="marks" value="${escape(JSON.stringify(marks))}" aria-label="${escape(name)}">${label}</button></form>`;
+  const newItems = feed.entries.map(e => e.receipt).filter(r => r && !r.read);
+  const bulk = newItems.length ? mark(newItems, "Mark page read", "Mark this page read in guichet") : "";
   const rows = feed.entries.map((entry) => {
     const { repo, title, number, closed, updated, comments } = entry;
     const path = { issue: "issues", discussion: "discussions", pull_request: "pull", workflow: "actions/runs" }[entry.kind];
@@ -116,16 +123,20 @@ export async function activity(params, timeZone, read) {
     const label = entry.kind === "workflow" ? "Failed workflow" :
       `${closed ? "Closed" : "Open"} ${entry.kind.replace("_", " ")}`;
     const count = comments == null ? "" : ` · ${comments} comment${comments === 1 ? "" : "s"}`;
-    return `<li class="row"><a class="title" href="${escape(url)}"><bdi>${escape(title)}</bdi></a>
+    const receipt = entry.receipt;
+    const action = !receipt ? "" : receipt.read ? '<span class="meta">Read</span>'
+      : mark([receipt], "Mark read", "Mark " + repo + "#" + number + " read in guichet");
+    return `<li class="row"><a class="title" href="${escape(url)}">${receipt && !receipt.read ? '<span class="unread-dot" aria-label="Unread">●</span> ' : ""}<bdi>${escape(title)}</bdi></a>
       <span class="meta"><span class="kind${closed ? " closed" : ""}">${label}</span> · ${escape(repo)}#${number}${count}</span>
-      <time class="meta" datetime="${escape(updated)}">${date.format(new Date(updated))}</time></li>`;
+      <div class="activity-actions"><time class="meta" datetime="${escape(updated)}">${date.format(new Date(updated))}</time>${action}</div></li>`;
   });
   const more = new URLSearchParams({ kind, state, ...extra });
+  if (unread) more.set("unread", "1");
   if (owner) more.set("owner", owner);
   if (search) more.set("search", search);
   if (since) more.set("since", since);
   if (feed.next) more.set("after", feed.next);
   return send(200, coverage + source + (warning ? `<p class="doubt">${warning}</p>` : "")
-    + '<h2>Last updated</h2>' + (rows.length ? `<ul>${rows.join("")}</ul>` : '<p class="empty">No matching entries on this page.</p>')
+    + bulk + '<h2>Last updated</h2>' + (rows.length ? `<ul>${rows.join("")}</ul>` : '<p class="empty">No matching entries on this page.</p>')
     + (feed.next ? `<a class="button all" href="/activity?${escape(more)}">Older activity</a>` : ""));
 }

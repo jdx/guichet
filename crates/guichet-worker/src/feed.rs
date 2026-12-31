@@ -295,6 +295,7 @@ async fn update(
         .into_iter()
         .chain(latest)
         .map(|node| Entry {
+            receipt: None,
             metadata: Some(Metadata {
                 bot: node.author.as_ref().map(|a| a.kind == "Bot"),
                 author: node.author.map(|a| a.login),

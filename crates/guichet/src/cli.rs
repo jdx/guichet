@@ -931,6 +931,12 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
+    /// Only activity not yet marked read in guichet
+    #[usage(long)]
+    unread: bool,
+    /// Mark the returned page as read in guichet, leaving GitHub untouched
+    #[usage(long)]
+    mark_read: bool,
     /// Filter cached results by owner/repository. Prefix with ! to exclude
     #[usage(long)]
     repository: Option<String>,
@@ -996,6 +1002,7 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         args.since = args.since.or(view.since);
         args.open |= view.open;
         args.unanswered |= view.unanswered;
+        args.unread |= view.unread;
     }
     let since = match args
         .since
@@ -1006,6 +1013,7 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         _ => since(args.since)?,
     };
     let request = FeedRequest {
+        unread: args.unread,
         filters: guichet_core::feed::Filters {
             repository: args.repository,
             author: args.author,
@@ -1023,10 +1031,28 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         after: args.after,
     };
     let feed: Feed = client()?.post("feed", &request)?;
+    if (args.unread || args.mark_read) && !feed.tracks_reads {
+        bail!("the Worker does not support activity read tracking");
+    }
     if request.kind != feed.kind
         || (request.filters != Default::default() && feed.missing_metadata.is_none())
     {
         bail!("the Worker does not support this activity filter");
+    }
+    if args.mark_read {
+        let marks = feed
+            .entries
+            .iter()
+            .filter_map(|entry| entry.receipt.as_ref())
+            .filter(|r| !r.read)
+            .collect::<Vec<_>>();
+        if !marks.is_empty() {
+            let marked: usize = client()?.post("feed-read", &marks)?;
+            eprintln!(
+                "Marked {marked} of {} displayed updates read in guichet.",
+                marks.len()
+            );
+        }
     }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&feed)?);

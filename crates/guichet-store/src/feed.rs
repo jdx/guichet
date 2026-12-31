@@ -2,7 +2,7 @@
 use crate::{Store, database::sql, one, parse};
 use guichet_core::{
     TopicKind,
-    feed::{Coverage, Entry, EntryKind, Feed, FeedRequest, Freshness},
+    feed::{Coverage, Entry, EntryKind, Feed, FeedRequest, Freshness, Receipt},
 };
 use jdx_err::{Result, bail};
 use jiff::Timestamp;
@@ -20,6 +20,40 @@ pub struct Scan {
 }
 
 impl Store {
+    /// Match both the repository identity and exact update. An older tab can
+    /// never acknowledge a newer version. One transaction for the whole page.
+    pub async fn mark_feed_read(&self, page: &[Receipt]) -> Result<usize> {
+        if page.is_empty() || page.len() > 100 {
+            bail!("mark between one and 100 activity entries");
+        }
+        let entries = serde_json::to_string(page)?;
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "WITH marks AS (
+               SELECT r.repo, j.value->>'kind' AS kind, j.value->>'number' AS number,
+                      j.value->>'updated' AS updated
+               FROM json_each(?1) j JOIN feed_repositories r
+                 ON r.repo=(j.value->>'repo') AND r.github_id=(j.value->>'id'))
+             INSERT INTO feed_reads(repo,kind,number,updated)
+             SELECT repo,kind,number,updated FROM marks m WHERE
+               (kind IN ('issue','discussion') AND EXISTS (
+                 SELECT 1 FROM feed_entries e WHERE e.repo=m.repo AND e.kind=m.kind
+                   AND e.number=m.number AND e.updated=m.updated))
+               OR (kind='pull_request' AND EXISTS (
+                 SELECT 1 FROM activity_pulls p WHERE p.repo=m.repo AND p.number=m.number
+                   AND p.updated=m.updated AND p.closed IS NOT NULL))
+               OR (kind='workflow' AND EXISTS (
+                 SELECT 1 FROM workflow_results w WHERE w.repo=m.repo AND w.run=m.number
+                   AND w.updated*1000=m.updated AND w.failed=1))
+             ON CONFLICT(repo,kind,number) DO UPDATE SET updated=excluded.updated
+             WHERE feed_reads.updated<>excluded.updated RETURNING 1",
+                entries
+            )])
+            .await?;
+        Ok(rows[0].len())
+    }
+
     pub async fn needs_catalog(&self, now: Timestamp) -> Result<bool> {
         let rows = self.db.batch(&[sql!(
             "SELECT 1 FROM feed_catalog WHERE dirty IS NOT NULL OR checked IS NULL OR checked<=?1-600000",
@@ -333,7 +367,7 @@ impl Store {
             _ => (String::new(), "~".to_owned()),
         };
         statements.push(sql!(
-            "SELECT r.repo,
+            "SELECT r.repo,r.github_id,
                     CASE WHEN count(f.checked)=2 THEN min(f.checked) END AS checked,
                     CASE WHEN count(f.reconciled)=2 THEN min(f.reconciled) END AS reconciled,
                     (max(f.started IS NOT NULL OR f.dirty IS NOT NULL)
@@ -351,7 +385,8 @@ impl Store {
         macro_rules! window {
             ($scope:literal $(,$value:expr)?) => {
                 sql!(concat!("SELECT repo,kind,number,updated,closed,title,comments,
-                    CASE WHEN metadata_at=updated THEN metadata END AS metadata FROM feed_entries WHERE ",
+                    EXISTS(SELECT 1 FROM feed_reads m WHERE m.repo=e.repo AND m.kind=e.kind AND m.number=e.number AND m.updated=e.updated) AS was_read,
+                    CASE WHEN metadata_at=updated THEN metadata END AS metadata FROM feed_entries e WHERE ",
                     $scope, " (updated,repo,number,kind)<(?1,?2,?3,?4) AND updated>=?5
                     ORDER BY updated DESC,repo DESC,number DESC,kind DESC LIMIT 501"),
                     before.0,before.1,before.2,before.3,
@@ -377,6 +412,7 @@ impl Store {
             macro_rules! pulls {
                 ($scope:literal $(,$owner:expr)?) => {
                     sql!(concat!("SELECT p.repo,'pull_request' AS kind,p.number,p.updated,p.closed,p.title,c.reviewed,
+                            EXISTS(SELECT 1 FROM feed_reads m WHERE m.repo=p.repo AND m.kind='pull_request' AND m.number=p.number AND m.updated=p.updated) AS was_read,
                             CASE WHEN p.metadata_at=p.updated THEN p.metadata END AS metadata,
                             CASE WHEN c.updated>=p.updated OR (c.reviewed=1 AND p.comments=0)
                                  THEN NULL ELSE p.comments END AS comments
@@ -395,7 +431,9 @@ impl Store {
         if matches!(kind, Some("all" | "workflow")) {
             statements.push(sql!(
                 "SELECT repo,'workflow' AS kind,run AS number,updated*1000 AS updated,
-                   1 AS closed,name AS title,NULL AS comments FROM workflow_results
+                   1 AS closed,name AS title,NULL AS comments,
+                   EXISTS(SELECT 1 FROM feed_reads m WHERE m.repo=workflow_results.repo AND m.kind='workflow'
+                     AND m.number=workflow_results.run AND m.updated=workflow_results.updated*1000) AS was_read FROM workflow_results
                  WHERE failed=1 AND updated BETWEEN ?5 AND ?6
                   AND (updated*1000,repo,run,'workflow')<(?1,?2,?3,?4)
                   AND (?7 IS NULL OR substr(repo,1,instr(repo,'/')-1)=?7)
@@ -428,12 +466,13 @@ impl Store {
         #[derive(Deserialize)]
         struct State {
             repo: String,
+            github_id: u64,
             checked: Option<i64>,
             reconciled: Option<i64>,
             scanning: i64,
             failed: i64,
         }
-        let mut included = std::collections::HashSet::new();
+        let mut included = std::collections::HashMap::new();
         let mut stale = 0;
         let mut freshness = Freshness::default();
         let mut checked = None;
@@ -467,7 +506,7 @@ impl Store {
             // Allow 15 minutes for cron to reach the older list after it
             // becomes eligible for the 12-hour refresh.
             freshness.overdue += usize::from(age > 43_200_000 + 900_000);
-            included.insert(state.repo);
+            included.insert(state.repo, state.github_id);
             stale += usize::from(age > 900_000);
             checked = Some(time.min(checked.unwrap_or(time)));
             if let Some(scan) = state.reconciled {
@@ -483,6 +522,7 @@ impl Store {
         let search = request.search.as_ref().map(|q| q.to_lowercase());
         #[derive(Deserialize)]
         struct Item {
+            was_read: i64,
             repo: String,
             kind: EntryKind,
             number: u64,
@@ -508,7 +548,8 @@ impl Store {
         }
         for (i, item) in candidates.iter().take(500).enumerate() {
             let updated = Timestamp::from_millisecond(item.updated)?;
-            if included.contains(&item.repo)
+            if let Some(&id) = included.get(&item.repo)
+                && (!request.unread || item.was_read == 0)
                 && kind.is_none_or(|k| k == "all" || k == item.kind.name())
                 && (!request.open && !request.unanswered || item.closed == 0)
                 && request.since.is_none_or(|since| updated >= since)
@@ -536,6 +577,14 @@ impl Store {
                 }
                 if matched == Some(true) && (!request.unanswered || item.comments == Some(0)) {
                     entries.push(Entry {
+                        receipt: Some(Receipt {
+                            repo: item.repo.clone(),
+                            id,
+                            kind: item.kind,
+                            number: item.number,
+                            updated: item.updated,
+                            read: item.was_read != 0,
+                        }),
                         metadata,
                         repo: item.repo.clone(),
                         kind: item.kind,
@@ -561,6 +610,7 @@ impl Store {
             }
         }
         Ok(Feed {
+            tracks_reads: true,
             missing_metadata: Some(missing_metadata),
             kind: request.kind.clone(),
             checked: checked.map(Timestamp::from_millisecond).transpose()?,
@@ -792,6 +842,7 @@ mod tests {
         ready(store.activity_pull(
             2,
             &Entry {
+                receipt: None,
                 metadata: None,
                 repo: "example/b.rs".into(),
                 number: 152,
@@ -857,6 +908,7 @@ mod tests {
             ready(store.activity_pull(
                 id,
                 &Entry {
+                    receipt: None,
                     metadata: None,
                     repo: repo.into(),
                     number: 1,
