@@ -42,12 +42,14 @@ impl Store {
     /// didn't understand.
     pub async fn event(&self, name: &str, rings: Option<&[Ring]>, now: Timestamp) -> Result<()> {
         let mut statements = vec![sql!(
-            "INSERT INTO events (hour, name, arrived, unreadable) VALUES (?1, ?2, 1, ?3)
+            "INSERT INTO events (hour, name, arrived, unreadable, last_delivery) VALUES (?1, ?2, 1, ?3, ?4)
                  ON CONFLICT (hour, name) DO UPDATE SET arrived = arrived + 1,
-                   unreadable = unreadable + excluded.unreadable",
+                   unreadable = unreadable + excluded.unreadable,
+                   last_delivery = max(coalesce(last_delivery, ?4), ?4)",
             hour(now),
             name,
             i64::from(rings.is_none()),
+            now.as_millisecond(),
         )];
         if matches!(
             name,
@@ -105,12 +107,13 @@ impl Store {
             name: String,
             arrived: i64,
             unreadable: i64,
+            last_delivery: Option<i64>,
         }
         let results = self
             .db
             .batch(&[sql!(
                 "SELECT name, sum(iif(hour > ?1, arrived, 0)) AS arrived,
-                   sum(iif(hour > ?1, unreadable, 0)) AS unreadable
+                   sum(iif(hour > ?1, unreadable, 0)) AS unreadable, max(last_delivery) AS last_delivery
                  FROM events WHERE hour >= ?2 GROUP BY name ORDER BY arrived DESC, name",
                 hour(now - DAY),
                 hour(now - KEPT),
@@ -122,11 +125,13 @@ impl Store {
                 name,
                 arrived,
                 unreadable,
+                last_delivery,
             } = parse(row)?;
             counts.push(EventCount {
                 name,
                 arrived,
                 unreadable,
+                last_delivery: last_delivery.map(Timestamp::from_millisecond).transpose()?,
             });
         }
         Ok((!counts.is_empty()).then_some(Events { counts }))
@@ -166,7 +171,13 @@ mod tests {
         let (check, status) = ("check_run".to_string(), "status".to_string());
         let all = vec![(check.clone(), 2, 1), (status.clone(), 1, 0)];
         assert_eq!(events(3 * hour), Some(all));
-        let later = vec![(check.clone(), 2, 1), (status.clone(), 0, 0)];
+        let latest = ready(store.events(at(25 * hour))).unwrap().unwrap();
+        assert_eq!(latest.counts[0].last_delivery, Some(at(2 * hour + 5)));
+        assert_eq!(latest.counts[1].last_delivery, Some(at(0)));
+        ready(store.event("check_run", Some(&[]), at(2 * hour + 2))).unwrap();
+        let latest = ready(store.events(at(25 * hour))).unwrap().unwrap();
+        assert_eq!(latest.counts[0].last_delivery, Some(at(2 * hour + 5)));
+        let later = vec![(check.clone(), 3, 1), (status.clone(), 0, 0)];
         assert_eq!(events(25 * hour), Some(later));
         assert_eq!(
             events(100 * hour),

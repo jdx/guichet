@@ -785,6 +785,13 @@ fn print_status(status: &Status, now: Timestamp) {
         if let Some(at) = feeds.last_event_hour {
             println!("  Last event    hour starting {at}");
         }
+        if let Some(sample) = &feeds.webhook_refresh {
+            println!(
+                "  Webhook lag   {} ms (refreshed {})",
+                sample.latency_ms,
+                ago(sample.refreshed, now)
+            );
+        }
         println!(
             "  Queue         {}",
             if feeds.queue_bound {
@@ -805,8 +812,15 @@ fn print_status(status: &Status, now: Timestamp) {
             "Events          {} in the last 24 hours{unreadable}",
             sum(|count| count.arrived)
         );
-        for count in counts.iter().filter(|count| count.arrived > 0) {
-            println!("  {:<27} {}", count.name, count.arrived);
+        for count in counts
+            .iter()
+            .filter(|count| count.arrived > 0 || count.last_delivery.is_some())
+        {
+            let last = count
+                .last_delivery
+                .map(|at| format!("  last {at}"))
+                .unwrap_or_default();
+            println!("  {:<27} {}{last}", count.name, count.arrived);
         }
     }
     println!();

@@ -36,11 +36,12 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const status = async () => {
     const response = await fetch(`${url}/status`, { headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` } });
     assert.equal(response.status, 200);
-    return (await response.json()).feeds;
+    return response.json();
   };
   const check = await fetch(`${url}/__scheduled`);
   assert.equal(check.status, 200, await check.text());
-  const initial = await status();
+  const { feeds: initial } = await status();
+  assert.equal(initial.webhook_refresh, null);
   assert.equal(initial.queue_bound, true);
   assert.equal(initial.catalog_overdue, false);
   assert.deepEqual([initial.repositories, initial.pending, initial.backfilled], [999, 999, 0]);
@@ -75,7 +76,13 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal(event.status, 204);
   await until((feed) => feed.entries.some((entry) => entry.title === "Edited"));
   github.down = true;
-  const progress = await status();
+  const { feeds: progress, events } = await status();
+  const delivery = events.counts.find((event) => event.name === "issues").last_delivery;
+  assert.ok(delivery);
+  const { delivered, refreshed, latency_ms } = progress.webhook_refresh;
+  assert.equal(delivered, delivery);
+  assert.equal(latency_ms, Date.parse(refreshed) - Date.parse(delivered));
+  assert.ok(latency_ms >= 10000);
   assert.deepEqual([progress.pending, progress.backfilled, progress.failed], [998, 1, 0]);
   assert.ok(progress.last_reconciled && progress.last_event_hour);
   for (const open of [true, false]) {

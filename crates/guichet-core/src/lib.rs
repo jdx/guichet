@@ -112,6 +112,8 @@ pub struct EventCount {
     pub arrived: i64,
     /// How many of them guichet didn't understand.
     pub unreadable: i64,
+    /// Latest delivery in the retained seven days, including unreadable events.
+    pub last_delivery: Option<Timestamp>,
 }
 
 /// What `scripts/independent-check` found when it compared guichet with GitHub.
@@ -205,6 +207,14 @@ pub fn ago(then: Timestamp, now: Timestamp) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
+/// The last successful feed check that cleared a webhook wake.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct WebhookRefresh {
+    pub delivered: Timestamp,
+    pub refreshed: Timestamp,
+    pub latency_ms: i64,
+}
+
 /// Public repository activity is independent of personal notification coverage.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct FeedStatus {
@@ -222,6 +232,7 @@ pub struct FeedStatus {
     pub last_reconciled: Option<Timestamp>,
     /// Start of the latest UTC hour with an issue or discussion event.
     pub last_event_hour: Option<Timestamp>,
+    pub webhook_refresh: Option<WebhookRefresh>,
     /// Whether the Worker has the producer binding. Delivery is independent.
     pub queue_bound: bool,
 }

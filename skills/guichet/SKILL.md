@@ -248,7 +248,10 @@ answer, not a crash.
 With a GitHub App, check `guichet status --json` under `feeds` for repository counts,
 pending refreshes, failures and the last full scan. Backfilled repositories can have
 pending changes. `queue_bound` only reports a producer binding. Feed progress is
-independent of `Sure` and the exit code.
+independent of `Sure` and the exit code. See `events.counts[].last_delivery` for
+the latest delivery per event type in the past week and `feeds.webhook_refresh`
+for the last successful refresh that cleared an event, including `latency_ms`.
+The scheduled check can also do that refresh.
 
 ## In a sandbox
 

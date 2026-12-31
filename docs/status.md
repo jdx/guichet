@@ -54,6 +54,12 @@ the issues and discussions of the public repositories in its saved catalog.
   Other repositories can be further behind.
 - **Last event** gives the UTC hour of the latest recorded issue, discussion or
   related comment event. This includes comments on pull requests.
+- **Webhook lag** measures milliseconds from the latest delivery in a group
+  of changes to the successful feed refresh that cleared it. It includes the
+  ten-second wait for GitHub and any retries. The queue or the scheduled check
+  can do the refresh. This measures a saved check, not when GitHub first
+  returned a particular edit. JSON gives the latest sample under
+  `feeds.webhook_refresh` as `delivered`, `refreshed` and `latency_ms`.
 - **Queue** says whether the Worker has a producer binding. It can't tell whether
   a consumer is running or messages are being delivered. Scheduled checks also
   pick up pending refreshes.
@@ -67,10 +73,15 @@ to an hour more or less:
 
 ```text
 Events          1280 in the last 24 hours
-  check_run                   1104
-  issue_comment               97
-  pull_request                79
+  check_run                   1104  last 2026-01-01T09:15:00Z
+  issue_comment               97  last 2026-01-01T09:10:12Z
+  pull_request                79  last 2026-01-01T09:02:15Z
 ```
+
+The last delivery time for each event type includes unreadable events and
+goes back seven days, even when the day's count is zero. In JSON this is
+`events.counts[].last_delivery`. Older counts recorded before the Worker began
+tracking exact times have no timestamp until another event arrives.
 
 Events can trigger refreshes of pull requests, issues and discussions.
 No notification depends on them, so they don't count
