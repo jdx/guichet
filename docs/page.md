@@ -142,11 +142,12 @@ With [Workflow run events](start.md#events) enabled, the inbox links to failed
 GitHub Actions runs on `main` in public repositories selected for the GitHub App.
 It covers pushes, scheduled runs and manual runs. The list includes timeouts,
 startup failures and runs requiring action. In `guichet inbox --json`, see
-`failures.rows`.
+`failures.rows`. When a repository access check hides results, `failures` is `null`.
 
-Only the latest completion received per workflow counts. A successful rerun
-clears a failure. A newer cancelled or skipped run also replaces the old result.
-Failures disappear after seven days. This list relies on webhook deliveries
+For each workflow, guichet uses the highest completed run number it has seen
+and the highest completed attempt of that run. A successful retry of that run
+clears the failure. Retrying an older run does not. A newer cancelled or skipped run also replaces the old result.
+Failures disappear seven days after GitHub's update time for the run. This list relies on webhook deliveries
 after guichet discovers the repository. A missed event can leave a failure
 missing or out of date. Check GitHub Actions to confirm the current state.
 

@@ -35,7 +35,9 @@ export function page(row, timeZone, settings, now = Date.now() / 1000) {
 
 /** The same for `guichet inbox`, as JSON. */
 export function inbox(row, timeZone, settings, now = Date.now() / 1000) {
-  return view(row, now, timeZone, settings);
+  const result = view(row, now, timeZone, settings);
+  if (row.failures === null) result.failures = null;
+  return result;
 }
 
 /** For when the lists can't be read. `error` is for whoever signed in. */
@@ -514,8 +516,10 @@ export function render(row, now, timeZone, nonce, settings = {}) {
 
   const section = (id, name, body) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}</h2>${body}</section>` : "");
   const deploys = listRows("deployments", deployments, deploymentRow);
-  const failed = listRows("failures", failures, ({ runId, url, title, meta }) =>
-    `<div class="row" id="failure-${runId}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span></div>`);
+  const failed = listRows("failures", failures, ({ runId, url, title, meta, name, attempt }) => {
+    const details = inspect(title, "Failed on main", { Repository: name, Run: String(runId), Attempt: String(attempt) });
+    return `<div class="row" id="failure-${runId}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${details}</div>`;
+  });
   const waits = (waiting.reports ? reportsRow(waiting.reports) : "") + listRows("waiting", waiting, waitingRow);
   const merge = listRows("ready", ready, readyRow) + (ready.approve ? approveButton(ready.approve) : "");
   const running = listRows("ci", ci, ciRow);

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NOW, SETTINGS, STATES, at, deployment, deploys, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { deploymentSite, waitingDeployments } from "./src/deployments.js";
-import { approvalPage, approveLink, doubts, holes, render, renderError, stuckHours, view } from "./src/page.js";
+import { approvalPage, approveLink, doubts, holes, inbox, render, renderError, stuckHours, view } from "./src/page.js";
 import { activity } from "./src/activity.js";
 
 const html = (row, settings = SETTINGS) => render(row, NOW, "America/Chicago", "n", settings);
@@ -18,6 +18,10 @@ const text = (page) => page.replace(/<[^>]+>/g, "|").replaceAll("&#39;", "'");
 test("checking repository access cannot look like an empty inbox", () => {
   const page = html(row({ failures: null }));
   assert.match(page, /Failed workflows are hidden/);
+  assert.equal(inbox(row({ failures: null }), "UTC", {}, NOW).failures, null);
+  assert.equal(inbox(row({ failures: [] }), "UTC", {}, NOW).failures.count, 0);
+  const failed = html(row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW }] }));
+  assert.match(part(failed, "failure-123"), /class="inspect"/);
   assert.doesNotMatch(headline(page), /Nothing needs you/);
 });
 
