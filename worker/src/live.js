@@ -280,9 +280,10 @@ document.addEventListener("keydown", (event) => {
   }
   if (!choices.length) return;
   const current = choices.findIndex((button) => button.parentElement.classList.contains("selected"));
-  if (event.key === "j" || event.key === "k") {
+  const key = event.key.toLowerCase();
+  if (key === "j" || key === "k") {
     event.preventDefault();
-    const next = choices[Math.max(0, Math.min(choices.length - 1, current + (event.key === "j" ? 1 : -1)))];
+    const next = choices[Math.max(0, Math.min(choices.length - 1, current + (key === "j" ? 1 : -1)))];
     select(next);
     next.parentElement.querySelector("a").focus({ preventScroll: true });
     next.parentElement.scrollIntoView({ block: "nearest" });

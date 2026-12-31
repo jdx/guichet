@@ -94,7 +94,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const world = await visit(t, many(12));
     const { run, until } = world.tab;
     const title = 'document.querySelector("#detail h3")?.textContent';
-    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "J", bubbles: true }))`);
     assert.equal(await run(title), "Example 2");
     await run('document.querySelector("#w11 .inspect").click()');
     world.items = [item(20), ...world.items.map((it) => it.id === 11 ? item(11, { title: "<new>" }) : it)];
