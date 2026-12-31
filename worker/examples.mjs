@@ -84,6 +84,8 @@ export function pull(number, change = {}) {
     why: [],
     updated: at(NOW - age),
     approved: false,
+    auto_merge: false,
+    merges_itself: false,
     onto: null,
     size: { additions: 41, deletions: 9 },
     release: false,
@@ -124,6 +126,7 @@ const CI = [
 const REST = [
   pull(2240, { title: "feat: ask before a large download", state: "settling", why: ["reviewer is still reviewing"] }),
   pull(424, { repo: "example/lathe", title: "feat: start faster", state: "settled", why: ["it has a conflict", "2 checks still running"] }),
+  pull(2241, { title: "fix: keep the order of tasks", state: "settled", why: ["1 check still running", "it merges by itself, because auto-merge is on"], auto_merge: true, merges_itself: true }),
 ];
 const WORK = [
   { name: "example/widget#2229", url: "https://github.com/example/widget/issues/2229", by: { agent: "claude", session: "0b5c" }, since: at(NOW - 25 * MINUTE) },

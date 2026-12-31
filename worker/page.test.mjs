@@ -297,7 +297,7 @@ test("a stack that is too long for one approval leads to the whole list", () => 
 test("what isn't ready says why", () => {
   const page = html(STATES.normal);
   assert.match(text(part(page, "pr-example/lathe#409")), /failed: test \(windows-latest\), and nobody has worked on it for 5 h\|/);
-  assert.match(text(page), /2 other pull requests of yours, not ready yet.*#2240 · reviewer is still reviewing/);
+  assert.match(text(page), /3 other pull requests of yours, not ready yet, or merging by itself.*#2240 · reviewer is still reviewing/);
   assert.match(text(part(page, "pr-example/lathe#422")), /example\/lathe#422 · 2 checks still running/);
   // What needs more than CI isn't there.
   const [ci] = /<section id="s-ci">.*?<\/section>/.exec(page);
@@ -336,7 +336,28 @@ test("the page shows how it knows that nothing is missing", () => {
 test("`guichet inbox --json` says the state of each pull request", () => {
   const { ready, ci, stuck, rest } = view(STATES.normal, NOW, "America/Chicago", SETTINGS);
   const states = (list) => list.rows.map(({ state }) => state);
-  assert.deepEqual([ready, ci, stuck, rest].map(states), [Array(5).fill("ready"), ["settled", "settled"], ["settled"], ["settling", "settled"]]);
+  assert.deepEqual([ready, ci, stuck, rest].map(states), [Array(5).fill("ready"), ["settled", "settled"], ["settled"], ["settling", "settled", "settled"]]);
+});
+
+test("what merges by itself stays behind the line, with the reason", () => {
+  const why = ["1 check still running", "it merges by itself, because auto-merge is on"];
+  const itself = (number) => pull(number, { state: "settled", why, auto_merge: true, merges_itself: true });
+  const page = (rest) => html(row({ pulls: pulls({ rest }) }));
+  const one = page([itself(1)]);
+  assert.equal(headline(one), "Nothing needs you");
+  assert.match(text(one), /1 other pull request of yours, merging by itself.*#1 · 1 check still running · it merges by itself, because auto-merge is on/);
+  assert.match(one, /data-status="Merges by itself"/);
+  assert.match(text(page([itself(1), itself(2)])), /2 other pull requests of yours, merging by themselves/);
+  const unready = pull(3, { state: "settled", why: ["made up"] });
+  assert.match(text(page([itself(1), unready])), /2 other pull requests of yours, not ready yet, or merging by itself/);
+  assert.match(text(page([unready])), /1 other pull request of yours, not ready yet\|/);
+
+  // One that waits for the user's approval keeps its place and its link.
+  const all = { ready: [pull(4, { auto_merge: true })], ci: [pull(5, { auto_merge: null })], stuck: [pull(6, { auto_merge: true, why: ["it has a conflict"] })], rest: [itself(1)] };
+  const seen = view(row({ pulls: pulls(all) }), NOW, "America/Chicago", SETTINGS);
+  assert.equal(seen.ready.rows[0].next.url, confirm(4));
+  assert.deepEqual([seen.ready, seen.ci, seen.stuck, seen.rest].map(({ rows }) => rows[0].auto_merge), [true, null, true, true]);
+  assert.equal(seen.rest.rows[0].merges_itself, true);
 });
 
 test("`guichet inbox` gets the same lists as the page", () => {

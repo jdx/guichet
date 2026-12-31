@@ -32,8 +32,13 @@ pub fn text(pull: &PullCopy, approval: &Approval, shown: &Shown, now: Timestamp)
     out.push(format!("{}\n  {}", pull.url, pull.title));
     let draft = if pull.draft { ", draft" } else { "" };
     let review = pull.review.as_deref().unwrap_or("none required");
+    let auto_merge = match pull.auto_merge {
+        Some(true) if pull.is_open() => " auto-merge: on;",
+        None if pull.is_open() => " auto-merge: unknown;",
+        _ => "",
+    };
     out.push(format!(
-        "{}{draft}; merge: {}, {}; review: {}; {} -> {}",
+        "{}{draft}; merge: {}, {};{auto_merge} review: {}; {} -> {}",
         words(&pull.state),
         words(&pull.mergeable),
         words(&pull.merge_state),
@@ -237,7 +242,7 @@ mod tests {
         serde_json::from_value(json!({
             "read_at": time(0), "repo": "example/widget", "number": 7, "title": "Add a lever",
             "url": "https://github.com/example/widget/pull/7", "state": "OPEN", "draft": true,
-            "mergeable": "MERGEABLE", "merge_state": "BLOCKED", "review": "REVIEW_REQUIRED",
+            "mergeable": "MERGEABLE", "merge_state": "BLOCKED", "review": "REVIEW_REQUIRED", "auto_merge": false,
             "branch": "topic", "onto": "main", "head": "abcdef0123456789", "head_at": time(-60),
             "updated_at": time(-60),
             "checks": [check("lint", "SUCCESS", true), check("deploy", "QUEUED", false), check("test", "TIMED_OUT", true)],
@@ -301,6 +306,29 @@ THREADS: 1 open, 1 resolved; REVIEWS with text or a verdict: 1; COMMENTS: 1
         assert_eq!(hint(&unknown, 61), " with --fresh.");
         unknown.checks.clear();
         assert_eq!([4, 10].map(|s| hint(&unknown, s)), [" in 6 seconds.", "."]);
+    }
+
+    #[test]
+    fn the_state_line_says_if_it_merges_by_itself() {
+        let line = |auto_merge, state: &str| {
+            let text = shown(|pull, shown| {
+                (pull.auto_merge, pull.state) = (auto_merge, state.into());
+                shown.brief = true;
+            });
+            text.lines().nth(3).unwrap().to_string()
+        };
+        let with = |auto: &str| {
+            format!(
+                "open, draft; merge: mergeable, blocked;{auto} review: review required; topic -> main"
+            )
+        };
+        assert_eq!(line(Some(true), "OPEN"), with(" auto-merge: on;"));
+        assert_eq!(line(Some(false), "OPEN"), with(""));
+        // From a copy or a Worker that is too old.
+        assert_eq!(line(None, "OPEN"), with(" auto-merge: unknown;"));
+        for auto_merge in [Some(true), None] {
+            assert!(!line(auto_merge, "MERGED").contains("auto-merge"));
+        }
     }
 
     #[test]

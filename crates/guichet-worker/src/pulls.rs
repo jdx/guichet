@@ -213,6 +213,8 @@ struct PullRequest {
     author_association: String,
     mergeable: Option<bool>,
     mergeable_state: Option<String>,
+    #[serde(default, deserialize_with = "copy::is_there")]
+    auto_merge: Option<bool>,
     head: Head,
     base: Base,
     #[serde(flatten)]
@@ -299,15 +301,21 @@ async fn look(
     let only_ci = blockers.iter().all(is_ci) && talk.blockers.is_empty();
     let ready = only_ci && blockers.is_empty();
     let state = pull.mergeable_state.as_deref();
+    // Without the approval, GitHub would say that merging is blocked. It can also have been taken
+    // back where nothing requires it.
+    let mut needs_approval = only_ci.then_some(checks.approved == Some(false));
     if only_ci && state == Some("blocked") {
         let branch = &pull.base.branch;
         let threads = talk.threads > 0;
         let approved = review == Some("APPROVED");
-        let why = blocked(
+        let (why, requires_approval) = blocked(
             github, &at.repo, branch, &checks, threads, approved, settings,
         )
         .await?;
         blockers.extend(why);
+        if requires_approval && checks.approved != Some(true) {
+            needs_approval = Some(true);
+        }
     }
     if only_ci && pull.author_association != "OWNER" {
         let repo = &pull.base.repo.full_name;
@@ -330,7 +338,7 @@ async fn look(
         let still = follow(github, &path, answer.header("etag")).await?;
         let facts = |p: &PullRequest| {
             let merge = (p.mergeable, p.mergeable_state.clone());
-            (p.head.sha.clone(), p.updated_at, merge)
+            (p.head.sha.clone(), p.updated_at, merge, p.auto_merge)
         };
         if still.status != 304 && facts(&read(&still)?) != facts(&pull) {
             blockers.push(changed());
@@ -371,6 +379,8 @@ async fn look(
         onto,
         finished: checks.finished,
         approved: checks.approved == Some(true),
+        needs_approval,
+        auto_merge: pull.auto_merge,
         reviewers: checks.reviewers,
         checks: blockers,
         talk,
@@ -720,7 +730,8 @@ fn unfinished(name: &str, run: &CheckRun) -> Option<Blocker> {
 
 /// GitHub doesn't allow merging, although no check has failed. That is fine if only the
 /// user's approval or a check that is still running is missing. Any rule that could be another
-/// reason counts as one, because GitHub doesn't say which it is.
+/// reason counts as one, because GitHub doesn't say which it is. Also whether the user's approval is
+/// required, which is only sure if there is no such reason.
 async fn blocked(
     github: &impl GitHub,
     repo: &str,
@@ -729,7 +740,7 @@ async fn blocked(
     has_threads: bool,
     is_approved: bool,
     settings: &Settings<'_>,
-) -> Result<Option<Blocker>> {
+) -> Result<(Option<Blocker>, bool)> {
     #[derive(Deserialize)]
     struct Rule {
         #[serde(rename = "type")]
@@ -748,7 +759,7 @@ async fn blocked(
         require_code_owner_review: bool,
         require_last_push_approval: bool,
     }
-    let blocked = |why: String| Ok(Some(Blocker::Blocked(why)));
+    let blocked = |why: String| Ok((Some(Blocker::Blocked(why)), false));
     let hasnt_passed = |name: &str| blocked(format!("the required check {name} hasn't passed"));
     let is_running = !checks.unfinished.is_empty();
     // A job only shows up on GitHub once those that it needs have ended.
@@ -839,7 +850,7 @@ async fn blocked(
     if !approval && !awaited && missing.is_none() {
         return unexplained();
     }
-    Ok(missing.map(Blocker::CheckMissing))
+    Ok((missing.map(Blocker::CheckMissing), approval))
 }
 
 /// A branch's name as a part of a path.
@@ -2362,6 +2373,61 @@ mod tests {
             assert_eq!(world.with_app(0).0, Settled);
             assert_eq!(world.pulls(0).ci.len() == 1, is_ci);
         }
+    }
+
+    #[test]
+    fn auto_merge_takes_it_off_the_lists_unless_the_user_has_to_approve() {
+        let on = json!({ "auto_merge": { "merge_method": "squash" } });
+        // Whether it is ready, has only CI left or is with the others.
+        let lists = |auto: &Value, required: &[&str], checks: &[&Value]| {
+            let world = World::new();
+            world.change(PULL, auto.clone());
+            if !required.is_empty() {
+                world.change(PULL, json!({ "mergeable_state": "blocked" }));
+                let required = required.iter().map(|name| json!({ "context": name }));
+                let required = required.collect::<Vec<_>>();
+                let rule = json!({ "type": "required_status_checks", "parameters":
+                    { "required_status_checks": required } });
+                world.answer(RULES, json!([rule]));
+            }
+            let mut checks: Vec<_> = checks.iter().map(|check| (*check).clone()).collect();
+            checks.push(rabbit(Some("success"), "Finished"));
+            world.answer(RUNS, runs(&checks));
+            world.state();
+            let all = world.pulls(5);
+            for pull in &all.rest {
+                let fails = pull.why.iter().any(|why| why.starts_with("failed"));
+                assert_eq!(pull.merges_itself, !fails);
+            }
+            [&all.ready, &all.ci, &all.rest].map(Vec::len)
+        };
+        let approval = |conclusion| run("example-app", APPROVAL_CHECK, conclusion, "");
+        let (passed, running) = (test_run(Some("success")), test_run(None));
+        const IN_READY: [usize; 3] = [1, 0, 0];
+        const IN_CI: [usize; 3] = [0, 1, 0];
+        const IN_REST: [usize; 3] = [0, 0, 1];
+
+        assert_eq!(lists(&on, &[], &[&passed]), IN_REST);
+        assert_eq!(lists(&on, &["test"], &[&running]), IN_REST);
+        // It is off, or GitHub doesn't say.
+        for auto in [json!({ "auto_merge": null }), json!({})] {
+            assert_eq!(lists(&auto, &[], &[&passed]), IN_READY);
+            assert_eq!(lists(&auto, &["test"], &[&running]), IN_CI);
+        }
+        let failed = test_run(Some("failure"));
+        assert_eq!(lists(&on, &[], &[&failed]), IN_REST);
+
+        // The user hasn't approved it, or took the approval back.
+        let both = ["test", APPROVAL_CHECK];
+        assert_eq!(lists(&on, &both, &[&passed]), IN_READY);
+        assert_eq!(lists(&on, &both, &[&running]), IN_CI);
+        let back = approval(Some("failure"));
+        assert_eq!(lists(&on, &both, &[&passed, &back]), IN_READY);
+        assert_eq!(lists(&on, &[], &[&passed, &back]), IN_READY);
+        // They have.
+        let given = approval(Some("success"));
+        assert_eq!(lists(&on, &both, &[&running, &given]), IN_REST);
+        assert_eq!(lists(&on, &[], &[&passed, &given]), IN_REST);
     }
 
     #[test]

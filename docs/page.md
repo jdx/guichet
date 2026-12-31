@@ -110,6 +110,16 @@ that haven't begun. The exception is if [guichet can't see](design-work-items.md
 that a review is required. One with a failed check, a conflict or a rule
 in the way isn't in this list. It is stuck, or behind the line with those that aren't ready.
 
+**With GitHub's auto-merge on,** a pull request needs nothing from you once it is ready or has only CI
+left. So it is behind the line with the others, with the reason "it merges by itself, because auto-merge is
+on". It stays in its list if it still needs [your approval](#link-to-approvals), or if guichet doesn't
+know. With a failed check, a conflict or an open finding, it is treated like any other. If GitHub
+[sends events](start.md#events), guichet looks again within about two minutes of auto-merge being turned
+on or off, and otherwise at the next look, which can take half an hour.
+
+In `guichet inbox --json`, each of your pull requests has `auto_merge`: `true`, `false`, or `null` if guichet
+doesn't know. Those behind the line have `merges_itself` too, which is `true` if that is why they are there.
+
 In `guichet inbox --json`, each pull request has a `state`: `working`, `settling`, `settled` or
 `ready`. [Work items](design-work-items.md#the-users-pull-requests) says what they mean. `settled` alone doesn't
 mean that only CI is left: those are in the list `ci`.

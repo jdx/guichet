@@ -178,8 +178,11 @@ a conflict or a rule on GitHub is another reason, so it isn't in this list then.
 others is in it if each of them is ready or in it too. After 45 minutes without a look, it leaves the list, because
 a check can have failed since.
 
+**One that merges by itself** is in neither the list of the ready ones nor the one with only CI left,
+because it needs nothing from the user. [Auto-merge](#auto-merge) has the rules.
+
 The page lists the ready ones, those with only CI left and the stuck ones, and the others behind a
-line, with the reasons why they aren't ready. `guichet inbox --json` has the state of each.
+line, with the reasons why they are there. `guichet inbox --json` has the state of each.
 
 One with the label `release` is in none of these lists. The page only counts them. guichet knows
 the label after its first look, so a new one can be behind the line for some minutes.
@@ -218,6 +221,27 @@ which guichet doesn't have. With [an app](design-catching.md#the-app-for-lookups
 review is still required, whatever requires it. Without one, guichet can't see a review that the older
 protection requires next to `owner-approval` or to a check that is still running. Then a pull request may
 be listed as ready, or with only CI left, too early. Require reviews with a ruleset there.
+
+### Auto-merge
+
+The answer with which each look begins also says whether GitHub's auto-merge is on. It takes no permission
+and no further request. guichet takes a pull request off the lists only if it is sure of both:
+
+- **Auto-merge is on.** If the answer doesn't say, that is unknown.
+- **The user doesn't have to approve it anymore.** Agents turn on auto-merge for their own pull requests
+  where the check `owner-approval` is required, and GitHub then waits for the user. So one stays in its
+  list, with the link to approve it, while that check is required and hasn't passed. The same goes for
+  an approval that the user took back.
+
+This only concerns pull requests that are ready or have only CI left. With anything else in the way,
+GitHub won't finish it, so it is stuck or behind the line for the same reasons as without auto-merge.
+One on top of a pull request that merges by itself isn't worse off for that.
+
+GitHub doesn't count turning it on or off as an update of the pull request, so the search doesn't notice.
+But it sends the event `pull_request`, and then guichet looks at that pull request again. Without events,
+it notices at the next look.
+
+If GitHub doesn't merge one although nothing is left, guichet doesn't notice. It stays behind the line.
 
 ### Review bots
 

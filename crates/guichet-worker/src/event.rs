@@ -9,6 +9,8 @@ use serde::de::IgnoredAny;
 
 #[derive(Deserialize)]
 struct Event {
+    #[serde(default)]
+    action: Option<String>,
     repository: Option<Repository>,
     pull_request: Option<Numbered>,
     /// A pull request too, if someone wrote a comment there.
@@ -69,6 +71,16 @@ fn deploys(event: &Event) -> Option<&str> {
     is_deploy.then_some(&repository.full_name)
 }
 
+/// The pull request whose auto-merge was turned on or off. That doesn't count as an update of it, so
+/// the search doesn't find it.
+fn auto_merge(event: &Event) -> Option<(&str, u64)> {
+    let action = event.action.as_deref()?;
+    let repository = event.repository.as_ref().filter(|r| !r.private)?;
+    let is_it = matches!(action, "auto_merge_enabled" | "auto_merge_disabled");
+    let pull = event.pull_request.as_ref().filter(|_| is_it)?;
+    Some((&repository.full_name, pull.number))
+}
+
 /// What an event is about. Empty if it is about something else, or if the
 /// repository is private.
 fn rings(event: Event) -> Vec<Ring> {
@@ -107,6 +119,8 @@ fn event(body: &str) -> Result<Event> {
 pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Result<()> {
     let event = event(body);
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
+    let auto_merge = event.as_ref().ok().and_then(auto_merge);
+    let auto_merge = auto_merge.map(|(repo, number)| (repo.to_string(), number));
     let (rings, unreadable) = match event.map(rings) {
         Ok(rings) => (Some(rings), None),
         Err(err) => (None, Some(err)),
@@ -114,6 +128,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     store.event(name, rings.as_deref(), now).await?;
     if let Some(repo) = deploys {
         store.deploy_changed(&repo, now).await?;
+    }
+    if let Some((repo, number)) = auto_merge {
+        store.look_again(&repo, number, now).await?;
     }
     unreadable.map_or(Ok(()), Err)
 }
@@ -200,6 +217,33 @@ mod tests {
                 };
                 assert_eq!(repos, expected, "{body}");
             }
+        }
+    }
+
+    #[test]
+    fn auto_merge_makes_guichet_look() {
+        use guichet_store::Found;
+        let at = |second| Timestamp::from_second(second).unwrap();
+        for (action, private, expected) in [
+            ("auto_merge_enabled", false, 1),
+            ("auto_merge_disabled", false, 1),
+            ("auto_merge_enabled", true, 0),
+            ("labeled", false, 0),
+        ] {
+            let store = Store::in_memory().unwrap();
+            let found = Found {
+                repo: "example/widget".into(),
+                number: 7,
+                title: "Example".into(),
+                updated_at: at(100),
+            };
+            ready(store.searched(&[found], false, at(1000), at(9000))).unwrap();
+            let due = |second| ready(store.due_pulls(at(second), 9)).unwrap();
+            ready(store.pull_failed(&due(1000)[0], "made up", at(5000))).unwrap();
+            let body = json!({ "action": action, "pull_request": { "number": 7 },
+                "repository": { "id": 1, "full_name": "example/widget", "private": private } });
+            ready(take(&store, "pull_request", &body.to_string(), at(2000))).unwrap();
+            assert_eq!(due(2060).len(), expected, "{body}");
         }
     }
 

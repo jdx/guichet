@@ -230,7 +230,7 @@ const unapproved = ({ url, approved, below }) =>
   approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
 
 function readyView(pull, approvals, now) {
-  const { name, url, title, state, updated, approved, onto, below, size } = pull;
+  const { name, url, title, state, updated, approved, auto_merge, onto, below, size } = pull;
   const parts = [name];
   if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
   if (below.length) parts.push(`on top of #${below[0].number}`);
@@ -243,7 +243,7 @@ function readyView(pull, approvals, now) {
     : links.length
     ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
     : { label: "Merge on GitHub", url };
-  return { title, name, url, state, updated, approved, meta: parts.join(" · "), next };
+  return { title, name, url, state, updated, approved, auto_merge, meta: parts.join(" · "), next };
 }
 
 function readyRow({ title, name, url, meta, next, approved, updated }) {
@@ -251,16 +251,27 @@ function readyRow({ title, name, url, meta, next, approved, updated }) {
   return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a>${details}</div>`;
 }
 
-/** One that isn't ready, with all the reasons. */
-const unreadyView = ({ name, url, title, state, why, updated }) =>
-  ({ title, name, url, state, updated, why, meta: [name, ...why].join(" · ") });
+/** One that isn't ready, or that GitHub merges by itself, with all the reasons. */
+const unreadyView = ({ name, url, title, state, why, updated, auto_merge, merges_itself }) =>
+  ({ title, name, url, state, updated, auto_merge, merges_itself, why, meta: [name, ...why].join(" · ") });
+
+/** What the line says that the others are behind. */
+function restText(rest) {
+  const merging = rest.filter(({ merges_itself }) => merges_itself).length;
+  const which = !merging
+    ? "not ready yet"
+    : merging < rest.length
+    ? `not ready yet, or merging by ${merging === 1 ? "itself" : "themselves"}`
+    : `merging by ${merging === 1 ? "itself" : "themselves"}`;
+  return `${count(rest.length, "other pull request")} of yours, ${which}`;
+}
 
 function ciRow({ name, url, title, why, meta, updated }) {
   return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
 }
 
-function stuckView({ name, url, title, state, why, updated }, now) {
-  return { title, name, url, state, updated, why: `${why.join(", ")}, and nobody has worked on it for ${lasted(seconds(updated), now)}` };
+function stuckView({ name, url, title, state, why, updated, auto_merge }, now) {
+  return { title, name, url, state, updated, auto_merge, why: `${why.join(", ")}, and nobody has worked on it for ${lasted(seconds(updated), now)}` };
 }
 
 function stuckRow({ name, url, title, why, updated }) {
@@ -446,7 +457,7 @@ export function view(row, now, timeZone, settings = {}) {
       : null,
     rest: rest.length
       ? {
-          text: `${count(rest.length, "other pull request")} of yours, not ready yet`,
+          text: restText(rest),
           rows: rest.map(unreadyView),
           approvals: approvals.list ?? null,
         }
@@ -514,8 +525,8 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   if (unseen) unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`);
   if (rest) {
     const rows = links(rest.rows).map((link, i) => {
-      const { name, title, why, updated } = rest.rows[i];
-      return link + inspect(title, "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
+      const { name, title, why, updated, merges_itself } = rest.rows[i];
+      return link + inspect(title, merges_itself ? "Merges by itself" : "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
     });
     if (rest.approvals) rows.push(`<a href="${escape(rest.approvals)}">Everything on the approval page</a>`);
     pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));
