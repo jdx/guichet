@@ -85,7 +85,8 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const path = "/repos/example/widget/pulls/7";
   const file = { filename: "example", additions: 1, deletions: 0, status: "added", patch: "+hello" };
   github.pages[path] = { head: { sha: "abc" }, base: { sha: "def" }, changed_files: 1 };
-  github.pages[path + "/files"] = [file];
+  const contents = "https://api.github.com/repos/example/widget/contents/example?ref=";
+  github.pages[path + "/files"] = [{ ...file, contents_url: contents + "abc" }];
   const diff = (origin) => fetch(url + "/diff", {
     method: "POST", headers: { origin }, body: JSON.stringify({ pull: "example/widget#7", page: 1 }),
   });
@@ -97,6 +98,10 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   });
   assert.deepEqual(github.requests.slice(-3).map((r) => [r.path, r.authorization]),
     [path, path + "/files", path].map((p) => [p, "Bearer app-token-1"]));
+  github.pages[path + "/files"][0].contents_url = contents + "old";
+  assert.match((await (await diff(url)).json()).error, /changed while reading/);
+  github.pages[path + "/files"][0].status = "removed";
+  assert.equal((await diff(url)).status, 200);
   github.pages[path].changed_files++;
   assert.match((await (await diff(url)).json()).error, /incomplete/);
 

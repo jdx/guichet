@@ -35,6 +35,8 @@ struct File {
     additions: u32,
     deletions: u32,
     patch: Option<String>,
+    #[serde(skip_serializing)]
+    contents_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -72,7 +74,18 @@ pub async fn answer(app: &impl GitHub, request: Request) -> Result<Page> {
     )
     .await?;
     // The files endpoint takes a PR number, not a commit.
-    if before != read::<Revision>(app, &path).await? {
+    // A cached files response can lag behind both metadata reads. Deleted
+    // files point to an earlier commit because they no longer exist at head.
+    let expected = format!("ref={}", before.head.sha);
+    let matches_head = |file: &File| {
+        file.status == "removed"
+            || file
+                .contents_url
+                .as_deref()
+                .and_then(|url| url.rsplit_once('?'))
+                .is_some_and(|(_, query)| query == expected)
+    };
+    if !files.iter().all(matches_head) || before != read::<Revision>(app, &path).await? {
         bail!("the pull request changed while reading the diff");
     }
     if files.len() != (available - offset).min(PER_PAGE) as usize {
