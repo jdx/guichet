@@ -156,17 +156,17 @@ function waitingView(item, now) {
   const { id, name, url, by, since, closed, claim } = item;
   const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
   const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
-  return { id, why: kind(item), title: item.title ?? name, name, url, by, since, closed, claim: claim ?? null, meta };
+  return { id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, closed, claim: claim ?? null, meta };
 }
 
 const itemForm = (path, label, id, title, more = "") =>
   `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
 
-function waitingRow({ id, why, title, url, since, meta }) {
-  const text = escape(title);
+function waitingRow({ id, why, title, url, since, meta, text }) {
+  const said = text ? `<q class="said">${escape(text)}</q>` : "";
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
   const form = (path, label, more) => itemForm(path, label, id, title, more);
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${text}</a><span class="meta">${escape(meta)}</span><div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div></div>`;
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div></div>`;
 }
 
 /** GitHub's notification doesn't say which report it is about, or whether it is still open. */

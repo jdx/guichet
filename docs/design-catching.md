@@ -271,7 +271,7 @@ command asks the Worker, which has one address for each command.
 - The Worker logs nothing about requests.
 
 The token shows the status, who works on what, and [what is on the page](page.md), with
-titles and names, also those from private repositories. For the independent check, it shows
+titles, names and the beginning of comments. That includes titles and names from private repositories. For the independent check, it shows
 when each update was saved and which repository, type and number it is about. It doesn't open
 the database or GitHub's JSON. All it can change is who works on what, what is done or
 ignored, and the result of the independent check. So it can take items off the list of who
@@ -297,7 +297,7 @@ until the next full read to show.
 Who is waiting, how far along pull requests are and what is being worked on is read each
 time. The Worker first makes a plain list of all that the page says, and then HTML from it.
 `guichet inbox` gets that list, so it can't differ from the page. These two are the only
-places that show titles.
+places that show who is waiting with titles and the beginning of comments.
 
 A small script in the page loads it again every minute and changes only what is different, so
 nothing closes or moves while someone reads. An update waits until the page hasn't been

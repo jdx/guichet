@@ -65,6 +65,7 @@ summary { cursor: pointer; }
 .wait .meta { grid-area: 3 / 1 / 4 / 3; }
 .wait .does { grid-area: 1 / 2 / 3 / 3; display: flex; gap: .9rem; }
 .wait button { color: var(--soft); font-weight: 400; font-size: .925rem; }
+.said { grid-area: 4 / 1 / 5 / 3; margin-top: .25rem; font-size: .925rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .reports .title { grid-area: 2 / 1 / 3 / 3; }
 .day form { margin-top: .3rem; }
 .all { width: 100%; margin-top: 1rem; }

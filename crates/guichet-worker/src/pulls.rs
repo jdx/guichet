@@ -887,6 +887,7 @@ fn talk_in(copy: &PullCopy, people: &People<'_>, settings: &Settings<'_>, now: T
         post: Post {
             user: user(post),
             created_at: Some(post.at),
+            body: None,
         },
         body: Some(post.body.clone()),
         updated_at: post.edited_at,

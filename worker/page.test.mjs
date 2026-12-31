@@ -86,6 +86,13 @@ test("each row says why someone waits", () => {
   assert.match(named, /href="https:\/\/github\.com\/example\/widget\/issues\/7">example\/widget#7</);
 });
 
+test("a row shows how the last word begins", () => {
+  const page = html(row({ waiting: waiting([item(7, { text: "It <works>" }), item(8)]) }));
+  assert.match(part(page, "w7"), /<q class="said">It &#60;works&#62;<\/q>/);
+  // It has none, or guichet hasn't read it yet.
+  assert.doesNotMatch(part(page, "w8"), /class="said"/);
+});
+
 test("a reply on something that is claimed says who has it", () => {
   const claim = { by: { agent: "<claude>", session: "0b5c" }, since: at(NOW - 2 * 86400) };
   const page = part(html(row({ waiting: waiting([item(7, { claim }), item(8)]) })), "w7");
@@ -295,7 +302,7 @@ test("`guichet inbox` gets the same lists as the page", () => {
 
 test("text from outside stays text", () => {
   const bad = `"><script>alert('x')</script>`;
-  const thing = { name: bad, url: bad, title: bad, by: bad };
+  const thing = { name: bad, url: bad, title: bad, by: bad, text: bad };
   const evil = row({
     error: bad,
     last_check: NOW - 9999,
