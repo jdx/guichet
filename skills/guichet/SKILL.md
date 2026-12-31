@@ -152,10 +152,17 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   and haven't yet. If the pull request is about something else, leave it as it is. `--until-needed`
   doesn't say this.
 
-### Leave a change report in Ship
+### Submit a change report when findings settle
 
-When you finish work on a public pull request and have settled checks and findings, use
-`guichet report` if the installed command supports it. Write a JSON file outside the checkout
+For every public pull request you work on, **submit a report to Ship as soon as the
+reviews are in and all findings are settled for the current head**. Read the full reviews,
+comments and threads. Account for each finding with a fix or a reason for declining it.
+If only CI remains, say which checks are pending and keep watching them. Don't wait for
+a merge or a separate request. After another push, repeat the review and replace the
+report when findings settle again. Update it if later findings or test results change it.
+
+If the CLI or Worker doesn't support reports yet, tell the user the report wasn't submitted.
+Otherwise, write a JSON file outside the checkout
 with plain text fields `overview`, `behavior`, `risks`, `findings`, `tests`, `rollout`, and an optional
 `decision` for the user. Explain tradeoffs, fixes and declined findings, what actually ran,
 what remains untested and how to recover. Keep the submission under 64 KiB. Include only
