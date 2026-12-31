@@ -128,13 +128,15 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
   })).json();
   await complete(1, "failure");
-  const pull = async (title, age, id = 1000, hidden = false) => {
+  const sent = Date.now();
+  const pull = async (title, age, id = 1000, hidden = false, state = "open", name = "pull_request") => {
     const body = JSON.stringify({ action: "opened",
       repository: { id, full_name: "example/widget", private: hidden },
-      pull_request: { number: 7, state: "open", updated_at: new Date(Date.now() - age), title, comments: 1, review_comments: 0 } });
+      ...(name === "issue_comment" ? { issue: { number: 7, pull_request: {} } } :
+        { pull_request: { number: 7, state, updated_at: new Date(sent - age), title, comments: 0, review_comments: 0 } }) });
     const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
     const response = await fetch(`${url}/events`, {
-      method: "POST", body, headers: { "x-github-event": "pull_request", "x-hub-signature-256": `sha256=${signature}` },
+      method: "POST", body, headers: { "x-github-event": name, "x-hub-signature-256": `sha256=${signature}` },
     });
     assert.equal(response.status, 204);
   };
@@ -159,6 +161,21 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const home = await (await fetch(url)).text();
   assert.match(home, /Failed workflows on main/);
   assert.match(home, /&#60;Build&#62;/);
+  const unanswered = () => timeline({ kind: "pull_request", unanswered: true });
+  await pull("Fix <build>", 60000);
+  assert.equal((await unanswered()).length, 1);
+  await pull("Fix <build>", 60000, 1000, false, "closed");
+  await pull("Fix <build>", 60000);
+  assert.deepEqual(await timeline({ kind: "pull_request" }), []);
+  for (const [index, name] of ["issue_comment", "pull_request_review_comment", "pull_request_review"].entries()) {
+    const age = 50000 - index * 1000;
+    await pull("Updated", age);
+    assert.equal((await unanswered()).length, 1);
+    await pull("Updated", age, 1000, false, "open", name);
+    await pull("Updated", age);
+    assert.deepEqual(await unanswered(), []);
+    assert.equal((await timeline({ kind: "pull_request" }))[0].comments, null);
+  }
   await complete(2, "success");
   assert.deepEqual(await timeline({ kind: "workflow" }), []);
   assert.equal((await inbox()).failures.count, 0);

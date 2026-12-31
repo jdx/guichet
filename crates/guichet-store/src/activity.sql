@@ -4,7 +4,7 @@ CREATE TABLE activity_pulls (
   number INTEGER NOT NULL,
   updated INTEGER NOT NULL,
   title TEXT NOT NULL,
-  closed INTEGER NOT NULL,
+  closed INTEGER, -- NULL when conflicting summaries share the newest timestamp
   comments INTEGER,
   PRIMARY KEY (repo,number)
 ) STRICT, WITHOUT ROWID;

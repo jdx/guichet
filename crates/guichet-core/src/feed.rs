@@ -59,7 +59,7 @@ pub struct Entry {
     pub title: String,
     pub closed: bool,
     pub updated: Timestamp,
-    /// Unknown for entries indexed before we began fetching comment counts.
+    /// Unknown for older entries and pull requests with new comments or reviews.
     pub comments: Option<u64>,
 }
 

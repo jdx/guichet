@@ -245,6 +245,23 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     } else {
         None
     };
+    let comment = event.as_ref().ok().and_then(|event| {
+        let number = match name {
+            "issue_comment" => {
+                event
+                    .issue
+                    .as_ref()
+                    .filter(|i| i.pull_request.is_some())?
+                    .number
+            }
+            "pull_request_review_comment" | "pull_request_review" => {
+                event.pull_request.as_ref()?.number
+            }
+            _ => return None,
+        };
+        let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
+        Some((repo.full_name.to_ascii_lowercase(), repo.id, number))
+    });
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
     let auto_merge = event.as_ref().ok().and_then(auto_merge);
     let auto_merge = auto_merge.map(|(repo, number)| (repo.to_string(), number));
@@ -255,6 +272,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     store.event(name, rings.as_deref(), now).await?;
     if let Some((id, entry)) = summary {
         store.activity_pull(id, &entry).await?;
+    }
+    if let Some((repo, id, number)) = comment {
+        store.pull_comments_changed(&repo, id, number).await?;
     }
     if let Some(repo) = deploys {
         store.deploy_changed(&repo, now).await?;

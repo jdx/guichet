@@ -185,7 +185,10 @@ command still lists issues and discussions. [Repository activity](page.md#reposi
 includes public pull request updates and failed workflows on main observed
 through webhooks in the last seven days. Missed events can leave gaps.
 The comment count on a pull request includes review comments as of its last
-**Pull request** event. Open and unanswered filters exclude workflow runs.
+**Pull request** event. A comment or review makes the total unknown and removes
+the pull request from unanswered results until a newer summary arrives.
+Conflicting titles or states at the same timestamp hide a pull request until
+its next update. Open and unanswered filters exclude workflow runs.
 
 Omit the repository to see cached activity across the installation, or use
 `--owner` for one account. Neither requests a refresh. The result reports how

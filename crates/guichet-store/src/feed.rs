@@ -216,8 +216,12 @@ impl Store {
                 "INSERT INTO activity_pulls(repo,number,updated,closed,title,comments)
              SELECT repo,?3,?4,?5,?6,?7 FROM feed_repositories WHERE repo=?1 AND github_id=?2
              ON CONFLICT(repo,number) DO UPDATE SET updated=excluded.updated,
-               closed=excluded.closed,title=excluded.title,comments=excluded.comments
-             WHERE excluded.updated>activity_pulls.updated",
+               closed=CASE WHEN excluded.updated>activity_pulls.updated THEN excluded.closed
+                           WHEN closed=excluded.closed AND title=excluded.title THEN closed END,
+               title=excluded.title,
+               comments=CASE WHEN excluded.updated>activity_pulls.updated OR comments=excluded.comments
+                             THEN excluded.comments END
+             WHERE excluded.updated>=activity_pulls.updated",
                 entry.repo,
                 id,
                 entry.number,
@@ -225,6 +229,21 @@ impl Store {
                 entry.closed,
                 entry.title,
                 entry.comments
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// Review and conversation events do not give us a reliable total.
+    pub async fn pull_comments_changed(&self, repo: &str, id: u64, number: u64) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE activity_pulls SET comments=NULL WHERE repo=?1 AND number=?3
+             AND comments IS NOT NULL AND EXISTS(
+               SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?2)",
+                repo,
+                id,
+                number
             )])
             .await?;
         Ok(())
@@ -316,7 +335,7 @@ impl Store {
             macro_rules! pulls {
                 ($scope:literal $(,$owner:expr)?) => {
                     sql!(concat!("SELECT repo,'pull_request' AS kind,number,updated,closed,title,comments
-                         FROM activity_pulls WHERE ", $scope,
+                         FROM activity_pulls WHERE closed IS NOT NULL AND ", $scope,
                         "(updated,repo,number,'pull_request')<(?1,?2,?3,?4) AND updated>=?5
                          ORDER BY updated DESC,repo DESC,number DESC LIMIT 501"),
                          before.0,before.1,before.2,before.3,since $(,$owner)?)
