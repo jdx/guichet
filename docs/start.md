@@ -172,8 +172,8 @@ scheduled run still sees the pending refresh.
 
 The feed shows up to 100 summaries per page, most recently updated first. Pass
 `--after` the cursor it prints for the next page. Entries can move between reads.
-Each request examines at most 500 summaries. Even an empty page can have a
-next cursor. Keep the filters the same when paging. Use a timestamp for a
+The Worker skips empty windows of 500 summaries, scanning at most four
+windows per request. Even an empty page can have a next cursor. Keep the filters the same when paging. Use a timestamp for a
 fixed lower bound since a duration is relative to the time of each request.
 
 `--search` looks for literal text in titles, ignoring case. `--unanswered`
@@ -194,7 +194,10 @@ guichet feed --kind issue --author alex --bot exclude
 A missing value can't match an inclusion or exclusion. Check
 `missing_metadata` for the number skipped on each page. Workflows only
 support the repository filter among these fields. Discussions lack assignees.
-Older entries need a refresh or a new pull request event. The app requests
+After an upgrade, scheduled scans revisit lists missing metadata. Spare
+capacity refreshes older pull requests one per tick. If a comment has advanced
+the timestamp, the Worker saves the new summary and leaves the comment count
+unknown. A newer webhook always wins a race with this refresh. The app requests
 up to 20 labels and 20 assignees per issue and 20 labels per discussion.
 A truncated list counts as unknown.
 

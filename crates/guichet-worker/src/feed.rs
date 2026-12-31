@@ -89,6 +89,12 @@ struct Node {
     title: String,
     closed: bool,
     comments: Comments,
+    #[serde(flatten)]
+    fields: Fields,
+}
+
+#[derive(Deserialize)]
+struct Fields {
     author: Option<Author>,
     labels: Option<Names>,
     assignees: Option<Names>,
@@ -296,12 +302,7 @@ async fn update(
         .chain(latest)
         .map(|node| Entry {
             receipt: None,
-            metadata: Some(Metadata {
-                bot: node.author.as_ref().map(|a| a.kind == "Bot"),
-                author: node.author.map(|a| a.login),
-                labels: node.labels.and_then(Names::complete),
-                assignees: node.assignees.and_then(Names::complete),
-            }),
+            metadata: Some(node.fields.into()),
             repo: scan.repo.clone(),
             comments: Some(node.comments.count),
             kind: scan.kind.into(),
@@ -314,6 +315,59 @@ async fn update(
     store
         .save_feed(scan, &entries, page.total_count, started, cursor)
         .await
+}
+
+impl From<Fields> for Metadata {
+    fn from(fields: Fields) -> Self {
+        Self {
+            bot: fields.author.as_ref().map(|a| a.kind == "Bot"),
+            author: fields.author.map(|a| a.login),
+            labels: fields.labels.and_then(Names::complete),
+            assignees: fields.assignees.and_then(Names::complete),
+        }
+    }
+}
+
+// Unlike issues, cached pull requests are not reconciled with a full list.
+// Comments can advance updatedAt without another pull request delivery.
+// Save one consistent snapshot if the original row is still current.
+async fn repair(
+    github: &impl GitHub,
+    store: &Store,
+    job: guichet_store::feed::PullRepair,
+    budget: &mut Budget,
+) -> Result<()> {
+    let (owner, name) = job.repo.split_once('/').wrap_err("invalid repository")?;
+    let query = "query($owner:String!,$name:String!,$number:Int!){
+        repository(owner:$owner,name:$name){isPrivate databaseId nameWithOwner
+        pullRequest(number:$number){number title closed updatedAt author{login __typename}
+        labels(first:20){totalCount nodes{name}} assignees(first:20){totalCount nodes{name:login}}}}}";
+    let response = budget
+        .query(
+            github,
+            json!({"query":query,
+        "variables":{"owner":owner,"name":name,"number":job.number}}),
+        )
+        .await?;
+    let repo = &response["data"]["repository"];
+    let pull = &repo["pullRequest"];
+    if response["errors"].is_null()
+        && repo["isPrivate"] == false
+        && repo["databaseId"] == job.id
+        && repo["nameWithOwner"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(&job.repo))
+        && pull["number"] == job.number
+        && let Some(title) = pull["title"].as_str()
+        && let Some(closed) = pull["closed"].as_bool()
+    {
+        let fields: Fields = serde_json::from_value(pull.clone())?;
+        let updated = serde_json::from_value(pull["updatedAt"].clone())?;
+        store
+            .repair_pull(&job, updated, &visible_line(title), closed, &fields.into())
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn sync(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
@@ -339,6 +393,7 @@ pub async fn drain(
         spare: !urgent && result.is_ok() && (1..=2).contains(&scans.len()),
         exhausted: false,
     };
+    let count = scans.len();
     for scan in scans {
         if let Err(error) = update(github, store, &scan, &mut budget).await {
             store.retry_feed(&scan).await?;
@@ -348,6 +403,14 @@ pub async fn drain(
         if budget.exhausted {
             return result;
         }
+    }
+    if !urgent
+        && result.is_ok()
+        && (count == 0 || budget.spare)
+        && let Some(job) = store.missing_pull(now).await?
+    {
+        repair(github, store, job, &mut budget).await?;
+        return result;
     }
     if budget.spare {
         for scan in store.spare_feed(now).await? {

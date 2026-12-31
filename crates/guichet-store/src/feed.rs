@@ -19,6 +19,14 @@ pub struct Scan {
     pub reconciled: Option<i64>,
 }
 
+#[derive(Deserialize)]
+pub struct PullRepair {
+    pub repo: String,
+    pub id: u64,
+    pub number: u64,
+    pub updated: i64,
+}
+
 impl Store {
     /// Match both the repository identity and exact update. An older tab can
     /// never acknowledge a newer version. One transaction for the whole page.
@@ -122,7 +130,7 @@ impl Store {
                     SELECT repo,kind FROM feeds WHERE (SELECT checked FROM feed_catalog)>=?1-1200000
                     AND (attempted < ?1-45000 OR (attempted=checked AND attempted<?1 AND dirty IS NOT NULL))
                     AND (dirty IS NOT NULL OR (NOT ?2 AND
-                      (checked IS NULL OR failed OR started IS NOT NULL OR checked<=?1-43200000)))
+                      (checked IS NULL OR total IS NULL OR failed OR started IS NOT NULL OR checked<=?1-43200000)))
                     ORDER BY attempted,repo,kind LIMIT 4)
                   RETURNING repo,kind,attempted,started,cursor,total,reconciled",at,urgent),
         ]).await?;
@@ -324,12 +332,86 @@ impl Store {
         Ok(())
     }
 
+    /// Only legacy webhooks lack the revision stamp. A conflicting new webhook
+    /// with an unknown value must remain unknown.
+    pub async fn missing_pull(&self, now: Timestamp) -> Result<Option<PullRepair>> {
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "UPDATE activity_pulls SET repair_after=?1+3600000
+             WHERE (repo,number) IN (SELECT repo,number FROM activity_pulls
+               WHERE metadata_at IS NULL AND closed IS NOT NULL AND repair_after<=?1
+                 AND updated>=?1-604800000 AND (SELECT checked FROM feed_catalog)>=?1-1200000
+               ORDER BY repair_after,updated LIMIT 1)
+             RETURNING repo,number,updated,(SELECT github_id FROM feed_repositories r
+                 WHERE r.repo=activity_pulls.repo) AS id",
+                now.as_millisecond()
+            )])
+            .await?;
+        rows[0].first().map(parse).transpose()
+    }
+
+    pub async fn repair_pull(
+        &self,
+        job: &PullRepair,
+        updated: Timestamp,
+        title: &str,
+        closed: bool,
+        data: &guichet_core::feed::Metadata,
+    ) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE activity_pulls SET metadata=?5, metadata_at=?6, updated=?6,
+               title=?7, closed=?8, comments=CASE WHEN updated=?6 THEN comments END
+             WHERE repo=?1 AND number=?2 AND updated=?3 AND metadata_at IS NULL AND ?6>=updated
+             AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?4)",
+                job.repo,
+                job.number,
+                job.updated,
+                job.id,
+                serde_json::to_string(data)?,
+                updated.as_millisecond(),
+                title,
+                closed
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// Skip sparse windows, preserving the last examined key and all warnings.
+    pub async fn feed(&self, request: &FeedRequest, now: Timestamp) -> Result<Feed> {
+        let mut page = self
+            .window(request, now, request.after.as_deref(), true)
+            .await?;
+        for _ in 1..4 {
+            if !page.entries.is_empty() || page.next.is_none() {
+                break;
+            }
+            let mut next = self
+                .window(request, now, page.next.as_deref(), false)
+                .await?;
+            next.scanning |= page.scanning;
+            next.missing_metadata = Some(
+                page.missing_metadata.unwrap_or_default()
+                    + next.missing_metadata.unwrap_or_default(),
+            );
+            page = next;
+        }
+        Ok(page)
+    }
+
     /// Read a bounded window of summaries in the same snapshot as membership
     /// and health. Only a request naming one repository can wake its reader.
-    pub async fn feed(&self, request: &FeedRequest, now: Timestamp) -> Result<Feed> {
+    async fn window(
+        &self,
+        request: &FeedRequest,
+        now: Timestamp,
+        after: Option<&str>,
+        wake: bool,
+    ) -> Result<Feed> {
         let repo = request.repo.as_deref();
         let mut before = (9_007_199_254_740_991_i64, "", 9_007_199_254_740_991_i64, "");
-        if let Some(after) = &request.after {
+        if let Some(after) = after {
             let parts: Vec<_> = after.splitn(4, '.').collect();
             let [time, number, kind, rest @ ..] = parts.as_slice() else {
                 bail!("invalid feed cursor")
@@ -343,7 +425,7 @@ impl Store {
         }
         let at = now.as_millisecond();
         let mut statements = vec![];
-        if let Some(repo) = repo {
+        if let Some(repo) = repo.filter(|_| wake) {
             statements.push(sql!(
                 "INSERT INTO feeds(repo,kind,dirty)
                       SELECT repo,kind,0 FROM feed_repositories CROSS JOIN
@@ -637,6 +719,75 @@ mod tests {
     use crate::{Ring, ready};
 
     #[test]
+    fn upgrade_repairs_only_legacy_lists_and_guards_pull_identity() {
+        use crate::{
+            MIGRATIONS,
+            database::{Database, Memory},
+            statements,
+        };
+        let db = Memory::new(Default::default()).unwrap();
+        let now = Timestamp::from_second(1800000000).unwrap();
+        let at = now.as_millisecond();
+        let mut batch: Vec<_> = MIGRATIONS[..28]
+            .iter()
+            .flat_map(|m| statements(m))
+            .collect();
+        batch.extend([
+            sql!("CREATE TABLE schema (version INTEGER NOT NULL) STRICT"),
+            sql!("INSERT INTO schema VALUES (28)"),
+            sql!("UPDATE feed_catalog SET checked=?1",at),
+            sql!("INSERT INTO feed_repositories(repo,github_id) VALUES('example/a',7)"),
+            sql!("INSERT INTO feeds(repo,kind,checked,total,cursor) VALUES
+                    ('example/a','issue',?1,2,'old'),('example/a','discussion',?1,1,NULL)",at),
+            sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,metadata,metadata_at) VALUES
+                    ('example/a','issue',1,?1,0,'First',NULL,NULL),
+                    ('example/a','discussion',2,?1,0,'Second','{}',?1)",at),
+            sql!("INSERT INTO activity_pulls(repo,number,updated,closed,title,comments) VALUES('example/a',3,?1,0,'Third',0)",at),
+        ]);
+        ready(db.batch(&batch)).unwrap();
+        let store = ready(Store::open(Box::new(db))).unwrap();
+        assert!(ready(store.due_feeds(now, true)).unwrap().is_empty());
+        let scans = ready(store.due_feeds(now, false)).unwrap();
+        assert_eq!(scans.len(), 1);
+        assert!(matches!(scans[0].kind, TopicKind::Issue));
+        assert!(scans[0].total.is_none() && scans[0].cursor.is_none());
+        let mut job = ready(store.missing_pull(now)).unwrap().unwrap();
+        assert!(ready(store.missing_pull(now)).unwrap().is_none());
+        assert_eq!(job.id, 7);
+        let data = guichet_core::feed::Metadata {
+            author: Some("alex".into()),
+            ..Default::default()
+        };
+        let repaired = || {
+            !ready(store.db.batch(&[sql!(
+                "SELECT 1 FROM activity_pulls WHERE metadata_at=updated"
+            )]))
+            .unwrap()[0]
+                .is_empty()
+        };
+        job.id = 8;
+        ready(store.repair_pull(&job, now, "Third", false, &data)).unwrap();
+        assert!(!repaired());
+        job.id = 7;
+        let later = now + jiff::SignedDuration::from_secs(20);
+        ready(store.repair_pull(
+            &job,
+            now - jiff::SignedDuration::from_secs(1),
+            "Old",
+            false,
+            &data,
+        ))
+        .unwrap();
+        assert!(!repaired());
+        ready(store.repair_pull(&job, later, "Revised", true, &data)).unwrap();
+        ready(store.repair_pull(&job, later, "Delayed", false, &data)).unwrap();
+        assert_eq!(ready(store.db.batch(&[sql!(
+            "SELECT 1 FROM activity_pulls WHERE updated=?1 AND title='Revised' AND closed AND comments IS NULL",later.as_millisecond()
+        )])).unwrap()[0].len(),1);
+        assert!(repaired());
+    }
+
+    #[test]
     fn one_page_checks_membership_without_marking_unchanged_entries() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::from_second(1_800_000_000).unwrap();
@@ -879,7 +1030,19 @@ mod tests {
         request.after = None;
         request.search = Some("missing".into());
         let empty = ready(store.feed(&request, now)).unwrap();
-        assert!(empty.entries.is_empty() && empty.next.is_some());
+        assert!(empty.entries.is_empty() && empty.next.is_none());
+        request.search = None;
+        request.unanswered = false;
+        request.filters.author = Some("alex".into());
+        ready(store.db.batch(&[sql!(
+            "UPDATE feed_entries SET metadata_at=updated,metadata=json_object('author','alex')
+             WHERE repo='example/a' AND number=1"
+        )]))
+        .unwrap();
+        let sparse = ready(store.feed(&request, now)).unwrap();
+        assert_eq!(sparse.entries.len(), 1);
+        assert_eq!(sparse.missing_metadata, Some(501));
+        assert!(sparse.next.is_none());
         request.since = Some(Timestamp::from_millisecond(now.as_millisecond() + 1).unwrap());
         assert!(ready(store.feed(&request, now)).unwrap().next.is_none());
     }
