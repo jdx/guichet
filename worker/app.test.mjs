@@ -485,3 +485,28 @@ async function database() {
   }
   throw new Error("there is no local database");
 }
+
+test("catalog puts recent public activity first across pages with no extra requests", async (t) => {
+  Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+  const host = new Host({ GITHUB_APP_ID: "catalog", GITHUB_APP_KEY: key, GITHUB_API: "http://localhost" });
+  const repository = (id, dates) => ({ id, full_name: "Example/r" + id, private: false, visibility: "public", ...dates });
+  const first = Array.from({ length: 100 }, (_, i) => repository(i + 1, { private: true }));
+  first[0] = repository(1, { pushed_at: null, updated_at: "unknown" });
+  first[1] = repository(2, { updated_at: "2026-01-01T00:00:00Z" });
+  const pages = [
+    first,
+    [repository(101, { pushed_at: "2026-01-02T00:00:00Z" }),
+     repository(102, { updated_at: "2026-01-03T00:00:00Z", pushed_at: "2025-01-01T00:00:00Z" }),
+     repository(103)],
+  ];
+  const requests = t.mock.method(globalThis, "fetch", async (url) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname === LOGIN[0]) return Response.json([{ id: 5 }]);
+    if (pathname === LOGIN[1]) return Response.json({ token: "test", expires_at: new Date(Date.now() + 3600000).toISOString() });
+    assert.equal(pathname, "/installation/repositories");
+    return Response.json({ total_count: 103, repositories: pages[Number(searchParams.get("page")) - 1] });
+  });
+  assert.deepEqual(JSON.parse(await host.repositories()), [102, 101, 2, 1, 103].map(id => ["example/r" + id, id]));
+  assert.equal(requests.mock.callCount(), 4);
+});

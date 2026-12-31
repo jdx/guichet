@@ -47,10 +47,14 @@ impl Store {
                     list,
                     at
                 ),
+                // Keep the initial activity rank across catalog refreshes. The
+                // first listing after an upgrade also ranks existing pending seeds.
                 sql!(
-                    "INSERT OR IGNORE INTO feed_repositories(repo,github_id,seed_at)
-                  SELECT value->>0,value->>1,?2+60000 FROM json_each(?1)
-                  WHERE (SELECT checked FROM feed_catalog)=?2",
+                    "INSERT INTO feed_repositories(repo,github_id,seed_at,seed_rank)
+                  SELECT value->>0,value->>1,?2+60000,key FROM json_each(?1)
+                  WHERE (SELECT checked FROM feed_catalog)=?2
+                  ON CONFLICT(repo) DO UPDATE SET seed_rank=excluded.seed_rank
+                  WHERE seed_at IS NOT NULL AND seed_rank IS NULL",
                     list,
                     at
                 ),
@@ -76,10 +80,10 @@ impl Store {
             sql!("DELETE FROM feed_wakes WHERE repo IN (SELECT repo FROM feed_repositories) OR dirty<?1-3600000",at),
             sql!("INSERT OR IGNORE INTO feeds(repo,kind)
                   SELECT repo,kind FROM
-                    (SELECT repo FROM feed_repositories WHERE NOT ?2 AND seed_at<=?1 ORDER BY seed_at,repo LIMIT 1)
+                    (SELECT repo FROM feed_repositories WHERE NOT ?2 AND seed_at<=?1 ORDER BY seed_at,seed_rank,repo LIMIT 1)
                   CROSS JOIN (SELECT 'issue' AS kind UNION ALL SELECT 'discussion')",at,urgent),
             sql!("UPDATE feed_repositories SET seed_at=NULL WHERE NOT ?2 AND repo IN
-                    (SELECT repo FROM feed_repositories WHERE seed_at<=?1 ORDER BY seed_at,repo LIMIT 1)",at,urgent),
+                    (SELECT repo FROM feed_repositories WHERE seed_at<=?1 ORDER BY seed_at,seed_rank,repo LIMIT 1)",at,urgent),
             sql!("UPDATE feeds SET attempted=?1 WHERE (repo,kind) IN (
                     SELECT repo,kind FROM feeds WHERE (SELECT checked FROM feed_catalog)>=?1-1200000
                     AND (attempted < ?1-45000 OR (attempted=checked AND attempted<?1 AND dirty IS NOT NULL))
@@ -713,6 +717,57 @@ mod tests {
     }
 
     #[test]
+    fn pending_repositories_from_before_the_upgrade_get_ranked_once() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        ready(store.db.batch(&[sql!(
+            "INSERT INTO feed_repositories(repo,github_id,seed_at)
+            VALUES ('example/a',1,1),('example/z',2,1)"
+        )]))
+        .unwrap();
+        let mut repos = [("example/z".into(), 2), ("example/a".into(), 1)];
+        ready(store.catalog(&repos, now)).unwrap();
+        repos.reverse();
+        let later = now + jiff::SignedDuration::from_secs(1);
+        ready(store.catalog(&repos, later)).unwrap();
+        let jobs = ready(store.due_feeds(later, false)).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|job| job.repo == "example/z"));
+    }
+
+    #[test]
+    fn catalog_order_starts_recent_repositories_first_without_starving_older_work() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let minute = jiff::SignedDuration::from_mins(1);
+        let busy = ("example/z".to_string(), 1);
+        let quiet = ("example/b".to_string(), 2);
+        let new = ("example/a".to_string(), 3);
+        ready(store.catalog(&[busy.clone(), quiet.clone()], now)).unwrap();
+        assert!(ready(store.due_feeds(now, false)).unwrap().is_empty());
+        let first = ready(store.due_feeds(now + minute, false)).unwrap();
+        assert_eq!(first.len(), 2);
+        for job in first {
+            assert_eq!(job.repo, busy.0);
+            ready(store.save_feed(&job, &[], 1, Some(job.attempted), Some("next"))).unwrap();
+        }
+        // A newer listing neither promotes new grants over existing seeds nor
+        // lets the busy repository's older pages crowd out the quiet one.
+        ready(store.catalog(&[new.clone(), quiet.clone(), busy.clone()], now + minute)).unwrap();
+        let next = ready(store.due_feeds(now + minute * 2, false)).unwrap();
+        assert_eq!(next.len(), 4);
+        assert_eq!(next.iter().filter(|job| job.repo == quiet.0).count(), 2);
+        assert_eq!(
+            next.iter()
+                .filter(|job| job.repo == busy.0 && job.cursor.as_deref() == Some("next"))
+                .count(),
+            2
+        );
+        let more = ready(store.due_feeds(now + minute * 3, false)).unwrap();
+        assert_eq!(more.iter().filter(|job| job.repo == new.0).count(), 2);
+    }
+
+    #[test]
     fn a_thousand_grants_start_with_activity_then_sweep_slowly() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::from_second(1_800_000_000).unwrap();
@@ -756,7 +811,7 @@ mod tests {
         assert_eq!(active.len(), 2);
         let quiet = ready(store.due_feeds(refresh, false)).unwrap();
         assert_eq!(quiet.len(), 2);
-        assert!(quiet.iter().all(|job| job.repo == "example/repo10"));
+        assert!(quiet.iter().all(|job| job.repo == "example/repo2"));
         assert!(
             ready(store.feed(&request, refresh))
                 .unwrap()

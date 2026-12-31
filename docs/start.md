@@ -199,8 +199,11 @@ Use `guichet read` for the whole conversation. The [inbox](page.md) and
 
 The queue consumer checks up to four pending lists per batch. Every minute,
 the scheduled Worker also takes up to four lists, oldest attempts first.
-It starts one more repository each minute to catch quiet ones too. At that
-rate it takes about 17 hours to start 1,000 repositories without events.
+It starts one more repository each minute. Among repositories discovered
+together, it starts with those GitHub lists as most recently updated or pushed to.
+These dates only guide the initial order. Later discoveries join the end of
+the line, and a webhook or a reader can bring a repository forward. It takes
+about 17 hours to start 1,000 repositories without events.
 Issues and discussions count separately. Each check reads the most recent 100
 and advances any full scan by a page. It starts a full scan on the first check,
 when the count changes and on the first check after six hours. Only a scan

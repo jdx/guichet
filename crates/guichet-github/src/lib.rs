@@ -22,7 +22,8 @@ pub trait GitHub {
         bail!("only guichet's GitHub App may ask this")
     }
 
-    /// All public repositories selected across the app's active installations.
+    /// All public repositories selected across the app's active installations,
+    /// most recently active first for the initial backfill.
     async fn repositories(&self) -> Result<Vec<(String, u64)>> {
         bail!("listing repositories requires the app")
     }
