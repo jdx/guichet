@@ -59,7 +59,7 @@ start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUIC
 export GUICHET_TEST_FEED_URL=http://127.0.0.1:$((port + 5)) GUICHET_TEST_FEED_PORT=$((port + 6))
 # Only this local Worker has the optional queue configured in the dashboard.
 {
-  echo '{'
+  echo "{ $access"
   cat <<'JSON'
   "queues": {
     "producers": [{ "binding": "FEED_REFRESH", "queue": "guichet-feed-refresh" }],

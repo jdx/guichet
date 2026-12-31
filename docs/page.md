@@ -183,3 +183,16 @@ https://approve.example.org cloudflare example/widget
 
 An older version of it took one pull request at a time, and the word was `single`. Update that
 one first. The old word still works.
+
+## Repository activity
+
+Select **Repository activity** or open `/activity` after signing in. This page
+lists recently updated public issues and discussions from the GitHub App's
+[repository feeds](start.md#repository-feeds), even when they never sent you
+a notification. It shows how many repositories are included and warns about
+incomplete scans and older data.
+
+Search by title, limit the results to an owner, or choose a start date in UTC.
+**Open without comments** counts comments by anyone, including bots and the
+author. Select a title to read the conversation on GitHub. **Older activity**
+keeps the filters. Reload the page to see newer activity.
