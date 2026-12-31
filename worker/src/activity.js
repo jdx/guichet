@@ -166,8 +166,8 @@ export function preview({ topic, pull }) {
     consider(comment);
     for (const reply of comment.replies ?? []) consider(reply);
   }
-  for (const review of pull?.reviews ?? []) consider(review);
-  for (const thread of pull?.threads ?? []) for (const post of thread.posts) consider(post);
+  // Only conversation comments and replies carry visibility flags in
+  // shared copies. A review thread can include minimized posts.
   const post = latest ?? topic?.opening;
   if (!post) return { text: "No visible comments yet." };
   const body = post.body.trim();

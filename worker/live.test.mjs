@@ -60,6 +60,10 @@ async function visit(t, items, size) {
       return Response.json({ head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
     }
     if (request.url === "/activity/preview") {
+      if (!world.busySeen) {
+        world.busySeen = true;
+        return Response.json({ busy: true }, { status: 202 });
+      }
       world.preview = body;
       return Response.json({ label: "Latest comment by alex", text: "<img src=x>" });
     }
@@ -227,7 +231,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.activity = [1, 2].map(number => ({
       repo: "example/widget", number, title: "Title " + number, kind: "issue", updated: at(NOW), receipt: { read: false },
     }));
-    const { run, until } = await browser.tab(world.origin + "/activity?after=1.1.issue.example/widget");
+    const { run, until } = await browser.tab(world.origin + "/activity?after=1.1.issue.example/widget", { script: FASTER });
     const key = k => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{ key: "${k}", bubbles: true }))`);
     await run('document.querySelector("[name=search]").focus()');
     await key("j");

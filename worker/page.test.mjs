@@ -462,7 +462,7 @@ test("feed sync distinguishes partial data and expired samples from idle work", 
   assert.match(partial, /Rows read<\/dt><dd>Unavailable/);
 });
 
-test("previews choose visible replies and review comments by creation time", () => {
+test("previews choose visible conversation replies and omit review threads", () => {
   const post = (at, body) => ({ at: at + "T00:00:00Z", by: { name: "alex" }, body });
   const opening = post("2026-01-01", "Question");
   const comment = post("2026-01-02", "Answer");
@@ -471,6 +471,6 @@ test("previews choose visible replies and review comments by creation time", () 
   assert.equal(preview({ topic: { opening, comments: [] } }).text, "Question");
   assert.deepEqual(preview({ topic: { opening, comments: [{ ...comment, replies: [reply] }, hidden] } }),
     { label: "Latest comment by alex", text: "Follow up" });
-  assert.equal(preview({ pull: { comments: [hidden], reviews: [comment], threads: [{ posts: [reply] }] } }).text, "Follow up");
+  assert.equal(preview({ pull: { comments: [comment, hidden], reviews: [reply], threads: [{ posts: [reply] }] } }).text, "Answer");
   assert.equal(preview({ result: "private" }), null);
 });

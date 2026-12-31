@@ -75,7 +75,9 @@ export default {
         if (!match) return answer(400, { error: "invalid activity link" });
         const path = match[1] === "pull" ? "/activity-pr" : "/read";
         const data = await api(new Host(env), path, JSON.stringify({ link }), settings(env));
-        const post = preview(JSON.parse(data));
+        const copy = JSON.parse(data);
+        if (copy.result === "busy") return answer(202, { busy: true });
+        const post = preview(copy);
         return post ? answer(200, post) : answer(503, { error: "preview unavailable" });
       }
       if (route === "POST /activity/read" && (await isSignedIn(ctx))) {

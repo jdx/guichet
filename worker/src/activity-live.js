@@ -163,6 +163,7 @@ if (rows && dialog) {
 
   let loading;
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     loading?.abort();
     loading = undefined;
   });
@@ -177,13 +178,26 @@ if (rows && dialog) {
     text.textContent = "Loading conversation…";
     dialog.showModal();
     const controller = new AbortController();
+    loading?.abort();
     loading = controller;
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    // Use the same overall wait and busy cadence as the CLI. Only retry
+    // when the Worker says another reader is already fetching this copy.
+    const timeout = setTimeout(() => controller.abort(), 70000);
     try {
-      const response = await fetch("/activity/preview", {
-        method: "POST", body: link.href, signal: controller.signal, redirect: "error",
-      });
-      if (!response.ok) throw new Error();
+      let response;
+      while (true) {
+        response = await fetch("/activity/preview", {
+          method: "POST", body: link.href, signal: controller.signal, redirect: "error",
+        });
+        if (!response.ok) throw new Error();
+        if (response.status !== 202) break;
+        await response.text();
+        if (loading !== controller || !dialog.open) return;
+        text.textContent = "Waiting for the shared conversation…";
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (loading !== controller || !dialog.open) return;
+        controller.signal.throwIfAborted();
+      }
       const data = await response.json();
       if (loading !== controller) return;
       label.textContent = data.label ?? "";
