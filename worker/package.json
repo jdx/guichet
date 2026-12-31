@@ -1,0 +1,8 @@
+{
+  "name": "guichet-worker",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "prismjs": "1.30.0"
+  }
+}

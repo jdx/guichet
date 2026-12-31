@@ -106,6 +106,11 @@ and diff. The check and open thread counts come from the same copy as `guichet p
 and show when guichet read it. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
 a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub can omit
 patches, for example for binary files. Use **Files on GitHub** to check those changes.
+Ship highlights code in expanded patches and code tours locally in your browser.
+It sees only the lines in each hunk, so colors can be off when a comment,
+string or template starts outside the patch.
+Unrecognized file types and patches over 100,000 characters keep their plain text
+and the usual added and deleted line colors.
 
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 Ship only shows public pull requests. Each section groups GitHub stacks from

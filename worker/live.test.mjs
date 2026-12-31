@@ -42,13 +42,16 @@ async function visit(t, items, size) {
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, async () => ({
-        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", walkthrough: [
+        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", walkthrough: world.steps ?? [
           { file: "<img>", side: "new", line: 11, symbol: "render", why: "Escape HTML", test: "Browser" },
           { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
           { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
         ] } },
         pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
+    }
+    if (request.url === "/syntax.js") {
+      return new Response(await readFile(new URL("build/syntax.txt", import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (["/live.js", "/diff.js", "/saved-views.js"].includes(request.url)) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -143,6 +146,62 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
     await run('document.querySelector("#saved-views button").click()');
     await tab.until('!document.querySelector("#saved-views a")');
+  });
+
+  test("Ship colors both sides of a hunk and tour excerpts without changing patch text", async (t) => {
+    // Worker startup takes real time. FASTER would turn its 3s deadline into 50ms.
+    const world = await visit(t, [], { script: "" });
+    const { run, until } = world.tab;
+    const patch = '@@ -1,3 +1,2 @@\n-/* before\n const count = 2;\n-*/\n+const tag = "<script>";\n@@ -30 +29 @@\n-old()\n+render()';
+    world.steps = [{ file: "view.js", side: "new", line: 2, symbol: "tag", why: "Keep text", test: "Browser" }];
+    world.diff = () => Response.json({
+      head: "abcdef123", base: "base1", total: 3, files: [
+        { filename: "notes.unknown", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+const n = 1" },
+        { filename: "view.js", status: "modified", additions: 2, deletions: 3, patch },
+        { filename: "lib.rs", status: "modified", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+pub fn run() {}" },
+      ],
+    });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!!document.querySelector(".tour .focus-line .string")');
+    assert.equal(await run('document.querySelector(".tour .focus-line .string").textContent'), '"<script>"');
+    assert.equal(await run('document.querySelector(".diff details:nth-child(2) pre").textContent'), patch + "\n");
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .deletion .comment")].map(t => t.textContent)'), ["/* before", "*/"]);
+    assert.equal(await run('document.querySelector(".diff .keyword").textContent'), "const");
+    assert.equal(await run('document.querySelector(".diff .function").textContent'), "old");
+    assert.equal(await run('document.querySelector(".diff script, .tour script, .hunk .token, .diff details:first-child .token, .diff details:last-child .token")'), null);
+    await run('document.querySelector(".tour button").click(); document.querySelector(".diff details:last-child").open = true');
+    await until('!!document.querySelector(".diff details:last-child .keyword")');
+    assert.equal(await run('getComputedStyle(document.querySelector(".diff .token")).display'), "inline");
+    assert.equal(await run('document.querySelector(".diff details:nth-child(2)").open'), true);
+  });
+
+  test("Ship colors embedded code without marking words in the surrounding text as keywords", async (t) => {
+    const world = await visit(t, [], { script: "" });
+    const { run, until } = world.tab;
+    const files = ["jsx", "tsx"].map((ext) => ({
+      filename: "view." + ext, status: "added", additions: 1, deletions: 0,
+      patch: "@@ -0,0 +1 @@\n+const greeting = <p>this is for you</p>;",
+    }));
+    // A later hunk starts inside PHP. The opening tag is outside the patch.
+    files.push({
+      filename: "view.php", status: "modified", additions: 8, deletions: 1,
+      patch: '@@ -0,0 +1 @@\n+<p class="intro">for if ?></p><?php echo $name; ?>' +
+        '\n@@ -24 +25 @@\n-echo "old"; ?><p>for</p><?php echo $a;\n+return "new"; ?><p>if</p><?php echo $b;' +
+        '\n@@ -40,0 +43 @@\n+<p>for if ?></p>' +
+        '\n@@ -61,2 +64,3 @@\n  * literal ?>\n  */\n+return $value;' +
+        '\n@@ -70,0 +75,2 @@\n+if ($n < 3): ?><p class="intro">for if</p>\n+<?php else: ?>' +
+        '\n@@ -80,0 +87 @@\n+echo "<b>" ?><p>for if</p>' +
+        '\n@@ -90,0 +98 @@\n+} ?><p>for if</p>',
+    });
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: files.length, files });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('document.querySelectorAll(".diff details").length === 3');
+    await run('document.querySelectorAll(".diff details").forEach(file => file.open = true)');
+    await until('[...document.querySelectorAll(".diff details")].every(file => file.querySelector(".token"))');
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .keyword")].map(t => t.textContent)'),
+      ["const", "const", "echo", "echo", "echo", "return", "echo", "return", "if", "else", "echo"]);
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .string")].map(t => t.textContent)'), ['"old"', '"new"', '"<b>"']);
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 
   test("Ship loads a text diff on demand and never joins different revisions", async (t) => {

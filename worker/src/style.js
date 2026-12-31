@@ -127,7 +127,13 @@ dd { margin: 0; }
 .diff details { border-top: 1px solid var(--line); }
 .diff p { color: var(--soft); padding: .75rem 0; }
 .change pre { margin: 0 0 1rem; overflow: auto; tab-size: 4; font: 13px/1.55 ui-monospace, monospace; background: var(--raised); }
-.change pre span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
+.change pre > span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
+.token:is(.keyword, .atrule, .tag, .important, .selector) { color: light-dark(#98203c, #ff98a0); }
+.token:is(.string, .char, .attr-value, .url, .regex, .template-string) { color: light-dark(#084670, #a0d8ff); }
+.token:is(.function, .class-name, .builtin, .macro, .title) { color: light-dark(#6632aa, #d7b6ff); }
+.token:is(.number, .boolean, .constant, .property, .attr-name, .key, .symbol) { color: light-dark(#064eaa, #83c8ff); }
+.token:is(.variable, .decorator, .annotation) { color: light-dark(#844000, #ffbf80); }
+.token:is(.comment, .prolog, .doctype) { color: light-dark(#525c67, #b3becb); }
 .change .addition { background: light-dark(#d9fbe3, #123c29); }
 .change .deletion { background: light-dark(#ffe3e3, #50232b); }
 .diff .hunk { color: var(--act); background: light-dark(#e8eaff, #282846); }
