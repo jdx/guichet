@@ -280,7 +280,7 @@ that the rules above need. Whoever asks gets it without that.
 Titles and comments are written by anyone, and could be written to mislead an agent. The commands
 that agents run to claim something print only the repository, number and link, never such text. Only
 the page, `guichet inbox`, which prints what is on it, and [`guichet pr`](pull-requests.md#what-others-wrote)
-show it. The commands replace or leave out characters that could control the terminal or turn
+and `guichet wait` show it. The commands replace or leave out characters that could control the terminal or turn
 text around.
 
 ## Not there yet

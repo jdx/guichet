@@ -297,7 +297,7 @@ until the next full read to show.
 Who is waiting, how far along pull requests are and what is being worked on is read each
 time. The Worker first makes a plain list of all that the page says, and then HTML from it.
 `guichet inbox` gets that list, so it can't differ from the page. These two are the only
-places that show titles and the beginning of comments.
+places that show who is waiting with titles and the beginning of comments.
 
 A small script in the page loads it again every minute and changes only what is different, so
 nothing closes or moves while someone reads. An update waits until the page hasn't been

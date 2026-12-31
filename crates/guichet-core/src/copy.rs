@@ -380,6 +380,16 @@ const BEGINNING: usize = 280;
 /// is nothing else. `None` if nothing in it can be seen.
 pub fn beginning(text: &str) -> Option<String> {
     let text = visible_text(text);
+    // GitHub hides everything after a line that begins a comment without an end.
+    let is_open = |at: usize| {
+        let line = text[..at].rsplit('\n').next().unwrap_or_default();
+        line.trim().is_empty() && !text[at..].contains("-->")
+    };
+    let hidden = text
+        .match_indices("<!--")
+        .map(|(at, _)| at)
+        .find(|at| is_open(*at));
+    let text = &text[..hidden.unwrap_or(text.len())];
     let words = |with_quotes: bool| {
         let lines = text.lines().map(str::trim_start);
         let lines = lines.filter(|line| (with_quotes || !line.starts_with('>')) && !is_fence(line));
@@ -416,6 +426,9 @@ mod tests {
             ("Fails:\n```sh\nwidget run\n```", Some("Fails: widget run")),
             ("<!-- a form -->\nHello\u{202e}\u{1b}[2J", Some("Hello[2J")),
             ("<!-- a form -->\n \n", None),
+            ("Thanks!\n<!-- metadata\nhidden", Some("Thanks!")),
+            ("<!-- metadata\nhidden", None),
+            ("Is `<!--` or <!-- right?", Some("Is `<!--` or <!-- right?")),
             ("", None),
         ] {
             assert_eq!(beginning(text).as_deref(), seen, "{text:?}");
