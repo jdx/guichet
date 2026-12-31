@@ -58,7 +58,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
           # Neither the tag nor the files of an immutable release can change.
           immutable=$(gh api "repos/jdx/communique/releases/tags/v$version" --jq '.immutable and (.draft | not)')
-          tagged=$(gh api "repos/jdx/communique/git/ref/tags/v$version" --jq .object.sha)
+          tagged=$(gh api "repos/jdx/communique/commits/tags/v$version" --jq .sha)
           if [[ "$immutable" != true || "$tagged" != "$commit" ]]; then
             echo "::error::communique $version isn't an immutable release of commit $commit."
             exit 1
