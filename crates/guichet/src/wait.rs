@@ -42,8 +42,13 @@ pub struct Ended {
     pub waiting_for: Option<Vec<String>>,
 }
 
-/// Wait until nothing is going on anymore, or with `any` for the next change.
-pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ended> {
+/// Wait until nothing is going on anymore apart from `except`, or with `any` for the next change.
+pub fn wait(
+    world: &mut impl World,
+    any: bool,
+    except: &[String],
+    timeout: Duration,
+) -> Result<Ended> {
     let mut last: Option<(Box<PullCopy>, Vec<String>)> = None;
     // With `any`, what every state is compared with.
     let mut first: Option<Box<PullCopy>> = None;
@@ -75,6 +80,7 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                 waiting_for: Some(mut waiting_for),
             }) => {
                 failing_since = None;
+                waiting_for.retain(|name| !except.contains(name));
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
                     false => waiting_for.is_empty(),
@@ -237,7 +243,8 @@ mod tests {
             asked: Vec::new(),
             said: Vec::new(),
         };
-        let ended = wait(&mut fake, any, Duration::from_secs(timeout));
+        let except = ["gate".to_string()];
+        let ended = wait(&mut fake, any, &except, Duration::from_secs(timeout));
         (fake, ended)
     }
 
@@ -320,6 +327,22 @@ mod tests {
         let asked = [(0, false), (15, false), (30, false), (30, true)];
         assert_eq!(fake.asked, asked);
         assert_eq!(fake.said, ["Waiting for test"]);
+    }
+
+    #[test]
+    fn a_check_can_be_left_out() {
+        let answers: Vec<Answer> = vec![
+            (0, || read("a", &["test", "gate"])),
+            (30, || read("b", &["gate"])),
+        ];
+        let (fake, ended) = run(false, 600, answers);
+        let ended = ended.unwrap();
+        assert_eq!((&*ended.pull.title, ended.waiting_for), ("b", None));
+        assert_eq!(fake.waited, 30);
+        assert_eq!(fake.said, ["Waiting for test"]);
+        // Only the whole name counts.
+        let (_, ended) = run(false, 60, vec![(0, || read("a", &["CI / gate"]))]);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["CI / gate".into()]));
     }
 
     #[test]

@@ -75,6 +75,8 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
 - **Exit code 0 means finished, not good.** Read which checks failed and what the reviews say.
 - **With 1, the time ran out or guichet couldn't read it.** The message says what it was waiting
   for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
+- **A check that only holds pull requests**, such as until a release is out, never finishes by work.
+  Leave it out with `--except NAME`, which can be repeated.
 - **After every push, start a new one** with the new commit.
 
 ## What needs the user
