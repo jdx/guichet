@@ -92,9 +92,7 @@ impl Store {
             .batch(&[
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
                 sql!(
-                    "DELETE FROM activity_comments WHERE updated < ?1 AND (reviewed=0 OR NOT EXISTS(
-                       SELECT 1 FROM activity_pulls p WHERE p.repo=activity_comments.repo
-                         AND p.number=activity_comments.number AND p.updated>=?1))",
+                    "DELETE FROM activity_comments WHERE reviewed=0 AND updated < ?1",
                     (now - KEPT).as_millisecond()
                 ),
                 sql!(

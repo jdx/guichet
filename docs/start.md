@@ -189,6 +189,8 @@ The comment count on a pull request includes review comments as of its last
 the pull request from unanswered results until a newer summary arrives.
 GitHub excludes review bodies from both counts. A written review keeps the
 pull request out of unanswered results even after a new push reports zero.
+Guichet keeps the PR number, last comment event time and a written-review flag
+until the repository leaves the catalog. It does not save review text here.
 Conflicting titles or states at the same timestamp hide a pull request until
 its next update. Open and unanswered filters exclude workflow runs.
 

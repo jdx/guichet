@@ -346,18 +346,18 @@ impl Store {
         if matches!(kind, Some("all" | "pull_request")) {
             macro_rules! pulls {
                 ($scope:literal $(,$owner:expr)?) => {
-                    sql!(concat!("SELECT repo,'pull_request' AS kind,number,updated,closed,title,
-                            CASE WHEN NOT EXISTS(SELECT 1 FROM activity_comments c
-                                 WHERE c.repo=p.repo AND c.number=p.number AND (c.updated>=p.updated OR (c.reviewed=1 AND p.comments=0)))
-                                 THEN comments END AS comments
-                         FROM activity_pulls p WHERE closed IS NOT NULL AND ", $scope,
-                        "(updated,repo,number,'pull_request')<(?1,?2,?3,?4) AND updated>=?5
-                         ORDER BY updated DESC,repo DESC,number DESC LIMIT 501"),
+                    sql!(concat!("SELECT p.repo,'pull_request' AS kind,p.number,p.updated,p.closed,p.title,c.reviewed,
+                            CASE WHEN c.updated>=p.updated OR (c.reviewed=1 AND p.comments=0)
+                                 THEN NULL ELSE p.comments END AS comments
+                         FROM activity_pulls p LEFT JOIN activity_comments c USING(repo,number)
+                         WHERE p.closed IS NOT NULL AND ", $scope,
+                        "(p.updated,p.repo,p.number,'pull_request')<(?1,?2,?3,?4) AND p.updated>=?5
+                         ORDER BY p.updated DESC,p.repo DESC,p.number DESC LIMIT 501"),
                          before.0,before.1,before.2,before.3,since $(,$owner)?)
                 }
             }
             statements.push(match &request.owner {
-                Some(owner) => pulls!("substr(repo,1,instr(repo,'/')-1)=?6 AND ", owner),
+                Some(owner) => pulls!("substr(p.repo,1,instr(p.repo,'/')-1)=?6 AND ", owner),
                 None => pulls!(""),
             });
         }
@@ -458,6 +458,7 @@ impl Store {
             closed: i64,
             title: String,
             comments: Option<u64>,
+            reviewed: Option<i64>,
         }
         impl Item {
             fn key(&self) -> (i64, &str, u64, &str) {
@@ -482,7 +483,9 @@ impl Store {
                     .as_ref()
                     .is_none_or(|q| item.title.to_lowercase().contains(q))
             {
-                if request.unanswered && item.comments.is_none() {
+                // A written review is enough to rule out an unanswered PR,
+                // even when the exact number of comments is unknown.
+                if request.unanswered && item.comments.is_none() && item.reviewed != Some(1) {
                     scanning = true;
                 }
                 if !request.unanswered || item.comments == Some(0) {
@@ -779,6 +782,58 @@ mod tests {
         assert!(empty.entries.is_empty() && empty.next.is_some());
         request.since = Some(Timestamp::from_millisecond(now.as_millisecond() + 1).unwrap());
         assert!(ready(store.feed(&request, now)).unwrap().next.is_none());
+    }
+
+    #[test]
+    fn a_written_review_outlasts_a_quiet_week_but_not_the_repository() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let old = now - jiff::SignedDuration::from_hours(8 * 24);
+        let repo = "example/widget";
+        let request = FeedRequest {
+            kind: Some("pull_request".into()),
+            unanswered: true,
+            ..Default::default()
+        };
+        let publish = |id, at: Timestamp| {
+            ready(store.catalog(&[(repo.into(), id)], at)).unwrap();
+            ready(store.db.batch(&[sql!(
+                "INSERT INTO feeds(repo,kind,checked,reconciled)
+                 SELECT repo,kind,?1,?1 FROM feed_repositories CROSS JOIN
+                 (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') WHERE true
+                 ON CONFLICT(repo,kind) DO UPDATE SET checked=?1,reconciled=?1",
+                at.as_millisecond()
+            )]))
+            .unwrap();
+            ready(store.activity_pull(
+                id,
+                &Entry {
+                    repo: repo.into(),
+                    number: 1,
+                    kind: EntryKind::PullRequest,
+                    updated: at,
+                    comments: Some(0),
+                    title: "Example".into(),
+                    closed: false,
+                },
+            ))
+            .unwrap();
+        };
+        publish(1, old);
+        ready(store.pull_comments_changed(repo, 1, 1, old, false)).unwrap();
+        assert!(ready(store.feed(&request, old)).unwrap().scanning);
+        ready(store.pull_comments_changed(repo, 1, 1, old, true)).unwrap();
+        ready(store.forget_events(now)).unwrap();
+        assert!(
+            ready(store.db.batch(&[sql!("SELECT 1 FROM activity_pulls")])).unwrap()[0].is_empty()
+        );
+        publish(1, now);
+        let reviewed = ready(store.feed(&request, now)).unwrap();
+        assert!(reviewed.entries.is_empty());
+        assert!(!reviewed.scanning);
+        let later = now + jiff::SignedDuration::from_mins(1);
+        publish(2, later);
+        assert_eq!(ready(store.feed(&request, later)).unwrap().entries.len(), 1);
     }
 
     #[test]

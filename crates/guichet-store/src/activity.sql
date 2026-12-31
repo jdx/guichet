@@ -19,4 +19,5 @@ CREATE TABLE activity_comments (
   reviewed INTEGER NOT NULL,
   PRIMARY KEY (repo,number)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX activity_comments_recent ON activity_comments(updated);
+-- Written reviews survive quiet weeks until the repository leaves the catalog.
+CREATE INDEX activity_comments_recent ON activity_comments(updated) WHERE reviewed=0;
