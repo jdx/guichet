@@ -29,6 +29,7 @@ The documentation is on [guichet.jdx.dev](https://guichet.jdx.dev). Its source i
 ```bash
 mise run test
 mise run test-worker # against the Worker with a local D1
+mise run test-feed-scale # two simulated days with 1,000 public repositories (worker/scale/README.md)
 mise run test-approvals # against the approval Worker with a software passkey
 mise run lint
 mise run render      # after changing the command line
