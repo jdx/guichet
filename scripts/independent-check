@@ -356,6 +356,6 @@ if __name__ == "__main__":
             sys.exit(compare(folder, config))
         case ["stop", config]:
             worker(config)("/compared", None)
-            print("guichet forgot what this check found. Its next run counts again.")
+            print("guichet forgot what this check found. The page follows with the next full read.")
         case _:
             sys.exit(__doc__)

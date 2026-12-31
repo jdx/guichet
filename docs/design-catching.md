@@ -181,8 +181,10 @@ that are missing, such as `example/widget#7`. If anything isn't saved, guichet i
 anymore, and the page and `guichet status` name it. guichet's own checks don't depend on this one, so
 if it is overdue, the page and `guichet status` only say so.
 
-It is optional. If you stop running it, run `independent-check stop` once. guichet then forgets
-its last result, which would otherwise stay a doubt or be overdue for good.
+It is optional. If you stop running it, run `scripts/independent-check stop ~/.config/guichet`
+once, with the directory of your `config.toml`. guichet then forgets its last result, which would
+otherwise stay a doubt or be overdue for good. The page follows with the next full read, as it does
+for each result.
 
 ## Access to GitHub
 
