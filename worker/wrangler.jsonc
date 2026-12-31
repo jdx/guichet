@@ -2,7 +2,7 @@
   "name": "guichet",
   "main": "src/index.js",
   // This one runs in the browser, so the Worker needs its text.
-  "rules": [{ "type": "Text", "globs": ["**/live.js", "**/diff.js", "**/saved-views.js", "**/activity-live.js"], "fallthrough": true }],
+  "rules": [{ "type": "Text", "globs": ["**/sync-live.js", "**/live.js", "**/diff.js", "**/saved-views.js", "**/activity-live.js"], "fallthrough": true }],
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,

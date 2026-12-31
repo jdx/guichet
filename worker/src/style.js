@@ -25,6 +25,7 @@ h1, h2, p, ul { margin: 0; padding: 0; }
 ul { list-style: none; }
 .wrap { max-width: 96rem; margin: auto; padding: 0 3vw 2rem; }
 .sync { max-width: 72rem; margin: auto; font-variant-numeric: tabular-nums; }
+.sync-actions { gap: .6rem; flex-wrap: wrap; }
 .sync .coverage { margin: 1rem 0 2rem; }
 .sync strong { font-size: 1.7rem; letter-spacing: -.04em; }
 .sync progress { width: 100%; display: block; height: 1.1rem; margin: .6rem 0; accent-color: var(--act); }
