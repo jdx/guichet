@@ -140,11 +140,18 @@ until the Worker refreshes them.
 
 Omit the repository to see cached activity across the installation, or use
 `--owner` for one account. Neither requests a refresh. The result reports how
-many public repositories have both lists checked successfully within 24 hours,
-how many of those checks are older than 15 minutes and the oldest included
-check time. Failed checks and missing or older data leave that repository out.
+many public repositories have both lists checked successfully within 24 hours
+and the oldest included check time. Quiet lists can go 12 hours between checks.
+After that, the feed warns that the check is overdue. Webhook deliveries can
+still be missed, so check the time before relying on an empty result.
+
 In JSON, compare `coverage.included` with `coverage.repositories` and check
-`coverage.stale` and `scanning` before interpreting an empty result.
+`scanning`. In `coverage.freshness`, `overdue` counts included repositories
+with checks older than 12 hours. Each excluded repository counts once, in
+priority order under `failed` (a check failed), `unchecked` (still waiting
+for both lists to have checks) or `expired` (a check is older than 24 hours).
+The older `coverage.stale` field still counts included repositories with a
+check older than 15 minutes for compatibility.
 
 Use `guichet read` for the whole conversation. The [inbox](page.md) and
 [notification status](status.md) still describe personal notifications.

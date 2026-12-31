@@ -31,7 +31,20 @@ pub struct Feed {
 pub struct Coverage {
     pub repositories: usize,
     pub included: usize,
+    /// Included repositories older than 15 minutes, kept for existing clients.
     pub stale: usize,
+    /// Older Workers report age alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<Freshness>,
+}
+
+/// Overdue repositories are included. Each excluded repository has one reason.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Freshness {
+    pub overdue: usize,
+    pub failed: usize,
+    pub expired: usize,
+    pub unchecked: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

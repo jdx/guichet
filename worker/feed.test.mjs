@@ -50,7 +50,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
     body: JSON.stringify({ repo, open: false }),
   });
-  assert.deepEqual((await (await feedFor()).json()).coverage, { repositories: 999, included: 0, stale: 0 });
+  assert.deepEqual((await (await feedFor()).json()).coverage, { repositories: 999, included: 0, stale: 0,
+    freshness: { overdue: 0, failed: 0, expired: 0, unchecked: 999 } });
   assert.equal((await feedFor("example/r1")).ok, false);
   assert.equal((await feedFor("example/uninstalled")).ok, false);
   assert.equal((await (await feedFor("example/widget")).json()).checked, null);
@@ -95,7 +96,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     body: JSON.stringify({ owner: "EXAMPLE", since: "2026-01-01T00:00:00Z", search: "EDIT", unanswered: true }),
   });
   const feed = await response.json();
-  assert.deepEqual(feed.coverage, { repositories: 999, included: 1, stale: 0 });
+  assert.deepEqual(feed.coverage, { repositories: 999, included: 1, stale: 0,
+    freshness: { overdue: 0, failed: 0, expired: 0, unchecked: 998 } });
   assert.equal(feed.scanning, true);
   assert.deepEqual(feed.entries.map((e) => [e.repo, e.number, e.comments]), [["example/widget", 1, 0]]);
   const page = await fetch(`${url}/activity?owner=example&search=edit&state=unanswered`);

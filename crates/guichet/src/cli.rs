@@ -862,9 +862,28 @@ fn show_feed(args: ShowFeed) -> Result<()> {
     }
     if let Some(scope) = &feed.coverage {
         println!(
-            "Included {} of {} repositories ({} older than 15 minutes)",
-            scope.included, scope.repositories, scope.stale
+            "Included {} of {} repositories",
+            scope.included, scope.repositories
         );
+        if let Some(health) = &scope.freshness {
+            if health.overdue > 0 {
+                println!(
+                    "Overdue checks (older than 12 hours) for {} of the included repositories",
+                    health.overdue
+                );
+            }
+            if scope.included < scope.repositories {
+                println!(
+                    "Excluded {} with failed checks, {} older than 24 hours, {} awaiting initial checks",
+                    health.failed, health.expired, health.unchecked
+                );
+            }
+        } else if scope.stale > 0 {
+            println!(
+                "Checks older than 15 minutes for {} of the included repositories",
+                scope.stale
+            );
+        }
         if scope.included == 0 {
             println!("No repository data available.");
             return Ok(());
@@ -874,7 +893,11 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         println!("Repository refresh queued. Try again after the next scheduled check.");
         return Ok(());
     };
-    println!("Checked {checked}");
+    if feed.coverage.is_some() {
+        println!("Oldest check {checked}");
+    } else {
+        println!("Checked {checked}");
+    }
     if let Some(at) = feed.reconciled {
         println!("Last full scan {at}");
     }
