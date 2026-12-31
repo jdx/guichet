@@ -6,8 +6,9 @@
 # packslip is signed with both, and installers such as mise can refuse a release
 # with another signer. A workflow changed on another branch can't sign one then.
 #
-# If a run stops halfway, repeat its failed jobs. After a push to the release
-# branch, start a new run. Once the tag exists, a run only merges the release back.
+# If a run stops halfway, repeat its failed jobs. Start a new run instead if the
+# release is public already, or after a push to the release branch. Once the tag
+# exists, a new run only tests the release and merges it back.
 name: release
 
 on:

@@ -66,7 +66,7 @@ what works today. A new page also needs a place in `docs/.vitepress/config.js`.
 - Other pull requests can merge meanwhile. They go into the next release.
 - Never squash or rebase a release pull request, never force-push its branch, and never merge it by hand: the tag has to stay in `main`'s history.
 - The version comes from the conventional commits since the last release. Before 1.0.0, `feat` and `!` raise the minor version, and anything else the patch version.
-- If a check of the release fails, fix it on `main`, and once CI has passed there, run `start-release.yml` with `replace`. If the version changes by that, close the old release pull request first. If publishing stops halfway, repeat the failed jobs of that run.
+- If a check of the release fails, fix it on `main`, and once CI has passed there, run `start-release.yml` with `replace`. If the version changes by that, close the old release pull request first. If publishing stops halfway, repeat the failed jobs of that run. If the release is public already, run `release.yml` on `main` again with that branch instead: it only tests the release and merges it back.
 - If the merge back conflicts with `main` after publishing, repeating the job doesn't help. Resolve the conflict on the release branch with a merge of `main`, push it, and run `release.yml` on `main` again with that branch. It publishes nothing twice: it tests the branch and merges it back.
 
 ## Commits and pull requests
