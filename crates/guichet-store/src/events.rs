@@ -39,7 +39,9 @@ impl Store {
             sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
         ];
         for ring in rings.unwrap_or_default() {
-            // While one is read for the first time, its newest commit isn't known yet.
+            // While one is being read, its newest commit isn't known: it may be the first read,
+            // or there was a push since the last one. So any commit may be its own. If it isn't,
+            // the pull request is read once more than needed.
             statements.push(sql!(
                 "UPDATE copies SET rung_at = max(coalesce(rung_at, 0), ?4)
                  WHERE repo = ?1 AND (number IN (SELECT value FROM json_each(?2))
@@ -162,5 +164,20 @@ mod tests {
         assert_eq!((rung(7), rung(8)), (Some(at(130)), Some(at(130))));
         ring("example/widget", &[], Some("abc"), 170);
         assert_eq!((rung(7), rung(8)), (Some(at(130)), Some(at(130))));
+        // After a push, its checks begin while the copy still has the commit from before.
+        let copy = serde_json::from_value(serde_json::json!({
+            "read_at": at(200), "repo": "example/widget", "number": 7, "title": "", "url": "",
+            "state": "OPEN", "draft": false, "mergeable": "MERGEABLE", "merge_state": "CLEAN",
+            "review": null, "branch": "topic", "onto": "main", "head": "abc", "head_at": at(0),
+            "updated_at": at(0), "checks": [], "threads": [], "reviews": [], "comments": [],
+        }));
+        ready(store.save_copy("example/widget", 7, &copy.unwrap(), None)).unwrap();
+        ring("example/widget", &[], Some("def"), 210);
+        assert_eq!(rung(7), Some(at(130)));
+        ring("example/widget", &[], Some("abc"), 220);
+        assert_eq!(rung(7), Some(at(220)));
+        assert!(ready(store.begin_read("example/widget", 7, at(300), at(360))).unwrap());
+        ring("example/widget", &[], Some("def"), 301);
+        assert_eq!((rung(7), rung(8)), (Some(at(301)), Some(at(130))));
     }
 }
