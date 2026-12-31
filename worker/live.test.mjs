@@ -47,7 +47,7 @@ async function visit(t, items, size) {
           { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
           { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
         ] } },
-        pull: { title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
+        pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
     }
     if (["/live.js", "/diff.js", "/saved-views.js"].includes(request.url)) {
@@ -61,6 +61,14 @@ async function visit(t, items, size) {
         () => ({ coverage: { repositories: 1, included: 1, stale: 0 }, entries: [] }));
     }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
+    if (request.url === "/merge/plan") return Response.json({
+      stack: 10, branch: "main", revision: "reviewed", canEnable: true,
+      members: [{ number: 7, head: "abcdef123" }, { number: 8, head: "b1234567" }],
+    });
+    if (request.url.startsWith("/merge/")) {
+      world.sent.push([request.url, JSON.parse(body)]);
+      return Response.json({ message: "Auto-merge enabled." });
+    }
     world.asked++;
     if (world.down) {
       await new Promise((done) => setTimeout(done, world.slow));
@@ -159,6 +167,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.deepEqual(requests, []);
     await run('document.querySelector("#ship .row").click()');
     await until('!!document.querySelector(".diff .addition")');
+    await until('!!document.querySelector(".merge-actions button")');
+    await run('document.querySelector(".merge-actions button").click()');
+    assert.match(await run('document.querySelector(".merge-actions p").textContent'), /#7 at abcdef12, #8 at b1234567/);
     await until('document.getElementById("checks")?.textContent.includes("2 failed · 0 pending · 3 open review threads")');
     assert.deepEqual(requests, [{ pull: "example/widget#7", page: 1 }]);
     assert.equal(await run('document.querySelector(".diff .addition").textContent.trim()'), "+<script>");
@@ -170,6 +181,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.match(await run('document.querySelector(".diff").textContent'), /old → new.*no text patch/);
     await run('document.querySelector(".diff > button").click()');
     await until('document.querySelector(".diff").textContent.includes("Reload")');
+    assert.equal(await run('document.querySelector(".merge-actions button")'), null);
+    assert.deepEqual(world.sent, []);
     assert.equal(await run('document.querySelectorAll(".diff details").length'), 2);
     assert.equal(await run('document.querySelector("#report details").open'), false);
     await run('document.querySelector("#report summary").click()');
@@ -178,6 +191,24 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector("dialog")'), null);
     await run('document.querySelector(".top a").click()');
     await until('location.hash === "#ship" && !!document.querySelector("#ship .row")');
+  });
+
+  test("Ship confirms a whole stack from a lower diff without leaving the page", async (t) => {
+    const world = await visit(t, [], { width: 390 });
+    const { run, until } = world.tab;
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!!document.querySelector(".merge-actions button")');
+    assert.equal(await run('document.querySelector("#layers a:last-child").pathname'), "/ship/example/widget/8");
+    assert.equal(await run("document.documentElement.scrollWidth <= innerWidth"), true);
+    await run('document.querySelector(".merge-actions button").click()');
+    await run('document.querySelector(".merge-actions button:last-child").click()');
+    assert.deepEqual(world.sent, []);
+    await run('document.querySelector(".merge-actions button:nth-child(2)").click()');
+    await run('document.querySelector(".merge-actions .main").click()');
+    await until('document.querySelector("#merge").textContent.includes("Auto-merge enabled.")');
+    assert.deepEqual(world.sent, [["/merge/auto", { pull: "example/widget#7", id: "PR_7", head: "abcdef123", base: "base1", revision: "reviewed" }]]);
+    assert.equal(await run("location.pathname"), "/ship/example/widget/7");
   });
 
   test("filtering and selection follow the subject through a refresh", async (t) => {

@@ -1,7 +1,8 @@
 // The login of guichet's own GitHub App. Lookups use it, because it has a request limit of
 // its own. This is the only place that uses the app's key. Its only POST asks for a
 // token. All of guichet shares one that can read what is public. `advisories.js` gets others, which
-// can read security advisories too.
+// can read security advisories too. Only Ship's owner-confirmed merge actions request
+// a write token. That token is never cached or returned to the browser.
 
 const TIMEOUT = 20_000;
 /** A token isn't used in its last minutes, so that it doesn't end during a run. */
@@ -110,6 +111,16 @@ export class App {
     if (!["read", "write"].includes(answer?.permissions?.repository_advisories)) throw new Error(NO_ADVISORIES);
     if (typeof answer.token !== "string" || !answer.token) throw new Error(UNREADABLE);
     return { token: answer.token, isEverything: installed.repository_selection === "all" };
+  }
+
+  async mergeToken(repo, id) {
+    const login = await this.#login();
+    const installed = await this.#ask(`repos/${repo}/installation`, login);
+    if (!Number.isSafeInteger(installed.id) || installed.suspended_at) throw new Error(UNREADABLE);
+    const body = JSON.stringify({ repository_ids: [id], permissions: { contents: "write", pull_requests: "write" } });
+    const { token } = await this.#ask(`app/installations/${installed.id}/access_tokens`, login, body);
+    if (typeof token !== "string" || !token) throw new Error(UNREADABLE);
+    return token;
   }
 
   /** Proves for some minutes that this is the app. */

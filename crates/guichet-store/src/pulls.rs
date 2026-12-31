@@ -86,6 +86,7 @@ pub struct Pull {
     pub merges_itself: bool,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
+    pub stack: Option<guichet_core::Stack>,
     /// The open pull requests that it is on top of, the nearest first. Its commits contain
     /// theirs.
     pub below: Vec<Lower>,
@@ -628,6 +629,7 @@ impl Store {
                 auto_merge: facts.as_ref().and_then(|f| f.auto_merge),
                 merges_itself: false,
                 onto: facts.as_ref().and_then(|f| f.onto.clone()),
+                stack: facts.as_ref().and_then(|f| f.stack),
                 below: Vec::new(),
                 size: facts.as_ref().and_then(|f| f.size),
                 release: facts.as_ref().is_some_and(|f| f.release),
@@ -696,6 +698,7 @@ mod tests {
             updated_at: at(updated),
             onto: None,
             below: Some(Vec::new()),
+            stack: None,
             size: None,
             release: false,
             finished: true,

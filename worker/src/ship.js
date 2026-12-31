@@ -50,6 +50,11 @@ export async function shipPage(repo, number, read) {
         <b class="plus">+${pull.additions}</b><b class="bad">−${pull.deletions}</b>
         <span class="meta" title="${escape(base)} → ${escape(head)}">Base ${escape(base.slice(0, 8))} · Head ${escape(head.slice(0, 8))}</span>
       </div>
+      <div id="merge" data-id="${escape(pull.node_id)}">
+        <div id="layers"></div>
+        <div class="merge-actions"></div>
+        <p class="note" role="status"></p>
+      </div>
       <p id="checks" class="note" role="status"></p>
       <article id="report"><h2>Local agent report</h2>${account(saved, head, base)}</article>
       <div class="diff" id="files" data-pull="${escape(name)}" data-head="${escape(head)}" data-base="${escape(base)}" data-total="${pull.changed_files}">

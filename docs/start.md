@@ -5,9 +5,10 @@ description: What guichet needs, and how to run it on your own Cloudflare accoun
 # Set it up
 
 guichet runs on Cloudflare. A Worker checks your notification list every minute
-and saves what it finds in a D1 database. It only reads. It never marks a
-notification as read or done, unsubscribes, comments or changes anything on
-GitHub.
+and saves what it finds in a D1 database. The Worker is read-only by default.
+It never marks a notification as read or done, unsubscribes or comments.
+If you enable [merging from Ship](page.md#merge-from-ship), you can also
+merge pull requests or turn on auto-merge from the dashboard.
 
 ## What you need
 
@@ -108,6 +109,8 @@ but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
    downloads a file.
 3. Choose **Install App**, and install it on your own account with **Only select repositories**
    and any one public repository. That is enough to read all public ones.
+   For [merging from Ship](page.md#merge-from-ship), select each repository
+   where you want to merge.
 4. Give both to the Worker. The first command asks for the App ID. The second converts the key
    and sends it. Put the name of the downloaded file in it.
 
@@ -271,7 +274,8 @@ less than 10 seconds old. This is optional too.
 2. On the app's page, turn on **Webhook**. Its URL is the Worker's address with `/events` at the
    end, and its secret is the one from before. Choose **Save changes**.
 3. Under **Permissions & events**, set **Pull requests**, **Issues**, **Checks** and **Commit
-   statuses** to **Read-only**. Then subscribe to **Pull request**, **Pull request review**, **Pull
+   statuses** to **Read-only**. Keep **Pull requests** at **Read and write** if you
+   merge from Ship. Then subscribe to **Pull request**, **Pull request review**, **Pull
    request review comment**, **Pull request review thread**, **Issue comment**, **Check run** and
    **Status**. The token for lookups still can't read more than what is public.
    For discussions, set **Discussions** to **Read-only** too, and subscribe to **Discussion** and

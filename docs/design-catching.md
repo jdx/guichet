@@ -5,8 +5,9 @@ description: How guichet reads GitHub's notification list, what it saves, and ho
 # Catching every notification
 
 guichet saves every GitHub notification its user gets and
-can show that none is missing. It only reads from GitHub. It never marks a
-notification as read or done, unsubscribes, comments or changes anything.
+can show that none is missing. The notification check only reads from GitHub.
+It never marks a notification as read or done, unsubscribes, comments or
+changes anything.
 
 ## What GitHub's list does
 

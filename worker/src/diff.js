@@ -11,6 +11,92 @@ const files = document.getElementById("patches");
 const status = diff.querySelector("[role=status]");
 const next = diff.querySelector("button");
 const snapshot = JSON.stringify([head, base, Number(count)]);
+const merge = document.getElementById("merge");
+const actions = merge.querySelector(".merge-actions");
+const message = merge.querySelector("[role=status]");
+let stale = false;
+function outdated() {
+  stale = true;
+  actions.replaceChildren();
+  message.textContent = "Reload to review the current revision before merging.";
+}
+
+async function requestMerge(action, revision) {
+  const response = await fetch("/merge/" + action, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pull, id: merge.dataset.id, head, base, revision }),
+    redirect: "error", signal: AbortSignal.timeout(50000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Merging is unavailable.");
+  return result;
+}
+
+async function showMerge() {
+  let plan;
+  try {
+    plan = await requestMerge("plan");
+  } catch (error) {
+    message.textContent = error.message;
+    return;
+  }
+  if (stale) return;
+  const { members, branch, stack, blocked, automatic, canEnable, revision } = plan;
+  const scope = stack ? "stack (" + members.length + ")" : "";
+  if (stack) {
+    const layers = document.getElementById("layers");
+    add(layers, "small", "Stack #" + stack);
+    const [repo, selected] = pull.split("#");
+    for (const member of members) {
+      const link = add(layers, "a", "#" + member.number + " · " + member.head.slice(0, 8));
+      link.href = "/ship/" + repo + "/" + member.number;
+      if (member.number === Number(selected)) link.setAttribute("aria-current", "page");
+      if (member !== members.at(-1)) add(layers, "span", "→").className = "meta";
+    }
+  }
+  if (blocked) {
+    message.textContent = blocked;
+    return;
+  }
+  const button = (label, click, primary = false) => {
+    const control = add(actions, "button", label);
+    control.onclick = click;
+    if (primary) control.className = "main";
+    return control;
+  };
+  function choose(focus) {
+    actions.replaceChildren();
+    const target = stack ? " " + scope : "";
+    const now = button("Merge" + target + "…", () => confirmMerge("now"), true);
+    if (automatic) add(actions, "span", "Auto-merge on").className = "meta";
+    else if (canEnable) button("Auto-merge" + target + "…", () => confirmMerge("auto"));
+    else add(actions, "span", "Auto-merge unavailable").className = "meta";
+    add(actions, "span", (stack ? "One squash per PR" : "Squash") + " into " + branch).className = "meta";
+    if (focus) now.focus();
+  }
+  function confirmMerge(action) {
+    actions.replaceChildren();
+    const list = members.map((p) => "#" + p.number + " at " + p.head.slice(0, 8)).join(", ");
+    const auto = action === "auto";
+    add(actions, "p", (auto ? "Enable auto-merge for " : "Squash and merge ") + list + " into " + branch + "?");
+    if (auto) add(actions, "div", "GitHub waits for its merge rules. Later pushes can still merge automatically.").className = "note";
+    button(auto ? "Enable auto-merge" : "Confirm merge", async () => {
+      if (stale) return;
+      actions.replaceChildren();
+      message.textContent = "Sending request to GitHub…";
+      try {
+        message.textContent = (await requestMerge(action, revision)).message;
+      } catch (error) {
+        message.textContent = "Result unconfirmed. " + error.message + " Reload to check.";
+        message.className = "doubt";
+      }
+    }, true);
+    button("Cancel", () => choose(true)).focus({ preventScroll: true });
+  }
+  choose(false);
+}
+showMerge();
+
 // Checks come from guichet's shared PR copy. Its age and revision can differ
 // from the diff, and a slow review lookup shouldn't hold up the files.
 async function showChecks() {
@@ -26,6 +112,7 @@ async function showChecks() {
     if (!response.ok) throw new Error();
     const result = await response.json();
     if (result.head !== head) {
+      outdated();
       checks.textContent = "Checks are for another revision. Reload to check again.";
       return;
     }
@@ -104,6 +191,7 @@ async function load() {
     const { head, base, total } = data;
     const key = JSON.stringify([head, base, total]);
     if (snapshot !== key) {
+      outdated();
       status.textContent = "The pull request changed. Reload the page to see the new revision.";
       status.className = "doubt";
       const report = document.getElementById("current-report");

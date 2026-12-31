@@ -1,8 +1,7 @@
 //! How guichet reads from GitHub.
 //!
-//! guichet must never change anything on GitHub. `worker/src/host.js` sends the requests. It
-//! has the user's token, and only sends `GET` with it. It gets the token of guichet's own app,
-//! which can't change anything, from `worker/src/app.js`. [`GitHub::query`] is only for that one.
+//! This crate only reads GitHub. `worker/src/host.js` sends the requests. It
+//! has the user's token, and only sends `GET` with it. It gets a metadata-only app token from `worker/src/app.js`. [`GitHub::query`] is only for that one.
 
 use jdx_err::{Result, bail};
 use serde::Deserialize;

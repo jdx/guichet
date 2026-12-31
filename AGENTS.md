@@ -9,19 +9,21 @@ how notifications are read or stored, and
 
 - **Nothing private in this repository.** It is public. Use made-up repositories,
   people and notifications in code, tests, docs, commits and pull requests.
-- **Never change anything on GitHub.** `crates/guichet-github` is the only way to
-  GitHub, except for security advisories. `worker/src/host.js` sends its requests. It is also the only code that may use the
-  user's GitHub token, and only with `GET`. `worker/src/app.js` logs in as guichet's own GitHub
-  App, which can only read. There are two kinds of `POST`: one asks for the app's token, and
-  GraphQL queries are sent with that token, never with the user's.
-  Never print or store a token.
+- **Notification checks and the CLI only read GitHub.** Use
+  `crates/guichet-github` for lookups. `worker/src/host.js` is the only code that
+  may use the user's GitHub token, and only with `GET`. `worker/src/app.js`
+  requests metadata-only tokens for lookups. Never print or store a token.
 - **Security advisories that aren't published stay on GitHub.** `worker/src/advisories.js` reads
   them for one request, and passes them on only to the key that is for them. Never save or log
-  them. If one can't be read, the answer has to say so. Only this code gets a token that can read
-  more than what is public.
+  them. If one can't be read, the answer has to say so. Only this code gets a token with
+  advisory permissions.
 - **Lookups use the app, never the user's own limit instead.** Only what GitHub tells nobody
   else is read with the user's token. If the app can't log in, the page says so.
-- **`crates/guichet-approve` is the one exception.** It is a separate program with its
+- **Only `worker/src/merge.js` may merge or enable auto-merge from Ship.**
+  Require the configured owner's sign-in and origin. Recheck the entire stack
+  before targeting the top. Scope the app write token to one allowed repository,
+  never cache it and never bypass rules.
+- **`crates/guichet-approve` stays separate.** It is a separate program with its
   own GitHub App, and marks commits as approved. Nothing else may depend on it. Read
   [docs/approvals](docs/approvals/README.md) before changing it, and never let it
   merge, push or approve anything without a passkey.

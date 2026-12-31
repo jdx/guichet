@@ -108,7 +108,15 @@ a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub c
 patches, for example for binary files. Use **Files on GitHub** to check those changes.
 
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
-guichet doesn't merge anything, and can't see private repositories.
+Ship only shows public pull requests. Each section groups GitHub stacks from
+bottom to top. **Stack #12 · 2/3** means the middle pull request in a stack
+of three. A member that still needs CI keeps its place in the CI section.
+
+With [merging enabled](#merge-from-ship), open a diff to **Merge**
+or **Auto-merge**. Select a commit in the stack to read its own diff and
+report. Either action covers the **whole open stack**, even when you start at
+the bottom. The confirmation names each pull request and commit. Check all
+of them. The checks and report below it describe only the selected pull request.
 
 **Only CI is left** has those whose reviews and findings are settled, and that become ready by
 themselves once the checks that are left pass: those that are still running, and required ones
@@ -219,29 +227,63 @@ Without this, only runs in your own repositories are listed, and the button is *
 the run. The same goes for the site's first page if guichet can't read the site. guichet only
 asks what waits. It can't approve or refuse anything there.
 
+## Merge from Ship
+
+Ship uses the [existing GitHub App](start.md#a-limit-of-its-own) and the
+same Worker. Merging is off by default. To enable it:
+
+1. In the app's **Permissions & events**, set **Contents** and **Pull requests**
+   to **Read and write** and approve the permission update on the installation.
+   Under **Install App**, include every repository you list in `MERGE`.
+   The app can preview a public pull request even if it isn't installed there,
+   but it needs the installation to merge. Keep the app off bypass lists.
+   In each repository allow squash merging and, if wanted, auto-merge.
+2. Protect the dashboard with [Cloudflare Access](#open-it-for-yourself).
+   Set the Worker secret `MERGE` to JSON with the exact origin (no trailing
+   slash), Access email and lowercase repository names with numeric GitHub
+   IDs. Find the IDs with `gh api repos/example/widget --jq .id`.
+
+   ```json
+   {
+     "origin": "https://desk.example.org",
+     "owner": "owner@example.org",
+     "repositories": { "example/widget": 12345 }
+   }
+   ```
+
+3. Open a test PR in Ship. Check the commits shown before confirming.
+   Remove `MERGE` to turn the controls off. Existing auto-merge requests
+   on GitHub stay active.
+
+Notification checks, the CLI and merge previews use read-only tokens.
+On confirmation, Ship requests a fresh token for one allowed repository.
+The app's private key can request write access across its installations,
+even outside this list. Protect Worker deployments and the signed-in browser.
+Limit the app's installation to repositories where that access is acceptable.
+
+**Merge** requests a squash into the default branch, one commit per PR. It
+never bypasses branch rules. A pending request or a queue entry is distinct
+from a completed merge. Reload to see whether GitHub finished it.
+
+**Auto-merge** requires GitHub auto-merge to be available to the app and
+repository. GitHub waits for its own requirements, which can differ from
+guichet's findings. For [linked stacks](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests#auto-merge)
+the app requests auto-merge once on the top PR for the whole group. It never
+merges members one at a time. Drafts, forks and releases are excluded.
+
+Ship reads the membership, order, base and heads again on confirmation.
+A change means you have to reload. GitHub checks the top head when it
+accepts the request. It doesn't take a separate expected commit for every
+lower PR. **Later pushes can still merge** under GitHub's auto-merge rules.
+
 ## Link to approvals
 
-If you [approve pull requests with a passkey](approvals/README.md), the page can link
-to where you do that. Set `APPROVALS` the same way, to the address of that page and the
-repositories it is for:
-
-```text
-https://machine.example.ts.net example/widget example/gadget
-```
-
-**Approve** then leads from each pull request that is ready to its approval. If it is on top
-of others that aren't approved, they go along: "Approve both". The large button leads to all of
-them, at most 50 at once. Use the GitHub icon to open the pull request for merging. guichet itself can't approve or merge anything.
-
-The [approval page on Cloudflare](approvals/cloudflare.md) works the same way. Say with the
-word `cloudflare` that it needs your sign-in instead of your private network:
-
-```text
-https://approve.example.org cloudflare example/widget
-```
-
-An older version of it took one pull request at a time, and the word was `single`. Update that
-one first. The old word still works.
+For installations using [passkey approvals](approvals/README.md), the CLI
+still supports `APPROVALS` on the notification Worker. Set the address
+and repositories, for example `https://machine.example.org example/widget`.
+For the Cloudflare version use `https://approve.example.org cloudflare example/widget`.
+This controls the links in `guichet inbox`, `guichet pr` and `guichet wait`.
+Ship has no passkey controls.
 
 ## Repository activity
 

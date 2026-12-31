@@ -140,7 +140,7 @@ out of reach of agents. Use a browser they don't control.
    that one from the list. Check the commit and the
    app that wrote the check before requiring `owner-approval` from that
    specific app in the default branch ruleset. You may also link to this
-   origin from Guichet's [status page](../page.md#link-to-approvals), with
+   origin from Guichet's [CLI](../page.md#link-to-approvals), with
    the word `cloudflare` in the setting.
 
 ## Approve and withdraw

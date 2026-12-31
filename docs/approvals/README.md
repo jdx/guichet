@@ -53,7 +53,7 @@ go together, because a commit contains everything it was made on top of. Ticking
 everything below that isn't approved yet, and unticking one unticks what is on top. If
 one of them changes files that need a closer look, those on top aren't ticked either.
 
-GitHub doesn't have auto-merge for stacks yet, so someone has to merge an approved one.
+If GitHub's [stack auto-merge](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests#auto-merge) is unavailable, someone has to merge an approved stack.
 Let the agent that made it do that, with the number of the highest approved pull
 request. This merges it and everything below at once, or nothing:
 
@@ -78,7 +78,7 @@ it. `gh stack link NUMBER NUMBER`, the lowest one first, turns them into one.
   requests are meant, and only configured repositories count. Whoever makes the link can
   leave something out, but can't tick anything that needs a closer look, unless it is
   the only one asked for. Then the page shows all of its files.
-  [guichet's page](../page.md#link-to-approvals) can link here this way.
+  [guichet's CLI](../page.md#link-to-approvals) can link here this way.
 - **Text from others stays text.** Titles, branches and file names are escaped, and
   invisible characters are spelled out.
 - **Only pull requests into the default branch.** A check run counts for every pull
