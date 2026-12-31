@@ -4,6 +4,7 @@ use crate::config::Config;
 use jdx_err::{Result, WrapErr, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -25,17 +26,27 @@ impl Client {
         if !url.starts_with("https://") && !local.iter().any(|l| url.starts_with(l)) {
             bail!("the address of the Worker has to start with https://");
         }
-        let agent = ureq::Agent::config_builder()
+        let settings = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             // A redirect leads to a login page or to another server.
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
-            .build()
-            .into();
+            .build();
+        let mut url = url.trim_end_matches('/').to_string();
+        let agent = match &config.socket {
+            Some(socket) => {
+                // The proxy takes plain HTTP on its socket and sends it on with HTTPS.
+                if let Some(rest) = url.strip_prefix("https://") {
+                    url = format!("http://{rest}");
+                }
+                through(socket, settings)?
+            }
+            None => settings.into(),
+        };
         Ok(Self {
             agent,
-            url: url.trim_end_matches('/').into(),
+            url,
             authorization: format!("Bearer {}", config.token),
         })
     }
@@ -53,6 +64,24 @@ impl Client {
     }
 }
 
+#[cfg(unix)]
+fn through(socket: &Path, settings: ureq::config::Config) -> Result<ureq::Agent> {
+    use crate::socket::{NoLookup, Socket};
+    if let Err(error) = std::fs::metadata(socket) {
+        bail!(
+            "the proxy's socket {} can't be used: {error}",
+            socket.display()
+        );
+    }
+    let socket = Socket(socket.into());
+    Ok(ureq::Agent::with_parts(settings, socket, NoLookup))
+}
+
+#[cfg(not(unix))]
+fn through(_: &Path, _: ureq::config::Config) -> Result<ureq::Agent> {
+    bail!("guichet can't use a proxy on this system yet")
+}
+
 fn read<T: DeserializeOwned>(
     answer: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<T> {
@@ -64,6 +93,11 @@ fn read<T: DeserializeOwned>(
         .wrap_err("the Worker's answer broke off")?;
     match status {
         200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
+        // The proxy answered itself, such as when it is down.
+        _ if body.starts_with("fnox: ") => {
+            let reason: String = body.chars().filter(|c| !c.is_control()).take(300).collect();
+            bail!("the Worker wasn't asked: {reason}")
+        }
         401 => bail!("the Worker refused the token"),
         _ => match serde_json::from_str::<Refusal>(&body) {
             Ok(refusal) => bail!("the Worker answered {status}: {}", refusal.error),
@@ -82,6 +116,7 @@ mod tests {
             Client::new(&Config {
                 url: url.into(),
                 token: "secret".into(),
+                socket: None,
             })
         };
         for url in [
@@ -92,5 +127,62 @@ mod tests {
             assert!(client(url).is_err(), "{url}");
         }
         client("https://guichet.example/").unwrap();
+    }
+
+    /// Ask through a socket that gives this answer. Returns the request too.
+    #[cfg(unix)]
+    fn through_a_socket(answer: &'static str) -> (Result<serde_json::Value>, String) {
+        use std::io::{Read, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("relay.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"{\"a\":1}") {
+                let mut part = [0; 1000];
+                let amount = stream.read(&mut part).unwrap();
+                assert!(amount > 0, "the request broke off");
+                request.extend(&part[..amount]);
+            }
+            write!(stream, "{answer}").unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let client = Client::new(&Config {
+            url: "https://guichet.example/".into(),
+            token: "not-a-secret".into(),
+            socket: Some(socket),
+        });
+        let answer = client.unwrap().post("start", &serde_json::json!({"a": 1}));
+        (answer, proxy.join().unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_gets_the_placeholder_and_the_name_of_the_worker() {
+        let (answer, request) =
+            through_a_socket("HTTP/1.1 200 OK\r\ncontent-length: 7\r\n\r\n{\"b\":2}");
+        assert_eq!(answer.unwrap(), serde_json::json!({"b": 2}));
+        let request = request.to_lowercase();
+        assert!(request.starts_with("post /start http/1.1\r\n"), "{request}");
+        for header in [
+            "host: guichet.example",
+            "authorization: bearer not-a-secret",
+        ] {
+            assert!(request.contains(&format!("\r\n{header}\r\n")), "{request}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_that_is_down_says_so() {
+        let (answer, _) = through_a_socket(
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 23\r\n\r\nfnox: the proxy is down",
+        );
+        let error = answer.unwrap_err().to_string();
+        assert!(
+            error.contains("wasn't asked: fnox: the proxy is"),
+            "{error}"
+        );
     }
 }

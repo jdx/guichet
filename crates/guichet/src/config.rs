@@ -1,4 +1,4 @@
-//! Where guichet's Worker is, and the token for it.
+//! Where guichet's Worker is, and the token for it or the proxy that has the token.
 
 use jdx_err::{Result, WrapErr, bail};
 use serde::Deserialize;
@@ -9,18 +9,30 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub struct Config {
     pub url: String,
+    /// With a proxy, this is only its placeholder.
     pub token: String,
+    /// The Unix socket of a proxy.
+    pub socket: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     url: String,
+    proxy: Option<Proxy>,
+}
+
+/// A credential proxy, which puts the token in place of the placeholder.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proxy {
+    socket: PathBuf,
+    placeholder: String,
 }
 
 impl Config {
     /// Read `config.toml` and `token` from `$GUICHET_CONFIG_DIR`, or from
-    /// `guichet` in the user's configuration directory.
+    /// `guichet` in the user's configuration directory. With a proxy, `token` isn't read.
     pub fn load() -> Result<Self> {
         Self::load_from(&dir()?)
     }
@@ -29,8 +41,25 @@ impl Config {
         let path = dir.join("config.toml");
         let settings = std::fs::read_to_string(&path)
             .wrap_err_with(|| format!("could not read {}", path.display()))?;
-        let Settings { url } = toml::from_str(&settings)
+        let Settings { url, proxy } = toml::from_str(&settings)
             .wrap_err_with(|| format!("{} is not valid", path.display()))?;
+        if let Some(Proxy {
+            socket,
+            placeholder,
+        }) = proxy
+        {
+            if !socket.is_absolute() {
+                bail!("in {}, socket has to start with /", path.display());
+            }
+            if !is_token(&placeholder) {
+                bail!("in {}, placeholder isn't valid", path.display());
+            }
+            return Ok(Self {
+                url,
+                token: placeholder,
+                socket: Some(socket),
+            });
+        }
 
         let path = dir.join("token");
         let mut token_file =
@@ -39,11 +68,20 @@ impl Config {
         let mut token = String::new();
         token_file.read_to_string(&mut token)?;
         let token = token.trim().to_string();
-        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        if !is_token(&token) {
             bail!("{} doesn't hold a token", path.display());
         }
-        Ok(Self { url, token })
+        Ok(Self {
+            url,
+            token,
+            socket: None,
+        })
     }
+}
+
+/// Whether it can be sent in a header.
+fn is_token(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn dir() -> Result<PathBuf> {
@@ -103,5 +141,23 @@ mod tests {
         let config = Config::load_from(dir).unwrap();
         assert_eq!(config.url, "https://guichet.example");
         assert_eq!(config.token, "secret");
+        assert_eq!(config.socket, None);
+    }
+
+    #[test]
+    fn a_proxy_needs_no_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let load = |socket: &str, placeholder: &str| {
+            let settings = format!(
+                "url = 'https://guichet.example'\n[proxy]\nsocket = '{socket}'\nplaceholder = '{placeholder}'"
+            );
+            std::fs::write(tmp.path().join("config.toml"), settings).unwrap();
+            Config::load_from(tmp.path())
+        };
+        let config = load("/run/relay.sock", "not-a-secret").unwrap();
+        assert_eq!(config.token, "not-a-secret");
+        assert_eq!(config.socket.unwrap(), Path::new("/run/relay.sock"));
+        assert!(load("relay.sock", "not-a-secret").is_err());
+        assert!(load("/run/relay.sock", "").is_err());
     }
 }

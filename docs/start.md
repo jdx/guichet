@@ -95,6 +95,48 @@ Then see if it works. [Is anything missing?](status.md) explains what it prints.
 guichet status
 ```
 
+## Keep the token on another computer
+
+Whatever runs as you can read the token file, agents too. A
+[shared fnox proxy](https://fnox.jdx.dev/guide/shared-proxy) keeps the token on another
+computer instead. guichet then sends a placeholder, and the proxy puts the token in its place.
+This works on Linux and macOS.
+
+1. On the computer with the proxy, store the token as `GUICHET_TOKEN` and add this rule, with
+   your Worker's address and the name of the computer that may use it:
+
+   ```toml
+   [[proxy.rules]]
+   secret = "GUICHET_TOKEN"
+   placeholder = "placeholder-for-guichet"
+   machines = ["buildbox"]
+   domain = "guichet.example.workers.dev"
+   methods = ["GET", "POST"]
+   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore"]
+   ```
+
+2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.
+3. There, tell guichet about the relay's socket in `~/.config/guichet/config.toml`:
+
+   ```toml
+   url = "https://guichet.example.workers.dev"
+
+   [proxy]
+   socket = "/run/user/1000/fnox/relay.sock"
+   placeholder = "placeholder-for-guichet"
+   ```
+
+4. Delete `~/.config/guichet/token` there. guichet doesn't read it anymore.
+
+**Never put the placeholder in the token file.** `mise run deploy-worker` gives the Worker the
+SHA-256 of what is in that file, and the placeholder isn't secret. Without the file, the Worker
+keeps the token that it knows.
+
+Agents can still use the commands, and so read what is on the page. But they can't take the token
+elsewhere, and the rule leaves out what only the
+[independent check](design-catching.md#checking-guichet-itself) needs. When the proxy is down,
+guichet's commands fail and say so. The Worker goes on.
+
 ## What to do next
 
 - [Open the page](page.md) that shows who is waiting for you.

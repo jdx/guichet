@@ -240,6 +240,8 @@ command asks the Worker, which has one address for each command.
 
 - The token for that is made on the computer that uses it. The Worker only gets
   its SHA-256, so nothing that can be read in Cloudflare opens it.
+- A [proxy](start.md#keep-the-token-on-another-computer) can keep the token on another
+  computer. The command then only has a placeholder.
 - guichet refuses a token file that other users can read, an address without
   HTTPS, and redirects.
 - The Worker logs nothing about requests.
