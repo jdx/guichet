@@ -48,6 +48,8 @@ jobs:
     concurrency:
       group: deploy-worker
       cancel-in-progress: false
+      # Otherwise an older run that gets here late would push the newest one out of the queue.
+      queue: max
     # Only main can use this environment and its secrets.
     environment: cloudflare
     permissions:
