@@ -57,7 +57,25 @@ start "$dir/wrangler.jsonc" $((port + 1)) "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_
 start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUICHET_TEST_APP_STATE" \
   --var GITHUB_TOKEN:made-up-github-token --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
 export GUICHET_TEST_FEED_URL=http://127.0.0.1:$((port + 5)) GUICHET_TEST_FEED_PORT=$((port + 6))
-start worker/wrangler.jsonc $((port + 5)) "$GUICHET_TEST_FEED_PORT" "$dir/feed" \
+# Only this local Worker has the optional queue configured in the dashboard.
+{
+  echo '{'
+  cat <<'JSON'
+  "queues": {
+    "producers": [{ "binding": "FEED_REFRESH", "queue": "guichet-feed-refresh" }],
+    "consumers": [{
+      "queue": "guichet-feed-refresh",
+      "max_batch_size": 2,
+      "max_batch_timeout": 1,
+      "max_concurrency": 1,
+      "max_retries": 3,
+      "retry_delay": 60
+    }]
+  },
+JSON
+  tail -n +2 worker/wrangler.jsonc
+} >"$dir/feed.jsonc"
+start "$dir/feed.jsonc" $((port + 5)) "$GUICHET_TEST_FEED_PORT" "$dir/feed" \
   --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
 node --test worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))" "$dir/log-$((port + 5))"

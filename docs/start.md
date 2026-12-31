@@ -103,16 +103,26 @@ ten pages. It removes a repository's feed when it leaves the list. A failed
 listing leaves the last one intact. After 20 minutes without a complete list,
 feed reads fail until discovery succeeds.
 
-Set up [events](#events) for issues, discussions and their comments. The Worker
-saves a pending refresh in D1 before sending a message to Cloudflare Queues.
-The message contains no repository data. It waits 11 seconds to give GitHub
-time to show the change. Repeated events for one list can share a refresh.
-The first reader can also start collection. A feed request reads from D1
-and never waits on GitHub.
+Set up [events](#events) for issues, discussions and their comments. A feed
+request reads from D1 and never waits on GitHub. The Worker saves pending
+refreshes in D1 and picks them up on its scheduled runs. Repeated events for
+one list can share a refresh.
 
-Wrangler provisions the `guichet-feed-refresh` queue on deploy. The deploy
-token needs permission to edit Queues as well as Workers. The same Worker
-produces and consumes messages with one consumer at a time.
+For faster updates, set up [Cloudflare Queues](https://developers.cloudflare.com/queues/)
+once in the Cloudflare dashboard after deploying the Worker. Keep the deploy token
+scoped to the Worker. It needs no permission to manage queues.
+
+1. Create a queue such as `guichet-feed-refresh`.
+2. Add the `guichet` Worker as its consumer. Use a batch size of 2, a batch
+   timeout of 1 second and a maximum concurrency of 1. Allow 3 retries with
+   a delay of 60 seconds.
+3. On the Worker, add a Queue producer binding named `FEED_REFRESH` for that
+   queue. Subsequent deploys preserve the binding and leave the consumer alone.
+
+The queue message contains no repository data. A first read can wake the
+consumer right away. For a webhook the Worker waits 11 seconds to give GitHub
+time to show the change. If the queue is absent or a message fails, the
+scheduled run still sees the pending refresh.
 
 The feed shows up to 100 summaries per page, most recently updated first. Pass
 `--after` the cursor it prints for the next page. Entries can move between reads.

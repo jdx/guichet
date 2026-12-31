@@ -9,18 +9,9 @@
   // The first deploy creates the database, and later ones keep it. With a name
   // here, each deploy would look it up, and need a token that can read databases.
   "d1_databases": [{ "binding": "DB" }],
-  // Messages contain no repository data. D1 holds the work, including progress.
-  "queues": {
-    "producers": [{ "binding": "FEED_REFRESH", "queue": "guichet-feed-refresh" }],
-    "consumers": [{
-      "queue": "guichet-feed-refresh",
-      "max_batch_size": 2,
-      "max_batch_timeout": 1,
-      "max_concurrency": 1,
-      "max_retries": 3,
-      "retry_delay": 60
-    }]
-  },
+  // Keep the optional dashboard-managed producer. Do not manage queues with
+  // the deploy token. This replaces Wrangler's list, so preserve secrets too.
+  "unsafe": { "metadata": { "keep_bindings": ["secret_text", "secret_key", "queue"] } },
   // How often GitHub is checked.
   "triggers": { "crons": ["* * * * *"] },
   // See docs/start.md.

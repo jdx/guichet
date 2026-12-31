@@ -79,7 +79,7 @@ export default {
       }
       if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
         const result = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
-        if (pathname === "/feed" && result.checked === null) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
+        if (pathname === "/feed" && result.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
         return answer(200, result);
       }
       if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
@@ -96,7 +96,7 @@ export default {
           await happened(host, event.name, event.body);
           // Give GitHub time to show the change. If publishing fails the scheduled
           // scan still sees the durable wake recorded above.
-          if (host.hasApp() && ["issues", "issue_comment", "discussion", "discussion_comment"].includes(event.name)) {
+          if (env.FEED_REFRESH && host.hasApp() && ["issues", "issue_comment", "discussion", "discussion_comment"].includes(event.name)) {
             ctx.waitUntil(env.FEED_REFRESH.send("refresh", { delaySeconds: 11 }));
           }
           return new Response(null, { status: 204 });
