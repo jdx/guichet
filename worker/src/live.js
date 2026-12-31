@@ -219,7 +219,7 @@ function navigate() {
   selected = undefined;
   workspace();
   const target = get(location.hash.slice(1));
-  if (target?.matches("#lists :is(h2, details, li, .row)")) target.scrollIntoView();
+  if (target && !target.matches("#inbox, #ship, #agents")) target.scrollIntoView();
   else scrollTo(0, 0);
 }
 

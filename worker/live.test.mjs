@@ -137,6 +137,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.ready = Array.from({ length: 12 }, (_, i) => pull(i + 1));
     await run('location.hash = "more-ready"');
     await until('document.getElementById("more-ready")?.checkVisibility()');
+    await run('location.hash = "s-ready"');
+    await until('Math.abs(document.getElementById("s-ready").getBoundingClientRect().top) < 2');
     await run('location.hash = "work"');
     await until('document.querySelector("#work li")?.checkVisibility()');
     await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
