@@ -36,10 +36,15 @@ export async function activity(params, timeZone, read) {
   const live = after ? "" : `<div class="note buttons" hidden>
     <button id="activity-toggle">Pause</button><button id="activity-show" hidden>Show updates</button>
     <span id="activity-status" role="status">Updates every minute</span>
-    </div><script type="module" src="/activity-live.js"></script>`;
+    </div>`;
+  const actions = `${live}<p id="activity-keys" class="note" hidden>J / K move · P preview · M mark read · O open on GitHub</p>
+    <dialog id="activity-preview" aria-labelledby="preview-title">
+      <form method="dialog"><button autofocus>Close</button></form>
+      <h2 id="preview-title"></h2><h3></h3><p role="status" dir="auto"></p>
+    </dialog><script type="module" src="/activity-live.js"></script>`;
   const send = (status, body) => respond(status, nonce, whole(title, nonce,
     `<header class="top"><b>guichet</b><nav aria-label="Work"><a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity" aria-current="page">Activity</a></nav></header>`
-    + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${views}${status === 200 ? live : ""}<div id="activity-results">${body}</div></div>`, false));
+    + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${views}${status === 200 ? actions : ""}<div id="activity-results">${body}</div></div>`, false));
   const search = params.get("search")?.trim() || undefined;
   const owner = params.get("owner")?.trim() || undefined;
   const since = params.get("since") || undefined;
@@ -127,12 +132,14 @@ export async function activity(params, timeZone, read) {
     const label = entry.kind === "workflow" ? "Failed workflow" :
       `${closed ? "Closed" : "Open"} ${entry.kind.replace("_", " ")}`;
     const count = comments == null ? "" : ` · ${comments} comment${comments === 1 ? "" : "s"}`;
+    const previewButton = entry.kind === "workflow" ? "" :
+      `<button class="preview" aria-label="Preview ${escape(repo)}#${number}">Preview</button>`;
     const receipt = entry.receipt;
     const action = !receipt ? "" : receipt.read ? '<span class="meta">Read</span>'
       : mark([receipt], "Mark read", "Mark " + repo + "#" + number + " read in guichet");
     return `<li class="row"><a class="title" href="${escape(url)}">${receipt && !receipt.read ? '<span class="unread-dot" aria-label="Unread">●</span> ' : ""}<bdi>${escape(title)}</bdi></a>
       <span class="meta"><span class="kind${closed ? " closed" : ""}">${label}</span> · ${escape(repo)}#${number}${count}</span>
-      <div class="activity-actions"><time class="meta" datetime="${escape(updated)}">${date.format(new Date(updated))}</time>${action}</div></li>`;
+      <div class="activity-actions"><time class="meta" datetime="${escape(updated)}">${date.format(new Date(updated))}</time>${previewButton}${action}</div></li>`;
   });
   const more = new URLSearchParams({ kind, state, ...extra });
   if (unread) more.set("unread", "1");
@@ -143,4 +150,29 @@ export async function activity(params, timeZone, read) {
   return send(200, coverage + source + (warning ? `<p class="doubt">${warning}</p>` : "")
     + bulk + '<h2>Last updated</h2>' + (rows.length ? `<ul>${rows.join("")}</ul>` : '<p class="empty">No matching entries on this page.</p>')
     + (feed.next ? `<a class="button all" href="/activity?${escape(more)}">Older activity</a>` : ""));
+}
+
+// Keep conversation text off the timeline until someone asks for one item.
+// Only return plain text from visible posts, never a complete review or copy.
+export function preview({ topic, pull }) {
+  const conversation = topic ?? pull;
+  if (!conversation) return null;
+  let latest;
+  function consider(post) {
+    if (post.hidden || post.deleted || !post.body?.trim()) return;
+    if (!latest || Date.parse(post.at) >= Date.parse(latest.at)) latest = post;
+  }
+  for (const comment of conversation.comments) {
+    consider(comment);
+    for (const reply of comment.replies ?? []) consider(reply);
+  }
+  for (const review of pull?.reviews ?? []) consider(review);
+  for (const thread of pull?.threads ?? []) for (const post of thread.posts) consider(post);
+  const post = latest ?? topic?.opening;
+  if (!post) return { text: "No visible comments yet." };
+  const body = post.body.trim();
+  return {
+    label: (latest ? "Latest comment" : "Opening post") + " by " + (post.by?.name ?? "ghost"),
+    text: body.length > 600 ? body.slice(0, 600) + "…" : body,
+  };
 }
