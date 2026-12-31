@@ -6,6 +6,8 @@ use jdx_err::{Result, bail};
 use std::time::Duration;
 
 const PAUSE: Duration = Duration::from_secs(15);
+/// Someone else's read ends soon.
+pub const BUSY_PAUSE: Duration = Duration::from_secs(2);
 /// GitHub can take this long to show a push.
 const PUSH_SHOWS: Duration = Duration::from_secs(120);
 /// Failures for longer than this don't pass by themselves.
@@ -20,6 +22,8 @@ pub enum Asked {
     },
     /// The newest commit is another one, in words.
     OtherCommit(String),
+    /// guichet is still reading it for someone else.
+    Busy,
 }
 
 pub trait World {
@@ -72,6 +76,7 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                 waiting_for: Some(mut waiting_for),
             }) => {
                 failing_since = None;
+                other_commit = None;
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
                     false => waiting_for.is_empty(),
@@ -105,6 +110,11 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                     world.say(format!("Waiting for {}", list(&waiting_for)));
                 }
                 last = Some((pull, waiting_for));
+            }
+            Ok(Asked::Busy) => {
+                let left = timeout.saturating_sub(world.waited());
+                world.pause(left.min(BUSY_PAUSE));
+                continue;
             }
             Ok(Asked::OtherCommit(why)) => {
                 latest = false;
@@ -254,6 +264,19 @@ mod tests {
     }
 
     #[test]
+    fn someone_elses_read_is_no_failure() {
+        let busy = || Ok(Asked::Busy);
+        let (fake, ended) = run(false, 60, vec![(0, || read("a", &["test"])), (45, busy)]);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert_eq!(fake.waited, 60);
+        let (fake, ended) = run(false, 60, vec![(0, busy), (4, || read("a", &[]))]);
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 4);
+        let (_, ended) = run(false, 60, vec![(0, busy)]);
+        assert!(ended.is_err());
+    }
+
+    #[test]
     fn an_old_worker_doesnt_say_that_all_is_finished() {
         let old = || {
             let Asked::Read { pull, .. } = read("a", &[])? else {
@@ -369,6 +392,12 @@ mod tests {
         let (fake, ended) = run(false, 600, vec![(0, other)]);
         assert_eq!(ended.err().unwrap().to_string(), "another one");
         assert_eq!(fake.waited, 120);
+        let error = |answers| run(false, 60, answers).1.err().unwrap().to_string();
+        assert!(error(vec![(0, other)]).contains("another one"));
+        // Once the commit was there, it isn't about that anymore.
+        let down = || Err(err!("down"));
+        let answers: Vec<Answer> = vec![(0, other), (15, || read("a", &["test"])), (30, down)];
+        assert!(error(answers).contains("couldn't read"));
         // Someone has pushed again.
         let (fake, ended) = run(false, 600, vec![(0, || read("a", &["test"])), (30, other)]);
         assert!(ended.is_err());

@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::inbox;
 use crate::pr;
 use crate::session;
-use crate::wait::{self, Asked, Ended, World};
+use crate::wait::{self, Asked, BUSY_PAUSE, Ended, World};
 use guichet_core::{
     Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest, Ignored,
     InProgress, Link, PullCopy, ReadAnswer, ReadRequest, StartRequest, Started, Status,
@@ -246,7 +246,6 @@ fn show_inbox(args: ShowInbox) -> Result<()> {
 
 /// Someone else's read is over by then, also if it failed without a word.
 const LONGEST_READ: Duration = Duration::from_secs(70);
-const BUSY_PAUSE: Duration = Duration::from_secs(2);
 
 fn show_pull(args: ShowPull) -> Result<()> {
     let shown = shown(args.brief, args.resolved, args.since)?;
@@ -256,9 +255,15 @@ fn show_pull(args: ShowPull) -> Result<()> {
         fresh: args.fresh,
         ..ReadRequest::default()
     };
-    match ask(&client()?, &request, Duration::MAX)? {
-        Asked::Read { pull, .. } => print_pull(&pull, &shown, args.json),
-        Asked::OtherCommit(why) => bail!("{why}"),
+    let client = client()?;
+    let started = Instant::now();
+    loop {
+        match ask(&client, &request, Duration::MAX)? {
+            Asked::Read { pull, .. } => return print_pull(&pull, &shown, args.json),
+            Asked::OtherCommit(why) => bail!("{why}"),
+            Asked::Busy if started.elapsed() < LONGEST_READ => std::thread::sleep(BUSY_PAUSE),
+            Asked::Busy => bail!("guichet is still reading it for someone else"),
+        }
     }
 }
 
@@ -323,37 +328,25 @@ fn shown(brief: bool, resolved: bool, since: Option<String>) -> Result<pr::Shown
     })
 }
 
-/// `time` is all that there is, also for the read after someone else's.
 fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<Asked> {
-    let started = Instant::now();
-    loop {
-        let left = time.saturating_sub(started.elapsed());
-        match client.post_within("pr", request, left)? {
-            ReadAnswer::Read { pull, waiting_for } => {
-                return Ok(Asked::Read { pull, waiting_for });
-            }
-            ReadAnswer::Busy if started.elapsed() + BUSY_PAUSE < time.min(LONGEST_READ) => {
-                std::thread::sleep(BUSY_PAUSE);
-            }
-            ReadAnswer::Busy => bail!("guichet is still reading it for someone else"),
-            ReadAnswer::OtherCommit { newest, read_at } => {
-                return Ok(Asked::OtherCommit(format!(
-                    "its newest commit was {newest} when guichet read it {}, and not {}. After \
-                     a push, GitHub can take some seconds to show it",
-                    ago(read_at, Timestamp::now()),
-                    request.commit.as_deref().unwrap_or_default()
-                )));
-            }
-            ReadAnswer::Private => bail!(
-                "guichet only reads public repositories, and this one is private. Read it with \
-                 your own login instead, with `pr-read` or `gh pr view`"
-            ),
-            ReadAnswer::Unknown => bail!(
-                "GitHub shows guichet no pull request {:?}. If it is in a private repository, \
-                 read it with your own login instead, with `pr-read` or `gh pr view`",
-                request.link
-            ),
-        }
+    match client.post_within("pr", request, time)? {
+        ReadAnswer::Read { pull, waiting_for } => Ok(Asked::Read { pull, waiting_for }),
+        ReadAnswer::Busy => Ok(Asked::Busy),
+        ReadAnswer::OtherCommit { newest, read_at } => Ok(Asked::OtherCommit(format!(
+            "its newest commit was {newest} when guichet read it {}, and not {}. After \
+             a push, GitHub can take some seconds to show it",
+            ago(read_at, Timestamp::now()),
+            request.commit.as_deref().unwrap_or_default()
+        ))),
+        ReadAnswer::Private => bail!(
+            "guichet only reads public repositories, and this one is private. Read it with \
+             your own login instead, with `pr-read` or `gh pr view`"
+        ),
+        ReadAnswer::Unknown => bail!(
+            "GitHub shows guichet no pull request {:?}. If it is in a private repository, \
+             read it with your own login instead, with `pr-read` or `gh pr view`",
+            request.link
+        ),
     }
 }
 
