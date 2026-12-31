@@ -243,8 +243,8 @@ under a new heading.
 
 CodeRabbit repeats in each review what it wrote into threads: how many findings, and a prompt with
 all of them. That alone needs no look. But then every visible line has to belong to that
-layout, the prompt may have no other kind of finding, and the review threads have to contain as many
-findings as CodeRabbit announced. Two about the same lines share a thread, so guichet counts the
+layout, the prompt may have no other kind of finding, and the threads that began with the review have to
+contain as many findings as CodeRabbit announced. Two about the same lines share a thread, so guichet counts the
 findings, not the threads.
 
 ### On top of another one
