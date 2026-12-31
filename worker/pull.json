@@ -9,6 +9,7 @@
   "reviewDecision": null,
   "headRefName": "topic",
   "baseRefName": "main",
+  "baseRepository": { "defaultBranchRef": { "name": "main" } },
   "headRefOid": "abcdef0123456789",
   "updatedAt": "NOW",
   "commits": {

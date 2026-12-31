@@ -9,10 +9,13 @@
   // The first deploy creates the database, and later ones keep it. With a name
   // here, each deploy would look it up, and need a token that can read databases.
   "d1_databases": [{ "binding": "DB" }],
+  // Keep the optional dashboard-managed producer. Do not manage queues with
+  // the deploy token. This replaces Wrangler's list, so preserve secrets too.
+  "unsafe": { "metadata": { "keep_bindings": ["secret_text", "secret_key", "queue"] } },
   // How often GitHub is checked.
   "triggers": { "crons": ["* * * * *"] },
   // See docs/start.md.
-  "secrets": { "required": ["GITHUB_TOKEN", "TOKEN_SHA256"] },
+  "secrets": { "required": ["TOKEN_SHA256"] },
   // Requests carry notifications, so nothing about them is logged.
   "observability": { "enabled": false }
 }

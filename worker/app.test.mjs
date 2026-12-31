@@ -41,6 +41,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const app = { tokens: 0, lasts: 60 * MINUTE, installed: [{ id: 5 }], refuses: false, ended: undefined };
   github.app = ({ method, path, authorization }, request) => {
     if (authorization === app.ended) return Promise.resolve([401, {}]);
+    if (path === "/installation/repositories") return Promise.resolve([200, { total_count: 0, repositories: [] }]);
     if (!path.startsWith("/app/")) return undefined;
     return (async () => {
       const [head, claims, signature] = authorization.split(" ")[1].split(".");
@@ -76,7 +77,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   let seen = await check();
   assert.ok(seen.ok);
   assert.deepEqual([...seen.user].toSorted(), ["/notifications", "/user"]);
-  assert.equal(seen.logins, 2);
+  assert.equal(seen.logins, 3);
   assert.ok(seen.app.includes("/search/issues") && seen.app.includes("/repos/example/widget/issues/1"), seen.app);
   const others = github.requests.filter((r) => r.method !== "GET").map((r) => r.path);
   assert.deepEqual(others, [LOGIN[1]]);
@@ -262,6 +263,40 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const ended = await wait();
   assert.deepEqual([ended.code, ended.stderr], [0, ""]);
   assert.match(ended.stdout, /0 running/);
+
+  // Only the user's approval is missing. `guichet pr` and `guichet wait` have the same link.
+  const change = (fields) => {
+    const { pullRequest } = github.pages["/graphql"].data.repository;
+    for (const node of pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) {
+      if (node.__typename === "CheckRun") node.conclusion = "SUCCESS";
+    }
+    for (const thread of pullRequest.reviewThreads.nodes) thread.isResolved = true;
+    Object.assign(pullRequest, fields);
+    db.exec("DELETE FROM copies");
+  };
+  change({});
+  const approve = "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F7";
+  for (const { stdout, stderr } of [await guichet("--brief"), await wait()]) assert.ok(stdout.includes(`\n  Approve: ${approve}\n`), stdout + stderr);
+  assert.equal(JSON.parse((await guichet("--json")).stdout).approval.approve, approve);
+  change({ isDraft: true });
+  const unready = await guichet();
+  assert.equal(unready.code, 0, unready.stderr);
+  assert.doesNotMatch(unready.stdout, /Approve:/);
+  // Once it is merged, its deployment waits.
+  change({ isDraft: false, state: "MERGED", mergeCommit: { oid: "def" } });
+  const run = { id: 501, name: "deploy", head_sha: "def", status: "waiting", updated_at: hourAgo, html_url: "https://github.com/example/widget/actions/runs/501" };
+  assert.match((await guichet()).stdout, /may not know every deployment that waits after the merge: .*404/);
+  // `guichet` above asks with a capital letter, which GitHub takes for the same.
+  github.pages["/repos/Example/widget/actions/runs"] = { total_count: 1, workflow_runs: [run] };
+  github.pages["/repos/Example/widget/actions/runs/501/pending_deployments"] = [
+    { environment: { name: "live" }, wait_timer: 0, reviewers: [{ type: "User", reviewer: { login: "me" } }] },
+  ];
+  github.requests = [];
+  const deployed = await guichet("--brief");
+  assert.match(deployed.stdout, /deploy waits for the user's approval to deploy to live\. It began to wait 1 hour ago\n {2}Approve: https:\/\/github\.com\/example\/widget\/actions\/runs\/501\n/, deployed.stderr);
+  assert.ok(asked().length && asked().every((request) => /^(GET|POST \/graphql) .*Bearer app-token-\d+$/.test(request)), `${asked()}`);
+  assert.equal((await send("check_run", { check_run: { head_sha: "def", status: "waiting", deployment: { id: 1 } } })), 204);
+  assert.equal(db.prepare("SELECT due_at > 0 AS due FROM deploys WHERE repo = 'example/widget'").get().due, 1);
 
   // The copy is old, and GitHub is down. The same for one that isn't public anymore.
   const later = () => db.exec("UPDATE copies SET busy_until = 0, copy = json_set(copy, '$.read_at', '2026-01-01T00:00:00Z')");

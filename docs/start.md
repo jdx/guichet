@@ -23,6 +23,9 @@ GitHub.
 
 ## The Worker
 
+For [repository feeds](#repository-feeds) alone, skip steps 1 and 2. You can add the
+personal notification list later by setting `GITHUB_TOKEN`.
+
 1. Make a [classic token](https://github.com/settings/tokens/new?scopes=notifications&description=guichet)
    on GitHub with only the `notifications` scope. Other kinds of token can't read
    notifications.
@@ -80,6 +83,68 @@ but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
 5. Open [the page](page.md) two minutes later. If the app can't log in, it says why. Between the
    two commands, that is normal. Then delete the downloaded file. You can always make another key.
 
+### Repository feeds
+
+Choose repositories when installing the GitHub App. **All repositories** includes
+future repositories too. guichet follows public repositories across all active
+installations of the app. It ignores private and internal repositories. There is
+no second list to maintain. If you already use a [shared proxy](#keep-the-token-on-another-computer),
+add `/feed` to the allowed paths.
+
+```bash
+guichet feed example/widget
+guichet feed example/widget --open --json
+guichet read example/widget#7
+```
+
+The Worker lists the app's repositories about every ten minutes and after
+installation events. For 1,000 repositories in one installation, that takes
+ten pages. It removes a repository's feed when it leaves the list. A failed
+listing leaves the last one intact. After 20 minutes without a complete list,
+feed reads fail until discovery succeeds.
+
+Set up [events](#events) for issues, discussions and their comments. A feed
+request reads from D1 and never waits on GitHub. The Worker saves pending
+refreshes in D1 and picks them up on its scheduled runs. Repeated events for
+one list can share a refresh.
+
+For faster updates, set up [Cloudflare Queues](https://developers.cloudflare.com/queues/)
+once in the Cloudflare dashboard after deploying the Worker. Keep the deploy token
+scoped to the Worker. It needs no permission to manage queues.
+
+1. Create a queue such as `guichet-feed-refresh`.
+2. Add the `guichet` Worker as its consumer. Use a batch size of 2, a batch
+   timeout of 1 second and a maximum concurrency of 1. Allow 3 retries with
+   a delay of 60 seconds.
+3. On the Worker, add a Queue producer binding named `FEED_REFRESH` for that
+   queue. Subsequent deploys preserve the binding and leave the consumer alone.
+
+The queue message contains no repository data. A first read can wake the
+consumer right away. For a webhook the Worker waits 11 seconds to give GitHub
+time to show the change. If the queue is absent or a message fails, the
+scheduled run still sees the pending refresh.
+
+The feed shows up to 100 summaries per page, most recently updated first. Pass
+`--after` the cursor it prints for the next page. Entries can move between reads.
+Use `guichet read` for the whole conversation. The [inbox](page.md) and
+[notification status](status.md) still describe personal notifications.
+
+The queue consumer checks up to four pending lists per batch. Every minute,
+the scheduled Worker also takes up to four lists, oldest attempts first.
+It starts one more repository each minute to catch quiet ones too. At that
+rate it takes about 17 hours to start 1,000 repositories without events.
+Issues and discussions count separately. Each check reads the most recent 100
+and advances any full scan by a page. It starts a full scan on the first check,
+when the count changes and on the first check after six hours. Only a scan
+matching GitHub's count removes missing entries. Feeds become due again
+after 12 hours even without events or readers. A missed event can leave an old
+entry until the next full scan. Large backlogs take longer.
+
+The feed shows the older of the two check times and when both lists last had
+a full scan. It warns while collecting. Reading a feed over five minutes old
+queues a refresh. After 15 minutes the summaries wait for that refresh. If a
+check failed the command says so.
+
 ### Events
 
 GitHub can tell guichet when something changes on a pull request, or when someone writes a comment on
@@ -106,6 +171,8 @@ less than 10 seconds old. This is optional too.
    **Discussion comment**. For changes to an issue itself, subscribe to **Issues**.
 4. GitHub asks you to accept the new permissions. Then install the app on the public
    repositories that you want events from. No others send any.
+
+**Check run** also tells guichet when a [deployment waits for you](page.md#deployments-to-approve).
 
 [`guichet status`](status.md#events) shows what arrives. To stop it, turn **Webhook** off and delete
 the secret.
@@ -186,7 +253,7 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read"]
+   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed"]
    ```
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.

@@ -37,7 +37,30 @@ impl Store {
             name,
             i64::from(rings.is_none()),
         )];
+        if matches!(
+            name,
+            "installation" | "installation_repositories" | "repository"
+        ) {
+            statements.push(sql!(
+                "UPDATE feed_catalog SET dirty=?1",
+                now.as_millisecond()
+            ));
+        }
         for ring in rings.unwrap_or_default() {
+            let kind = match name {
+                "issues" | "issue_comment" => Some("issue"),
+                "discussion" | "discussion_comment" => Some("discussion"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                statements.push(sql!(
+                    "INSERT INTO feed_wakes(repo,kind,dirty) VALUES(?2,?3,?1)
+                     ON CONFLICT(repo,kind) DO UPDATE SET dirty=max(dirty,excluded.dirty)",
+                    now.as_millisecond(),
+                    ring.repo.to_ascii_lowercase(),
+                    kind,
+                ));
+            }
             let numbers = ring.numbers.iter().map(|number| format!("#{number}"));
             let what = numbers.chain(ring.commit.clone()).collect::<Vec<_>>();
             statements.push(sql!(

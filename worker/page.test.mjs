@@ -2,8 +2,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NOW, SETTINGS, STATES, at, item, pull, pulls, row, waiting } from "./examples.mjs";
-import { approvalPage, doubts, holes, render, renderError, stuckHours, view } from "./src/page.js";
+import { NOW, SETTINGS, STATES, at, deployment, deploys, item, pull, pulls, row, waiting } from "./examples.mjs";
+import { deploymentSite, waitingDeployments } from "./src/deployments.js";
+import { approvalPage, approveLink, doubts, holes, render, renderError, stuckHours, view } from "./src/page.js";
 
 const html = (row, settings = SETTINGS) => render(row, NOW, "America/Chicago", "n", settings);
 const headline = (page) => /<h1[^>]*>(.*?)<\/h1>/.exec(page)[1].replace(/<[^>]+>/g, "");
@@ -39,6 +40,8 @@ test("the page never claims more than it knows", () => {
     [{ pulls: undefined }, {}, /hasn't searched for your pull requests/],
     [{ pulls: pulls({ partial: true }) }, {}, /may be missing. The last search for them was 1 min ago/],
     [{ pulls: pulls({ behind: 2 }) }, {}, /still has to look at 2 pull requests/],
+    [{ deploys: deploys([], { failed: [{ repo: "example/widget", why: "GitHub answered 503" }] }) }, {}, /wait for you in example\/widget may be missing: GitHub answered 503\./],
+    [{ deploys: deploys([], { behind: 2 }) }, {}, /look for waiting deployments in 2 repositories/],
   ];
   for (const [change, status, why] of cases) {
     const full = row({ ...some, ...change }, status);
@@ -57,12 +60,60 @@ test("the page never claims more than it knows", () => {
 });
 
 test("the headline leads to each list and leaves out what is empty", () => {
-  assert.equal(headline(html(STATES.normal)), "5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
-  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#waiting", "#ready", "#ci", "#stuck"]);
-  for (const id of ["waiting", "ready", "ci", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
+  assert.equal(headline(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
+  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#deployments", "#waiting", "#ready", "#ci", "#stuck"]);
+  for (const id of ["deployments", "waiting", "ready", "ci", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
   const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
   assert.equal(headline(page), "1 stuck");
   assert.doesNotMatch(page, /<h2 id="(waiting|ready|ci)">/);
+});
+
+test("a deployment has the link to where it is approved", () => {
+  const page = html(row({ deploys: deploys([
+    deployment(501, { url: "https://releases.example/release?key=1", pull: { number: 7, title: "Add <a> lever" } }),
+    deployment(502, { note: "guichet doesn't know where", pull: null, age: 30 }),
+  ], { others: 2 }) }));
+  assert.equal(headline(page), "2 deployments to approve");
+  const first = part(page, "run-501-live");
+  assert.match(first, /href="https:\/\/github\.com\/example\/widget\/actions\/runs\/501">deploy-site wants to deploy to live</);
+  assert.match(first, /example\/widget · #7 Add &#60;a&#62; lever · commit 1a2b3c4 · waiting for 12 min</);
+  assert.match(first, /<a class="button" href="https:\/\/releases\.example\/release\?key=1"[^>]*>Approve</);
+  const second = part(page, "run-502-live");
+  assert.match(text(second), /commit 1a2b3c4 · waiting for less than a minute · guichet doesn't know where\|.*\|Look\|/);
+  assert.match(text(page), /2 waiting deployments aren't listed, because you can't approve them/);
+  assert.equal(headline(html(row({ deploys: deploys([deployment(1)]) }))), "1 deployment to approve");
+  const [json] = view(row({ deploys: deploys([deployment(501)]) }), NOW, "America/Chicago").deployments.rows;
+  const { repo, workflow, environment, commit, pull, since, url, run } = json;
+  assert.deepEqual({ repo, workflow, environment, commit, pull, since, url, run }, {
+    repo: "example/widget", workflow: "deploy-site", environment: "live", commit: "1a2b3c4d".repeat(5),
+    pull: { number: 7, title: "Add a lever" }, since: at(NOW - 720), url: run, run: "https://github.com/example/widget/actions/runs/501",
+  });
+});
+
+test("the site for deployments is only asked with its key", async (t) => {
+  assert.deepEqual(deploymentSite(undefined), {});
+  assert.deepEqual(deploymentSite(" https://releases.example/list "), { address: "https://releases.example" });
+  assert.match(html(row(), { DEPLOYMENTS: "releases.example" }), /DEPLOYMENTS doesn&#39;t start with an https address/);
+  const settings = { DEPLOYMENTS: "https://releases.example/", DEPLOYMENTS_KEY: "made-up\n" };
+  let answer = () => new Response("{}");
+  const asked = t.mock.method(globalThis, "fetch", async () => answer());
+  await assert.rejects(waitingDeployments({ ...settings, DEPLOYMENTS_KEY: "" }), /DEPLOYMENTS_KEY is missing/);
+  assert.equal(asked.mock.callCount(), 0);
+  assert.equal(await waitingDeployments(settings), "{}");
+  const [url, { headers, redirect, method = "GET" }] = asked.mock.calls[0].arguments;
+  assert.deepEqual([url, headers.authorization, redirect, method], ["https://releases.example/api/v1/waiting", "Bearer made-up", "manual", "GET"]);
+  answer = () => new Response("made-up", { status: 503 });
+  await assert.rejects(waitingDeployments(settings), { message: "it answered 503" });
+  answer = () => { throw new Error("made-up"); };
+  await assert.rejects(waitingDeployments(settings), { message: "it can't be reached" });
+});
+
+test("only what is on the approval page has a link to it", () => {
+  const link = (number, repo = "example/widget") => `https://github.com/${repo}/pull/${number}`;
+  assert.equal(approveLink([link(6), link(7)], SETTINGS.APPROVALS), "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F6&pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F7");
+  for (const [links, setting] of [[[], SETTINGS.APPROVALS], [[link(7)], undefined], [[link(7, "example/other")], SETTINGS.APPROVALS]]) {
+    assert.equal(approveLink(links, setting), null);
+  }
 });
 
 test("each row says why someone waits", () => {
@@ -294,8 +345,8 @@ test("`guichet inbox` gets the same lists as the page", () => {
     const page = html(state);
     const seen = view(state, NOW, "America/Chicago", SETTINGS);
     assert.equal(seen.headline, unescape(headline(page)), name);
-    const { waiting, ready, ci, stuck, unseen, rest, work, done, ignored } = seen;
-    const rows = [...waiting.rows, ...ready.rows, ...ci.rows, ...stuck.rows, ...[done, unseen, rest, work, ignored].flatMap((fold) => fold?.rows ?? [])];
+    const { deployments, waiting, ready, ci, stuck, unseen, rest, work, done, ignored } = seen;
+    const rows = [...deployments.rows, ...waiting.rows, ...ready.rows, ...ci.rows, ...stuck.rows, ...[done, unseen, rest, work, ignored].flatMap((fold) => fold?.rows ?? [])];
     // Each title in the order of the page, with what is said about it.
     const said = unescape(text(page));
     let from = 0;
@@ -307,7 +358,7 @@ test("`guichet inbox` gets the same lists as the page", () => {
       }
     }
     const listed = page.match(/class="row( wait)?" id="/g)?.length ?? 0;
-    assert.equal(listed, waiting.rows.length + ready.rows.length + ci.rows.length + stuck.rows.length, name);
+    assert.equal(listed, deployments.rows.length + waiting.rows.length + ready.rows.length + ci.rows.length + stuck.rows.length, name);
   }
 });
 
@@ -315,6 +366,7 @@ test("text from outside stays text", () => {
   const bad = `"><script>alert('x')</script>`;
   const thing = { name: bad, url: bad, title: bad, by: bad, text: bad };
   const evil = row({
+    deploys: deploys([deployment(1, { repo: bad, workflow: bad, environment: bad, pull: { number: 1, title: bad }, url: bad, run: bad, note: bad })], { failed: [{ repo: bad, why: bad }] }),
     error: bad,
     last_check: NOW - 9999,
     waiting: waiting([item(1, thing), item(2, { ...thing, done: true })], { unseen: [thing], security: [{ repo: bad, url: bad, count: 1, newest: at(NOW) }] }),

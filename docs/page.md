@@ -126,6 +126,49 @@ More settings are for these lists, and are set the same way:
 | `APPROVAL_CHECK` | The check that says that you have approved a commit | `owner-approval` |
 | `STUCK_HOURS` | After how many hours without a change one is stuck, if it needs work and nobody has claimed it | `4` |
 
+## Deployments to approve
+
+A workflow run on GitHub can wait until someone approves its deployment to an environment. The first
+list has those that you can approve, each with its repository, workflow, environment, pull request
+and commit, how long it has waited, and a button that leads to the place where you approve that one:
+
+| What the run waits for | Where **Approve** leads |
+| --- | --- |
+| A review, and you are one of the reviewers | To the run on GitHub, with its button "Review deployments". GitHub has no address for the button itself |
+| A GitHub App that you approve deployments with | To the page of that release on [your site](#link-to-your-site-for-deployments) |
+
+Everything else isn't listed, because you can't approve it as far as guichet can tell: what waits for
+another person, for a team, or for a time to pass. How many there are is at the end of the page. If
+guichet can't read this for a repository, the page says so. It can't see private ones.
+
+[How guichet finds them](design-work-items.md#waiting-deployments) says how long it can take until one
+is on the list, and leaves it.
+
+### Link to your site for deployments
+
+A [release site from communique](https://communique.jdx.dev/guide/release-site.html) lets a job go on
+once you confirm it with a passkey. GitHub only knows that its App has to answer. So tell guichet
+where the site is, and it links to the page of each release there:
+
+1. On the site, set the secret `STATUS_KEY` as
+   [its guide](https://communique.jdx.dev/guide/release-site.html#show-it-on-another-page) says. The key
+   can only read what waits.
+2. Give the same key to guichet's Worker. The command asks for it:
+
+   ```bash
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put DEPLOYMENTS_KEY --name guichet
+   ```
+
+3. Set `DEPLOYMENTS` to the address of the site, in the same way:
+
+   ```bash
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put DEPLOYMENTS --name guichet
+   ```
+
+Without this, only runs in your own repositories are listed, and the button is **Look** and leads to
+the run. The same goes for the site's first page if guichet can't read the site. guichet only
+asks what waits. It can't approve or refuse anything there.
+
 ## Link to approvals
 
 If you [approve pull requests with a passkey](approvals/README.md), the page can link

@@ -236,7 +236,7 @@ function workspace(bookmarked = false) {
     }
   }
   get("no-results").hidden = !query || matches > 0;
-  if (bookmarked) preferred = /^(pr-|claim-|w[0-9])/.test(fragment) ? { id: fragment } : undefined;
+  if (bookmarked) preferred = /^(pr-|run-|claim-|w[0-9])/.test(fragment) ? { id: fragment } : undefined;
   // A move can replace the local item or change the GitHub link. Refresh
   // both identifiers on a match so subsequent moves keep following it.
   const find = (subject) => subject && (

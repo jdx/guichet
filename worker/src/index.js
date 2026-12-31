@@ -5,25 +5,25 @@
 // They change guichet's own database and nothing on GitHub.
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
-// page. It, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
+// page. It, `/feed`, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
 // nothing else, and the token doesn't open it.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
-// pull request has changed. `events.js` checks the signature.
+// pull request, issue or discussion has changed. `events.js` checks the signature.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { api, check, happened, initSync, report, tapped } from "../build/guichet_worker.js";
+import { api, check, collect, happened, initSync, refresh, report, tapped } from "../build/guichet_worker.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
 import LIVE from "./live.js";
 import { reportPreview } from "./report-preview.js";
-import { errorPage, inbox, page, stuckHours } from "./page.js";
+import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["POST /feed", "GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 
@@ -35,7 +35,17 @@ export default {
   async scheduled(_controller, env) {
     // What went wrong with the check is in the database. This marks the run in
     // Cloudflare too.
-    if (!(await check(new Host(env), settings(env)))) throw new Error("the check failed; see the status page");
+    const host = new Host(env);
+    if (!host.hasUser()) return collect(host, true);
+    try {
+      if (!(await check(host, settings(env)))) throw new Error("the check failed; see the status page");
+    } finally {
+      if (host.hasApp()) await collect(host, false);
+    }
+  },
+
+  async queue(_batch, env) {
+    await refresh(new Host(env));
   },
 
   async fetch(request, env, ctx) {
@@ -68,7 +78,9 @@ export default {
         return answer(200, inbox(await lists(env), request.cf?.timezone, env));
       }
       if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
-        return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env))));
+        const found = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
+        if (pathname === "/feed" && found.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
+        return answer(200, pathname === "/pr" ? withLink(found, env) : found);
       }
       if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
         const accounts = owners(searchParams.get("owners"));
@@ -80,7 +92,13 @@ export default {
       if (route === "POST /events" && env.WEBHOOK_SECRET) {
         const event = await signed(request, env.WEBHOOK_SECRET);
         if (event) {
-          await happened(new Host(env), event.name, event.body);
+          const host = new Host(env);
+          await happened(host, event.name, event.body);
+          // Give GitHub time to show the change. If publishing fails the scheduled
+          // scan still sees the durable wake recorded above.
+          if (env.FEED_REFRESH && host.hasApp() && ["issues", "issue_comment", "discussion", "discussion_comment"].includes(event.name)) {
+            ctx.waitUntil(env.FEED_REFRESH.send("refresh", { delaySeconds: 11 }));
+          }
           return new Response(null, { status: 204 });
         }
       }
@@ -94,6 +112,11 @@ export default {
 /** The settings that the code in Rust needs. */
 function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK }) {
   return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
+}
+
+/** Turn the pull requests that only lack the user's approval into the link for it. */
+function withLink({ approval: { unapproved = [], ...approval }, ...found }, env) {
+  return { ...found, approval: { ...approval, approve: approveLink(unapproved, env.APPROVALS) } };
 }
 
 /** What the page and `guichet inbox` are made of. */

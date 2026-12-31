@@ -28,12 +28,33 @@ export function row(change = {}, status = {}) {
     work: [],
     waiting: waiting([]),
     pulls: pulls({}),
+    deploys: deploys([]),
     ...change,
   };
 }
 
 export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ignored: [], ...change });
 export const pulls = (change) => ({ ready: [], ci: [], stuck: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
+
+export const deploys = (waiting, change) => ({ waiting, others: 0, failed: [], behind: 0, ...change });
+
+export function deployment(id, change = {}) {
+  const { repo = "example/widget", age = 12 * MINUTE, ...rest } = change;
+  const run = `https://github.com/${repo}/actions/runs/${id}`;
+  return {
+    repo,
+    workflow: "deploy-site",
+    environment: "live",
+    commit: "1a2b3c4d".repeat(5),
+    pull: { number: 7, title: "Add a lever" },
+    since: at(NOW - age),
+    url: run,
+    run,
+    run_id: id,
+    note: null,
+    ...rest,
+  };
+}
 
 export function item(id, change = {}) {
   const { repo = "example/widget", path = "issues", number = id, age = HOUR, ...rest } = change;
@@ -71,7 +92,12 @@ export function pull(number, change = {}) {
   };
 }
 
-export const SETTINGS = { APPROVALS: "https://approve.example example/widget example/gadget" };
+export const SETTINGS = { APPROVALS: "https://approve.example example/widget example/gadget", DEPLOYMENTS: "https://releases.example" };
+
+const DEPLOYMENTS = [
+  deployment(501, { url: "https://releases.example/release?key=%5B1%5D" }),
+  deployment(502, { repo: "example/gadget", workflow: "publish <docs>", environment: "docs", pull: null, age: 3 * HOUR }),
+];
 
 const WAITING = [
   item(1, { number: 2231, title: "Let a task name the tools it needs", by: "mira-okt", age: 3 * HOUR, text: "A task that needs a tool can't say so today, so it fails on a new machine until someone installs it by hand. I'd like a list of tools in the task itself. They would be installed right before the first run, and other tasks wouldn't see them. What I tried so far is a second task that installs them…" }),
@@ -113,7 +139,7 @@ const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list
 
 /** Every state of the page. */
 export const STATES = {
-  normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, ci: CI, stuck: STUCK, rest: REST }), work: WORK }),
+  normal: row({ deploys: deploys(DEPLOYMENTS, { others: 1 }), waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, ci: CI, stuck: STUCK, rest: REST }), work: WORK }),
   busy: row({
     waiting: waiting([{ ...WAITING[0], id: 99, done: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
     pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),

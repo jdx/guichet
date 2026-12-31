@@ -12,6 +12,8 @@ struct Inbox {
     state: String,
     doubt: Option<Doubt>,
     problems: Vec<String>,
+    /// An older Worker doesn't have it.
+    deployments: Option<List>,
     waiting: Waiting,
     ready: Ready,
     /// An older Worker doesn't have it, and counts these in `rest`.
@@ -63,6 +65,8 @@ struct Row {
     title: String,
     name: String,
     url: String,
+    /// The workflow run on GitHub, for a deployment.
+    run: Option<String>,
     /// Why it is there. What isn't ready has a list of reasons, which `meta` has too.
     why: Option<Value>,
     meta: Option<String>,
@@ -145,6 +149,20 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     }
     out.blank();
     out.line(0, &inbox.headline);
+
+    if let Some(deployments) = &inbox.deployments {
+        if !deployments.rows.is_empty() {
+            out.heading("Deployments to approve");
+        }
+        out.list(deployments, all, |out, row| {
+            out.line(2, &row.title);
+            out.line(4, row.meta());
+            out.line(4, row.run.as_ref().unwrap_or(&row.url));
+            if let Some(next) = &row.next {
+                out.line(4, &format!("{}: {}", next.label, next.url));
+            }
+        });
+    }
 
     let waiting = &inbox.waiting;
     if waiting.reports.is_some() || !waiting.list.rows.is_empty() {
@@ -361,6 +379,23 @@ mod tests {
             shown.contains(
                 "\nOnly CI is left\n  Example 5\n    example/widget#5 · 2 checks still running\n    \
                  https://github.com/example/widget/pull/5\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_deployment_has_the_link_to_approve_it() {
+        let mut answer = answer();
+        answer["deployments"] = json!({ "count": 1, "more": null, "rows": [{
+            "title": "deploy wants to deploy to live", "name": "example/widget", "meta": "example/widget · #7 A lever",
+            "url": "https://releases.example.org/release?key=1", "run": "https://github.com/example/widget/actions/runs/1",
+            "next": { "label": "Approve", "url": "https://releases.example.org/release?key=1" } }] });
+        let shown = text(answer, false).unwrap();
+        assert!(
+            shown.contains(
+                "\nDeployments to approve\n  deploy wants to deploy to live\n    example/widget · #7 A lever\n    \
+                 https://github.com/example/widget/actions/runs/1\n    Approve: https://releases.example.org/release?key=1\n"
             ),
             "{shown}"
         );

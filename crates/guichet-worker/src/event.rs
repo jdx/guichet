@@ -5,6 +5,7 @@ use guichet_store::{Ring, Store};
 use jdx_err::{Result, WrapErr};
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 #[derive(Deserialize)]
 struct Event {
@@ -36,6 +37,11 @@ struct CheckRun {
     /// Those with this commit, except from forks. Some can be in other repositories.
     #[serde(default)]
     pull_requests: Vec<Checked>,
+    #[serde(default)]
+    status: Option<String>,
+    /// Only a job that uses an environment has one.
+    #[serde(default)]
+    deployment: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -54,12 +60,20 @@ struct BaseRepository {
     id: u64,
 }
 
+/// The repository where a job that uses an environment has begun to wait, or has ended. GitHub
+/// has no event for all that can happen to it in between.
+fn deploys(event: &Event) -> Option<&str> {
+    let run = event.check_run.as_ref()?;
+    let repository = event.repository.as_ref().filter(|r| !r.private)?;
+    let is_deploy = run.deployment.is_some() || run.status.as_deref() == Some("waiting");
+    is_deploy.then_some(&repository.full_name)
+}
+
 /// What an event is about. Empty if it is about something else, or if the
 /// repository is private.
-fn rings(body: &str) -> Result<Vec<Ring>> {
-    let event: Event = serde_json::from_str(body).wrap_err("the event is unreadable")?;
+fn rings(event: Event) -> Vec<Ring> {
     let Some(repository) = event.repository.filter(|repository| !repository.private) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let subjects = [event.pull_request, event.issue, event.discussion];
     let numbers = subjects.into_iter().flatten().map(|subject| subject.number);
@@ -75,21 +89,33 @@ fn rings(body: &str) -> Result<Vec<Ring>> {
         .chain(checked.map(|pull| pull.number))
         .collect::<Vec<_>>();
     if numbers.is_empty() && commit.is_none() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    Ok(vec![Ring {
+    vec![Ring {
         repo: repository.full_name,
         numbers,
         commit,
-    }])
+    }]
+}
+
+fn event(body: &str) -> Result<Event> {
+    serde_json::from_str(body).wrap_err("the event is unreadable")
 }
 
 /// Take an event whose signature is right. One that guichet doesn't understand is counted
 /// too, and then an error, so that GitHub shows it as failed.
 pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Result<()> {
-    let rings = rings(body);
-    store.event(name, rings.as_deref().ok(), now).await?;
-    rings.map(|_| ())
+    let event = event(body);
+    let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
+    let (rings, unreadable) = match event.map(rings) {
+        Ok(rings) => (Some(rings), None),
+        Err(err) => (None, Some(err)),
+    };
+    store.event(name, rings.as_deref(), now).await?;
+    if let Some(repo) = deploys {
+        store.deploy_changed(&repo, now).await?;
+    }
+    unreadable.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -97,6 +123,10 @@ mod tests {
     use super::*;
     use guichet_store::ready;
     use serde_json::{Value, json};
+
+    fn rings(body: &str) -> Result<Vec<Ring>> {
+        event(body).map(super::rings)
+    }
 
     #[test]
     fn events_name_what_has_changed() {
@@ -140,6 +170,37 @@ mod tests {
         }
         assert_eq!(rings("{}").unwrap(), vec![]);
         assert!(rings(r#"{ "repository": { "full_name": "example/widget" } }"#).is_err());
+    }
+
+    #[test]
+    fn a_job_with_an_environment_makes_guichet_look() {
+        for (check, expected) in [
+            (json!({ "status": "waiting" }), true),
+            (
+                json!({ "status": "completed", "deployment": { "id": 1 } }),
+                true,
+            ),
+            (json!({ "status": "queued", "deployment": null }), false),
+            (json!({}), false),
+        ] {
+            for private in [false, true] {
+                let mut check = check.clone();
+                check["head_sha"] = "abc".into();
+                let body = json!({ "check_run": check,
+                    "repository": { "id": 1, "full_name": "example/widget", "private": private } });
+                let store = Store::in_memory().unwrap();
+                let now = Timestamp::from_second(1000).unwrap();
+                ready(take(&store, "check_run", &body.to_string(), now)).unwrap();
+                let due = ready(store.due_deploys(now + jiff::SignedDuration::from_mins(1), 9));
+                let repos: Vec<_> = due.unwrap().into_iter().map(|due| due.repo).collect();
+                let expected: &[&str] = if expected && !private {
+                    &["example/widget"]
+                } else {
+                    &[]
+                };
+                assert_eq!(repos, expected, "{body}");
+            }
+        }
     }
 
     #[test]

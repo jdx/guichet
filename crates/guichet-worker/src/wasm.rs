@@ -2,9 +2,10 @@
 #![allow(unsafe_code)] // in what `wasm_bindgen` generates
 
 use crate::budget::Lookups;
+use crate::deploys::{Asked, Site};
 use crate::pulls::Settings;
-use crate::{catch, copy, event, look, pulls, topic, work};
-use guichet_core::Outcome;
+use crate::{approval, catch, copy, deploys, event, look, pulls, topic, work};
+use guichet_core::{Outcome, PullAnswer};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
@@ -32,10 +33,19 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
+    async fn repositories(this: &Host) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
     async fn query(this: &Host, body: String) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
     async fn pause(this: &Host, milliseconds: u32) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, js_name = deploymentSite)]
+    fn deployment_site(this: &Host) -> Option<String>;
+
+    #[wasm_bindgen(method, catch, js_name = waitingDeployments)]
+    async fn waiting_deployments(this: &Host) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, js_name = hasApp)]
     fn has_app(this: &Host) -> bool;
@@ -105,6 +115,13 @@ impl GitHub for Login {
             .wrap_err("no answer from GitHub")
     }
 
+    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+        if !self.as_app {
+            bail!("only the app can list repositories")
+        }
+        answer(self.host.repositories().await)
+    }
+
     async fn query(&self, body: &str) -> Result<Response> {
         if !self.as_app {
             bail!("only guichet's GitHub App may ask this");
@@ -116,6 +133,19 @@ impl GitHub for Login {
         let paused = self.host.pause(time.as_millis() as u32).await;
         paused.map_err(|err| err!("{}", reason(&err)))?;
         Ok(())
+    }
+}
+
+/// `worker/src/deployments.js`
+impl Site for Host {
+    fn address(&self) -> Option<String> {
+        self.deployment_site()
+    }
+
+    async fn waiting(&self) -> Result<String> {
+        let answer = self.waiting_deployments().await;
+        let text = answer.map_err(|err| err!("{}", reason(&err)))?;
+        Ok(text.as_string().unwrap_or_default())
     }
 }
 
@@ -145,17 +175,21 @@ fn approval_check(env: &Env) -> &str {
     name.unwrap_or(pulls::APPROVAL_CHECK)
 }
 
+fn settings_in(env: &Env) -> Settings<'_> {
+    Settings {
+        machines: env.machines.as_deref().unwrap_or_default(),
+        reviewers: env.reviewers.as_deref().unwrap_or(pulls::REVIEWERS),
+        approval_check: approval_check(env),
+    }
+}
+
 /// Run the check that is due, and then look at what the notifications are about, and at
 /// the user's pull requests. Returns whether nothing went wrong.
 #[wasm_bindgen]
 pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
     let run = async {
         let env: Env = serde_json::from_str(&settings)?;
-        let settings = Settings {
-            machines: env.machines.as_deref().unwrap_or_default(),
-            reviewers: env.reviewers.as_deref().unwrap_or(pulls::REVIEWERS),
-            approval_check: approval_check(&env),
-        };
+        let settings = settings_in(&env);
         let store = store(&host).await?;
         let app = Login::app(&host);
         // `None` if another check is running, or GitHub asked for a pause.
@@ -179,10 +213,13 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
             return Ok(false);
         }
         let github = Lookups::new(Login::user(&host), app, clock());
+        // It takes few requests, and someone may be waiting for the link.
+        let deployed = deploys::run(&github, &store, &Asked::new(host), clock).await;
         let looked = look::run(&github, &store, settings.machines, clock).await;
         // One thing that can't be read must not hold up everything else.
         pulls::run(&github, &store, &settings, clock).await?;
         looked?;
+        deployed?;
         Ok(went_well)
     };
     run.await.map_err(thrown)
@@ -259,14 +296,21 @@ pub async fn api(
         let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
+            "/feed" => {
+                needed_app(&host)?;
+                json(&crate::feed::answer(&store, request(&body)?, clock()).await?)
+            }
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/pr" => {
                 let app = needed_app(&host)?;
-                json(
-                    &copy::answer(&app, &store, &request(&body)?, approval_check(&env), clock)
-                        .await?,
-                )
+                let settings = settings_in(&env);
+                let check = settings.approval_check;
+                let answer = copy::answer(&app, &store, &request(&body)?, check, clock).await?;
+                let site = Asked::new(host);
+                let approval =
+                    approval::of(&answer, &app, &store, &site, &settings, clock()).await?;
+                json(&PullAnswer { answer, approval })
             }
             "/read" => {
                 let app = needed_app(&host)?;
@@ -300,4 +344,35 @@ fn json(answer: &impl Serialize) -> Result<String> {
 
 fn request<T: DeserializeOwned>(body: &str) -> Result<T> {
     serde_json::from_str(body).wrap_err("the request is unreadable")
+}
+
+/// Repository collection runs independently of notification checks.
+#[wasm_bindgen]
+pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
+    let run = async {
+        let store = store(&host).await?;
+        if standalone {
+            store.forget_events(clock()).await?;
+            let refused = if host.has_app() {
+                host.log_in().await.err().map(|err| reason(&err))
+            } else {
+                Some("this needs a GitHub App".to_owned())
+            };
+            store.app_login(refused.as_deref(), clock()).await?;
+            if refused.is_some() {
+                bail!("the app could not log in. See the status page")
+            }
+        }
+        crate::feed::sync(&needed_app(&host)?, &store, clock()).await
+    };
+    run.await.map_err(thrown)
+}
+
+/// Queue deliveries wake the same D1 work as cron, without walking inactive repositories.
+#[wasm_bindgen]
+pub async fn refresh(host: Host) -> Result<(), JsError> {
+    let run = async {
+        crate::feed::drain(&needed_app(&host)?, &store(&host).await?, clock(), true).await
+    };
+    run.await.map_err(thrown)
 }
