@@ -11,6 +11,8 @@ use serde::Deserialize;
 const FORGOTTEN: SignedDuration = SignedDuration::from_hours(48);
 /// Without a copy, only the time of the last read is there. Every read from before has ended.
 const OVER: SignedDuration = SignedDuration::from_mins(5);
+/// No copy answers for as long as this.
+const RUNG: SignedDuration = SignedDuration::from_hours(1);
 /// D1 takes at most 2 MB for a row.
 const LONGEST: usize = 1_900_000;
 
@@ -41,7 +43,9 @@ impl Store {
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT copy, error, busy_until, rung_at FROM copies WHERE repo = ?1 AND number = ?2",
+                "SELECT copy, error, busy_until, (SELECT max(rung_at) FROM rings r
+                   WHERE r.repo = copies.repo AND what IN ('#' || number, copy ->> '$.head')) AS rung_at
+                 FROM copies WHERE repo = ?1 AND number = ?2",
                 key(repo),
                 number as i64,
             )])
@@ -101,9 +105,9 @@ impl Store {
             .batch(&[
                 // With an error, nobody is reading. It only says when to try again.
                 sql!(
-                    "INSERT INTO copies (repo, number, read_at, copy, head) VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO copies (repo, number, read_at, copy) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT (repo, number) DO UPDATE SET read_at = excluded.read_at,
-                       copy = excluded.copy, head = excluded.head, error = NULL,
+                       copy = excluded.copy, error = NULL,
                        busy_until = CASE WHEN error IS NULL THEN busy_until ELSE 0 END
                      WHERE coalesce(read_at, 0) < excluded.read_at
                        OR read_at = excluded.read_at AND copy IS NOT NULL",
@@ -111,7 +115,6 @@ impl Store {
                     number as i64,
                     read_at,
                     (text.len() <= LONGEST).then_some(text),
-                    copy.head,
                 ),
                 sql!(
                     "UPDATE copies SET busy_until = 0
@@ -125,6 +128,10 @@ impl Store {
                        CASE WHEN copy IS NULL THEN ?2 ELSE ?1 END",
                     (copy.read_at - FORGOTTEN).as_second(),
                     (copy.read_at - OVER).as_second(),
+                ),
+                sql!(
+                    "DELETE FROM rings WHERE rung_at < ?1",
+                    (copy.read_at - RUNG).as_millisecond(),
                 ),
             ])
             .await?;

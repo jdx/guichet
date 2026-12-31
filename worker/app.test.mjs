@@ -194,7 +194,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   };
   const aged = () => {
     const readAt = Date.now() - 60_000;
-    db.exec(`UPDATE copies SET rung_at = NULL, read_at = ${readAt}, copy = json_set(copy, '$.read_at', '${new Date(readAt).toISOString()}')`);
+    db.exec(`DELETE FROM rings; UPDATE copies SET read_at = ${readAt}, copy = json_set(copy, '$.read_at', '${new Date(readAt).toISOString()}')`);
   };
   for (const [name, event, reads] of [
     ["issues", { issue: { number: 7 } }, 0],

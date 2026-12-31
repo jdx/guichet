@@ -260,7 +260,8 @@ hundreds of comments.
   They are deleted when guichet saves a copy of any pull request that it began to read more than 5
   minutes later. Until then, they stay.
 - **An event only makes a copy old.** GitHub can send one when a pull request changes. guichet
-  notes the time at the copy, and reads the pull request itself when someone asks. So an event that
+  notes the time for that pull request or commit, and reads the pull request itself when someone
+  asks and the copy is older. So an event that
   is late, repeated or wrong does no harm, and one that never arrives only means that the copy is
   used for as long as without events.
 - A copy that nobody has read again for two days is deleted, and one of more than 1.9 MB isn't kept.

@@ -243,9 +243,10 @@ can send something there, so guichet checks GitHub's signature first, with a sec
 and the Worker have. Without a secret, it takes no events.
 
 Of an event, guichet stores only its kind, as a number for each hour. If it is about a
-pull request in a public repository, the time is noted at
-[the copy](design-work-items.md#a-copy-for-everyone), if there is one. A check doesn't always name
-its pull request, such as one from a fork, so guichet finds that by the commit. Catching
+pull request in a public repository, guichet also keeps its
+name and number and the time, for about an hour, to know which
+[copies](design-work-items.md#a-copy-for-everyone) are old. A check doesn't always name its pull
+request, such as one from a fork, so for checks guichet keeps the commit instead. Catching
 doesn't use events, because GitHub sends none for notifications and doesn't repeat one that failed.
 
 ## Access to the database

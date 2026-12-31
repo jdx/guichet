@@ -24,7 +24,7 @@ fn hour(at: Timestamp) -> i64 {
 }
 
 impl Store {
-    /// Count an event, and remember for which copies it came. `None` is one that guichet
+    /// Count an event, and remember what it is about. `None` is one that guichet
     /// didn't understand.
     pub async fn event(&self, name: &str, rings: Option<&[Ring]>, now: Timestamp) -> Result<()> {
         let mut statements = vec![
@@ -39,18 +39,16 @@ impl Store {
             sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
         ];
         for ring in rings.unwrap_or_default() {
-            // While one is being read, its newest commit isn't known: it may be the first read,
-            // or there was a push since the last one. So any commit may be its own. If it isn't,
-            // the pull request is read once more than needed.
+            let numbers = ring.numbers.iter().map(|number| format!("#{number}"));
+            let what = numbers.chain(ring.commit.clone()).collect::<Vec<_>>();
             statements.push(sql!(
-                "UPDATE copies SET rung_at = max(coalesce(rung_at, 0), ?4)
-                 WHERE repo = ?1 AND (number IN (SELECT value FROM json_each(?2))
-                   OR ?3 IS NOT NULL AND (head = ?3 OR busy_until > ?5))",
+                "INSERT INTO rings (repo, what, rung_at)
+                 SELECT ?1, e.value, ?3 FROM json_each(?2) e WHERE true
+                 ON CONFLICT (repo, what) DO UPDATE SET rung_at = excluded.rung_at
+                 WHERE excluded.rung_at > rung_at",
                 ring.repo.to_ascii_lowercase(),
-                serde_json::to_string(&ring.numbers)?,
-                ring.commit.as_deref(),
+                serde_json::to_string(&what)?,
                 now.as_millisecond(),
-                now.as_second(),
             ));
         }
         self.db.batch(&statements).await?;
@@ -70,8 +68,9 @@ impl Store {
             .batch(&[sql!(
                 "SELECT name, sum(iif(hour > ?1, arrived, 0)) AS arrived,
                    sum(iif(hour > ?1, unreadable, 0)) AS unreadable
-                 FROM events GROUP BY name ORDER BY arrived DESC, name",
+                 FROM events WHERE hour >= ?2 GROUP BY name ORDER BY arrived DESC, name",
                 hour(now - DAY),
+                hour(now - KEPT),
             )])
             .await?;
         let mut counts = Vec::new();
@@ -130,6 +129,7 @@ mod tests {
             events(100 * hour),
             Some(vec![(check, 0, 0), (status, 0, 0)])
         );
+        assert_eq!(events(171 * hour), None);
         ready(store.event("ping", Some(&[]), at(200 * hour))).unwrap();
         assert_eq!(events(200 * hour), Some(vec![("ping".into(), 1, 0)]));
     }
@@ -137,13 +137,19 @@ mod tests {
     #[test]
     fn an_event_reaches_the_copies_it_is_about() {
         let store = Store::in_memory().unwrap();
-        for number in [7, 8] {
-            ready(store.begin_read("Example/Widget", number, at(100), at(160))).unwrap();
-        }
+        let save = |number: u64, second, head: &str| {
+            let copy = serde_json::from_value(serde_json::json!({
+                "read_at": at(second), "repo": "example/widget", "number": number, "title": "",
+                "url": "", "state": "OPEN", "draft": false, "mergeable": "MERGEABLE",
+                "merge_state": "CLEAN", "review": null, "branch": "topic", "onto": "main",
+                "head": head, "head_at": at(0), "updated_at": at(0), "checks": [], "threads": [],
+                "reviews": [], "comments": [],
+            }));
+            ready(store.save_copy("Example/Widget", number, &copy.unwrap(), None)).unwrap();
+        };
         let rung = |number| {
-            ready(store.copy("example/widget", number, at(0)))
-                .unwrap()
-                .rung_at
+            let known = ready(store.copy("example/widget", number, at(0))).unwrap();
+            known.rung_at.map(Timestamp::as_second)
         };
         let ring = |repo: &str, numbers: &[u64], commit: Option<&str>, second| {
             let ring = Ring {
@@ -153,31 +159,27 @@ mod tests {
             };
             ready(store.event("check_run", Some(&[ring]), at(second))).unwrap();
         };
-        ring("example/other", &[7], None, 110);
-        ring("example/widget", &[9], None, 110);
+        save(7, 100, "abc");
+        save(8, 100, "def");
+        ring("example/other", &[7], Some("abc"), 110);
+        ring("example/widget", &[9], Some("012"), 110);
         assert_eq!((rung(7), rung(8)), (None, None));
         ring("EXAMPLE/widget", &[7], None, 120);
         ring("example/widget", &[7], None, 115);
-        assert_eq!((rung(7), rung(8)), (Some(at(120)), None));
-        // Both are being read, and their newest commits aren't known yet.
-        ring("example/widget", &[], Some("abc"), 130);
-        assert_eq!((rung(7), rung(8)), (Some(at(130)), Some(at(130))));
-        ring("example/widget", &[], Some("abc"), 170);
-        assert_eq!((rung(7), rung(8)), (Some(at(130)), Some(at(130))));
-        // After a push, its checks begin while the copy still has the commit from before.
-        let copy = serde_json::from_value(serde_json::json!({
-            "read_at": at(200), "repo": "example/widget", "number": 7, "title": "", "url": "",
-            "state": "OPEN", "draft": false, "mergeable": "MERGEABLE", "merge_state": "CLEAN",
-            "review": null, "branch": "topic", "onto": "main", "head": "abc", "head_at": at(0),
-            "updated_at": at(0), "checks": [], "threads": [], "reviews": [], "comments": [],
-        }));
-        ready(store.save_copy("example/widget", 7, &copy.unwrap(), None)).unwrap();
-        ring("example/widget", &[], Some("def"), 210);
-        assert_eq!(rung(7), Some(at(130)));
-        ring("example/widget", &[], Some("abc"), 220);
-        assert_eq!(rung(7), Some(at(220)));
-        assert!(ready(store.begin_read("example/widget", 7, at(300), at(360))).unwrap());
-        ring("example/widget", &[], Some("def"), 301);
-        assert_eq!((rung(7), rung(8)), (Some(at(301)), Some(at(130))));
+        assert_eq!((rung(7), rung(8)), (Some(120), None));
+        ring("example/widget", &[], Some("def"), 130);
+        assert_eq!((rung(7), rung(8)), (Some(120), Some(130)));
+
+        // Its first read, or the first one after a push, ends after the event.
+        save(9, 105, "012");
+        assert_eq!(rung(9), Some(110));
+        ring("example/widget", &[], Some("345"), 201);
+        assert_eq!(rung(7), Some(120));
+        save(7, 200, "345");
+        assert_eq!(rung(7), Some(201));
+
+        // They don't stay forever.
+        save(8, 2 * 60 * 60, "def");
+        assert_eq!((rung(7), rung(8)), (None, None));
     }
 }
