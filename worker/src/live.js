@@ -201,9 +201,10 @@ function answered(form, next, mine) {
       if (mine === started) outdated();
     } else if (mine === started) {
       const ids = near(form);
-      // The button lost the focus when it was disabled. Now the user may have it elsewhere.
-      const isLost = [document.body, button].includes(document.activeElement);
       show(next);
+      // The button lost the focus when it was disabled, and what is gone lost it now. But the
+      // user may have it elsewhere.
+      const isLost = [document.body, button].includes(document.activeElement);
       for (const id of isLost ? ids : []) {
         const control = document.getElementById(id)?.querySelector("summary, button");
         control?.focus({ preventScroll: true });
