@@ -102,6 +102,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector("#detail new")'), null);
     await run(`const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true }))`);
     assert.equal(await run(title), "Example 12");
+    world.items.unshift(item(120));
     world.ready = [pull(5)];
     world.work = [{ name: "example/widget#7", url: item(7).url, by: { agent: "helper", session: "abc" }, since: at(NOW) }];
     await until('!!document.querySelector("#work .inspect")');
@@ -127,6 +128,15 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector("#w2 button").click()');
     await until('document.querySelector("#done button")?.checkVisibility()');
     assert.equal(await run('document.querySelector("#done button").textContent'), "Undo");
+  });
+
+  test("a bookmarked pull can arrive after the first load", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    await run('location.hash = "pr-example/widget%237"');
+    await until('!document.getElementById("ship").hidden');
+    world.ready = [pull(1), pull(7)];
+    await until('document.querySelector("#detail h3")?.textContent === "Example 7"');
   });
 
   test("old list links open the right view and keyboard focus follows an agent claim", async (t) => {

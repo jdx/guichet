@@ -116,7 +116,10 @@ async function load(path = "/", body) {
 // The same HTML works as one long list without JavaScript. With it, the
 // fragment chooses a view and the subject URL keeps selection across refreshes.
 const get = (id) => document.getElementById(id);
-let selected;
+// A bookmark or explicit choice can be temporarily absent. Keep the visible
+// fallback separately so inserts above it do not change the detail pane.
+let preferred;
+let displayed;
 let choices = [];
 
 function describe(button) {
@@ -170,7 +173,8 @@ function describe(button) {
 function select(button, remember = true) {
   get("lists").querySelector(".selected")?.classList.remove("selected");
   button?.parentElement.classList.add("selected");
-  if (remember) selected = button?.parentElement.querySelector("a").href;
+  displayed = button?.parentElement.id;
+  if (remember) preferred = displayed;
   describe(button);
 }
 
@@ -219,17 +223,16 @@ function workspace(bookmarked = false) {
     }
   }
   get("no-results").hidden = !query || matches > 0;
-  const current = choices.find((button) => button.parentElement.querySelector("a").href === selected);
-  // A fragment selects once, on navigation. Filtering may temporarily hide
-  // the chosen subject, so keep its URL until the user chooses another.
-  const bookmark = bookmarked ? choices.find((button) => button.parentElement.id === fragment) : null;
-  select(bookmark ?? current ?? choices[0], !query);
+  if (bookmarked) preferred = /^(pr-|claim-|w[0-9])/.test(fragment) ? fragment : undefined;
+  const wanted = choices.find((button) => button.parentElement.id === preferred);
+  const fallback = choices.find((button) => button.parentElement.id === displayed);
+  select(wanted ?? fallback ?? choices[0], !preferred && !query);
 }
 
 function navigate() {
   if (!get("filter")) return;
   get("filter").value = "";
-  selected = undefined;
+  displayed = undefined;
   workspace(true);
   const target = get(fragmentId());
   if (target && !target.matches("#inbox, #ship, #agents")) target.scrollIntoView();
