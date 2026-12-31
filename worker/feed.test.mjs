@@ -33,8 +33,17 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   };
   const server = await github.listen(process.env.GUICHET_TEST_FEED_PORT);
   t.after(() => server.close());
+  const status = async () => {
+    const response = await fetch(`${url}/status`, { headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` } });
+    assert.equal(response.status, 200);
+    return (await response.json()).feeds;
+  };
   const check = await fetch(`${url}/__scheduled`);
   assert.equal(check.status, 200, await check.text());
+  const initial = await status();
+  assert.equal(initial.queue_bound, true);
+  assert.equal(initial.catalog_overdue, false);
+  assert.deepEqual([initial.repositories, initial.pending, initial.backfilled], [999, 999, 0]);
   // Ten pages of membership, no per-repository queries until a reader asks.
   assert.equal(github.requests.length, 13);
   const feedFor = (repo) => fetch(`${url}/feed`, {
@@ -65,6 +74,9 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal(event.status, 204);
   await until((feed) => feed.entries.some((entry) => entry.title === "Edited"));
   github.down = true;
+  const progress = await status();
+  assert.deepEqual([progress.pending, progress.backfilled, progress.failed], [998, 1, 0]);
+  assert.ok(progress.last_reconciled && progress.last_event_hour);
   for (const open of [true, false]) {
     const response = await fetch(`${url}/feed`, {
       method: "POST",

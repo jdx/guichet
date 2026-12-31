@@ -167,6 +167,11 @@ Both only change who is waiting. The user's own pull requests stay in the ready 
 prints `Sure: NO` with the reasons if a notification may have been missed. That is an
 answer, not a crash.
 
+With a GitHub App, check `guichet status --json` under `feeds` for repository counts,
+pending refreshes, failures and the last full scan. Backfilled repositories can have
+pending changes. `queue_bound` only reports a producer binding. Feed progress is
+independent of `Sure` and the exit code.
+
 ## In a sandbox
 
 guichet needs the network. If a sandbox blocks it, ask to run the command outside. Don't

@@ -37,6 +37,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const status = async () => (await fetch(`${url}/status`, { headers: { authorization } })).json();
 
   assert.equal((await status()).sure, false);
+  assert.equal((await status()).feeds, undefined);
   const db = await database();
   t.after(() => db.close());
   assert.equal(await check(), 200);

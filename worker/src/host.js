@@ -26,6 +26,10 @@ export class Host {
     return JSON.stringify(results.map(({ results }) => results));
   }
 
+  hasFeedQueue() {
+    return Boolean(this.#env.FEED_REFRESH);
+  }
+
   hasUser() {
     return Boolean(this.#env.GITHUB_TOKEN);
   }

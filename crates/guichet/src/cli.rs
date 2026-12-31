@@ -626,6 +626,43 @@ fn print_status(status: &Status, now: Timestamp) {
             }
         );
     }
+    if let Some(feeds) = &status.feeds {
+        let age =
+            |at: Option<Timestamp>| at.map(|at| ago(at, now)).unwrap_or_else(|| "never".into());
+        println!();
+        println!("Repository feeds");
+        println!("  Repositories  {}", feeds.repositories);
+        println!("  Backfilled    {}", feeds.backfilled);
+        println!(
+            "  Pending       {} ({} failed)",
+            feeds.pending, feeds.failed
+        );
+        if let Some(at) = feeds.oldest_scan_started {
+            println!("  Oldest scan   started {}", ago(at, now));
+        }
+        let overdue = if feeds.catalog_overdue {
+            ", OVERDUE"
+        } else {
+            ""
+        };
+        println!("  Catalog       {}{overdue}", age(feeds.catalog_checked));
+        if let Some(at) = feeds.login_failed_since {
+            println!("  App login     failed since {at}");
+        }
+        println!("  Last check    {}", age(feeds.last_checked));
+        println!("  Last full     {}", age(feeds.last_reconciled));
+        if let Some(at) = feeds.last_event_hour {
+            println!("  Last event    hour starting {at}");
+        }
+        println!(
+            "  Queue         {}",
+            if feeds.queue_bound {
+                "bound"
+            } else {
+                "scheduled checks only"
+            }
+        );
+    }
     if let Some(Events { counts }) = &status.events {
         let sum = |count: fn(&EventCount) -> i64| counts.iter().map(count).sum::<i64>();
         let unreadable = match sum(|count| count.unreadable) {

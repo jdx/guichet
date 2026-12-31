@@ -43,6 +43,9 @@ extern "C" {
     #[wasm_bindgen(method, js_name = hasApp)]
     fn has_app(this: &Host) -> bool;
 
+    #[wasm_bindgen(method, js_name = hasFeedQueue)]
+    fn has_feed_queue(this: &Host) -> bool;
+
     #[wasm_bindgen(method, catch, js_name = logIn)]
     async fn log_in(this: &Host) -> Result<JsValue, JsValue>;
 }
@@ -273,7 +276,14 @@ pub async fn api(
                 needed_app(&host)?;
                 json(&crate::feed::answer(&store, request(&body)?, clock()).await?)
             }
-            "/status" => json(&status(&store, clock()).await?),
+            "/status" => {
+                let now = clock();
+                let mut report = status(&store, now).await?;
+                if host.has_app() {
+                    report.feeds = Some(store.feed_status(now, host.has_feed_queue()).await?);
+                }
+                json(&report)
+            }
             "/list" => json(&store.in_progress().await?),
             "/pr" => {
                 let app = needed_app(&host)?;

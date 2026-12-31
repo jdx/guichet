@@ -220,5 +220,149 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
         error,
         comparison,
         events: store.events(now).await?,
+        feeds: None,
     })
+}
+
+impl Store {
+    /// Read just the catalog, scan progress and event counters. No feed entries.
+    pub async fn feed_status(
+        &self,
+        now: Timestamp,
+        queue_bound: bool,
+    ) -> Result<guichet_core::FeedStatus> {
+        #[derive(Deserialize)]
+        struct Progress {
+            repositories: i64,
+            backfilled: i64,
+            pending: i64,
+            failed: i64,
+            catalog_checked: Option<i64>,
+            login_failed_since: Option<i64>,
+            oldest_scan_started: Option<i64>,
+            last_checked: Option<i64>,
+            last_reconciled: Option<i64>,
+            last_event_hour: Option<i64>,
+        }
+        // Keep the unit a repository even if both lists have pending wakes and
+        // a scan in progress. Unseeded repositories lack rows in feeds.
+        let results = self
+            .db
+            .batch(&[sql!(
+                "WITH progress AS (
+              SELECT r.repo, count(f.reconciled) AS complete, max(f.failed) AS failed,
+                min(f.started) AS oldest, max(f.checked) AS latest,
+                min(f.reconciled) AS reconciled,
+                max(f.dirty IS NOT NULL OR f.started IS NOT NULL OR f.checked<=?1-43200000) AS due
+              FROM feed_repositories r LEFT JOIN feeds f USING(repo) GROUP BY r.repo
+            )
+            SELECT count(*) AS repositories,
+               count(*) FILTER (WHERE complete=2) AS backfilled,
+               count(*) FILTER (WHERE complete<2 OR failed OR due OR EXISTS
+                 (SELECT 1 FROM feed_wakes w WHERE w.repo=progress.repo)) AS pending,
+               count(*) FILTER (WHERE failed) AS failed,
+               min(oldest) AS oldest_scan_started, max(latest) AS last_checked,
+               max(reconciled) FILTER (WHERE complete=2) AS last_reconciled,
+               (SELECT checked FROM feed_catalog) AS catalog_checked,
+               (SELECT failed_since FROM app_login) AS login_failed_since,
+               (SELECT max(hour)*3600 FROM events WHERE name IN
+                 ('issues','issue_comment','discussion','discussion_comment')) AS last_event_hour
+            FROM progress",
+                now.as_millisecond()
+            )])
+            .await?;
+        let row: Progress = one(&results[0])?;
+        let time = |ms: Option<i64>| ms.map(Timestamp::from_millisecond).transpose();
+        Ok(guichet_core::FeedStatus {
+            repositories: row.repositories,
+            backfilled: row.backfilled,
+            pending: row.pending,
+            failed: row.failed,
+            catalog_checked: time(row.catalog_checked)?,
+            catalog_overdue: row
+                .catalog_checked
+                .is_none_or(|ms| now.as_millisecond() - ms > 1_200_000),
+            login_failed_since: row
+                .login_failed_since
+                .map(Timestamp::from_second)
+                .transpose()?,
+            oldest_scan_started: time(row.oldest_scan_started)?,
+            last_checked: time(row.last_checked)?,
+            last_reconciled: time(row.last_reconciled)?,
+            last_event_hour: row
+                .last_event_hour
+                .map(Timestamp::from_second)
+                .transpose()?,
+            queue_bound,
+        })
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::{Ring, ready};
+    use jiff::SignedDuration;
+
+    #[test]
+    fn feed_progress_counts_each_repository_once() {
+        let store = Store::in_memory().unwrap();
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let minute = SignedDuration::from_mins(1);
+        let read = |now| ready(store.feed_status(now, false)).unwrap();
+        let empty = read(at);
+        assert_eq!(empty.repositories, 0);
+        assert!(empty.catalog_overdue);
+        assert!(!empty.queue_bound);
+        let repo = "example/widget";
+        ready(store.catalog(&[(repo.into(), 1), ("example/quiet".into(), 2)], at)).unwrap();
+        let wake = |name, now| {
+            ready(store.event(
+                name,
+                Some(&[Ring {
+                    repo: repo.into(),
+                    numbers: vec![7],
+                    commit: None,
+                }]),
+                now,
+            ))
+            .unwrap()
+        };
+        wake("issues", at);
+        wake("discussion_comment", at);
+        let jobs = ready(store.due_feeds(at + minute, true)).unwrap();
+        assert_eq!(jobs.len(), 2);
+        let start = jobs[0].attempted;
+        ready(store.save_feed(&jobs[0], &[], 0, Some(start), None)).unwrap();
+        ready(store.save_feed(&jobs[1], &[], 0, Some(start), Some("more"))).unwrap();
+        let partial = read(at + minute);
+        assert_eq!(
+            (partial.repositories, partial.pending, partial.backfilled),
+            (2, 2, 0)
+        );
+        assert_eq!(partial.oldest_scan_started, Some(at + minute));
+        assert_eq!(partial.last_checked, Some(at + minute));
+        assert_eq!(partial.last_reconciled, None);
+        assert_eq!(partial.last_event_hour, Some(at));
+        let resumed = ready(store.due_feeds(at + minute * 2, false)).unwrap();
+        for job in &resumed {
+            if job.repo == repo {
+                ready(store.save_feed(job, &[], 0, Some(start), None)).unwrap();
+            } else {
+                ready(store.retry_feed(job)).unwrap();
+            }
+        }
+        let done = read(at + minute * 2);
+        assert_eq!((done.pending, done.backfilled, done.failed), (1, 1, 1));
+        assert_eq!(done.oldest_scan_started, None);
+        assert_eq!(done.last_reconciled, Some(at + minute));
+        wake("discussion", at + minute * 3);
+        wake("issue_comment", at + minute * 3);
+        assert_eq!(read(at + minute * 3).pending, 2);
+        ready(store.app_login(Some("refused"), at + minute * 3)).unwrap();
+        assert!(!read(at + minute * 20).catalog_overdue);
+        let overdue = read(at + minute * 21);
+        assert!(overdue.catalog_overdue);
+        assert_eq!(overdue.login_failed_since, Some(at + minute * 3));
+    }
 }

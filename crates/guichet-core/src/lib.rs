@@ -88,6 +88,8 @@ pub struct Status {
     /// What GitHub sent by itself. `None` if nothing arrived in the last seven days.
     #[serde(default)]
     pub events: Option<Events>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeds: Option<FeedStatus>,
 }
 
 /// The events that arrived in the last 24 hours.
@@ -195,4 +197,25 @@ pub fn ago(then: Timestamp, now: Timestamp) -> String {
         _ => (secs / 86400, "day"),
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// Public repository activity is independent of personal notification coverage.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct FeedStatus {
+    pub repositories: i64,
+    /// Both lists have completed at least one full scan.
+    pub backfilled: i64,
+    /// Includes first scans, outstanding refreshes, overdue lists and failures.
+    pub pending: i64,
+    pub failed: i64,
+    pub catalog_checked: Option<Timestamp>,
+    pub catalog_overdue: bool,
+    pub login_failed_since: Option<Timestamp>,
+    pub oldest_scan_started: Option<Timestamp>,
+    pub last_checked: Option<Timestamp>,
+    pub last_reconciled: Option<Timestamp>,
+    /// Start of the latest UTC hour with an issue or discussion event.
+    pub last_event_hour: Option<Timestamp>,
+    /// Whether the Worker has the producer binding. Delivery is independent.
+    pub queue_bound: bool,
 }
