@@ -4,6 +4,8 @@ mod config;
 mod inbox;
 mod pr;
 mod session;
+#[cfg(unix)]
+mod socket;
 
 use jdx_err::{PanicHook, Renderer};
 use std::process::ExitCode;
