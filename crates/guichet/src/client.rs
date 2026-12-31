@@ -12,6 +12,7 @@ pub struct Client {
     agent: ureq::Agent,
     url: String,
     authorization: String,
+    proxied: bool,
 }
 
 #[derive(Deserialize)]
@@ -48,19 +49,20 @@ impl Client {
             agent,
             url,
             authorization: format!("Bearer {}", config.token),
+            proxied: config.socket.is_some(),
         })
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let request = self.agent.get(format!("{}/{path}", self.url));
         let request = request.header("authorization", &self.authorization);
-        read(request.call())
+        read(request.call(), self.proxied)
     }
 
     pub fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
         let request = self.agent.post(format!("{}/{path}", self.url));
         let request = request.header("authorization", &self.authorization);
-        read(request.send(serde_json::to_string(body)?))
+        read(request.send(serde_json::to_string(body)?), self.proxied)
     }
 }
 
@@ -84,23 +86,25 @@ fn through(_: &Path, _: ureq::config::Config) -> Result<ureq::Agent> {
 
 fn read<T: DeserializeOwned>(
     answer: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    proxied: bool,
 ) -> Result<T> {
     let mut res = answer.wrap_err("could not reach the Worker")?;
     let status = res.status().as_u16();
+    let is_text = res.body().mime_type() == Some("text/plain");
     let body = res
         .body_mut()
         .read_to_string()
         .wrap_err("the Worker's answer broke off")?;
     match status {
         200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
-        // The proxy answered itself, such as when it is down.
-        _ if body.starts_with("fnox: ") => {
-            let reason: String = body.chars().filter(|c| !c.is_control()).take(300).collect();
-            bail!("the Worker wasn't asked: {reason}")
-        }
         401 => bail!("the Worker refused the token"),
         _ => match serde_json::from_str::<Refusal>(&body) {
             Ok(refusal) => bail!("the Worker answered {status}: {}", refusal.error),
+            // The Worker sends JSON, so this is likely the proxy, which says what is wrong.
+            Err(_) if proxied && is_text => {
+                let reason: String = body.chars().filter(|c| !c.is_control()).take(300).collect();
+                bail!("the proxy answered {status}: {reason}")
+            }
             Err(_) => bail!("the Worker answered {status}"),
         },
     }
@@ -177,11 +181,11 @@ mod tests {
     #[test]
     fn a_proxy_that_is_down_says_so() {
         let (answer, _) = through_a_socket(
-            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 23\r\n\r\nfnox: the proxy is down",
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain\r\ncontent-length: 23\r\n\r\nfnox: the proxy is down",
         );
         let error = answer.unwrap_err().to_string();
         assert!(
-            error.contains("wasn't asked: fnox: the proxy is"),
+            error.contains("the proxy answered 503: fnox: the proxy is down"),
             "{error}"
         );
     }
