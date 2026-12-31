@@ -18,6 +18,8 @@ cat >"$dir/env" <<ENV
 TOKEN_SHA256=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
 GITHUB_TOKEN=made-up-github-token
 ENV
+# Like the app's, this secret isn't in `secrets.required`, so wrangler doesn't take it from the file.
+advisories=$(printf %s made-up-advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 openssl genpkey -quiet -algorithm RSA -out "$GUICHET_TEST_APP_KEY"
 
 workers=()
@@ -33,6 +35,7 @@ start() {
   wrangler dev worker/src/index.js --config "$1" --port "$2" --persist-to "$4" \
     --env-file "$dir/env" --var "GITHUB_API:http://127.0.0.1:$3" \
     --var MACHINES:robot --var "APPROVALS:https://approve.example example/widget" \
+    --var "ADVISORIES_TOKEN_SHA256:$advisories" \
     --test-scheduled "${@:5}" >"$dir/log-$2" 2>&1 </dev/null &
   local worker=$!
   workers+=("$worker")
@@ -54,7 +57,7 @@ sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1)) "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE"
 start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUICHET_TEST_APP_STATE" \
   --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
-node --test worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs || {
+node --test worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))"
   exit 1
 }
