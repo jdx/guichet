@@ -8,6 +8,12 @@ on:
       ref:
         description: Commit to use instead of the one that started the run
         type: string
+    outputs:
+      files:
+        description: All files with their checksums, in the format of `sha256sum`
+        value: |
+          ${{ jobs.build.outputs.x86_64-unknown-linux-gnu }}
+          ${{ jobs.build.outputs.aarch64-apple-darwin }}
   pull_request:
     paths:
       - .github/workflows/release-build.yml
@@ -30,6 +36,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # Each target only sets its own.
+    outputs:
+      x86_64-unknown-linux-gnu: ${{ steps.files.outputs.x86_64-unknown-linux-gnu }}
+      aarch64-apple-darwin: ${{ steps.files.outputs.aarch64-apple-darwin }}
     strategy:
       matrix:
         include:
@@ -52,9 +62,17 @@ jobs:
       - name: Write the completions and check them
         if: runner.os == 'Linux'
         run: scripts/check-release "target/$TARGET/release/guichet" dist
+      # release.yml only publishes files with these checksums.
+      - id: files
+        run: |
+          {
+            echo "$TARGET<<END"
+            (cd dist && shasum -a 256 -- *)
+            echo END
+          } >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
+          name: files-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 35 # a release can wait 30 days for its confirmation
