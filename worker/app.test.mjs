@@ -199,7 +199,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const hidden = await guichet();
   assert.equal(hidden.code, 1);
   assert.match(hidden.stderr, /this one is private/);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM copies").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM copies WHERE copy IS NOT NULL").get().n, 0);
   assert.equal((await fetch(`${url}/pr`, { method: "POST", body: "{}" })).status, 401);
 });
 

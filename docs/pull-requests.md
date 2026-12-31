@@ -18,7 +18,7 @@ guichet reads it on GitHub once, and everyone who asks shares the copy. This nee
 `--resolved` shows resolved threads too, `--since TIME` only what is new, and `--json`
 everything for a program.
 
-Only pull requests in public repositories can be read. guichet stores nothing of a private one.
+Only pull requests in public repositories can be read. guichet stores nothing that a private one says.
 Read it with your own login, such as with `gh pr view`.
 
 ## How old an answer is

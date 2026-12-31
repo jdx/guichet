@@ -381,7 +381,7 @@ async fn read_copy(
             Ok(Some(*copy))
         }
         copy::Found::Private | copy::Found::Unknown => {
-            store.forget_copy(&at.repo, at.number).await?;
+            store.forget_copy(&at.repo, at.number, clock()).await?;
             Ok(None)
         }
     }

@@ -255,7 +255,9 @@ hundreds of comments.
 - **A failed read deletes the copy,** also if it was a look that failed. Nothing that was read before
   that is saved anymore. After a failed `guichet pr`, nobody tries again for 10 seconds.
 - **Nothing private is stored.** guichet asks for the text and whether the repository is private in
-  one request, and drops all of it if it is. That also deletes a copy from before.
+  one request, and drops all of it if it is. That also deletes a copy from before. Only the name and
+  number that someone asked for and the time stay, so that a slower read can't bring the copy back.
+  The next copy that is saved after 5 minutes deletes them.
 - A copy that nobody has read again for two days is deleted, and one of more than 1.9 MB isn't kept.
 
 The database keeps the text as GitHub sent it, because bots mark their comments with invisible text

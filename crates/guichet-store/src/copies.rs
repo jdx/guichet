@@ -9,6 +9,8 @@ use serde::Deserialize;
 
 /// Nobody has asked for it since, so it is deleted.
 const FORGOTTEN: SignedDuration = SignedDuration::from_hours(48);
+/// Without a copy, only the time of the last read is there. Every read from before has ended.
+const OVER: SignedDuration = SignedDuration::from_mins(5);
 /// D1 takes at most 2 MB for a row.
 const LONGEST: usize = 1_900_000;
 
@@ -114,8 +116,10 @@ impl Store {
                     turn.map_or(0, Timestamp::as_second),
                 ),
                 sql!(
-                    "DELETE FROM copies WHERE max(coalesce(read_at, 0) / 1000, busy_until) < ?1",
+                    "DELETE FROM copies WHERE max(coalesce(read_at, 0) / 1000, busy_until) <
+                       CASE WHEN copy IS NULL THEN ?2 ELSE ?1 END",
                     (copy.read_at - FORGOTTEN).as_second(),
+                    (copy.read_at - OVER).as_second(),
                 ),
             ])
             .await?;
@@ -163,13 +167,17 @@ impl Store {
         Ok(())
     }
 
-    /// GitHub doesn't show it to everyone, so nothing of it stays.
-    pub async fn forget_copy(&self, repo: &str, number: u64) -> Result<()> {
+    /// GitHub didn't show it to everyone at that time. Nothing of the copy stays, and none from
+    /// before can be saved anymore. For that, the time stays for some minutes.
+    pub async fn forget_copy(&self, repo: &str, number: u64, at: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "DELETE FROM copies WHERE repo = ?1 AND number = ?2",
+                "INSERT INTO copies (repo, number, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (repo, number) DO UPDATE SET copy = NULL, error = NULL,
+                   busy_until = 0, read_at = max(coalesce(read_at, 0), excluded.read_at)",
                 key(repo),
                 number as i64,
+                at.as_millisecond(),
             )])
             .await?;
         Ok(())
@@ -319,7 +327,33 @@ mod tests {
         assert!(known(&store, 0).0.is_some());
         ready(store.save_copy(REPO, 8, &copy(3 * day + 1, "two"), None)).unwrap();
         assert!(known(&store, 0).0.is_none());
-        ready(store.forget_copy("Example/widget", 8)).unwrap();
-        assert!(ready(store.copy(REPO, 8, at(0))).unwrap().copy.is_none());
+    }
+
+    #[test]
+    fn a_forgotten_copy_doesnt_come_back() {
+        let store = Store::in_memory().unwrap();
+        let save = |number, second| {
+            ready(store.save_copy(REPO, number, &copy(second, "one"), None)).unwrap();
+            known(&store, second).0
+        };
+        let rows = || {
+            let count = sql!("SELECT count(*) AS n FROM copies WHERE number = 7");
+            ready(store.db.batch(&[count])).unwrap()[0][0]["n"].clone()
+        };
+        // With a copy from before, and without one.
+        for start in [1000, 5000] {
+            if start == 1000 {
+                assert!(save(7, start).is_some());
+            }
+            ready(store.forget_copy("Example/widget", 7, at(start + 10))).unwrap();
+            assert_eq!(save(7, start + 5), None, "that read began before");
+            // Nothing is left of it some minutes later.
+            save(8, start + 300);
+            assert_eq!(rows(), 1);
+            save(8, start + 311);
+            assert_eq!(rows(), 0);
+        }
+        ready(store.forget_copy(REPO, 7, at(9000))).unwrap();
+        assert!(save(7, 9001).is_some(), "it is public again");
     }
 }

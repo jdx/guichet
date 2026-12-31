@@ -221,14 +221,32 @@ pub fn is_hidden(c: char) -> bool {
             | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// Whether what follows looks like code in Markdown.
-fn is_in_code(before: &str) -> bool {
-    let is_fence = |line: &&str| {
-        let line = line.trim_start();
-        line.starts_with("```") || line.starts_with("~~~")
-    };
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    before.lines().filter(is_fence).count() % 2 == 1 || line.matches('`').count() % 2 == 1
+/// Whether the end of a text looks like code in Markdown. It goes on where it was, because a
+/// text can have thousands of comments.
+#[derive(Default)]
+struct Code {
+    seen: usize,
+    line: usize,
+    in_block: bool,
+    in_line: bool,
+}
+
+impl Code {
+    fn is_at_end(&mut self, text: &str) -> bool {
+        for (at, c) in text[self.seen..].match_indices(['\n', '`']) {
+            let at = self.seen + at;
+            if c == "`" {
+                self.in_line = !self.in_line;
+                continue;
+            }
+            let line = text[self.line..at].trim_start();
+            self.in_block ^= line.starts_with("```") || line.starts_with("~~~");
+            self.in_line = false;
+            self.line = at + 1;
+        }
+        self.seen = text.len();
+        self.in_block || self.in_line
+    }
 }
 
 /// A text without comments in HTML, which GitHub doesn't show. Bots keep their own data there.
@@ -238,12 +256,13 @@ fn is_in_code(before: &str) -> bool {
 fn visible_text(text: &str) -> String {
     let mut left = text;
     let mut out = String::with_capacity(text.len());
+    let mut code = Code::default();
     while let Some((before, after)) = left.split_once("<!--") {
         let Some((_, after)) = after.split_once("-->") else {
             break;
         };
         out.push_str(before);
-        if is_in_code(&out) {
+        if code.is_at_end(&out) {
             out.push_str("<!-- … -->");
         }
         left = after;
@@ -379,6 +398,11 @@ mod tests {
         ] {
             assert_eq!(visible_text(text), seen);
         }
+        let many = format!(
+            "`{}`\n~~~\n<!---->\n~~~\n<!---->`<!---->`",
+            "<!---->".repeat(100_000)
+        );
+        assert_eq!(visible_text(&many).matches("<!-- … -->").count(), 100_002);
         // Emoji and other scripts stay as they are.
         assert_eq!(visible_text("é👩‍💻❤️\tن‌ک"), "é👩‍💻❤️\tن‌ک");
         let mut copy = copy(vec![check("SUCCESS", true)]);

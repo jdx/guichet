@@ -707,11 +707,11 @@ pub async fn answer(
             Ok(about(*copy, request))
         }
         Ok(Found::Private) => {
-            store.forget_copy(repo, *number).await?;
+            store.forget_copy(repo, *number, clock()).await?;
             Ok(ReadAnswer::Private)
         }
         Ok(Found::Unknown) => {
-            store.forget_copy(repo, *number).await?;
+            store.forget_copy(repo, *number, clock()).await?;
             Ok(ReadAnswer::Unknown)
         }
         Err(err) => {
