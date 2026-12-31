@@ -216,7 +216,17 @@ pub(crate) async fn follow(
     path: &str,
     etag: Option<&str>,
 ) -> Result<Response> {
-    let mut res = github.get(path, etag).await?;
+    Ok(follow_to(github, path, etag).await?.0)
+}
+
+/// The same, and the path that the answer is from.
+pub(crate) async fn follow_to(
+    github: &impl GitHub,
+    path: &str,
+    etag: Option<&str>,
+) -> Result<(Response, String)> {
+    let mut path = path.to_string();
+    let mut res = github.get(&path, etag).await?;
     // GitHub redirects from the old name of a repository, and from where an issue
     // was before it was moved.
     for _ in 0..3 {
@@ -224,13 +234,13 @@ pub(crate) async fn follow(
             break;
         }
         let location = res.header("location").unwrap_or_default();
-        let Some(path) = location.strip_prefix("https://api.github.com/") else {
+        let Some(place) = location.strip_prefix("https://api.github.com/") else {
             bail!("GitHub redirected to somewhere else");
         };
-        let path = path.to_string();
+        path = place.to_string();
         res = github.get(&path, etag).await?;
     }
-    Ok(res)
+    Ok((res, path))
 }
 
 /// `None` if it doesn't exist, or doesn't anymore.
