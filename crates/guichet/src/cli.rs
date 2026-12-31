@@ -142,6 +142,10 @@ struct WaitForPull {
     /// Wait for the next change of any kind instead
     #[usage(long)]
     any: bool,
+    /// Don't wait for this check, such as one that holds pull requests until a release is out.
+    /// Its name as this command shows it. Can be repeated
+    #[usage(long, value_name = "CHECK")]
+    except: Vec<String>,
     /// Wait for this commit, and fail if there is a newer one
     #[usage(long, value_name = "SHA")]
     commit: Option<String>,
@@ -307,7 +311,7 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         },
         started: Instant::now(),
     };
-    let Ended { pull, waiting_for } = wait::wait(&mut world, args.any, timeout)?;
+    let Ended { pull, waiting_for } = wait::wait(&mut world, args.any, &args.except, timeout)?;
     print_pull(&pull, &shown, args.json)?;
     if let Some(waiting_for) = waiting_for {
         eprintln!(

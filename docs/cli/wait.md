@@ -12,6 +12,7 @@ It waits for every check, for each review bot that usually reviews there, and un
 
 ## Flags
 - **`--any`** — Wait for the next change of any kind instead
+- **`--except <CHECK>`** — Don't wait for this check, such as one that holds pull requests until a release is out. Its name as this command shows it. Can be repeated
 - **`--commit <SHA>`** — Wait for this commit, and fail if there is a newer one
 - **`--timeout <TIME>`** — How long to wait at most, such as 90m or 2h. 30 minutes if you don't say
 - **`--brief`** — Leave out what people wrote
