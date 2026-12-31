@@ -5,7 +5,9 @@ for (let day = 0; day < 2; day++) {
   const totals = { graphql: 0, catalogs: 0, read: 0, written: 0 };
   let peak = 0;
   for (let minute = day * 1440; minute < (day + 1) * 1440; minute++) {
-    const response = await fetch(process.argv[2] + "/" + minute, { method: "POST" });
+    const response = await fetch(process.argv[2] + "/" + minute, {
+      method: "POST", headers: { "X-Scale-ID": process.argv[3] },
+    });
     if (!response.ok) throw new Error((await response.text()).slice(0, 500));
     const tick = await response.json();
     for (const key of Object.keys(totals)) {

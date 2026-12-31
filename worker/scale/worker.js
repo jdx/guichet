@@ -26,9 +26,10 @@ function measured(db, counters) {
 }
 
 export default {
-  async fetch(request, { DB }) {
+  async fetch(request, { DB, SCALE_ID }) {
     const path = new URL(request.url).pathname;
-    if (path === "/ready") return new Response("local-feed-scale");
+    if (path === "/ready") return new Response(SCALE_ID);
+    if (!SCALE_ID || request.headers.get("X-Scale-ID") !== SCALE_ID) return new Response(null, { status: 409 });
     const minute = Number(path.slice(1));
     if (request.method !== "POST" || !Number.isInteger(minute) || minute < 0 || minute >= 2880) {
       return new Response("Expected a simulated minute", { status: 400 });
