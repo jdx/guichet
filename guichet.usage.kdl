@@ -22,13 +22,23 @@ It comes back when someone writes there again. Agents: only do this when the use
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
 cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
+    flag --owner help="Only repositories belonging to this account" {
+        arg <OWNER>
+    }
+    flag --unanswered help="Only open items with no comments from anyone"
+    flag --search help="Titles containing this text, ignoring case" {
+        arg <SEARCH>
+    }
+    flag --since help="Updated at or after this time, such as 2026-01-31T12:00:00Z or 2h ago (2h)" {
+        arg <TIME>
+    }
     flag --open help="Only open issues and discussions"
     flag --after help="Continue from the previous page" {
         arg <AFTER>
     }
     flag --json help="Output in JSON format"
     flag "-h --help" help="Print help" action=help builtin=#true
-    arg <REPO> help="A public repository selected in the GitHub App, such as example/widget"
+    arg "[REPO]" help="A public repository such as example/widget. Omit for all indexed repositories"
 }
 cmd ignore help="Never list something again as waiting for you, whoever writes there" {
     long_help #"""

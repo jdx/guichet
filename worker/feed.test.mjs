@@ -27,7 +27,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(authorization, "Bearer feed-app");
     const { query } = await new Response(request).json();
     const issue = query.includes("page:issues(");
-    const nodes = [{ number: issue ? 1 : 2, title, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
+    const nodes = [{ number: issue ? 1 : 2, title, comments: { totalCount: 0 }, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
     const page = { totalCount: 1, nodes, pageInfo: { hasNextPage: false } };
     return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } }];
   };
@@ -50,6 +50,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
     body: JSON.stringify({ repo, open: false }),
   });
+  assert.deepEqual((await (await feedFor()).json()).coverage, { repositories: 999, included: 0, stale: 0 });
   assert.equal((await feedFor("example/r1")).ok, false);
   assert.equal((await feedFor("example/uninstalled")).ok, false);
   assert.equal((await (await feedFor("example/widget")).json()).checked, null);
@@ -88,5 +89,14 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(feed.scanning, false);
     assert.deepEqual(feed.entries.map((e) => e.number), open ? [1] : [2, 1]);
   }
+  const response = await fetch(`${url}/feed`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
+    body: JSON.stringify({ owner: "EXAMPLE", since: "2026-01-01T00:00:00Z", search: "EDIT", unanswered: true }),
+  });
+  const feed = await response.json();
+  assert.deepEqual(feed.coverage, { repositories: 999, included: 1, stale: 0 });
+  assert.equal(feed.scanning, true);
+  assert.deepEqual(feed.entries.map((e) => [e.repo, e.number, e.comments]), [["example/widget", 1, 0]]);
   assert.equal(github.requests.length, 16);
 });

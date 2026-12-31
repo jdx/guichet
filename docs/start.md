@@ -92,6 +92,9 @@ no second list to maintain. If you already use a [shared proxy](#keep-the-token-
 add `/feed` to the allowed paths.
 
 ```bash
+guichet feed
+guichet feed --owner example --unanswered --since 2h
+guichet feed --search "install error" --since 2026-01-31T12:00:00Z
 guichet feed example/widget
 guichet feed example/widget --open --json
 guichet read example/widget#7
@@ -126,6 +129,23 @@ scheduled run still sees the pending refresh.
 
 The feed shows up to 100 summaries per page, most recently updated first. Pass
 `--after` the cursor it prints for the next page. Entries can move between reads.
+Each request examines at most 500 summaries. Even an empty page can have a
+next cursor. Keep the filters the same when paging. Use a timestamp for a
+fixed lower bound since a duration is relative to the time of each request.
+
+`--search` looks for literal text in titles, ignoring case. `--unanswered`
+means open with zero comments. Comments by the author and bots count too.
+Summaries without a comment count are skipped with an incomplete result
+until the Worker refreshes them.
+
+Omit the repository to see cached activity across the installation, or use
+`--owner` for one account. Neither requests a refresh. The result reports how
+many public repositories have both lists checked successfully within 24 hours,
+how many of those checks are older than 15 minutes and the oldest included
+check time. Failed checks and missing or older data leave that repository out.
+In JSON, compare `coverage.included` with `coverage.repositories` and check
+`coverage.stale` and `scanning` before interpreting an empty result.
+
 Use `guichet read` for the whole conversation. The [inbox](page.md) and
 [notification status](status.md) still describe personal notifications.
 
@@ -140,7 +160,7 @@ matching GitHub's count removes missing entries. Feeds become due again
 after 12 hours even without events or readers. A missed event can leave an old
 entry until the next full scan. Large backlogs take longer.
 
-The feed shows the older of the two check times and when both lists last had
+A single repository feed shows the older of the two check times and when both lists last had
 a full scan. It warns while collecting. Reading a feed over five minutes old
 queues a refresh. After 15 minutes the summaries wait for that refresh. If a
 check failed the command says so.

@@ -79,7 +79,7 @@ export default {
       }
       if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
         const found = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
-        if (pathname === "/feed" && found.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
+        if (pathname === "/feed" && !found.coverage && found.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
         return answer(200, pathname === "/pr" ? withLink(found, env) : found);
       }
       if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
