@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct FeedRequest {
     pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub owner: Option<String>,
     pub open: bool,
     pub unanswered: bool,
@@ -17,6 +19,8 @@ pub struct FeedRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Feed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub checked: Option<Timestamp>,
     pub reconciled: Option<Timestamp>,
     pub scanning: bool,
@@ -50,11 +54,40 @@ pub struct Freshness {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub repo: String,
-    pub kind: TopicKind,
+    pub kind: EntryKind,
     pub number: u64,
     pub title: String,
     pub closed: bool,
     pub updated: Timestamp,
     /// Unknown for entries indexed before we began fetching comment counts.
     pub comments: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Issue,
+    Discussion,
+    PullRequest,
+    Workflow,
+}
+
+impl From<TopicKind> for EntryKind {
+    fn from(kind: TopicKind) -> Self {
+        match kind {
+            TopicKind::Issue => Self::Issue,
+            TopicKind::Discussion => Self::Discussion,
+        }
+    }
+}
+
+impl EntryKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::Discussion => "discussion",
+            Self::PullRequest => "pull_request",
+            Self::Workflow => "workflow",
+        }
+    }
 }

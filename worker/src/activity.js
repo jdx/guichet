@@ -2,6 +2,8 @@
 // Only the aggregate query is allowed here. A page view never starts a backfill.
 import { escape, respond, whole } from "./page.js";
 
+const KINDS = new Map([["all", "All activity"], ["issue", "Issues"], ["discussion", "Discussions"],
+  ["pull_request", "Pull requests"], ["workflow", "Failed workflows"]]);
 const STATES = new Map([["all", "All states"], ["open", "Open"], ["unanswered", "Open without comments"]]);
 
 function validDate(value) {
@@ -12,7 +14,7 @@ function validDate(value) {
 
 // The aggregate cursor includes the repository, which may itself contain dots.
 function validCursor(value) {
-  const match = /^(-?\d+)\.(\d+)\.(issue|discussion)\.[a-z0-9-]+\/[a-z0-9_.-]+$/i.exec(value);
+  const match = /^(-?\d+)\.(\d+)\.(issue|discussion|pull_request|workflow)\.[a-z0-9-]+\/[a-z0-9_.-]+$/i.exec(value);
   return match && Number.isSafeInteger(Number(match[1])) && Number.isSafeInteger(Number(match[2]));
 }
 
@@ -25,18 +27,22 @@ export async function activity(params, timeZone, read) {
   const search = params.get("search")?.trim() || undefined;
   const owner = params.get("owner")?.trim() || undefined;
   const since = params.get("since") || undefined;
+  const kind = params.get("kind") || "all";
   const state = params.get("state") || "all";
   const after = params.get("after") || undefined;
+  const kinds = [...KINDS].map(([value, label]) =>
+    `<option value="${value}"${kind === value ? " selected" : ""}>${label}</option>`).join("");
   const options = [...STATES].map(([value, label]) =>
     `<option value="${value}"${state === value ? " selected" : ""}>${label}</option>`).join("");
   const form = `<form class="filters" action="/activity">
-    <label>Title<input type="search" name="search" value="${escape(search ?? "")}" placeholder="Search issues and discussions"></label>
+    <label>Title<input type="search" name="search" value="${escape(search ?? "")}" placeholder="Search activity"></label>
     <label>Owner<input name="owner" value="${escape(owner ?? "")}" placeholder="All owners"></label>
     <label>Updated since (UTC)<input name="since" type="date" value="${escape(since ?? "")}"></label>
+    <label>Kind<select name="kind">${kinds}</select></label>
     <label>State<select name="state">${options}</select></label>
     <button class="main">Apply</button></form>`;
-  if (!STATES.has(state) || (since && !validDate(since))) {
-    return send(400, '<p class="doubt">Check the state and start date.</p>');
+  if (!KINDS.has(kind) || !STATES.has(state) || (since && !validDate(since))) {
+    return send(400, '<p class="doubt">Check the kind, state and start date.</p>');
   }
   if (owner && !/^[a-z0-9-]+$/i.test(owner)) {
     return send(400, '<p class="doubt">Enter a GitHub owner without an @ or repository name.</p>');
@@ -49,7 +55,7 @@ export async function activity(params, timeZone, read) {
   }
   let feed;
   try {
-    feed = await read({ owner, search, since: since && `${since}T00:00:00Z`, after,
+    feed = await read({ kind, owner, search, since: since && `${since}T00:00:00Z`, after,
       open: state === "open", unanswered: state === "unanswered" });
   } catch (error) {
     return send(503, `<p class="doubt">Unable to load activity. ${escape(error?.message ?? error)}</p>`);
@@ -65,21 +71,25 @@ export async function activity(params, timeZone, read) {
     freshness?.overdue ? `Overdue checks (older than 12 hours and 15 minutes) for ${freshness.overdue} of the included repositories.` : "",
     !freshness && stale ? `Checks older than 15 minutes for ${stale} of the included repositories.` : "",
   ].filter(Boolean).join(" ");
+  const source = ["all", "pull_request", "workflow"].includes(kind)
+    ? '<p class="note">Pull requests and failed workflows on main come from the last seven days of webhooks. Missed deliveries can leave gaps.</p>' : "";
   const rows = feed.entries.map((entry) => {
     const { repo, title, number, closed, updated, comments } = entry;
-    const issue = entry.kind === "issue";
-    const url = `https://github.com/${repo}/${issue ? "issues" : "discussions"}/${number}`;
+    const path = { issue: "issues", discussion: "discussions", pull_request: "pull", workflow: "actions/runs" }[entry.kind];
+    const url = `https://github.com/${repo}/${path}/${number}`;
+    const label = entry.kind === "workflow" ? "Failed workflow" :
+      `${closed ? "Closed" : "Open"} ${entry.kind.replace("_", " ")}`;
     const count = comments == null ? "" : ` · ${comments} comment${comments === 1 ? "" : "s"}`;
     return `<li class="row"><a class="title" href="${escape(url)}"><bdi>${escape(title)}</bdi></a>
-      <span class="meta"><span class="kind${closed ? " closed" : ""}">${closed ? "Closed" : "Open"} ${issue ? "issue" : "discussion"}</span> · ${escape(repo)}#${number}${count}</span>
+      <span class="meta"><span class="kind${closed ? " closed" : ""}">${label}</span> · ${escape(repo)}#${number}${count}</span>
       <time class="meta" datetime="${escape(updated)}">${date.format(new Date(updated))}</time></li>`;
   });
-  const more = new URLSearchParams({ state });
+  const more = new URLSearchParams({ kind, state });
   if (owner) more.set("owner", owner);
   if (search) more.set("search", search);
   if (since) more.set("since", since);
   if (feed.next) more.set("after", feed.next);
-  return send(200, coverage + (warning ? `<p class="doubt">${warning}</p>` : "")
+  return send(200, coverage + source + (warning ? `<p class="doubt">${warning}</p>` : "")
     + '<h2>Last updated</h2>' + (rows.length ? `<ul>${rows.join("")}</ul>` : '<p class="empty">No matching entries on this page.</p>')
     + (feed.next ? `<a class="button all" href="/activity?${escape(more)}">Older activity</a>` : ""));
 }

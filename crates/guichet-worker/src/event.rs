@@ -1,4 +1,4 @@
-//! Signed workflow completions update the main branch inbox directly.
+//! Signed pull request summaries populate the timeline. Workflow completions update the main branch inbox directly.
 //! For other events, guichet tracks which issues, pull requests and discussions have
 //! changed, and then reads them itself. So a late, repeated or wrong one can do no harm.
 
@@ -13,7 +13,7 @@ struct Event {
     #[serde(default)]
     action: Option<String>,
     repository: Option<Repository>,
-    pull_request: Option<Numbered>,
+    pull_request: Option<Pull>,
     /// A pull request too, if someone wrote a comment there.
     issue: Option<Numbered>,
     discussion: Option<Numbered>,
@@ -27,6 +27,16 @@ struct Repository {
     id: u64,
     full_name: String,
     private: bool,
+}
+
+#[derive(Deserialize)]
+struct Pull {
+    number: u64,
+    title: Option<String>,
+    state: Option<String>,
+    updated_at: Option<Timestamp>,
+    comments: Option<u64>,
+    review_comments: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -94,8 +104,13 @@ fn rings(event: Event) -> Vec<Ring> {
         .issue
         .as_ref()
         .is_some_and(|issue| issue.pull_request.is_some());
-    let subjects = [event.pull_request, event.issue, event.discussion];
-    let numbers = subjects.into_iter().flatten().map(|subject| subject.number);
+    let numbers = [
+        event.pull_request.map(|p| p.number),
+        event.issue.map(|i| i.number),
+        event.discussion.map(|d| d.number),
+    ]
+    .into_iter()
+    .flatten();
     let (commit, checked) = match event.check_run {
         Some(run) => (Some(run.head_sha), run.pull_requests),
         None => (event.sha, Vec::new()),
@@ -202,6 +217,34 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         return Ok(false);
     }
     let event = event(body);
+    let summary = if name == "pull_request" {
+        event.as_ref().ok().and_then(|event| {
+            let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
+            let pull = event.pull_request.as_ref()?;
+            let closed = match pull.state.as_deref()? {
+                "closed" => true,
+                "open" => false,
+                _ => return None,
+            };
+            Some((
+                repo.id,
+                guichet_core::feed::Entry {
+                    repo: repo.full_name.to_ascii_lowercase(),
+                    number: pull.number,
+                    title: guichet_core::visible_line(pull.title.as_ref()?),
+                    kind: guichet_core::feed::EntryKind::PullRequest,
+                    updated: pull.updated_at?,
+                    closed,
+                    comments: pull
+                        .comments
+                        .zip(pull.review_comments)
+                        .and_then(|(a, b)| a.checked_add(b)),
+                },
+            ))
+        })
+    } else {
+        None
+    };
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
     let auto_merge = event.as_ref().ok().and_then(auto_merge);
     let auto_merge = auto_merge.map(|(repo, number)| (repo.to_string(), number));
@@ -210,6 +253,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         Err(err) => (None, Some(err)),
     };
     store.event(name, rings.as_deref(), now).await?;
+    if let Some((id, entry)) = summary {
+        store.activity_pull(id, &entry).await?;
+    }
     if let Some(repo) = deploys {
         store.deploy_changed(&repo, now).await?;
     }

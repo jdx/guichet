@@ -1,0 +1,12 @@
+-- Like workflow_results, signed events only contribute to known public repositories.
+CREATE TABLE activity_pulls (
+  repo TEXT NOT NULL REFERENCES feed_repositories(repo) ON DELETE CASCADE,
+  number INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  closed INTEGER NOT NULL,
+  comments INTEGER,
+  PRIMARY KEY (repo,number)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX activity_recent ON activity_pulls(updated,repo,number);
+CREATE INDEX activity_owner ON activity_pulls(substr(repo,1,instr(repo,'/')-1),updated,repo,number);

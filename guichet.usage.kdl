@@ -22,6 +22,9 @@ It comes back when someone writes there again. Agents: only do this when the use
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
 cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
+    flag --kind help="Activity type across repositories: all, issue, discussion, pull_request or workflow" {
+        arg <KIND>
+    }
     flag --owner help="Only repositories belonging to this account" {
         arg <OWNER>
     }
@@ -32,7 +35,7 @@ cmd feed help="List public issues and discussions by last update, including ones
     flag --since help="Updated at or after this time, such as 2026-01-31T12:00:00Z or 2h ago (2h)" {
         arg <TIME>
     }
-    flag --open help="Only open issues and discussions"
+    flag --open help="Only open issues, discussions and pull requests"
     flag --after help="Continue from the previous page" {
         arg <AFTER>
     }

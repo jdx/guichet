@@ -128,6 +128,31 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
   })).json();
   await complete(1, "failure");
+  const pull = async (title, age, id = 1000, hidden = false) => {
+    const body = JSON.stringify({ action: "opened",
+      repository: { id, full_name: "example/widget", private: hidden },
+      pull_request: { number: 7, state: "open", updated_at: new Date(Date.now() - age), title, comments: 1, review_comments: 0 } });
+    const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
+    const response = await fetch(`${url}/events`, {
+      method: "POST", body, headers: { "x-github-event": "pull_request", "x-hub-signature-256": `sha256=${signature}` },
+    });
+    assert.equal(response.status, 204);
+  };
+  await pull("Fix <build>", 60000);
+  await pull("Obsolete", 120000);
+  await pull("Wrong repository", 0, 1001);
+  await pull("Private", 0, 1000, true);
+  const timeline = async (filters) => (await (await fetch(`${url}/feed`, {
+    method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
+    body: JSON.stringify({ kind: "all", ...filters }),
+  })).json()).entries;
+  assert.deepEqual((await timeline()).map(e => e.kind), ["workflow", "pull_request", "discussion", "issue"]);
+  assert.deepEqual((await timeline({ kind: "pull_request", open: true, search: "BUILD" })).map(e => e.title), ["Fix <build>"]);
+  assert.deepEqual(await timeline({ owner: "elsewhere" }), []);
+  const activity = await (await fetch(`${url}/activity`)).text();
+  assert.match(activity, /example\/widget\/pull\/7/);
+  assert.match(activity, /example\/widget\/actions\/runs\/987/);
+  assert.match(activity, /Fix &#60;build&#62;/);
   const failed = await inbox();
   assert.match(failed.headline, /1 failed workflow on main/);
   assert.equal(failed.failures.rows[0].url, "https://github.com/example/widget/actions/runs/987/attempts/1");
@@ -135,6 +160,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.match(home, /Failed workflows on main/);
   assert.match(home, /&#60;Build&#62;/);
   await complete(2, "success");
+  assert.deepEqual(await timeline({ kind: "workflow" }), []);
   assert.equal((await inbox()).failures.count, 0);
   assert.equal(github.requests.length, 16);
 });

@@ -2,7 +2,7 @@
 use crate::{Store, database::sql, one, parse};
 use guichet_core::{
     TopicKind,
-    feed::{Coverage, Entry, Feed, FeedRequest, Freshness},
+    feed::{Coverage, Entry, EntryKind, Feed, FeedRequest, Freshness},
 };
 use jdx_err::{Result, bail};
 use jiff::Timestamp;
@@ -209,6 +209,27 @@ impl Store {
         Ok(())
     }
 
+    /// An old delivery must not overwrite a newer one or follow a reused name.
+    pub async fn activity_pull(&self, id: u64, entry: &Entry) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO activity_pulls(repo,number,updated,closed,title,comments)
+             SELECT repo,?3,?4,?5,?6,?7 FROM feed_repositories WHERE repo=?1 AND github_id=?2
+             ON CONFLICT(repo,number) DO UPDATE SET updated=excluded.updated,
+               closed=excluded.closed,title=excluded.title,comments=excluded.comments
+             WHERE excluded.updated>activity_pulls.updated",
+                entry.repo,
+                id,
+                entry.number,
+                entry.updated.as_millisecond(),
+                entry.closed,
+                entry.title,
+                entry.comments
+            )])
+            .await?;
+        Ok(())
+    }
+
     /// Read a bounded window of summaries in the same snapshot as membership
     /// and health. Only a request naming one repository can wake its reader.
     pub async fn feed(&self, request: &FeedRequest, now: Timestamp) -> Result<Feed> {
@@ -244,7 +265,7 @@ impl Store {
             ));
         }
         let offset = statements.len();
-        statements.push(sql!("SELECT checked FROM feed_catalog"));
+        statements.push(sql!("SELECT checked,dirty FROM feed_catalog"));
         // Slash sorts immediately before '0', so this range matches exactly owner/.
         let (lo, hi) = match (repo, request.owner.as_deref()) {
             (Some(name), _) => (name.to_owned(), format!("{name}/")),
@@ -277,18 +298,62 @@ impl Store {
                     $(,$value)?)
             }
         }
-        statements.push(match (repo, request.owner.as_deref()) {
-            (Some(name), _) => window!("repo=?6 AND ", name),
-            (_, Some(owner)) => window!("substr(repo,1,instr(repo,'/')-1)=?6 AND ", owner),
-            _ => window!(""),
-        });
+        let kind = request.kind.as_deref();
+        if !matches!(kind, Some("pull_request" | "workflow")) {
+            statements.push(match (repo, request.owner.as_deref()) {
+                (Some(name), _) => window!("repo=?6 AND ", name),
+                (_, Some(owner)) => window!("substr(repo,1,instr(repo,'/')-1)=?6 AND ", owner),
+                _ => window!(""),
+            });
+        }
+        // Bound each source before merging. A single UNION over all three
+        // makes SQLite sort the entire issue history on every page.
+        let since = request
+            .since
+            .map_or(i64::MIN, |time| time.as_millisecond())
+            .max(at - 7 * 86_400_000);
+        if matches!(kind, Some("all" | "pull_request")) {
+            macro_rules! pulls {
+                ($scope:literal $(,$owner:expr)?) => {
+                    sql!(concat!("SELECT repo,'pull_request' AS kind,number,updated,closed,title,comments
+                         FROM activity_pulls WHERE ", $scope,
+                        "(updated,repo,number,'pull_request')<(?1,?2,?3,?4) AND updated>=?5
+                         ORDER BY updated DESC,repo DESC,number DESC LIMIT 501"),
+                         before.0,before.1,before.2,before.3,since $(,$owner)?)
+                }
+            }
+            statements.push(match &request.owner {
+                Some(owner) => pulls!("substr(repo,1,instr(repo,'/')-1)=?6 AND ", owner),
+                None => pulls!(""),
+            });
+        }
+        if matches!(kind, Some("all" | "workflow")) {
+            statements.push(sql!(
+                "SELECT repo,'workflow' AS kind,run AS number,updated*1000 AS updated,
+                   1 AS closed,name AS title,NULL AS comments FROM workflow_results
+                 WHERE failed=1 AND updated BETWEEN ?5 AND ?6
+                  AND (updated*1000,repo,run,'workflow')<(?1,?2,?3,?4)
+                  AND (?7 IS NULL OR substr(repo,1,instr(repo,'/')-1)=?7)
+                 ORDER BY workflow_results.updated DESC,repo DESC,run DESC LIMIT 501",
+                before.0,
+                before.1,
+                before.2,
+                before.3,
+                since / 1000,
+                before.0 / 1000,
+                request.owner
+            ));
+        }
         let rows = self.db.batch(&statements).await?;
         #[derive(Deserialize)]
         struct Catalog {
+            dirty: Option<i64>,
             checked: Option<i64>,
         }
         let catalog: Catalog = one(&rows[offset])?;
-        if catalog.checked.is_none_or(|time| at - time > 1_200_000) {
+        if (request.kind.is_some() && catalog.dirty.is_some())
+            || catalog.checked.is_none_or(|time| at - time > 1_200_000)
+        {
             bail!("the GitHub App repository list is unavailable or overdue");
         }
         let states = &rows[offset + 1];
@@ -350,21 +415,33 @@ impl Store {
         let mut entries = Vec::new();
         let mut next = None;
         let search = request.search.as_ref().map(|q| q.to_lowercase());
-        let candidates = &rows[offset + 2];
-        for (i, row) in candidates.iter().take(500).enumerate() {
-            #[derive(Deserialize)]
-            struct Item {
-                repo: String,
-                kind: TopicKind,
-                number: u64,
-                updated: i64,
-                closed: i64,
-                title: String,
-                comments: Option<u64>,
+        #[derive(Deserialize)]
+        struct Item {
+            repo: String,
+            kind: EntryKind,
+            number: u64,
+            updated: i64,
+            closed: i64,
+            title: String,
+            comments: Option<u64>,
+        }
+        impl Item {
+            fn key(&self) -> (i64, &str, u64, &str) {
+                (self.updated, &self.repo, self.number, self.kind.name())
             }
-            let item: Item = parse(row)?;
+        }
+        let mut candidates: Vec<Item> = rows[offset + 2..]
+            .iter()
+            .flatten()
+            .map(parse)
+            .collect::<Result<_>>()?;
+        if rows.len() > offset + 3 {
+            candidates.sort_unstable_by(|a, b| b.key().cmp(&a.key()));
+        }
+        for (i, item) in candidates.iter().take(500).enumerate() {
             let updated = Timestamp::from_millisecond(item.updated)?;
             if included.contains(&item.repo)
+                && kind.is_none_or(|k| k == "all" || k == item.kind.name())
                 && (!request.open && !request.unanswered || item.closed == 0)
                 && request.since.is_none_or(|since| updated >= since)
                 && search
@@ -381,17 +458,14 @@ impl Store {
                         number: item.number,
                         updated,
                         closed: item.closed != 0,
-                        title: item.title,
+                        title: item.title.clone(),
                         comments: item.comments,
                     });
                 }
             }
             if entries.len() == 100 || i == 499 {
                 if candidates.len() > i + 1 && !included.is_empty() {
-                    let kind = match item.kind {
-                        TopicKind::Issue => "issue",
-                        TopicKind::Discussion => "discussion",
-                    };
+                    let kind = item.kind.name();
                     let suffix = if repo.is_none() {
                         format!(".{}", item.repo)
                     } else {
@@ -403,6 +477,7 @@ impl Store {
             }
         }
         Ok(Feed {
+            kind: request.kind.clone(),
             checked: checked.map(Timestamp::from_millisecond).transpose()?,
             reconciled: reconciled
                 .filter(|_| !incomplete)
@@ -627,6 +702,32 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 502);
+        // Force an issue and a PR to share the page boundary. The PR wins
+        // the tie on kind, then the issue follows on page two.
+        ready(store.activity_pull(
+            2,
+            &Entry {
+                repo: "example/b.rs".into(),
+                number: 152,
+                updated: now,
+                comments: Some(0),
+                title: "Example".into(),
+                kind: EntryKind::PullRequest,
+                closed: false,
+            },
+        ))
+        .unwrap();
+        let mut all = FeedRequest {
+            kind: Some("all".into()),
+            ..Default::default()
+        };
+        let first = ready(store.feed(&all, now)).unwrap();
+        assert_eq!(first.entries[99].kind, EntryKind::PullRequest);
+        all.after = first.next;
+        let second = ready(store.feed(&all, now)).unwrap();
+        assert_eq!(second.entries[0].kind, EntryKind::Issue);
+        assert_eq!(second.entries[0].number, 152);
+
         request.search = Some("%".into());
         request.unanswered = true;
         let first = ready(store.feed(&request, now)).unwrap();

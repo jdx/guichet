@@ -931,6 +931,9 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
+    /// Activity type across repositories: all, issue, discussion, pull_request or workflow
+    #[usage(long)]
+    kind: Option<String>,
     /// A public repository such as example/widget. Omit for all indexed repositories
     repo: Option<String>,
     /// Only repositories belonging to this account
@@ -945,7 +948,7 @@ struct ShowFeed {
     /// Updated at or after this time, such as 2026-01-31T12:00:00Z or 2h ago (2h)
     #[usage(long, value_name = "TIME")]
     since: Option<String>,
-    /// Only open issues and discussions
+    /// Only open issues, discussions and pull requests
     #[usage(long)]
     open: bool,
     /// Continue from the previous page
@@ -967,6 +970,7 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         _ => since(args.since)?,
     };
     let request = FeedRequest {
+        kind: args.kind,
         repo: args.repo,
         owner: args.owner,
         unanswered: args.unanswered,
@@ -976,9 +980,20 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         after: args.after,
     };
     let feed: Feed = client()?.post("feed", &request)?;
+    if request.kind != feed.kind {
+        bail!("the Worker does not support this activity filter");
+    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&feed)?);
         return Ok(());
+    }
+    if matches!(
+        feed.kind.as_deref(),
+        Some("all" | "pull_request" | "workflow")
+    ) {
+        println!(
+            "Pull requests and failed workflows on main depend on webhooks from the last seven days. Deliveries can be missing."
+        );
     }
     if let Some(scope) = &feed.coverage {
         println!(
@@ -1025,10 +1040,14 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         println!("Some entries may be missing or awaiting refresh.");
     }
     for entry in feed.entries {
-        let kind = match entry.kind {
-            guichet_core::TopicKind::Issue => "issue",
-            guichet_core::TopicKind::Discussion => "discussion",
-        };
+        let kind = entry.kind.name();
+        if kind == "workflow" {
+            println!(
+                "{} https://github.com/{}/actions/runs/{} failed  {}",
+                entry.updated, entry.repo, entry.number, entry.title
+            );
+            continue;
+        }
         let state = if entry.closed { "closed" } else { "open" };
         println!(
             "{} {}#{} {kind} {state}  {}",

@@ -12,6 +12,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub async fn answer(store: &Store, mut request: FeedRequest, now: Timestamp) -> Result<Feed> {
+    if let Some(kind) = &request.kind {
+        if request.repo.is_some()
+            || !matches!(
+                kind.as_str(),
+                "all" | "issue" | "discussion" | "pull_request" | "workflow"
+            )
+        {
+            bail!("use kind all, issue, discussion, pull_request or workflow without a repository");
+        }
+    }
     if let Some(repo) = &mut request.repo {
         repo.make_ascii_lowercase();
         if Link::parse(&format!("{repo}#1")).is_none_or(|link| link.repo != *repo) {
@@ -197,7 +207,7 @@ async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> 
         .map(|node| Entry {
             repo: scan.repo.clone(),
             comments: Some(node.comments.count),
-            kind: scan.kind,
+            kind: scan.kind.into(),
             number: node.number,
             title: visible_line(&node.title),
             updated: node.updated_at,
@@ -345,7 +355,7 @@ mod tests {
         let first = get(2, false, None).unwrap();
         assert!(!first.scanning);
         assert_eq!(first.entries.len(), 100);
-        assert_eq!(first.entries[0].kind, TopicKind::Discussion);
+        assert_eq!(first.entries[0].kind, TopicKind::Discussion.into());
         assert_eq!(first.entries[0].title, "one line");
         let last = get(2, false, first.next).unwrap();
         assert_eq!(last.entries.len(), 2);
@@ -365,7 +375,7 @@ mod tests {
         run(9);
         let issues = get(9, false, None).unwrap();
         assert_eq!(issues.entries.len(), 1);
-        assert_eq!(issues.entries[0].kind, TopicKind::Issue);
+        assert_eq!(issues.entries[0].kind, TopicKind::Issue.into());
         app.listing_down.set(true);
         assert!(get(14, false, None).unwrap().scanning);
         assert!(ready(sync(&app, &store, at(15))).is_err());
