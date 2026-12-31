@@ -1,0 +1,59 @@
+---
+description: How agents read a pull request with guichet pr, share one copy of it, and can tell how old an answer is.
+---
+
+# Reading a pull request
+
+`guichet pr` shows the state of a pull request, whether it can be merged, its checks, its open
+review threads, and all reviews and comments:
+
+```bash
+guichet pr https://github.com/example/widget/pull/7
+guichet pr example/widget#7 --brief         # without what people wrote
+guichet pr example/widget#7 --commit 1a2b3c4   # only if that is the newest commit
+```
+
+guichet reads it on GitHub once, and everyone who asks shares the copy. This needs
+[a GitHub App](start.md#a-limit-of-its-own), and never uses your own hourly limit.
+`--resolved` shows resolved threads too, `--since TIME` only what is new, and `--json`
+everything for a program.
+
+Only pull requests in public repositories can be read. guichet stores nothing of a private one.
+Read it with your own login, such as with `gh pr view`.
+
+## How old an answer is
+
+The first line says which commit the answer is about, and when guichet read it:
+
+```
+Commit 1a2b3c4d… of example/widget#7, read 2 minutes ago (2026-01-31T12:00:00Z)
+```
+
+An old copy that says that a check is running only makes someone wait. One that says that
+everything is finished could be acted on. So they don't last equally long:
+
+| What the copy says | guichet uses it again for |
+| --- | --- |
+| A check is running | 5 minutes, or 1 minute with `--fresh` |
+| Anything else, such as that all checks are finished, that there are none yet, or that it is merged | 10 seconds, for those who ask at the same time |
+| Another newest commit than the one in `--commit` | 10 seconds. Then the command fails, and names the newest commit |
+
+After that, guichet reads the pull request again before it answers. Nothing makes it read the same
+one twice within 10 seconds. If a commit is new, the second line says that checks and reviews of
+it may still be missing.
+
+A check that starts after guichet has read isn't in the answer. For that, no answer about a pull
+request is ever final, and the time in the first line is what counts.
+
+**After a push,** use `--commit` with the commit that you pushed. Otherwise the answer can be about
+the one before it. GitHub can take some seconds to show a push.
+
+**If guichet can't read GitHub,** the command says why and exits with 1. It never shows an older copy
+instead.
+
+## What others wrote
+
+Titles, reviews and comments are written by anyone, and could be written to mislead an agent. A line
+says where they begin, and they are indented, so that none of them can look like a part of the
+answer. guichet leaves out what people don't see on GitHub: comments in HTML, and characters that are
+invisible, turn text around or control the terminal. It never runs anything from a text.

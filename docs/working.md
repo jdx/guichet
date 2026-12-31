@@ -47,5 +47,5 @@ Codex runs commands in a sandbox without a network, so there `guichet` can't rea
 the Worker. This rule in `~/.codex/rules/guichet.rules` lets it out:
 
 ```python
-prefix_rule(pattern = ["guichet", ["start", "stop", "list", "status"]], decision = "allow")
+prefix_rule(pattern = ["guichet", ["start", "stop", "list", "pr", "status"]], decision = "allow")
 ```
