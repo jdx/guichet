@@ -84,6 +84,19 @@ h3 { margin: .65rem 0 1rem; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: .65rem 1rem; font-size: .84rem; margin-bottom: 1.4rem; }
 dt { color: var(--soft); }
 dd { margin: 0; }
+.show-diff { margin-left: .5rem; }
+body:has(.diff[open]) { overflow: hidden; }
+.diff { width: min(92vw, 80rem); max-height: 90dvh; padding: 0 1rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--page); color: var(--ink); }
+.diff::backdrop { background: #11182788; }
+.diff header { display: flex; align-items: center; gap: 1rem; padding: 1rem 0; position: sticky; top: 0; background: var(--page); }
+.diff header div { flex: 1; }
+.diff details { border-top: 1px solid var(--line); }
+.diff p { color: var(--soft); padding: .75rem 0; }
+.diff pre { margin: 0 0 1rem; overflow: auto; tab-size: 4; font: 13px/1.55 ui-monospace, monospace; background: var(--raised); }
+.diff pre span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
+.diff .addition { background: light-dark(#d9fbe3, #123c29); }
+.diff .deletion { background: light-dark(#ffe3e3, #50232b); }
+.diff .hunk { color: var(--act); background: light-dark(#e8eaff, #282846); }
 .preview { margin-top: 1.4rem; padding-top: 1rem; border-top: 1px dashed var(--line); color: var(--soft); }
 .preview p { margin: .5rem 0; }
 .preview button { margin-right: .4rem; }

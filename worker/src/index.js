@@ -58,6 +58,10 @@ export default {
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
       }
+      if (route === "POST /diff" && (await isSignedIn(ctx))) {
+        if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
+        return answer(200, JSON.parse(await api(new Host(env), "/diff", await request.text(), settings(env))));
+      }
       if (route === "GET /preview/report" && (await isSignedIn(ctx))) return reportPreview();
       if (route === "GET /" && (await isSignedIn(ctx))) {
         try {

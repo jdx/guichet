@@ -41,6 +41,7 @@ async function visit(t, items, size) {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
+    if (request.url === "/diff") return world.diff(JSON.parse(body));
     world.asked++;
     if (world.down) {
       await new Promise((done) => setTimeout(done, world.slow));
@@ -90,6 +91,37 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("Ship loads a text diff on demand and never joins different revisions", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.ready = [pull(7)];
+    const requests = [];
+    world.diff = (request) => {
+      requests.push(request);
+      return Response.json({
+        head: "abcdef123", base: "base" + request.page, total: 3, more: true,
+        files: [
+          { filename: "<img>", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+<script>" },
+          { filename: "new", previous_filename: "old", status: "renamed", additions: 0, deletions: 0 },
+        ],
+      });
+    };
+    await run('location.hash = "ship"');
+    await until('!!document.querySelector(".show-diff")');
+    assert.deepEqual(requests, []);
+    await run('document.querySelector(".show-diff").click()');
+    await until('!!document.querySelector(".diff .addition")');
+    assert.deepEqual(requests, [{ pull: "example/widget#7", page: 1 }]);
+    assert.equal(await run('document.querySelector(".diff .addition").textContent.trim()'), "+<script>");
+    assert.equal(await run('document.querySelector(".diff img, .diff script")'), null);
+    assert.match(await run('document.querySelector(".diff").textContent'), /old → new.*no text patch/);
+    await run('document.querySelector(".diff > button").click()');
+    await until('document.querySelector(".diff").textContent.includes("Reopen")');
+    assert.equal(await run('document.querySelectorAll(".diff details").length'), 2);
+    await run('document.querySelector(".diff header button").click()');
+    await until('!document.querySelector(".diff")');
+  });
+
   test("filtering and selection follow the subject through a refresh", async (t) => {
     const world = await visit(t, many(12));
     const { run, until } = world.tab;
