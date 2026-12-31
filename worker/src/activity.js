@@ -34,8 +34,8 @@ export async function activity(params, timeZone, read) {
     <script type="module" src="/saved-views.js"></script>`;
   const after = params.get("after") || undefined;
   const live = after ? "" : `<div class="note buttons" hidden>
+    <button id="activity-toggle">Pause</button><button id="activity-show" hidden>Show updates</button>
     <span id="activity-status" role="status">Updates every minute</span>
-    <button id="activity-show" hidden>Show updates</button><button id="activity-toggle">Pause</button>
     </div><script type="module" src="/activity-live.js"></script>`;
   const send = (status, body) => respond(status, nonce, whole(title, nonce,
     `<header class="top"><b>guichet</b><nav aria-label="Work"><a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity" aria-current="page">Activity</a></nav></header>`

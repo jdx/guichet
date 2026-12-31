@@ -12,6 +12,26 @@ if (rows && toggle) {
   let request;
   let delay = interval;
   let last = Date.now();
+  const controls = toggle.parentElement;
+  const pressed = new Set();
+  let release;
+  let deferred = false;
+  const busy = (element) => element.contains(document.activeElement) || element.matches(":hover");
+
+  // Even a wrapping status message can move a link during a touch. Wait
+  // through pointerup and the ensuing click before changing the layout.
+  document.addEventListener("pointerdown", e => pressed.add(e.pointerId), true);
+  function released(e) {
+    pressed.delete(e.pointerId);
+    clearTimeout(release);
+    release = setTimeout(() => {
+      release = undefined;
+      if (deferred && !paused && !document.hidden) render();
+    }, 350);
+  }
+  document.addEventListener("pointerup", released, true);
+  document.addEventListener("pointercancel", released, true);
+  window.addEventListener("blur", () => pressed.clear());
 
   function schedule(ms) {
     clearTimeout(timer);
@@ -23,7 +43,21 @@ if (rows && toggle) {
     rows.replaceChildren(...pending.childNodes);
     pending = undefined;
     show.hidden = true;
-    status.textContent = "Updated just now";
+    if (delay === interval) status.textContent = "Updated just now";
+  }
+
+  function render() {
+    deferred = pressed.size > 0 || release !== undefined;
+    if (deferred) return;
+    const interacting = busy(controls);
+    if (pending?.isEqualNode(rows) && !(interacting && !show.hidden)) pending = undefined;
+    show.hidden = !pending;
+    if (delay > interval) {
+      status.textContent = "Refresh failed. Showing the previous results. Retrying…";
+      return;
+    }
+    status.textContent = pending ? "Activity changed" : "Up to date";
+    if (!scrollY && !interacting && !busy(rows) && !getSelection()?.toString()) apply();
   }
 
   async function refresh() {
@@ -40,17 +74,12 @@ if (rows && toggle) {
       if (request !== controller) return;
       last = Date.now();
       delay = interval;
-      pending = incoming.isEqualNode(rows) ? undefined : incoming;
-      show.hidden = !pending;
-      status.textContent = pending ? "Activity changed" : "Up to date";
-      // Avoid moving a link out from under someone reading, selecting or clicking.
-      if (!scrollY && !rows.contains(document.activeElement) && !rows.matches(":hover") && !getSelection()?.toString()) apply();
+      pending = incoming;
+      render();
     } catch {
       if (request !== controller) return;
-      pending = undefined;
-      show.hidden = true;
-      status.textContent = "Refresh failed. Showing the previous results. Retrying…";
       delay = Math.min(5 * interval, delay * 2);
+      render();
     } finally {
       clearTimeout(timeout);
       if (request === controller) {
@@ -61,6 +90,8 @@ if (rows && toggle) {
   }
 
   function stop() {
+    deferred = false;
+    pressed.clear();
     clearTimeout(timer);
     request?.abort();
     request = undefined;
@@ -88,6 +119,6 @@ if (rows && toggle) {
     if (document.hidden) stop();
     else schedule(Math.max(0, last + delay - Date.now()));
   });
-  toggle.parentElement.hidden = false;
+  controls.hidden = false;
   schedule(interval);
 }

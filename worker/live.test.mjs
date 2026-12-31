@@ -154,11 +154,31 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.activity = [];
     await until('!document.querySelector("#activity-show").hidden');
     assert.equal(await run('document.activeElement.textContent'), "Arrived");
+    await run('document.querySelector("#activity-show").focus()');
+    world.down = true;
+    await until('document.querySelector("#activity-status").textContent.includes("failed")');
+    assert.ok(await run('!document.querySelector("#activity-show").hidden'));
     await run('document.querySelector("#activity-show").click()');
     await until('document.querySelector("#activity-results .empty") !== null');
+    assert.ok(await run('document.querySelector("#activity-status").textContent.includes("failed")'));
     await run(toggle);
     const older = await browser.tab(world.origin + path + "&after=1.1.issue.example/widget");
     assert.ok(await older.run('!document.querySelector("#activity-toggle")'));
+  });
+
+  test("activity waits through touch activation and focus on the refresh controls", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = await browser.tab(world.origin + "/activity", { script: FASTER });
+    await run('document.querySelector("#activity-results").dispatchEvent(new PointerEvent("pointerdown", {pointerId: 3, pointerType: "touch"}))');
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
+    await sleep(1300);
+    assert.ok(world.activityRequests.length > 1);
+    assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
+    await run('document.querySelector("#activity-toggle").focus(); document.dispatchEvent(new PointerEvent("pointerup", {pointerId: 3}))');
+    await until('!document.querySelector("#activity-show").hidden');
+    assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
+    await run('document.querySelector("#activity-show").click()');
+    await until('document.querySelector("#activity-results").textContent.includes("Arrived")');
   });
 
   test("saved views reopen the latest page with just the filters", async (t) => {
