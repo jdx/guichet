@@ -373,6 +373,23 @@ fn visible_text(text: &str) -> String {
     lines.join("\n").trim_end().into()
 }
 
+/// Where a line begins a comment in HTML that has no end. GitHub hides everything from there on,
+/// but not in code.
+fn open_comment(text: &str) -> Option<usize> {
+    let mut at = 0;
+    let mut in_block = false;
+    for line in text.split_inclusive('\n') {
+        let start = line.trim_start_matches(' ');
+        let is_code = in_block || line.len() - start.len() > 3;
+        if !is_code && start.starts_with("<!--") && !text[at..].contains("-->") {
+            return Some(at);
+        }
+        in_block ^= is_fence(line);
+        at += line.len();
+    }
+    None
+}
+
 /// So much of a text is shown where there is only room for its beginning.
 const BEGINNING: usize = 280;
 
@@ -380,16 +397,7 @@ const BEGINNING: usize = 280;
 /// is nothing else. `None` if nothing in it can be seen.
 pub fn beginning(text: &str) -> Option<String> {
     let text = visible_text(text);
-    // GitHub hides everything after a line that begins a comment without an end.
-    let is_open = |at: usize| {
-        let line = text[..at].rsplit('\n').next().unwrap_or_default();
-        line.trim().is_empty() && !text[at..].contains("-->")
-    };
-    let hidden = text
-        .match_indices("<!--")
-        .map(|(at, _)| at)
-        .find(|at| is_open(*at));
-    let text = &text[..hidden.unwrap_or(text.len())];
+    let text = &text[..open_comment(&text).unwrap_or(text.len())];
     let words = |with_quotes: bool| {
         let lines = text.lines().map(str::trim_start);
         let lines = lines.filter(|line| (with_quotes || !line.starts_with('>')) && !is_fence(line));
@@ -428,6 +436,12 @@ mod tests {
             ("<!-- a form -->\n \n", None),
             ("Thanks!\n<!-- metadata\nhidden", Some("Thanks!")),
             ("<!-- metadata\nhidden", None),
+            ("```\n<!-- a\n```\nIt fails.", Some("<!-- a It fails.")),
+            (
+                "Like:\n\n    <!-- a\n\nIt fails.",
+                Some("Like: <!-- a It fails."),
+            ),
+            ("```\na\n```\n  <!-- metadata\nhidden", Some("a")),
             ("Is `<!--` or <!-- right?", Some("Is `<!--` or <!-- right?")),
             ("", None),
         ] {
