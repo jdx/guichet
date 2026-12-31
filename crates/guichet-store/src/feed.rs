@@ -565,6 +565,7 @@ mod tests {
         let ring = Ring {
             repo: "example/repo999".into(),
             numbers: vec![1],
+            pull_request: false,
             commit: None,
         };
         // A delivery before discovery survives until we know the repository.

@@ -31,6 +31,8 @@ struct Repository {
 #[derive(Deserialize)]
 struct Numbered {
     number: u64,
+    // GitHub also sends issue_comment for conversations on pull requests.
+    pull_request: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +89,10 @@ fn rings(event: Event) -> Vec<Ring> {
     let Some(repository) = event.repository.filter(|repository| !repository.private) else {
         return Vec::new();
     };
+    let pull_request = event
+        .issue
+        .as_ref()
+        .is_some_and(|issue| issue.pull_request.is_some());
     let subjects = [event.pull_request, event.issue, event.discussion];
     let numbers = subjects.into_iter().flatten().map(|subject| subject.number);
     let (commit, checked) = match event.check_run {
@@ -106,6 +112,7 @@ fn rings(event: Event) -> Vec<Ring> {
     vec![Ring {
         repo: repository.full_name,
         numbers,
+        pull_request,
         commit,
     }]
 }
@@ -115,8 +122,8 @@ fn event(body: &str) -> Result<Event> {
 }
 
 /// Take an event whose signature is right. One that guichet doesn't understand is counted
-/// too, and then an error, so that GitHub shows it as failed.
-pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Result<()> {
+/// too, and then an error, so that GitHub shows it as failed. Return whether to wake the feed queue.
+pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Result<bool> {
     let event = event(body);
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
     let auto_merge = event.as_ref().ok().and_then(auto_merge);
@@ -132,7 +139,13 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     if let Some((repo, number)) = auto_merge {
         store.look_again(&repo, number, now).await?;
     }
-    unreadable.map_or(Ok(()), Err)
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
+    Ok(rings
+        .iter()
+        .flatten()
+        .any(|ring| ring.feed_kind(name).is_some()))
 }
 
 #[cfg(test)]
@@ -151,6 +164,7 @@ mod tests {
             vec![Ring {
                 repo: "example/widget".into(),
                 numbers: numbers.into(),
+                pull_request: false,
                 commit: commit.map(Into::into),
             }]
         };
@@ -161,7 +175,10 @@ mod tests {
             ),
             (
                 json!({ "issue": { "number": 7, "pull_request": {} } }),
-                ring(&[7], None),
+                vec![Ring {
+                    pull_request: true,
+                    ..ring(&[7], None).remove(0)
+                }],
             ),
             (json!({ "issue": { "number": 7 } }), ring(&[7], None)),
             (json!({ "discussion": { "number": 7 } }), ring(&[7], None)),
@@ -245,6 +262,32 @@ mod tests {
             ready(take(&store, "pull_request", &body.to_string(), at(2000))).unwrap();
             assert_eq!(due(2060).len(), expected, "{body}");
         }
+    }
+
+    #[test]
+    fn only_issue_comments_wake_the_issue_feed_but_both_invalidate_copies() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let repo = "example/widget";
+        ready(store.catalog(&[(repo.into(), 1)], now)).unwrap();
+        ready(store.begin_read(repo, 7, Timestamp::UNIX_EPOCH, now)).unwrap();
+        let comment = |issue: Value| {
+            let body =
+                json!({"repository": {"full_name":repo, "id":1, "private":false}, "issue":issue});
+            ready(take(&store, "issue_comment", &body.to_string(), now)).unwrap()
+        };
+        assert!(!comment(json!({"number":7, "pull_request":{}})));
+        assert!(ready(store.due_feeds(now, true)).unwrap().is_empty());
+        let copy =
+            ready(store.copy::<guichet_core::PullCopy>(repo, 7, Timestamp::UNIX_EPOCH)).unwrap();
+        assert_eq!(copy.rung.pull, Some(now));
+        assert!(comment(json!({"number":8})));
+        assert!(!ready(store.due_feeds(now, true)).unwrap().is_empty());
+        let events = ready(guichet_store::status(&store, now))
+            .unwrap()
+            .events
+            .unwrap();
+        assert_eq!(events.counts[0].arrived, 2);
     }
 
     #[test]

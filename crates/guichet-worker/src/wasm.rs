@@ -342,7 +342,7 @@ pub async fn api(
 
 /// Take an event from GitHub. `worker/src/index.js` has checked its signature.
 #[wasm_bindgen]
-pub async fn happened(host: Host, name: String, body: String) -> Result<(), JsError> {
+pub async fn happened(host: Host, name: String, body: String) -> Result<bool, JsError> {
     let run = async { event::take(&store(&host).await?, &name, &body, clock()).await };
     run.await.map_err(thrown)
 }
