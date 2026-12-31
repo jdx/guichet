@@ -87,8 +87,8 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   github.pages[path] = { head: { sha: "abc" }, base: { sha: "def", repo: { private: false } }, changed_files: 1 };
   const contents = "https://api.github.com/repos/example/widget/contents/example?ref=";
   github.pages[path + "/files"] = [{ ...file, contents_url: contents + "abc" }];
-  const diff = (origin) => fetch(url + "/diff", {
-    method: "POST", headers: { origin }, body: JSON.stringify({ pull: "example/widget#7", page: 1 }),
+  const diff = (origin, page = 1) => fetch(url + "/diff", {
+    method: "POST", headers: { origin }, body: JSON.stringify({ pull: "example/widget#7", page }),
   });
   assert.equal((await diff("https://other.example")).status, 403);
   const changes = await diff(url);
@@ -104,6 +104,13 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.equal((await diff(url)).status, 200);
   github.pages[path].changed_files++;
   assert.match((await (await diff(url)).json()).error, /incomplete/);
+
+  github.pages[path].changed_files = 31;
+  github.pages[path + "/files"] = Array.from({ length: 30 }, (_, i) => ({ ...file, filename: String(i), contents_url: contents + "abc" }));
+  assert.equal((await (await diff(url)).json()).more, true);
+  github.pages[path].head.sha = "new";
+  github.pages[path].changed_files = 1;
+  assert.deepEqual(await (await diff(url, 2)).json(), { head: "new", base: "def", total: 1, files: [], more: false });
 
   // The token is used again, and the user's name is known.
   seen = await check();

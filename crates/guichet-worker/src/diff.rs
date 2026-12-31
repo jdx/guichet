@@ -89,7 +89,15 @@ pub async fn answer(app: &impl GitHub, request: Request) -> Result<Page> {
     let available = before.changed_files.min(LIMIT);
     let offset = (request.page - 1) * PER_PAGE;
     if offset > 0 && offset >= available {
-        bail!("this page no longer exists");
+        // A push can shrink the diff between pages. Return the new revision
+        // so Ship can mark the previous report outdated instead of retrying.
+        return Ok(Page {
+            head: before.head.sha,
+            base: before.base.sha,
+            total: before.changed_files,
+            files: Vec::new(),
+            more: false,
+        });
     }
     let files: Vec<File> = read(
         app,
