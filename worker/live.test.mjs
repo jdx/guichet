@@ -127,6 +127,15 @@ async function eventually(check, what) {
 }
 const visible = (id) => `document.getElementById("${id}").checkVisibility({ visibilityProperty: true })`;
 const TOUCH = `window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`;
+// The page intentionally makes no visible change while a pointer is down.
+const TRACK_REFRESH = FASTER + `{
+  const parse = DOMParser.prototype.parseFromString;
+  DOMParser.prototype.parseFromString = function (...args) {
+    const page = parse.apply(this, args);
+    window.fetchedResult = page.querySelector("#activity-results .title")?.textContent;
+    return page;
+  };
+}`;
 const top = (id) => `document.getElementById("${id}").getBoundingClientRect().top`;
 
 // Each has its own tab and server, so they can run at the same time.
@@ -168,17 +177,39 @@ describe("in a browser", { concurrency: true, skip }, () => {
 
   test("activity waits through touch activation and focus on the refresh controls", async (t) => {
     const world = await visit(t, []);
-    const { run, until } = await browser.tab(world.origin + "/activity", { script: FASTER });
+    const { run, until } = await browser.tab(world.origin + "/activity", { script: TRACK_REFRESH });
     await run('document.querySelector("#activity-results").dispatchEvent(new PointerEvent("pointerdown", {pointerId: 3, pointerType: "touch"}))');
     world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
-    await sleep(1300);
-    assert.ok(world.activityRequests.length > 1);
+    await until('window.fetchedResult === "Arrived"');
     assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
     await run('document.querySelector("#activity-toggle").focus(); document.dispatchEvent(new PointerEvent("pointerup", {pointerId: 3}))');
     await until('!document.querySelector("#activity-show").hidden');
     assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
     await run('document.querySelector("#activity-show").click()');
     await until('document.querySelector("#activity-results").textContent.includes("Arrived")');
+  });
+
+  test("activity restores a deferred refresh and withdraws an update that reverted", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = await browser.tab(world.origin + "/activity", { script: TRACK_REFRESH });
+    await run('document.dispatchEvent(new PointerEvent("pointerdown", {pointerId: 1}))');
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Temporary", updated: at(NOW) }];
+    await until('window.fetchedResult === "Temporary"');
+    assert.ok(await run(`{
+      const visible = hidden => {
+        Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      visible(true);
+      document.querySelector("#activity-toggle").focus();
+      visible(false);
+      !document.querySelector("#activity-show").hidden;
+    }`));
+    await run('document.querySelector("#activity-show").focus()');
+    world.activity = [];
+    await until('document.querySelector("#activity-status").textContent === "Up to date"');
+    assert.ok(await run('document.querySelector("#activity-show").hidden'));
+    assert.equal(await run('document.activeElement.id'), "activity-toggle");
   });
 
   test("saved views reopen the latest page with just the filters", async (t) => {

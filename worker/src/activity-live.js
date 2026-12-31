@@ -31,7 +31,10 @@ if (rows && toggle) {
   }
   document.addEventListener("pointerup", released, true);
   document.addEventListener("pointercancel", released, true);
-  window.addEventListener("blur", () => pressed.clear());
+  window.addEventListener("blur", () => {
+    pressed.clear();
+    if (deferred && !paused && !document.hidden) render();
+  });
 
   function schedule(ms) {
     clearTimeout(timer);
@@ -47,10 +50,11 @@ if (rows && toggle) {
   }
 
   function render() {
-    deferred = pressed.size > 0 || release !== undefined;
+    deferred = document.hidden || pressed.size > 0 || release !== undefined;
     if (deferred) return;
     const interacting = busy(controls);
-    if (pending?.isEqualNode(rows) && !(interacting && !show.hidden)) pending = undefined;
+    if (pending?.isEqualNode(rows)) pending = undefined;
+    if (!pending && document.activeElement === show) toggle.focus({ preventScroll: true });
     show.hidden = !pending;
     if (delay > interval) {
       status.textContent = "Refresh failed. Showing the previous results. Retrying…";
@@ -90,7 +94,6 @@ if (rows && toggle) {
   }
 
   function stop() {
-    deferred = false;
     pressed.clear();
     clearTimeout(timer);
     request?.abort();
@@ -98,6 +101,7 @@ if (rows && toggle) {
   }
 
   show.onclick = () => {
+    if (!pending || pending.isEqualNode(rows)) return;
     apply();
     toggle.focus({ preventScroll: true });
     rows.scrollIntoView();
@@ -107,6 +111,7 @@ if (rows && toggle) {
     toggle.textContent = paused ? "Resume" : "Pause";
     if (paused) {
       stop();
+      deferred = false;
       pending = undefined;
       show.hidden = true;
       status.textContent = "Updates paused";
@@ -117,7 +122,10 @@ if (rows && toggle) {
   };
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stop();
-    else schedule(Math.max(0, last + delay - Date.now()));
+    else if (!paused) {
+      if (deferred) render();
+      schedule(Math.max(0, last + delay - Date.now()));
+    }
   });
   controls.hidden = false;
   schedule(interval);
