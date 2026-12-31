@@ -26,15 +26,20 @@ function color(lines, indexes, syntax, old, ranges) {
   let code = indexes.map((i) => lines[i].slice(1)).join("\n");
   let row = 0;
   if (syntax === "php") {
-    // A literal ?> in markup or a continued comment isn't a mode switch.
-    // Only supply a missing opener for a statement followed by a transition
-    // back into PHP. Skip the extra row when mapping offsets to the patch.
+    // A patch can omit both the opening PHP tag and any later reopening.
+    // Look for a PHP statement before the first close, since a literal ?>
+    // can also occur in markup or a continued comment.
     const open = code.indexOf("<?");
     const close = code.indexOf("?>");
-    if (open < 0 && /^\s*<[a-z!/]/i.test(code)) syntax = "markup";
-    if (close >= 0 && close < open && /^[^<]*[;{}]\s*$/.test(code.slice(0, close))) {
-      code = "<?php\n" + code;
-      row = -1;
+    const markup = /^\s*<[a-z!/]/i.test(code);
+    if (open < 0 && markup) syntax = "markup";
+    if (!markup && close >= 0 && (open < 0 || close < open)) {
+      const prefix = code.slice(0, close).trim();
+      const first = Prism.tokenize(prefix, Prism.languages.php)[0];
+      if (!prefix || /[;{}:]$/.test(prefix) || ["keyword", "variable", "function"].includes(first?.type)) {
+        code = "<?php\n" + code;
+        row = -1; // skip the synthetic line when mapping token offsets
+      }
     }
   }
   let column = 1; // leave the diff marker alone

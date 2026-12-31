@@ -107,6 +107,8 @@ and show when guichet read it. The GitHub icon opens the pull request in a new t
 a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub can omit
 patches, for example for binary files. Use **Files on GitHub** to check those changes.
 Ship highlights code in expanded patches and code tours locally in your browser.
+It sees only the lines in each hunk, so colors can be off when a comment,
+string or template starts outside the patch.
 Unrecognized file types and patches over 100,000 characters keep their plain text
 and the usual added and deleted line colors.
 

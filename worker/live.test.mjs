@@ -176,11 +176,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
     }));
     // A later hunk starts inside PHP. The opening tag is outside the patch.
     files.push({
-      filename: "view.php", status: "modified", additions: 4, deletions: 1,
+      filename: "view.php", status: "modified", additions: 8, deletions: 1,
       patch: '@@ -0,0 +1 @@\n+<p class="intro">for if ?></p><?php echo $name; ?>' +
         '\n@@ -24 +25 @@\n-echo "old"; ?><p>for</p><?php echo $a;\n+return "new"; ?><p>if</p><?php echo $b;' +
         '\n@@ -40,0 +43 @@\n+<p>for if ?></p>' +
-        '\n@@ -61,2 +64,3 @@\n  * literal ?>\n  */\n+return $value;',
+        '\n@@ -61,2 +64,3 @@\n  * literal ?>\n  */\n+return $value;' +
+        '\n@@ -70,0 +75,2 @@\n+if ($n < 3): ?><p class="intro">for if</p>\n+<?php else: ?>' +
+        '\n@@ -80,0 +87 @@\n+echo "<b>" ?><p>for if</p>' +
+        '\n@@ -90,0 +98 @@\n+} ?><p>for if</p>',
     });
     world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: files.length, files });
     await run('location.pathname = "/ship/example/widget/7"');
@@ -188,8 +191,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelectorAll(".diff details").forEach(file => file.open = true)');
     await until('[...document.querySelectorAll(".diff details")].every(file => file.querySelector(".token"))');
     assert.deepEqual(await run('[...document.querySelectorAll(".diff .keyword")].map(t => t.textContent)'),
-      ["const", "const", "echo", "echo", "echo", "return", "echo", "return"]);
-    assert.deepEqual(await run('[...document.querySelectorAll(".diff .string")].map(t => t.textContent)'), ['"old"', '"new"']);
+      ["const", "const", "echo", "echo", "echo", "return", "echo", "return", "if", "else", "echo"]);
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .string")].map(t => t.textContent)'), ['"old"', '"new"', '"<b>"']);
     assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 
