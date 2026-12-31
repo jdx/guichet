@@ -48,8 +48,8 @@ impl Store {
                     at
                 ),
                 sql!(
-                    "INSERT OR IGNORE INTO feed_repositories(repo,github_id)
-                  SELECT value->>0,value->>1 FROM json_each(?1)
+                    "INSERT OR IGNORE INTO feed_repositories(repo,github_id,seed_at)
+                  SELECT value->>0,value->>1,?2+60000 FROM json_each(?1)
                   WHERE (SELECT checked FROM feed_catalog)=?2",
                     list,
                     at
@@ -59,26 +59,34 @@ impl Store {
         Ok(())
     }
 
-    /// Only repositories with activity or a reader have scan rows. Give webhooks
-    /// and readers priority over advancing backfills and routine reconciliation.
-    pub async fn due_feeds(&self, now: Timestamp) -> Result<Vec<Scan>> {
+    /// A queue delivery can only advance urgent work. Cron also starts one
+    /// quiet repository per tick and reconciles old lists.
+    pub async fn due_feeds(&self, now: Timestamp, urgent: bool) -> Result<Vec<Scan>> {
         let at = now.as_millisecond();
         let rows = self.db.batch(&[
             sql!("INSERT INTO feeds(repo,kind,dirty)
-                  SELECT w.repo,k.kind,iif(w.kind=k.kind,w.dirty,NULL)
+                  SELECT w.repo,k.kind,iif(w.kind=k.kind,w.dirty,0)
                   FROM feed_wakes w JOIN feed_repositories USING(repo)
                   CROSS JOIN (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') k
                   WHERE true
                   ON CONFLICT(repo,kind) DO UPDATE SET dirty=max(coalesce(dirty,0),excluded.dirty)
-                  WHERE excluded.dirty IS NOT NULL"),
+                  WHERE excluded.dirty>0"),
             sql!("DELETE FROM feed_wakes WHERE repo IN (SELECT repo FROM feed_repositories) OR dirty<?1-3600000",at),
+            sql!("INSERT OR IGNORE INTO feeds(repo,kind)
+                  SELECT repo,kind FROM
+                    (SELECT repo FROM feed_repositories WHERE NOT ?2 AND seed_at<=?1 ORDER BY seed_at,repo LIMIT 1)
+                  CROSS JOIN (SELECT 'issue' AS kind UNION ALL SELECT 'discussion')",at,urgent),
+            sql!("UPDATE feed_repositories SET seed_at=NULL WHERE NOT ?2 AND repo IN
+                    (SELECT repo FROM feed_repositories WHERE seed_at<=?1 ORDER BY seed_at,repo LIMIT 1)",at,urgent),
             sql!("UPDATE feeds SET attempted=?1 WHERE (repo,kind) IN (
-                    SELECT repo,kind FROM feeds WHERE attempted < ?1-45000 AND
-                    (checked IS NULL OR failed OR started IS NOT NULL OR dirty IS NOT NULL OR checked<=?1-43200000)
-                    ORDER BY ((dirty IS NOT NULL OR checked IS NULL) AND NOT failed) DESC,attempted,repo,kind LIMIT 4)
-                  RETURNING repo,kind,attempted,started,cursor,total,reconciled",at),
+                    SELECT repo,kind FROM feeds WHERE (SELECT checked FROM feed_catalog)>=?1-1200000
+                    AND (attempted < ?1-45000 OR (attempted=checked AND attempted<?1 AND dirty IS NOT NULL))
+                    AND (dirty IS NOT NULL OR (NOT ?2 AND
+                      (checked IS NULL OR failed OR started IS NOT NULL OR checked<=?1-43200000)))
+                    ORDER BY attempted,repo,kind LIMIT 4)
+                  RETURNING repo,kind,attempted,started,cursor,total,reconciled",at,urgent),
         ]).await?;
-        rows[2].iter().map(parse).collect()
+        rows[4].iter().map(parse).collect()
     }
 
     /// Retry the unfinished page on the next run, including after a timeout.
@@ -288,7 +296,43 @@ mod tests {
     use crate::{Ring, ready};
 
     #[test]
-    fn a_thousand_grants_only_wake_active_feeds() {
+    fn cron_advances_old_work_while_events_keep_arriving() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let repos: Vec<_> = (1..=3).map(|id| (format!("example/r{id}"), id)).collect();
+        ready(store.catalog(&repos, now)).unwrap();
+        let ask = |repo: &str| {
+            ready(store.feed(
+                &FeedRequest {
+                    repo: repo.into(),
+                    open: false,
+                    after: None,
+                },
+                now,
+            ))
+            .unwrap()
+        };
+        ask("example/r3");
+        let old = ready(store.due_feeds(now, false)).unwrap();
+        ready(store.retry_feed(&old[0])).unwrap();
+        ready(store.save_feed(&old[1], &[], 1, Some(old[1].attempted), Some("next"))).unwrap();
+        ask("example/r1");
+        ask("example/r2");
+        let later = now + jiff::SignedDuration::from_mins(1);
+        let busy = ready(store.due_feeds(later, true)).unwrap();
+        // The failed job is still eligible for retries. Simulate four newer dirty jobs.
+        assert_eq!(busy.len(), 4);
+        assert!(busy.iter().all(|job| job.repo != "example/r3"));
+        let next =
+            ready(store.due_feeds(later + jiff::SignedDuration::from_mins(1), false)).unwrap();
+        assert_eq!(
+            next.iter().filter(|job| job.repo == "example/r3").count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_thousand_grants_start_with_activity_then_sweep_slowly() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let later = now + jiff::SignedDuration::from_mins(1);
@@ -302,9 +346,9 @@ mod tests {
         };
         // A delivery before discovery survives until we know the repository.
         ready(store.event("discussion_comment", Some(&[ring]), now)).unwrap();
-        assert!(ready(store.due_feeds(now)).unwrap().is_empty());
+        assert!(ready(store.due_feeds(now, false)).unwrap().is_empty());
         ready(store.catalog(&repos, later)).unwrap();
-        let jobs = ready(store.due_feeds(later)).unwrap();
+        let jobs = ready(store.due_feeds(later, false)).unwrap();
         assert_eq!(jobs.len(), 2);
         assert!(jobs.iter().all(|job| job.repo == "example/repo999"));
         for job in &jobs {
@@ -317,6 +361,10 @@ mod tests {
         };
         let refresh = later + jiff::SignedDuration::from_mins(1);
         ready(store.catalog(&repos, refresh)).unwrap();
+        assert!(ready(store.due_feeds(refresh, true)).unwrap().is_empty());
+        let quiet = ready(store.due_feeds(refresh, false)).unwrap();
+        assert_eq!(quiet.len(), 2);
+        assert!(quiet.iter().all(|job| job.repo == "example/repo1"));
         assert!(
             ready(store.feed(&request, refresh))
                 .unwrap()

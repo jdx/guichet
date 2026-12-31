@@ -102,22 +102,30 @@ ten pages. It removes a repository's feed when it leaves the list. A failed
 listing leaves the last one intact. After 20 minutes without a complete list,
 feed reads fail until discovery succeeds.
 
-Set up [events](#events) for issues, discussions and their comments to start
-collecting a repository as soon as activity arrives. The first reader also
-starts collection, so events are optional. Quiet repositories that nobody has
-asked for cost no individual reads. A feed request only goes to D1. When it
-says a refresh is queued, try again after the next scheduled run.
+Set up [events](#events) for issues, discussions and their comments. The Worker
+saves a pending refresh in D1 before sending a message to Cloudflare Queues.
+The message contains no repository data. It waits 11 seconds to give GitHub
+time to show the change. Repeated events for one list can share a refresh.
+The first reader can also start collection. A feed request reads from D1
+and never waits on GitHub.
+
+Wrangler provisions the `guichet-feed-refresh` queue on deploy. The deploy
+token needs permission to edit Queues as well as Workers. The same Worker
+produces and consumes messages with one consumer at a time.
 
 The feed shows up to 100 summaries per page, most recently updated first. Pass
 `--after` the cursor it prints for the next page. Entries can move between reads.
 Use `guichet read` for the whole conversation. The [inbox](page.md) and
 [notification status](status.md) still describe personal notifications.
 
-Each minute the Worker checks up to four lists, prioritizing events and readers.
+The queue consumer checks up to four pending lists per batch. Every minute,
+the scheduled Worker also takes up to four lists, oldest attempts first.
+It starts one more repository each minute to catch quiet ones too. At that
+rate it takes about 17 hours to start 1,000 repositories without events.
 Issues and discussions count separately. Each check reads the most recent 100
 and advances any full scan by a page. It starts a full scan on the first check,
 when the count changes and on the first check after six hours. Only a scan
-matching GitHub's count removes missing entries. Active feeds get another check
+matching GitHub's count removes missing entries. Feeds become due again
 after 12 hours even without events or readers. A missed event can leave an old
 entry until the next full scan. Large backlogs take longer.
 

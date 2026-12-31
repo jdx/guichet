@@ -179,12 +179,26 @@ async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> 
 }
 
 pub async fn sync(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
-    if store.needs_catalog(now).await? {
-        store.catalog(&github.repositories().await?, now).await?;
-    }
-    let scans = store.due_feeds(now).await?;
     let mut result = Ok(());
-    for scan in scans {
+    if store.needs_catalog(now).await? {
+        match github.repositories().await {
+            Ok(repos) => store.catalog(&repos, now).await?,
+            // Keep working from the last complete listing while it's still fresh.
+            Err(error) => result = Err(error),
+        }
+    }
+    drain(github, store, now, false).await?;
+    result
+}
+
+pub async fn drain(
+    github: &impl GitHub,
+    store: &Store,
+    now: Timestamp,
+    urgent: bool,
+) -> Result<()> {
+    let mut result = Ok(());
+    for scan in store.due_feeds(now, urgent).await? {
         if let Err(error) = update(github, store, &scan).await {
             store.retry_feed(&scan).await?;
             result = Err(error);
@@ -206,10 +220,14 @@ mod tests {
         private: Cell<bool>,
         discussions_off: Cell<bool>,
         timeout: Cell<bool>,
+        listing_down: Cell<bool>,
         calls: Cell<usize>,
     }
     impl GitHub for App {
         async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+            if self.listing_down.get() {
+                bail!("listing failed")
+            }
             Ok(vec![(REPO.to_owned(), 1)])
         }
         async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
@@ -266,6 +284,7 @@ mod tests {
             private: Cell::new(false),
             discussions_off: Cell::new(false),
             timeout: Cell::new(false),
+            listing_down: Cell::new(false),
             calls: Cell::new(0),
         };
         let at = |minute: i64| Timestamp::from_second(1_800_000_000 + 60 * minute).unwrap();
@@ -315,11 +334,20 @@ mod tests {
         let issues = get(9, false, None).unwrap();
         assert_eq!(issues.entries.len(), 1);
         assert_eq!(issues.entries[0].kind, TopicKind::Issue);
-        app.private.set(true);
+        app.listing_down.set(true);
         assert!(get(14, false, None).unwrap().scanning);
-        run(15);
-        assert!(get(15, false, None).is_err());
-        ready(store.catalog(&[], at(16))).unwrap();
-        assert!(get(16, false, None).is_err());
+        assert!(ready(sync(&app, &store, at(15))).is_err());
+        assert_eq!(get(15, false, None).unwrap().checked, Some(at(15)));
+        assert!(get(20, false, None).unwrap().scanning);
+        let calls = app.calls.get();
+        assert!(ready(sync(&app, &store, at(21))).is_err());
+        assert_eq!(app.calls.get(), calls);
+        assert!(get(21, false, None).is_err());
+        app.listing_down.set(false);
+        app.private.set(true);
+        run(22);
+        assert!(get(22, false, None).is_err());
+        ready(store.catalog(&[], at(23))).unwrap();
+        assert!(get(23, false, None).is_err());
     }
 }

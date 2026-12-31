@@ -8,8 +8,11 @@ INSERT INTO feed_catalog(singleton) VALUES(1);
 
 CREATE TABLE feed_repositories (
   repo TEXT PRIMARY KEY,
-  github_id INTEGER NOT NULL
+  github_id INTEGER NOT NULL,
+  seed_at INTEGER
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX feed_seed ON feed_repositories(seed_at) WHERE seed_at IS NOT NULL;
 
 -- A webhook can arrive before the first installation listing.
 CREATE TABLE feed_wakes (

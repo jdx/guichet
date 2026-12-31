@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { setTimeout as pause } from "node:timers/promises";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
 
@@ -6,6 +8,7 @@ const url = process.env.GUICHET_TEST_FEED_URL;
 
 test("a feed without a personal token uses the app and serves subsequent reads from D1", { skip: !url }, async (t) => {
   const github = new GitHub(0);
+  let title = "Example";
   github.app = async ({ path, authorization }, request) => {
     if (path === "/app/installations") return [200, [{ id: 5 }]];
     if (path === "/app/installations/5/access_tokens") {
@@ -24,7 +27,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(authorization, "Bearer feed-app");
     const { query } = await new Response(request).json();
     const issue = query.includes("page:issues(");
-    const nodes = [{ number: issue ? 1 : 2, title: "Example", closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
+    const nodes = [{ number: issue ? 1 : 2, title, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
     const page = { totalCount: 1, nodes, pageInfo: { hasNextPage: false } };
     return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } }];
   };
@@ -33,7 +36,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const check = await fetch(`${url}/__scheduled`);
   assert.equal(check.status, 200, await check.text());
   // Ten pages of membership, no per-repository queries until a reader asks.
-  assert.equal(github.requests.length, 12);
+  assert.equal(github.requests.length, 13);
   const feedFor = (repo) => fetch(`${url}/feed`, {
     method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
     body: JSON.stringify({ repo, open: false }),
@@ -41,8 +44,26 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal((await feedFor("example/r1")).ok, false);
   assert.equal((await feedFor("example/uninstalled")).ok, false);
   assert.equal((await (await feedFor("example/widget")).json()).checked, null);
-  const refresh = await fetch(`${url}/__scheduled`);
-  assert.equal(refresh.status, 200, await refresh.text());
+  // No more scheduled runs. A queue delivery handles both the first read and a later event.
+  const until = async (condition) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      await pause(250);
+      const response = await feedFor("example/widget");
+      const feed = await response.json();
+      if (response.ok && condition(feed)) return;
+    }
+    assert.fail("the queue did not refresh the feed");
+  };
+  await until((feed) => feed.entries.length === 2);
+  assert.equal(github.requests.length, 15);
+  title = "Edited";
+  const body = JSON.stringify({ repository: { id: 1000, full_name: "example/widget", private: false }, issue: { number: 1 } });
+  const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
+  const event = await fetch(`${url}/events`, {
+    method: "POST", body, headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${signature}` },
+  });
+  assert.equal(event.status, 204);
+  await until((feed) => feed.entries.some((entry) => entry.title === "Edited"));
   github.down = true;
   for (const open of [true, false]) {
     const response = await fetch(`${url}/feed`, {
@@ -55,5 +76,5 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(feed.scanning, false);
     assert.deepEqual(feed.entries.map((e) => e.number), open ? [1] : [2, 1]);
   }
-  assert.equal(github.requests.length, 14);
+  assert.equal(github.requests.length, 16);
 });

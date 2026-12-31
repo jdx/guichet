@@ -13,7 +13,7 @@
 // pull request, issue or discussion has changed. `events.js` checks the signature.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { api, check, collect, happened, initSync, report, tapped } from "../build/guichet_worker.js";
+import { api, check, collect, happened, initSync, refresh, report, tapped } from "../build/guichet_worker.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
@@ -42,6 +42,10 @@ export default {
     } finally {
       if (host.hasApp()) await collect(host, false);
     }
+  },
+
+  async queue(_batch, env) {
+    await refresh(new Host(env));
   },
 
   async fetch(request, env, ctx) {
@@ -74,7 +78,9 @@ export default {
         return answer(200, inbox(await lists(env), request.cf?.timezone, env));
       }
       if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
-        return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env))));
+        const result = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
+        if (pathname === "/feed" && result.checked === null) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
+        return answer(200, result);
       }
       if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
         const accounts = owners(searchParams.get("owners"));
@@ -86,7 +92,13 @@ export default {
       if (route === "POST /events" && env.WEBHOOK_SECRET) {
         const event = await signed(request, env.WEBHOOK_SECRET);
         if (event) {
-          await happened(new Host(env), event.name, event.body);
+          const host = new Host(env);
+          await happened(host, event.name, event.body);
+          // Give GitHub time to show the change. If publishing fails the scheduled
+          // scan still sees the durable wake recorded above.
+          if (host.hasApp() && ["issues", "issue_comment", "discussion", "discussion_comment"].includes(event.name)) {
+            ctx.waitUntil(env.FEED_REFRESH.send("refresh", { delaySeconds: 11 }));
+          }
           return new Response(null, { status: 204 });
         }
       }

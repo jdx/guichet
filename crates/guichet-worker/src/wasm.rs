@@ -323,8 +323,26 @@ pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
         let store = store(&host).await?;
         if standalone {
             store.forget_events(clock()).await?;
+            let refused = if host.has_app() {
+                host.log_in().await.err().map(|err| reason(&err))
+            } else {
+                Some("this needs a GitHub App".to_owned())
+            };
+            store.app_login(refused.as_deref(), clock()).await?;
+            if refused.is_some() {
+                bail!("the app could not log in. See the status page")
+            }
         }
         crate::feed::sync(&needed_app(&host)?, &store, clock()).await
+    };
+    run.await.map_err(thrown)
+}
+
+/// Queue deliveries wake the same D1 work as cron, without walking inactive repositories.
+#[wasm_bindgen]
+pub async fn refresh(host: Host) -> Result<(), JsError> {
+    let run = async {
+        crate::feed::drain(&needed_app(&host)?, &store(&host).await?, clock(), true).await
     };
     run.await.map_err(thrown)
 }
