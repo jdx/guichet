@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0] - 2026-12-31
+
+### Added
+
+- *(client)* reach the Worker through a credential proxy ([#86](https://github.com/jdx/guichet/pull/86))
+- *(worker)* take events from GitHub ([#87](https://github.com/jdx/guichet/pull/87))
+- *(pr)* use finished copies longer where events arrive ([#90](https://github.com/jdx/guichet/pull/90))
+- *(wait)* wait for a pull request's checks and reviews ([#91](https://github.com/jdx/guichet/pull/91))
+- *(wait)* leave out checks that only hold pull requests ([#93](https://github.com/jdx/guichet/pull/93))
+
+### Fixed
+
+- *(status)* forget the result of a retired independent check ([#89](https://github.com/jdx/guichet/pull/89))
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
