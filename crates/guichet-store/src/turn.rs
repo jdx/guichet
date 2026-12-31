@@ -52,6 +52,23 @@ impl Store {
         }))
     }
 
+    /// What the last check left behind, unless one is running now.
+    pub async fn memory_between_turns(&self, now: Timestamp) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Left {
+            memory: Option<String>,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT memory FROM catcher WHERE coalesce(busy_until, 0) <= ?1",
+                now.as_second(),
+            )])
+            .await?;
+        let left = results[0].first().map(parse::<Left>).transpose()?;
+        Ok(left.and_then(|left| left.memory))
+    }
+
     /// End a turn. If it took too long and someone else has the next one, theirs
     /// isn't touched.
     pub async fn end_turn(&self, turn: &Turn, memory: &str, next: Timestamp) -> Result<()> {
@@ -88,11 +105,14 @@ mod tests {
         assert!(take(99).is_none());
         ready(store.end_turn(&first, "one", at(50))).unwrap();
         assert!(take(49).is_none());
+        let between = |second| ready(store.memory_between_turns(at(second))).unwrap();
+        assert_eq!(between(49).as_deref(), Some("one"));
         let second = take(50).unwrap();
         assert_eq!(
             (second.memory.as_deref(), second.cut_off),
             (Some("one"), false)
         );
+        assert_eq!(between(51), None, "one is running");
     }
 
     #[test]

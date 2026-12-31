@@ -35,6 +35,7 @@ test("the page never claims more than it knows", () => {
     [{ waiting: waiting([item(7)], { behind: 1, total: 9 }) }, {}, /still has to look at 1 thing that/],
     [{ waiting: waiting([item(7)], { behind: 1540, total: 1850 }) }, {}, /1,540 of 1,850 things .* about 2 more hours. The newest and what has waited longest take turns/],
     [{ waiting: waiting([item(7)], { failed: 2 }) }, {}, /couldn't look at 2 things/],
+    [{ app_error: "GitHub <answered> 500", app_failed_since: NOW - 7200 }, {}, /App can't log in.* failed first 2 h ago.* was: GitHub <answered> 500\./],
     [{ pulls: undefined }, {}, /hasn't searched for your pull requests/],
     [{ pulls: pulls({ partial: true }) }, {}, /may be missing. The last search for them was 1 min ago/],
     [{ pulls: pulls({ behind: 2 }) }, {}, /still has to look at 2 pull requests/],

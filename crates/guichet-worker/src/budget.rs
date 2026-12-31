@@ -1,9 +1,13 @@
 //! What a run may ask GitHub for once catching is done. Everything that only looks
 //! shares it.
+//!
+//! With an app, there are two hourly limits: the app's for almost everything, and the
+//! user's. Each has a budget of its own, so one that is used up doesn't stop the other.
 
 use crate::look::{User, read};
 use guichet_github::{GitHub, Response};
-use jdx_err::Result;
+use guichet_store::Store;
+use jdx_err::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use std::cell::{Cell, RefCell};
 
@@ -29,7 +33,6 @@ pub struct Careful<G> {
     /// How many of those this run may make. GitHub's first answer tells.
     share: Cell<Option<i64>>,
     low: Cell<bool>,
-    me: RefCell<Option<String>>,
 }
 
 impl<G: GitHub> Careful<G> {
@@ -42,7 +45,6 @@ impl<G: GitHub> Careful<G> {
             paid: Cell::new(0),
             share: Cell::new(None),
             low: Cell::new(false),
-            me: RefCell::default(),
         }
     }
 
@@ -78,16 +80,6 @@ impl<G: GitHub> Careful<G> {
             self.share.set(Some(share.max(own)));
         }
     }
-
-    /// The user's name on GitHub: whoever the token belongs to.
-    pub(crate) async fn me(&self) -> Result<String> {
-        if let Some(me) = &*self.me.borrow() {
-            return Ok(me.clone());
-        }
-        let user: User = read(&self.get("user", None).await?)?;
-        *self.me.borrow_mut() = Some(user.login.clone());
-        Ok(user.login)
-    }
 }
 
 impl<G: GitHub> GitHub for Careful<G> {
@@ -110,6 +102,101 @@ impl<G: GitHub> GitHub for Careful<G> {
             }
         }
         Ok(res)
+    }
+}
+
+/// With an app, the user's name is asked for this often. It only changes with their token.
+const NAME_LASTS: SignedDuration = SignedDuration::from_hours(1);
+
+/// GitHub for everything that only looks. What it reads with [`GitHub::get`] is public, and
+/// is read with the app's login if there is an app.
+pub struct Lookups<G> {
+    /// With the user's own login.
+    user: Careful<G>,
+    app: Option<Careful<G>>,
+    me: RefCell<Option<String>>,
+}
+
+impl<G: GitHub> Lookups<G> {
+    pub fn new(user: G, app: Option<G>, started: Timestamp) -> Self {
+        Self {
+            user: Careful::new(user, started),
+            app: app.map(|app| Careful::new(app, started)),
+            me: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn has_app(&self) -> bool {
+        self.app.is_some()
+    }
+
+    /// The budget that lookups use.
+    fn budget(&self) -> &Careful<G> {
+        self.app.as_ref().unwrap_or(&self.user)
+    }
+
+    pub(crate) fn is_spent(&self, now: Timestamp) -> bool {
+        self.budget().is_spent(now)
+    }
+
+    pub(crate) fn is_half_spent(&self, now: Timestamp) -> bool {
+        self.budget().is_half_spent(now)
+    }
+
+    pub(crate) fn begin_second_half(&self) {
+        self.budget().begin_second_half();
+    }
+
+    /// Read what GitHub only tells the user's own login. With an app, this has the user's
+    /// budget. Without one, whoever asks has looked at it already.
+    pub(crate) async fn get_as_user(&self, path: &str, now: Timestamp) -> Result<Response> {
+        if self.has_app() && self.user.is_spent(now) {
+            bail!("too little of the user's own limit is left");
+        }
+        self.user.get(path, None).await
+    }
+
+    /// The user's name on GitHub: whoever their token belongs to. With an app, it is
+    /// remembered, so that lookups go on while the user's own limit is used up.
+    pub(crate) async fn me(&self, store: &Store, now: Timestamp) -> Result<String> {
+        if let Some(me) = &*self.me.borrow() {
+            return Ok(me.clone());
+        }
+        let known = if self.has_app() {
+            store.me().await?
+        } else {
+            None
+        };
+        let me = match known {
+            Some((me, at)) if now.duration_since(at) < NAME_LASTS => me,
+            known => match (self.ask_who(now).await, known) {
+                (Ok(me), _) => {
+                    if self.has_app() {
+                        store.save_me(&me, now).await?;
+                    }
+                    me
+                }
+                // Asking again every minute wouldn't help while the limit is used up.
+                (Err(_), Some((me, _))) => {
+                    store.save_me(&me, now).await?;
+                    me
+                }
+                (Err(err), None) => return Err(err),
+            },
+        };
+        *self.me.borrow_mut() = Some(me.clone());
+        Ok(me)
+    }
+
+    async fn ask_who(&self, now: Timestamp) -> Result<String> {
+        let user: User = read(&self.get_as_user("user", now).await?)?;
+        Ok(user.login)
+    }
+}
+
+impl<G: GitHub> GitHub for Lookups<G> {
+    async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+        self.budget().get(path, etag).await
     }
 }
 
@@ -213,5 +300,88 @@ mod tests {
         // What hasn't changed is free, and searches have their own limit.
         assert_eq!(most(2000, 1800, "same"), (100, 50));
         assert_eq!(most(2000, 1800, "search"), (100, 50));
+    }
+
+    /// Notes who asks for what. The user's limit has so many requests left.
+    struct Login<'a>(&'static str, i64, &'a RefCell<Vec<String>>);
+
+    impl GitHub for Login<'_> {
+        async fn get(&self, path: &str, _: Option<&str>) -> Result<Response> {
+            self.2.borrow_mut().push(format!("{} {path}", self.0));
+            let headers = [
+                ("x-ratelimit-limit", "5000".into()),
+                ("x-ratelimit-remaining", self.1.to_string()),
+                ("x-ratelimit-reset", "1800".into()),
+            ];
+            let status = if self.1 == 0 { 403 } else { 200 };
+            let body = r#"{"login":"me","type":"User"}"#;
+            Ok(Response::new(status, &headers, body.into()))
+        }
+    }
+
+    #[test]
+    fn the_two_limits_have_separate_budgets() {
+        let now = Timestamp::UNIX_EPOCH;
+        let asked = RefCell::default();
+        let lookups = |user, app: Option<i64>| {
+            let app = app.map(|left| Login("app", left, &asked));
+            Lookups::new(Login("user", user, &asked), app, now)
+        };
+        // Little of the user's own limit is left.
+        let github = lookups(1000, Some(5000));
+        ready(github.get_as_user("a", now)).unwrap();
+        assert!(!github.is_spent(now));
+        assert!(ready(github.get_as_user("b", now)).is_err());
+        ready(github.get("c", None)).unwrap();
+        assert!(!github.is_spent(now));
+        // Of what is left for others, a run only takes its share, which is 2 here.
+        let github = lookups(1700, Some(5000));
+        ready(github.get_as_user("a", now)).unwrap();
+        ready(github.get_as_user("a", now)).unwrap();
+        assert!(ready(github.get_as_user("b", now)).is_err());
+        assert!(!github.is_spent(now));
+        // Little of the app's limit is left.
+        let github = lookups(5000, Some(1000));
+        ready(github.get("d", None)).unwrap();
+        assert!(github.is_spent(now));
+        ready(github.get_as_user("e", now)).unwrap();
+        // Without an app, there is only one.
+        let github = lookups(1000, None);
+        ready(github.get("f", None)).unwrap();
+        assert!(github.is_spent(now));
+        ready(github.get_as_user("g", now)).unwrap();
+        let asked = asked.borrow();
+        assert_eq!(
+            asked[..],
+            [
+                "user a", "app c", "user a", "user a", "app d", "user e", "user f", "user g"
+            ]
+        );
+    }
+
+    #[test]
+    fn with_an_app_the_users_name_is_remembered() {
+        let store = Store::in_memory().unwrap();
+        let asked = RefCell::new(Vec::new());
+        let me = |left, app: bool, second| {
+            asked.borrow_mut().clear();
+            let now = Timestamp::from_second(second).unwrap();
+            let app = app.then_some(Login("app", 5000, &asked));
+            let github = Lookups::new(Login("user", left, &asked), app, now);
+            let me = ready(github.me(&store, now)).ok();
+            assert_eq!(ready(github.me(&store, now)).ok(), me);
+            (me, asked.borrow().first().cloned())
+        };
+        let (name, ask) = (Some("me".to_string()), Some("user user".to_string()));
+        assert_eq!(me(0, true, 0), (None, ask.clone()));
+        // Without an app, every run asks, as ever.
+        for _ in 0..2 {
+            assert_eq!(me(5000, false, 0), (name.clone(), ask.clone()));
+        }
+        assert_eq!(me(5000, true, 0), (name.clone(), ask.clone()));
+        assert_eq!(me(5000, true, 3599), (name.clone(), None));
+        assert_eq!(me(0, true, 3600), (name.clone(), ask.clone()));
+        assert_eq!(me(0, true, 3601), (name.clone(), None));
+        assert_eq!(me(5000, true, 7200), (name, ask));
     }
 }

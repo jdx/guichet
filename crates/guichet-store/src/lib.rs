@@ -1,5 +1,6 @@
 //! The permanent record: what arrived, and when guichet looked.
 
+mod app;
 mod database;
 mod items;
 mod pulls;
@@ -36,7 +37,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -49,6 +50,7 @@ const MIGRATIONS: [&str; 12] = [
     include_str!("unrecognized.sql"),
     include_str!("finished.sql"),
     include_str!("ignored.sql"),
+    include_str!("app.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
@@ -309,7 +311,9 @@ impl Store {
                    (SELECT check_id FROM reports) = (SELECT max(check_id) FROM lists) AS current,
                    (SELECT max(finished_at) FROM checks WHERE result = 'ok') AS last_check,
                    (SELECT error FROM checks WHERE finished_at IS NOT NULL
-                    ORDER BY id DESC LIMIT 1) AS error"
+                    ORDER BY id DESC LIMIT 1) AS error,
+                   (SELECT error FROM app_login) AS app_error,
+                   (SELECT failed_since FROM app_login) AS app_failed_since"
             )])
             .await?;
         let row = results.pop().and_then(|mut rows| rows.pop());

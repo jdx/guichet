@@ -61,7 +61,7 @@ One case remains. If a thread is added and another removed within the same few
 seconds, the counts can agree although a thread was skipped. The next full read
 finds it.
 
-The rate limit is shared with other programs. guichet postpones full reads when
+The user's rate limit is shared with their other programs. guichet postpones full reads when
 less than a fifth of the hourly limit is left, and stops until the limit resets
 when less than a twentieth is left. It obeys `Retry-After`, and waits longer
 after each failure, up to 15 minutes.
@@ -84,6 +84,7 @@ database, including notifications from private repositories. See
 | `reports` | The status after the last complete full read, for the status page |
 | `lists` | The last complete full read: every thread it found, in GitHub's order |
 | `catcher` | What the last check left for the next one. Only one row |
+| `app_login` | Whether [the app for lookups](#the-app-for-lookups) can log in, and the user's name on GitHub. Only one row, and never a token |
 
 Seeing the same state twice adds nothing. Two threads about the same issue
 share a subject. A type guichet doesn't know, or an entry without a number, is
@@ -188,11 +189,49 @@ has to make sure that it doesn't:
 
 - `guichet-github` has one operation, which reads a path.
 - `worker/src/host.js` sends the request, with the method fixed to `GET`. It is the
-  only code that uses the token. It sends it to GitHub and doesn't follow
+  only code that uses this token. It sends it to GitHub and doesn't follow
   redirects.
 
 The token is a secret of the Worker. Cloudflare doesn't show it again, but code
 deployed to the Worker can use it.
+
+### The app for lookups
+
+GitHub allows a user 5,000 requests an hour, for all their programs together. A
+[GitHub App of your own](start.md#a-limit-of-its-own) has another limit of at least the same
+size. With one, guichet uses it for everything that it looks up. These were tried with an
+installation token without any permissions:
+
+| Request | Whose login |
+| --- | --- |
+| The notification list | The user's. GitHub refuses it to apps |
+| `/user`, for the user's name | The user's. guichet asks once an hour |
+| Whether the user may push to a repository | The user's. An app only hears about its own permissions. guichet asks only if the user isn't the owner, and nothing else is left to do |
+| Issues, pull requests, discussions, comments and reviews | The app's |
+| Checks, commit statuses, workflow runs, rules and branches | The app's |
+| The search for the user's pull requests | The app's. Searches have a limit of their own, also with the user's login |
+
+- **It can only read what is public,** also where it isn't installed. guichet asks for a token
+  that can read metadata and nothing else, even if the app may do more. So it sees as much as
+  the token for notifications, which can't read private repositories either.
+- **Its token isn't saved.** It lasts for an hour. The Worker gets one from the app's key when it
+  needs one, and keeps it in memory until 5 minutes before the end. Cloudflare can remove the
+  Worker from memory earlier, and then it gets another one.
+- **GitHub ties an `ETag` to the token,** so after a change of tokens the first answer counts
+  as new. `Last-Modified` isn't tied to it. With an app, guichet sends that instead for issues
+  and pull requests, once it is 2 minutes old. Discussions don't have one. It is less exact:
+  if GitHub doesn't count something as a change of the issue, guichet doesn't see it until the
+  next one.
+- **The two limits have separate budgets.** If one is used up, what needs the other goes on.
+  Lookups run after a check, but if catching only waits for the user's limit to reset, they run
+  without one. Every other wait is for lookups too, such as the one after a failed check, because
+  GitHub may have trouble.
+- **If the app can't log in, guichet looks at nothing** and tries again every minute. The page
+  says since when, and why. It never uses the user's limit instead. Catching goes on, because it
+  doesn't need the app.
+
+`worker/src/app.js` is the only code that uses the app's key. It sends the only `POST`, which
+asks for the token. Without an app, everything is read with the user's token.
 
 ## Access to the database
 

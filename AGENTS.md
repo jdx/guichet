@@ -11,7 +11,11 @@ how notifications are read or stored, and
   people and notifications in code, tests, docs, commits and pull requests.
 - **Never change anything on GitHub.** `crates/guichet-github` is the only way to
   GitHub. `worker/src/host.js` sends its requests, with the method fixed to `GET`. It
-  is also the only code that may use the GitHub token. Never print or store a token.
+  is also the only code that may use the user's GitHub token. `worker/src/app.js` logs in
+  as guichet's own GitHub App, which can only read. The one `POST` there asks for its token.
+  Never print or store a token.
+- **Lookups use the app, never the user's own limit instead.** Only what GitHub tells nobody
+  else is read with the user's token. If the app can't log in, the page says so.
 - **`crates/guichet-approve` is the one exception.** It is a separate program with its
   own GitHub App, and marks commits as approved. Nothing else may depend on it. Read
   [docs/approvals](docs/approvals/README.md) before changing it, and never let it

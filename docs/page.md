@@ -13,7 +13,8 @@ shows its first rows, and a line with the number of the others. The page updates
 every minute, and leaves open what you have opened.
 
 If guichet can't be sure that everything is there, a yellow box says what may be missing,
-and the headline says "At least". If the page itself can't be updated, it says that it is
+and the headline says "At least". That is also where it says if
+[guichet's GitHub App](start.md#a-limit-of-its-own) can't log in. If the page itself can't be updated, it says that it is
 old.
 
 ## Open it for yourself

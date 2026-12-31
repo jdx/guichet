@@ -81,6 +81,9 @@ export function doubts(row, now) {
 export function holes(row, now) {
   const { behind = 0, total, failed = 0 } = row.waiting ?? {};
   const found = [];
+  if (row.app_error) {
+    found.push(`guichet's GitHub App can't log in, so guichet can't look at anything new on GitHub. It failed first ${ago(row.app_failed_since, now)}, and the last reason was: ${row.app_error}.`);
+  }
   if (behind >= FIRST_START) {
     const hours = Math.max(1, Math.round(behind / LOOKS_AN_HOUR));
     found.push(

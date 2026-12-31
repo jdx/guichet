@@ -53,8 +53,8 @@ sees that an issue it has was moved, it remembers that. It only relies on its ow
 database if GitHub doesn't show the link, or can't be reached. A link that isn't in
 there can't be claimed then.
 
-The Worker asks, with the token it reads notifications with. That token can't read
-private repositories. So what is private can only be claimed once a notification
+The Worker asks with [the login for lookups](design-catching.md#the-app-for-lookups), which can't
+read private repositories. So what is private can only be claimed once a notification
 about it has arrived.
 
 ## Who is waiting
@@ -63,7 +63,7 @@ The status page lists the issues, pull requests and discussions where someone wa
 the user. No AI is involved:
 
 - **Someone else had the last word,** in a comment, reply or review, or by opening it.
-  The user is whoever the GitHub token belongs to. An agent that answers with the
+  The user is whoever the token for notifications belongs to. An agent that answers with the
   user's account answers for them.
 - **Machines don't count.** These are GitHub Apps, and accounts named in the `MACHINES`
   setting. A new name applies to everything on the list within about 10 minutes. After
@@ -98,7 +98,7 @@ discussion was closed. So a claim that began after the last look, but also after
 ends too.
 
 Looking never gets in the way of catching. It takes at most about 50 requests a minute, and
-less if little of GitHub's hourly limit is left. [What it costs](#what-it-costs) has the
+less if little of the hourly limit is left. [What it costs](#what-it-costs) has the
 details. What is new and what has waited longest take turns. After the first start, it can
 take some hours to go through everything.
 
@@ -144,7 +144,7 @@ the label after its first look, so a new one can be behind the line for some min
 
 The user's own pull requests often send no notification. So the Worker searches for the
 open ones every five minutes, by author. What isn't found anymore leaves the list, unless
-GitHub says that the search was incomplete. The search shows the Worker only what its token
+GitHub says that the search was incomplete. The search shows the Worker only what its login
 can see, so pull requests in private repositories are missing.
 
 ### CI and merging
@@ -210,8 +210,10 @@ GitHub which open ones that branch belongs to. Drafts and those of others are ne
 ### What it costs
 
 This shares each run with [who is waiting](#who-is-waiting), which comes first but
-starts nothing new after half of the requests or half of the time. A third of GitHub's
-hourly limit is left to others and to catching. The Worker spreads the rest over the
+starts nothing new after half of the requests or half of the time. With
+[an app](design-catching.md#the-app-for-lookups), both use its hourly limit, and hardly any of the
+user's. Without one, they share the user's limit with catching and with all other programs. In
+both cases, a third of it stays free. The Worker spreads the rest over the
 hour, up to about 100 requests a minute. If there is a lot to do at once, it may use
 twice its even share, and gets less later.
 

@@ -3,7 +3,7 @@
 //! A notification only says that something happened. Whether someone is waiting for
 //! the user is on GitHub, and the user's own answers never send one.
 
-use crate::budget::{Careful, MOST_REQUESTS};
+use crate::budget::{Lookups, MOST_REQUESTS};
 use crate::work::follow;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
@@ -26,7 +26,7 @@ const MOST_PAGES: i64 = 10;
 ///
 /// `machines` are the names of machines that GitHub takes for people, with commas.
 pub async fn run(
-    github: &Careful<impl GitHub>,
+    github: &Lookups<impl GitHub>,
     store: &Store,
     machines: &str,
     clock: impl Fn() -> Timestamp,
@@ -35,7 +35,7 @@ pub async fn run(
     if due.is_empty() {
         return Ok(());
     }
-    let me = github.me().await?;
+    let me = github.me(store, clock()).await?;
     let people = People::new(&me, machines);
     for at in &due {
         let now = clock();
@@ -149,7 +149,25 @@ impl<'a> People<'a> {
     }
 }
 
-async fn look(github: &impl GitHub, at: &Due, people: &People<'_>, now: Timestamp) -> Result<Look> {
+/// What to send next time, to hear whether anything has changed.
+///
+/// GitHub ties an `ETag` to the token, and an app gets a new one every hour. `Last-Modified`
+/// isn't tied to it, but only knows seconds. So it has to be some time ago, or a change in
+/// the same second would go unnoticed. Discussions have none.
+fn mark(res: &Response, changes_token: bool, now: Timestamp) -> Option<String> {
+    let modified = res.header("last-modified").filter(|modified| {
+        let at = jiff::fmt::rfc2822::parse(modified);
+        changes_token && at.is_ok_and(|at| now.duration_since(at.timestamp()) >= SETTLED)
+    });
+    modified.or(res.header("etag")).map(Into::into)
+}
+
+async fn look(
+    github: &Lookups<impl GitHub>,
+    at: &Due,
+    people: &People<'_>,
+    now: Timestamp,
+) -> Result<Look> {
     let kind = match at.kind.as_str() {
         "Discussion" => "discussions",
         _ => "issues",
@@ -169,7 +187,7 @@ async fn look(github: &impl GitHub, at: &Due, people: &People<'_>, now: Timestam
         _ => read(&res)?,
     };
     let mut state = State {
-        etag: res.header("etag").map(Into::into),
+        etag: mark(&res, github.has_app(), now),
         closed: thing.state != "open",
         mine: thing
             .user
@@ -385,7 +403,7 @@ mod tests {
         /// Run once, and say what was asked for.
         fn run(&self, second: i64) -> Result<Vec<String>> {
             self.fake.requests.borrow_mut().clear();
-            let github = Careful::new(&self.fake, time(second));
+            let github = Lookups::new(&self.fake, None, time(second));
             ready(run(&github, &self.store, self.machines.get(), || {
                 time(second)
             }))?;
@@ -412,6 +430,23 @@ mod tests {
             .iter()
             .map(|(by, at)| format!(r#"{{"user":{},"{name}":"{}"}}"#, user(by), time(*at)));
         format!("[{}]", posts.collect::<Vec<_>>().join(","))
+    }
+
+    #[test]
+    fn a_new_token_can_still_tell_that_nothing_changed() {
+        let headers = |modified: Option<&str>| {
+            let mut headers = vec![("etag", "\"one\"".to_string())];
+            headers.extend(modified.map(|at| ("last-modified", at.into())));
+            Response::new(200, &headers, String::new())
+        };
+        let (tag, date) = ("\"one\"", "Thu, 01 Jan 1970 00:10:00 GMT");
+        let mark = |modified, app, second| mark(&headers(modified), app, time(second)).unwrap();
+        assert_eq!(mark(Some(date), true, 720), date);
+        // Something else can still happen in that second.
+        assert_eq!(mark(Some(date), true, 719), tag);
+        assert_eq!(mark(Some(date), false, 720), tag);
+        assert_eq!(mark(Some("soon"), true, 720), tag);
+        assert_eq!(mark(None, true, 720), tag);
     }
 
     #[test]
