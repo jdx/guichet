@@ -22,6 +22,9 @@ It comes back when someone writes there again. Agents: only do this when the use
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
 cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
+    flag --view help="Apply unanswered, discussions, failures or a named filter from views.toml across repositories" {
+        arg <NAME>
+    }
     flag --kind help="Activity type across repositories: all, issue, discussion, pull_request or workflow" {
         arg <KIND>
     }

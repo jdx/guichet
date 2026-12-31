@@ -22,6 +22,7 @@ import { Host } from "./host.js";
 import { shipPage } from "./ship.js";
 import DIFF from "./diff.js";
 import LIVE from "./live.js";
+import VIEWS from "./saved-views.js";
 import { reportPreview } from "./report-preview.js";
 import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
@@ -36,6 +37,8 @@ const ADVISORIES = "GET /advisories";
 const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /hide": "hide", "POST /unhide": "unhide" };
 /** The name of a pull request, as "Hide" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
+
+const SCRIPTS = { "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS };
 
 export default {
   async scheduled(_controller, env) {
@@ -81,9 +84,9 @@ export default {
           return errorPage(error?.message ?? error, request.cf?.timezone);
         }
       }
-      if ((route === "GET /live.js" || route === "GET /diff.js") && (await isSignedIn(ctx))) {
+      if (Object.hasOwn(SCRIPTS, route) && (await isSignedIn(ctx))) {
         const headers = { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" };
-        return new Response(pathname === "/live.js" ? LIVE : DIFF, { headers });
+        return new Response(SCRIPTS[route], { headers });
       }
       if (Object.hasOwn(TAPS, route) && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });

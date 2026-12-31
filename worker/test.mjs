@@ -549,6 +549,9 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   const page = await fetch(`${signedIn}/`);
   assert.equal(page.status, 200);
   for (const [base, status] of [[url, 401], [signedIn, 200]]) assert.equal(await get(base, "/live.js"), status);
+  assert.equal(await get(url, "/saved-views.js"), 401);
+  const views = await fetch(`${signedIn}/saved-views.js`);
+  assert.equal(await views.text(), await readFile("worker/src/saved-views.js", "utf8"));
   const live = await fetch(`${signedIn}/live.js`);
   assert.equal(await live.text(), await readFile("worker/src/live.js", "utf8"));
   assert.match(live.headers.get("content-type"), /^text\/javascript/);

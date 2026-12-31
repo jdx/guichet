@@ -9,6 +9,7 @@ List public issues and discussions by last update, including ones you never hear
 - **`[REPO]`** — A public repository such as example/widget. Omit for all indexed repositories
 
 ## Flags
+- **`--view <NAME>`** — Apply unanswered, discussions, failures or a named filter from views.toml across repositories
 - **`--kind <KIND>`** — Activity type across repositories: all, issue, discussion, pull_request or workflow
 - **`--owner <OWNER>`** — Only repositories belonging to this account
 - **`--unanswered`** — Only open items with no comments from anyone
