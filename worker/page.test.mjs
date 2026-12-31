@@ -58,7 +58,7 @@ test("the page never claims more than it knows", () => {
 
 test("the headline leads to each list and leaves out what is empty", () => {
   assert.equal(headline(html(STATES.normal)), "5 waiting for you, 5 ready to merge and 1 stuck");
-  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#waiting", "#ready", "#stuck"]);
+  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#waiting", "#ready", "#stuck"]);
   for (const id of ["waiting", "ready", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
   const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
   assert.equal(headline(page), "1 stuck");

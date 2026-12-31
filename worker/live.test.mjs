@@ -36,7 +36,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], ignored: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], work: [], ignored: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -61,7 +61,7 @@ async function visit(t, items, size) {
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -90,6 +90,31 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("filtering and selection follow the subject through a refresh", async (t) => {
+    const world = await visit(t, many(12));
+    const { run, until } = world.tab;
+    const title = 'document.querySelector("#detail h3")?.textContent';
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    assert.equal(await run(title), "Example 2");
+    await run('document.querySelector("#w11 .inspect").click()');
+    world.items = [item(20), ...world.items.map((it) => it.id === 11 ? item(11, { title: "<new>" }) : it)];
+    await until(`${title} === "<new>"`);
+    assert.equal(await run('document.querySelector("#detail new")'), null);
+    await run(`const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true }))`);
+    assert.equal(await run(title), "Example 12");
+    world.ready = [pull(5)];
+    world.work = [{ name: "example/widget#7", url: item(7).url, by: { agent: "helper", session: "abc" }, since: at(NOW) }];
+    await until('!!document.querySelector("#work .inspect")');
+    assert.equal(await run(title), "Example 12");
+    await run(`document.querySelector('nav a[href="#ship"]').click()`);
+    await until(`${title} === "Example 5"`);
+    assert.equal(await run('document.getElementById("filter").value'), "");
+    await run('location.hash = "agents"');
+    await until(`${title} === "example/widget#7"`);
+    assert.match(await run('document.getElementById("detail").textContent'), /helper.*abc.*Placeholder/);
+    assert.equal(await run('document.querySelector("#detail button").disabled'), true);
+  });
+
   test("an update keeps what is open and where the user is", async (t) => {
     const world = await visit(t, many(20));
     const { run, until } = world.tab;
@@ -116,6 +141,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
     world.ready = ready;
     const first = "pr-example/widget#1";
+    await run(`location.hash = "ship"`);
     await until(`!!document.getElementById("${first}")`);
     await run(`document.getElementById("more-ready").open = true; document.getElementById("ready").scrollIntoView()`);
     const before = await run(top(first));
@@ -124,12 +150,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.ok(Math.abs((await run(top(first))) - before) < 1.5, "the row stays in its place");
   });
 
-  test("with two columns, the row under the pointer stays", async (t) => {
+  test("on Ship, the row under the pointer stays", async (t) => {
     const world = await visit(t, many(30), { width: 1200 });
     const { run, until, point } = world.tab;
     const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
     world.ready = ready;
     const read = "pr-example/widget#9";
+    await run(`location.hash = "ship"`);
     await until(`!!document.getElementById("${read}")`);
     await run(`for (const id of ["more-waiting", "more-ready"]) document.getElementById(id).open = true; document.getElementById("${read}").scrollIntoView({ block: "center" })`);
     const left = await run(`document.getElementById("${read}").getBoundingClientRect().left`);
@@ -293,23 +320,23 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.activeElement.closest("[id]").id`), "done");
   });
 
-  test("after a tap, the focus isn't lost behind a closed line", async (t) => {
+  test("after a tap, focus follows the next row into the expanded list", async (t) => {
     const world = await visit(t, many(10));
     const { run, until } = world.tab;
     world.slow = 200;
     await run(`document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()`);
-    // It takes the place of the next row, which is behind the line now.
+    // The enhanced view expands the rest of the list.
     world.items = [item(100), ...world.items];
     await until(`!!document.querySelector("#more-waiting #w7") && !!document.getElementById("w100")`);
-    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w5");
-    assert.equal(await run(`document.getElementById("more-waiting").open`), false);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w7");
+    assert.equal(await run(`document.getElementById("more-waiting").open`), true);
   });
 
   test("after the last row, the focus is on the line where the tap can be taken back", async (t) => {
     const world = await visit(t, many(1));
     const { run, until } = world.tab;
     world.ready = [pull(1)];
-    await until(`!!document.querySelector("#right .row")`);
+    await until(`!!document.querySelector("#ship .row")`);
     await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
     await until(`!document.getElementById("w1")`);
     assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");

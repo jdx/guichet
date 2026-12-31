@@ -22,6 +22,8 @@ function match(from, to) {
     if (from.data !== to.data) from.data = to.data;
     return;
   }
+  // The detail pane belongs to the browser. workspace() updates it after matching.
+  if (from.id === "detail") return;
   // Whether something is open is the user's.
   const isTheirs = (name) => name === "open" && from.nodeName === "DETAILS";
   for (const { name } of [...from.attributes]) {
@@ -111,8 +113,165 @@ async function load(path = "/", body) {
   return { page, title: html.title, at: Date.now() };
 }
 
+// The same HTML works as one long list without JavaScript. With it, the
+// fragment chooses a view and the subject URL keeps selection across refreshes.
+const get = (id) => document.getElementById(id);
+let selected;
+let choices = [];
+
+function describe(button) {
+  const panel = get("detail");
+  panel.hidden = !button;
+  if (!button) {
+    panel.replaceChildren();
+    delete panel.dataset.key;
+    return;
+  }
+  const row = button.parentElement;
+  const link = row.querySelector("a");
+  const excerpt = row.querySelector(".said")?.textContent;
+  const key = JSON.stringify([excerpt, link.href, link.textContent, button.dataset.status, button.dataset.fields]);
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  panel.replaceChildren();
+  const add = (tag, text, parent = panel) => {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    parent.append(element);
+    return element;
+  };
+  add("small", button.dataset.status);
+  add("h3", link.textContent);
+  const list = add("dl", "");
+  for (const [label, value] of Object.entries(JSON.parse(button.dataset.fields))) {
+    if (!value) continue;
+    add("dt", label, list);
+    const date = label === "Since" || label === "Updated";
+    add("dd", date ? new Date(value).toLocaleString() : value, list);
+  }
+  if (excerpt) add("p", excerpt);
+  const open = add("a", "Open on GitHub ↗");
+  open.href = link.href;
+  open.className = "button main";
+  const preview = add("div", "");
+  preview.className = "preview";
+  add("small", "Placeholder", preview);
+  if (row.closest("#agents")) {
+    add("p", "Session activity and current task", preview);
+    add("button", "Open session", preview).disabled = true;
+  } else if (row.closest("#ship, #rest")) {
+    add("p", "Check runs, review threads and stack history", preview);
+  } else {
+    add("p", "Full conversation history", preview);
+    for (const label of ["Delegate", "Snooze"]) add("button", label, preview).disabled = true;
+  }
+}
+
+function select(button) {
+  get("lists").querySelector(".selected")?.classList.remove("selected");
+  button?.parentElement.classList.add("selected");
+  selected = button?.parentElement.querySelector("a").href;
+  describe(button);
+}
+
+function workspace() {
+  const filter = get("filter");
+  if (!filter) return;
+  document.documentElement.classList.add("enhanced");
+  const shipping = ["#ship", "#ready", "#stuck", "#rest"].includes(location.hash);
+  const view = shipping ? "ship" : location.hash === "#agents" ? "agents" : "inbox";
+  for (const tab of root().querySelectorAll("nav a")) {
+    if (tab.hash === "#" + view) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+  const query = filter.value.trim().toLowerCase();
+  const lists = get("lists");
+  lists.classList.toggle("filtering", !!query);
+  let matches = 0;
+  choices = [];
+  for (const group of lists.children) {
+    if (group.id === "no-results") continue;
+    const secondary = ["done", "ignored", "unseen"].includes(group.id);
+    const owner = secondary ? "inbox" : group.id === "rest" ? "ship" : group.id;
+    group.hidden = owner !== view;
+    if (group.hidden) continue;
+    for (const fold of [group, ...group.querySelectorAll("details")]) {
+      if (fold.matches("details") && (!secondary || query)) fold.open = true;
+    }
+    for (const row of group.querySelectorAll(".row, li")) {
+      row.hidden = !!query && !row.textContent.toLowerCase().includes(query);
+      if (row.hidden) continue;
+      matches++;
+      const button = row.querySelector(".inspect");
+      if (button) choices.push(button);
+    }
+  }
+  get("no-results").hidden = !query || matches > 0;
+  select(choices.find((button) => button.parentElement.querySelector("a").href === selected) ?? choices[0]);
+}
+
+function navigate() {
+  if (!get("filter")) return;
+  get("filter").value = "";
+  selected = undefined;
+  workspace();
+  const target = get(location.hash.slice(1));
+  if (target?.matches("h2")) target.scrollIntoView();
+  else scrollTo(0, 0);
+}
+
+addEventListener("hashchange", navigate);
+document.addEventListener("input", (event) => {
+  if (event.target.id === "filter") workspace();
+});
+document.addEventListener("click", (event) => {
+  const tab = event.target.closest("nav a, h1 a");
+  if (tab && tab.hash === location.hash) {
+    event.preventDefault();
+    navigate();
+  }
+  if (event.target.closest("a, form, summary")) return;
+  const button = event.target.closest(".row, li")?.querySelector(".inspect");
+  if (!button) return;
+  select(button);
+  if (matchMedia("(max-width: 800px)").matches) get("detail").scrollIntoView();
+});
+document.addEventListener("keydown", (event) => {
+  const filter = get("filter");
+  if (!filter || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+  if (event.key === "Escape") {
+    filter.value = "";
+    filter.blur();
+    workspace();
+    return;
+  }
+  if (event.target === filter) {
+    if (event.key === "Enter") choices[0]?.parentElement.querySelector("a").focus();
+    return;
+  }
+  if (event.key === "/") {
+    event.preventDefault();
+    filter.focus();
+  }
+  if (!choices.length) return;
+  const current = choices.findIndex((button) => button.parentElement.classList.contains("selected"));
+  if (event.key === "j" || event.key === "k") {
+    event.preventDefault();
+    const next = choices[Math.max(0, Math.min(choices.length - 1, current + (event.key === "j" ? 1 : -1)))];
+    select(next);
+    next.parentElement.querySelector("a").focus({ preventScroll: true });
+    next.parentElement.scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter" && event.target === document.body) {
+    choices[current]?.parentElement.querySelector("a").click();
+  }
+});
+workspace();
+
 function show({ page, title, at }) {
-  inPlace(() => inFocus(() => match(root(), page)));
+  inPlace(() => inFocus(() => {
+    match(root(), page);
+    workspace();
+  }));
   document.title = title;
   updated = at;
   age();
@@ -183,9 +342,9 @@ async function tap(form, path, body, mine, sent) {
  * Undo, because pressing the key again would take back something else.
  */
 function near(form) {
-  const rows = [...root().querySelectorAll(".row")];
+  const rows = [...root().querySelectorAll("#inbox .row")];
   const at = rows.indexOf(form.closest(".row"));
-  const folds = [...root().querySelectorAll("#rest-of-it .fold")].map(({ id }) => id);
+  const folds = [...root().querySelectorAll("#done, #unseen, #ignored, #proof")].map(({ id }) => id);
   if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
   const taken = form.getAttribute("action") === "/ignore" ? "ignored" : "done";
   return [...[...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id), taken, ...folds];

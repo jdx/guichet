@@ -162,11 +162,17 @@ function waitingView(item, now) {
 const itemForm = (path, label, id, title, more = "") =>
   `<form method="post" action="${path}"><input type="hidden" name="item" value="${escape(id)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
 
-function waitingRow({ id, why, title, url, since, meta, text }) {
+// Keep the fields separate so the browser never has to parse a title or a status line.
+function inspect(title, status, fields) {
+  return `<button type="button" class="inspect" aria-label="Details: ${escape(title)}" data-status="${escape(status)}" data-fields="${escape(JSON.stringify(fields))}">›</button>`;
+}
+
+function waitingRow({ id, why, title, url, since, meta, name, by, claim, text }) {
   const said = text ? `<q class="said">${escape(text)}</q>` : "";
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
   const form = (path, label, more) => itemForm(path, label, id, title, more);
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div></div>`;
+  const details = inspect(title, why, { Item: name, From: by, Since: since, Agent: claim?.by.agent, Session: claim?.by.session });
+  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${form("/nothing-to-do", "Done", until)}${form("/ignore", "Ignore")}</div>${details}</div>`;
 }
 
 /** GitHub's notification doesn't say which report it is about, or whether it is still open. */
@@ -216,8 +222,9 @@ function readyView(pull, approvals, now) {
   return { title, name, url, updated, approved, meta: parts.join(" · "), next };
 }
 
-function readyRow({ title, name, url, meta, next }) {
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a></div>`;
+function readyRow({ title, name, url, meta, next, approved, updated }) {
+  const details = inspect(title, "Ready to merge", { Pull: name, Updated: updated, Approved: approved ? "Yes" : "No", Next: next.label });
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a>${details}</div>`;
 }
 
 function stuckView({ name, url, title, why, updated }, now) {
@@ -225,8 +232,8 @@ function stuckView({ name, url, title, why, updated }, now) {
   return { title, name, url, updated, why: `${why.join(", ")}, and nobody has worked on it for ${since}` };
 }
 
-function stuckRow({ name, url, title, why }) {
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span></div>`;
+function stuckRow({ name, url, title, why, updated }) {
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
 }
 
 const pullId = (name) => `pr-${escape(name)}`;
@@ -454,32 +461,47 @@ export function render(row, now, timeZone, nonce, settings = {}) {
 
   const links = (rows) =>
     rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
-  const folds = [];
-  // One that can be taken back, each with its button.
+  let unknown = "";
   const undoable = (id, { text, note, rows }, path, label) => {
     const items = links(rows).map((link, i) => link + itemForm(path, label, rows[i].id, rows[i].title));
-    folds.push(fold(id, text, `<p class="note">${note}</p>${list(items)}`));
+    return fold(id, text, `<p class="note">${note}</p>${list(items)}`);
   };
-  if (done) undoable("done", done, "/undo", "Undo");
-  if (unseen) folds.push(fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`));
+  const removed = done ? undoable("done", done, "/undo", "Undo") : "";
+  const muted = ignored ? undoable("ignored", ignored, "/unignore", "Stop ignoring") : "";
+  let pending = "";
+  if (unseen) unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`);
   if (rest) {
-    const rows = links(rest.rows);
+    const rows = links(rest.rows).map((link, i) => {
+      const { name, title, why, updated } = rest.rows[i];
+      return link + inspect(title, "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
+    });
     if (rest.approvals) rows.push(`<a href="${escape(rest.approvals)}">Everything on the approval page</a>`);
-    folds.push(fold("rest", rest.text, list(rows)));
+    pending = fold("rest", rest.text, list(rows));
   }
-  folds.push(work ? fold("work", work.text, list(links(work.rows)), work.open) : `<p class="note" id="work">Nothing is being worked on.</p>`);
-  if (ignored) undoable("ignored", ignored, "/unignore", "Stop ignoring");
+  const agents = work ? fold("work", work.text, list(links(work.rows).map((link, i) => {
+    const { name, by, since } = work.rows[i];
+    return link + inspect(name, "Claimed", { Item: name, Agent: by.agent, Session: by.session, Since: since });
+  })), work.open) : `<p class="empty" id="work">Nothing is being worked on.</p>`;
   const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
-  folds.push(
-    fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts)),
-  );
+  const checks = fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts));
 
   const old = `<div class="doubt" id="old" role="status" hidden><b>This page is old</b><p>It is from ${escape(seen.time)} and couldn't be updated. What changed after that isn't here.</p><p><a href="/">Load it again</a></p></div>`;
   const linked = headline(seen, (text, id) => `<a href="#${id}">${text}</a>`);
+  const tab = (id, label, total, path) =>
+    `<a href="#${id}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>${label}<span>${number(total)}</span></a>`;
+  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
+  const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
+  const inbox = `<div id="inbox">${section("waiting", "Waiting for you", waits) || empty("No visible items waiting for you.")}</div>`;
+  const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("stuck", "Stuck", halted)}${pending || merge || halted ? "" : empty("No visible pull requests.")}</div>`;
+  const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">A claim stays open even if the session stops.</p></div>`;
   return whole(
     seen.headline,
     nonce,
-    `<div class="top"><b>guichet</b><span id="state">${seen.state}</span></div>${old}${doubt}${wrong}<h1 id="headline">${linked}</h1><div class="cols" id="lists"><div class="waiting" id="left">${section("waiting", "Waiting for you", waits)}</div><div class="pulls" id="right">${section("ready", "Ready to merge", merge)}${section("stuck", "Stuck", halted)}</div><div id="rest-of-it">${folds.join("")}</div></div>`,
+    `<header class="top"><b>guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
+    `<div class="bar"><h1 id="headline">${linked}</h1><input id="filter" type="search" placeholder="Filter this view   /" aria-label="Filter this view"></div>` +
+    `<div class="desk"><div id="lists">${inbox}${ship}${removed}${unknown}${pending}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>` +
+    `<aside id="detail" aria-label="Item details" hidden></aside></div>${checks}` +
+    `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,
   );
 }
 
