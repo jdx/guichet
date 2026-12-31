@@ -239,14 +239,21 @@ impl Code {
                 self.in_line = !self.in_line;
                 continue;
             }
-            let line = text[self.line..at].trim_start();
-            self.in_block ^= line.starts_with("```") || line.starts_with("~~~");
+            self.in_block ^= is_fence(&text[self.line..at]);
             self.in_line = false;
             self.line = at + 1;
         }
         self.seen = text.len();
-        self.in_block || self.in_line
+        self.in_block || self.in_line || is_fence(&text[self.line..])
     }
+}
+
+/// Whether a block of code begins or ends with this line. Only its beginning is looked at.
+fn is_fence(line: &str) -> bool {
+    let line = line.as_bytes();
+    let spaces = line.iter().take(64).take_while(|c| c.is_ascii_whitespace());
+    let line = &line[spaces.count()..];
+    line.starts_with(b"```") || line.starts_with(b"~~~")
 }
 
 /// A text without comments in HTML, which GitHub doesn't show. Bots keep their own data there.
@@ -397,6 +404,10 @@ mod tests {
             ),
         ] {
             assert_eq!(visible_text(text), seen);
+        }
+        for fence in ["~~~", "  ~~~", "```"] {
+            let seen = visible_text(&format!("{fence}<!-- a -->\nbody\n{fence}\n<!-- b -->"));
+            assert_eq!(seen, format!("{fence}<!-- … -->\nbody\n{fence}"));
         }
         let many = format!(
             "`{}`\n~~~\n<!---->\n~~~\n<!---->`<!---->`",
