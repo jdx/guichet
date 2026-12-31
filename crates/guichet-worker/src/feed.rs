@@ -86,7 +86,42 @@ enum Read {
     Found(Page, Vec<Node>),
 }
 
-async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
+// A fresh budget on each scheduled invocation. No probe or second login:
+// the responses we already needed carry the app's GraphQL allowance.
+struct Budget {
+    spare: bool,
+    exhausted: bool,
+}
+
+impl Budget {
+    async fn query(&mut self, github: &impl GitHub, body: Value) -> Result<Value> {
+        let response = github.query(&body.to_string()).await?;
+        let left = response.number("x-ratelimit-remaining");
+        self.exhausted |=
+            response.status == 429 || response.header("retry-after").is_some() || left == Some(0);
+        // Leave half for interactive lookups and webhook deliveries, plus
+        // an hour of normal checks at a conservative six points per page.
+        const RESERVE: i64 = 4 * 60 * 6;
+        self.spare &= left
+            .zip(response.number("x-ratelimit-limit"))
+            .is_some_and(|(left, limit)| left <= limit && left > RESERVE + limit / 2);
+        if response.status != 200 {
+            bail!("GitHub refused the feed request")
+        }
+        let result: Value = serde_json::from_str(&response.body)?;
+        self.spare &= result["errors"].is_null();
+        if result["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().any(|e| e["type"] == "RATE_LIMITED"))
+        {
+            self.exhausted = true;
+            bail!("GitHub rate limited the feed request")
+        }
+        Ok(result)
+    }
+}
+
+async fn read(github: &impl GitHub, scan: &Scan, budget: &mut Budget) -> Result<Read> {
     let (owner, name) = scan.repo.split_once('/').wrap_err("invalid repository")?;
     let (field, enabled) = match scan.kind {
         TopicKind::Issue => ("issues", "hasIssuesEnabled"),
@@ -108,11 +143,7 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
         {latest}}}}}"
     );
     let body = json!({"query":query,"variables":{"owner":owner,"name":name,"after":scan.cursor}});
-    let response = github.query(&body.to_string()).await?;
-    if response.status != 200 {
-        bail!("GitHub refused the feed request")
-    }
-    let mut result: Value = serde_json::from_str(&response.body)?;
+    let mut result = budget.query(github, body).await?;
     if scan.cursor.is_some()
         && result["errors"].as_array().is_some_and(|errors| {
             errors.iter().any(|error| {
@@ -133,11 +164,10 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
             repository(owner:$owner,name:$name){{isPrivate nameWithOwner enabled:{enabled}}}}}"
         );
         let body = json!({"query":query,"variables":{"owner":owner,"name":name}});
-        let response = github.query(&body.to_string()).await?;
-        if response.status != 200 {
-            bail!("GitHub refused the repository settings request")
+        if budget.exhausted {
+            bail!("no GitHub budget for the repository settings request")
         }
-        result = serde_json::from_str(&response.body)?;
+        result = budget.query(github, body).await?;
     }
     let repo = &result["data"]["repository"];
     if repo["isPrivate"] == true
@@ -172,14 +202,22 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
     Ok(Read::Found(page, latest))
 }
 
-async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> {
-    let (page, latest) = match read(github, scan).await? {
+async fn update(
+    github: &impl GitHub,
+    store: &Store,
+    scan: &Scan,
+    budget: &mut Budget,
+) -> Result<()> {
+    let (page, latest) = match read(github, scan, budget).await? {
         Read::Disabled => {
             return store
                 .save_feed(scan, &[], 0, Some(scan.attempted), None)
                 .await;
         }
-        Read::Inaccessible => return store.restart_feed(scan, true).await,
+        Read::Inaccessible => {
+            budget.spare = false;
+            return store.restart_feed(scan, true).await;
+        }
         Read::InvalidCursor => return store.restart_feed(scan, false).await,
         Read::Found(page, latest) => (page, latest),
     };
@@ -219,16 +257,7 @@ async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> 
 }
 
 pub async fn sync(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
-    let mut result = Ok(());
-    if store.needs_catalog(now).await? {
-        match github.repositories().await {
-            Ok(repos) => store.catalog(&repos, now).await?,
-            // Keep working from the last complete listing while it's still fresh.
-            Err(error) => result = Err(error),
-        }
-    }
-    drain(github, store, now, false).await?;
-    result
+    drain(github, store, now, false).await
 }
 
 pub async fn drain(
@@ -238,10 +267,37 @@ pub async fn drain(
     urgent: bool,
 ) -> Result<()> {
     let mut result = Ok(());
-    for scan in store.due_feeds(now, urgent).await? {
-        if let Err(error) = update(github, store, &scan).await {
+    if !urgent && store.needs_catalog(now).await? {
+        match github.repositories().await {
+            Ok(repos) => store.catalog(&repos, now).await?,
+            // Keep working from the last complete listing while it's still fresh.
+            Err(error) => result = Err(error),
+        }
+    }
+    let scans = store.due_feeds(now, urgent).await?;
+    let mut budget = Budget {
+        spare: !urgent && result.is_ok() && (1..=2).contains(&scans.len()),
+        exhausted: false,
+    };
+    for scan in scans {
+        if let Err(error) = update(github, store, &scan, &mut budget).await {
             store.retry_feed(&scan).await?;
             result = Err(error);
+            budget.spare = false;
+        }
+        if budget.exhausted {
+            return result;
+        }
+    }
+    if budget.spare {
+        for scan in store.spare_feed(now).await? {
+            if let Err(error) = update(github, store, &scan, &mut budget).await {
+                store.retry_feed(&scan).await?;
+                return Err(error);
+            }
+            if !budget.spare || budget.exhausted {
+                break;
+            }
         }
     }
     result
@@ -314,6 +370,118 @@ mod tests {
                 json!({"data":{"repository":repository}}).to_string(),
             ))
         }
+    }
+
+    struct Metered {
+        calls: Cell<usize>,
+        remaining: &'static [i64],
+    }
+
+    impl GitHub for Metered {
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("only GraphQL")
+        }
+
+        async fn query(&self, body: &str) -> Result<Response> {
+            let call = self.calls.get();
+            self.calls.set(call + 1);
+            let request: Value = serde_json::from_str(body)?;
+            let repo = request["variables"]["name"].as_str().unwrap();
+            let headers = self.remaining.get(call).map(|left| {
+                [
+                    ("x-ratelimit-limit", "5000".into()),
+                    ("x-ratelimit-remaining", left.to_string()),
+                ]
+            });
+            Ok(Response::new(
+                200,
+                headers.as_ref().map_or(&[], |h| &h[..]),
+                json!({"data":{"repository":{
+                    "enabled":false,"isPrivate":false,"nameWithOwner":format!("example/{repo}")
+                }}})
+                .to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn only_idle_cron_with_headroom_starts_a_second_repository() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let minute = jiff::SignedDuration::from_mins(1);
+        let tick = |remaining, expected| {
+            let store = Store::in_memory().unwrap();
+            let repos = [("example/a".into(), 1), ("example/b".into(), 2)];
+            ready(store.catalog(&repos, now)).unwrap();
+            let app = Metered {
+                calls: Cell::new(0),
+                remaining,
+            };
+            ready(sync(&app, &store, now + minute)).unwrap();
+            assert_eq!(app.calls.get(), expected);
+            // A partial second pair resumes without repeating the first page.
+            ready(sync(&app, &store, now + minute * 2)).unwrap();
+            assert_eq!(app.calls.get(), 4);
+            assert_eq!(
+                ready(store.feed(&FeedRequest::default(), now + minute * 2))
+                    .unwrap()
+                    .coverage
+                    .unwrap()
+                    .included,
+                2
+            );
+        };
+        tick(&[4000; 4], 4);
+        tick(&[], 2);
+        tick(&[4000, 3940], 2);
+        tick(&[4000, 4000, 100], 3);
+        tick(&[0], 1);
+    }
+
+    #[test]
+    fn a_throttled_page_ends_the_batch_without_retrying_settings() {
+        struct Throttled(Cell<usize>);
+        impl GitHub for Throttled {
+            async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+                panic!("only GraphQL")
+            }
+            async fn query(&self, _: &str) -> Result<Response> {
+                self.0.set(self.0.get() + 1);
+                Ok(Response::new(
+                    200,
+                    &[],
+                    r#"{"data":{"repository":null},"errors":[{"type":"RATE_LIMITED"}]}"#.into(),
+                ))
+            }
+        }
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let store = Store::in_memory().unwrap();
+        ready(store.catalog(&[(REPO.into(), 1)], now)).unwrap();
+        let app = Throttled(Cell::new(0));
+        assert!(ready(sync(&app, &store, now + jiff::SignedDuration::from_mins(1))).is_err());
+        assert_eq!(app.0.get(), 1);
+    }
+
+    #[test]
+    fn queued_work_never_borrows_the_spare_slots() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let minute = jiff::SignedDuration::from_mins(1);
+        let repos = [("example/a".into(), 1), ("example/b".into(), 2)];
+        ready(store.catalog(&repos, now)).unwrap();
+        let app = Metered {
+            calls: Cell::new(0),
+            remaining: &[4000; 4],
+        };
+        ready(store.feed(
+            &FeedRequest {
+                repo: Some("example/a".into()),
+                ..Default::default()
+            },
+            now,
+        ))
+        .unwrap();
+        ready(drain(&app, &store, now + minute, true)).unwrap();
+        assert_eq!(app.calls.get(), 2);
     }
 
     #[test]

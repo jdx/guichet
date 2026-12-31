@@ -46,7 +46,8 @@ export default {
       const { owner, name } = JSON.parse(body).variables;
       const page = { totalCount: nodes.length, nodes, pageInfo: { hasNextPage: false } };
       const repository = { enabled: true, isPrivate: false, nameWithOwner: owner + "/" + name, page };
-      return JSON.stringify({ status: 200, headers: [], body: JSON.stringify({ data: { repository } }) });
+      const headers = [["x-ratelimit-limit", "5000"], ["x-ratelimit-remaining", "4000"]];
+      return JSON.stringify({ status: 200, headers, body: JSON.stringify({ data: { repository } }) });
     };
     // One sequential request per cron tick, in a dedicated local Worker.
     const real = Date.now;
@@ -54,7 +55,7 @@ export default {
     try {
       await collect(host, false);
       const tick = { ...counters };
-      if (minute === 999 || minute === 1000 || minute % 1440 === 1439) {
+      if (minute === 499 || minute === 500 || minute % 1440 === 1439) {
         const feed = JSON.parse(await api(host, "/feed", "{}", "{}"));
         tick.feed = { ...feed.coverage, scanning: feed.scanning, entries: feed.entries.length,
           read: counters.read - tick.read, written: counters.written - tick.written };

@@ -19,18 +19,20 @@ for (let day = 0; day < 2; day++) {
     requests.push(tick.graphql);
     if (requests.length > 60) requests.shift();
     peak = Math.max(peak, requests.reduce((a, b) => a + b, 0));
-    if (minute === 999 || minute === 1000 || minute % 1440 === 1439) {
+    if (minute === 499 || minute === 500 || minute % 1440 === 1439) {
       console.log({ minute, ...tick.feed });
       assert.equal(tick.feed.repositories, 1000);
-      assert.equal(tick.feed.included, Math.min(1000, minute));
-      assert.equal(tick.feed.scanning, minute < 1000);
+      assert.equal(tick.feed.included, Math.min(1000, minute * 2));
+      assert.equal(tick.feed.scanning, minute < 500);
+      assert.equal(tick.feed.freshness.overdue, 0);
       assert.equal(tick.feed.entries, 100);
       assert.equal(tick.feed.written, 0);
     }
   }
   console.log({ day: day + 1, ...totals, peakGraphqlPerHour: peak });
   assert.equal(totals.catalogs, 144);
-  assert.ok(totals.graphql >= 2000);
+  assert.equal(totals.graphql, 4000);
+  assert.equal(peak, 240);
   if (day === 1) assert.ok(totals.written < 100_000, "unchanged feeds should stay below 100,000 daily writes");
   assert.ok(totals.read > 0 && totals.written > 0);
 }

@@ -95,6 +95,27 @@ impl Store {
         rows[5].iter().map(parse).collect()
     }
 
+    /// Use two otherwise idle slots for one more repository. Both statements
+    /// run together so concurrent deliveries cannot seed the same lists twice.
+    pub async fn spare_feed(&self, now: Timestamp) -> Result<Vec<Scan>> {
+        let at = now.as_millisecond();
+        let rows = self.db.batch(&[
+            sql!("INSERT OR IGNORE INTO feeds(repo,kind,attempted)
+                  SELECT repo,kind,?1 FROM
+                    (SELECT repo FROM feed_repositories WHERE seed_at<=?1
+                     ORDER BY seed_at,seed_rank,repo LIMIT 1)
+                  CROSS JOIN (SELECT 'issue' AS kind UNION ALL SELECT 'discussion')
+                  WHERE (SELECT checked FROM feed_catalog)>=?1-1200000
+                  AND NOT EXISTS(SELECT 1 FROM feed_wakes)
+                  RETURNING repo,kind,attempted,started,cursor,total,reconciled",at),
+            sql!("UPDATE feed_repositories SET seed_at=NULL WHERE repo IN
+                    (SELECT repo FROM feed_repositories WHERE seed_at<=?1 ORDER BY seed_at,seed_rank,repo LIMIT 1)
+                  AND (SELECT checked FROM feed_catalog)>=?1-1200000
+                  AND NOT EXISTS(SELECT 1 FROM feed_wakes)",at),
+        ]).await?;
+        rows[0].iter().map(parse).collect()
+    }
+
     /// Retry the unfinished page on the next run, including after a timeout.
     pub async fn retry_feed(&self, scan: &Scan) -> Result<()> {
         self.db
