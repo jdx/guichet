@@ -179,11 +179,22 @@ impl PullCopy {
     }
 
     /// Whether this copy answers the request. If not, guichet has to read again.
-    pub fn answers(&self, request: &ReadRequest, now: Timestamp) -> bool {
+    ///
+    /// `rung_at` is when GitHub last said that something changed. Such events come in bursts,
+    /// so a copy that is only some seconds old still answers.
+    pub fn answers(
+        &self,
+        request: &ReadRequest,
+        rung_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> bool {
         // A copy from the future is as wrong as an old one.
         let age = now.duration_since(self.read_at).abs();
         if age < READ_PAUSE {
             return true;
+        }
+        if rung_at.is_some_and(|rung_at| rung_at >= self.read_at) {
+            return false;
         }
         let commit = request.commit.as_deref();
         let lasts = match request.fresh {
@@ -344,7 +355,7 @@ mod tests {
             commit: commit.map(Into::into),
             fresh,
         };
-        let answers = |age: &i64| copy.answers(&request, at(READ + age));
+        let answers = |age: &i64| copy.answers(&request, None, at(READ + age));
         (0..1000).take_while(answers).count() as i64
     }
 
@@ -358,7 +369,16 @@ mod tests {
             commit: None,
             fresh: false,
         };
-        assert!(!running.answers(&request, at(READ - 301)));
+        assert!(!running.answers(&request, None, at(READ - 301)));
+        // Something has changed since, or only before it was read.
+        for (rung, age, answers) in [(0, 9, true), (0, 10, false), (5, 20, false), (-1, 20, true)] {
+            let rung = Some(at(READ + rung));
+            assert_eq!(
+                running.answers(&request, rung, at(READ + age)),
+                answers,
+                "{rung:?} {age}"
+            );
+        }
         for checks in [
             vec![],
             vec![check("SUCCESS", true)],

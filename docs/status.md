@@ -35,6 +35,22 @@ Sure: yes
 
 [The page](page.md) shows this without a command, except for the number of work items.
 
+## Events
+
+If [GitHub sends events](start.md#events), `guichet status` counts those of the last 24 hours, up
+to an hour more or less:
+
+```text
+Events          1280 in the last 24 hours
+  check_run                   1104
+  issue_comment               97
+  pull_request                79
+```
+
+They only say that a pull request has changed. No notification depends on them, so they don't count
+for `Sure`. An unreadable event is one that guichet didn't understand. GitHub shows it as failed on
+the app's page, under **Advanced**.
+
 ## When it isn't sure
 
 If guichet knows of a reason why it could have missed something, `guichet status` says

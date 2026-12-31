@@ -38,6 +38,9 @@ everything is finished could be acted on. So they don't last equally long:
 | Anything else, such as that all checks are finished, that there are none yet, or that it is merged | 10 seconds, for those who ask at the same time |
 | Another newest commit than the one in `--commit` | 10 seconds. Then the command fails, and names the newest commit |
 
+If [GitHub sends events](start.md#events) and one says that something has changed since, a copy
+is used for only 10 seconds.
+
 After that, guichet reads the pull request again before it answers. Nothing makes it read the same
 one twice within 10 seconds. If a commit is new, the second line says that checks and reviews of
 it may still be missing.

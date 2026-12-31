@@ -20,6 +20,8 @@ pub struct Known {
     pub copy: Option<PullCopy>,
     /// The last read failed, and it is too early for another one.
     pub error: Option<String>,
+    /// When GitHub last said that something changed there.
+    pub rung_at: Option<Timestamp>,
 }
 
 /// GitHub doesn't tell capital letters apart here.
@@ -34,11 +36,14 @@ impl Store {
             copy: Option<String>,
             error: Option<String>,
             busy_until: i64,
+            rung_at: Option<i64>,
         }
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT copy, error, busy_until FROM copies WHERE repo = ?1 AND number = ?2",
+                "SELECT copy, error, busy_until, (SELECT max(rung_at) FROM rings r
+                   WHERE r.repo = copies.repo AND what IN ('#' || number, copy ->> '$.head')) AS rung_at
+                 FROM copies WHERE repo = ?1 AND number = ?2",
                 key(repo),
                 number as i64,
             )])
@@ -51,6 +56,7 @@ impl Store {
             // One from another version of guichet may be unreadable. Then it is read again.
             copy: row.copy.and_then(|copy| serde_json::from_str(&copy).ok()),
             error: row.error.filter(|_| row.busy_until > now.as_second()),
+            rung_at: (row.rung_at).map(Timestamp::from_millisecond).transpose()?,
         })
     }
 

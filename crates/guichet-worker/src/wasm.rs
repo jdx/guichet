@@ -3,7 +3,7 @@
 
 use crate::budget::Lookups;
 use crate::pulls::Settings;
-use crate::{catch, copy, look, pulls, work};
+use crate::{catch, copy, event, look, pulls, work};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
@@ -150,6 +150,7 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         let app = Login::app(&host);
         // `None` if another check is running, or GitHub asked for a pause.
         let report = catch::run(Login::user(&host), &store, clock).await?;
+        store.forget_events(clock()).await?;
         let failed = |report: &catch::Report| matches!(report.outcome, Outcome::Failed(_));
         let caught = report.as_ref().is_some_and(|report| !failed(report));
         let went_well = report.is_none_or(|report| !failed(&report) && report.warning.is_none());
@@ -264,6 +265,13 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
             _ => bail!("there is no {path}"),
         }
     };
+    run.await.map_err(thrown)
+}
+
+/// Take an event from GitHub. `worker/src/index.js` has checked its signature.
+#[wasm_bindgen]
+pub async fn happened(host: Host, name: String, body: String) -> Result<(), JsError> {
+    let run = async { event::take(&store(&host).await?, &name, &body, clock()).await };
     run.await.map_err(thrown)
 }
 

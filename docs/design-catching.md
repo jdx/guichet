@@ -244,6 +244,19 @@ GraphQL takes only `POST` too. `worker/src/host.js` sends it nothing but queries
 app's token, which couldn't change anything anyway. Without an app, everything else
 is read with the user's token, and `guichet pr` says that it needs one.
 
+### Events
+
+[Events](start.md#events) are the only thing that GitHub sends by itself, to `POST /events`. Everyone
+can send something there, so guichet checks GitHub's signature first, with a secret that only the app
+and the Worker have. Without a secret, it takes no events.
+
+Of an event, guichet stores only its kind, as a number for each hour. If it is about a
+pull request in a public repository, guichet also keeps its
+name and number and the time, for about an hour, to know which
+[copies](design-work-items.md#a-copy-for-everyone) are old. A check doesn't always name its pull
+request, such as one from a fork, so for checks guichet keeps the commit instead. Catching
+doesn't use events, because GitHub sends none for notifications and doesn't repeat one that failed.
+
 ## Access to the database
 
 The database is bound to the Worker, and there is no other way in. The `guichet`

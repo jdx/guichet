@@ -219,5 +219,6 @@ pub async fn status(store: &Store, now: Timestamp) -> Result<Status> {
         last_check,
         error,
         comparison,
+        events: store.events(now).await?,
     })
 }

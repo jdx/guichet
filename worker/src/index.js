@@ -7,9 +7,12 @@
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
 // page. It and `/pr`, which reads a public pull request, are the only ones that show titles. `/done` and `/ignore` do what the
 // buttons do.
+// `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
+// pull request has changed. `events.js` checks the signature.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { api, check, initSync, report, tapped } from "../build/guichet_worker.js";
+import { api, check, happened, initSync, report, tapped } from "../build/guichet_worker.js";
+import { signed } from "./events.js";
 import { Host } from "./host.js";
 import LIVE from "./live.js";
 import { errorPage, inbox, page, stuckHours } from "./page.js";
@@ -61,6 +64,13 @@ export default {
       }
       if (API.includes(route) && (await hasToken(request, env))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
+      }
+      if (route === "POST /events" && env.WEBHOOK_SECRET) {
+        const event = await signed(request, env.WEBHOOK_SECRET);
+        if (event) {
+          await happened(new Host(env), event.name, event.body);
+          return new Response(null, { status: 204 });
+        }
       }
     } catch (error) {
       return answer(500, { error: String(error?.message ?? error) });

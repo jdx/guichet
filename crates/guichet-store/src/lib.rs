@@ -3,6 +3,7 @@
 mod app;
 mod copies;
 mod database;
+mod events;
 mod items;
 mod pulls;
 mod states;
@@ -23,6 +24,7 @@ pub use copies::Known;
 pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
 pub use database::{Memory, ready};
+pub use events::Ring;
 pub use pulls::{DuePull, Found, Pull, Pulls};
 pub use states::{Due, Look, Reports, State, Unseen, Waiting, WaitingItem};
 pub use status::status;
@@ -39,7 +41,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -54,6 +56,7 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("ignored.sql"),
     include_str!("app.sql"),
     include_str!("copies.sql"),
+    include_str!("events.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.

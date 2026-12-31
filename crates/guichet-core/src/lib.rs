@@ -82,6 +82,25 @@ pub struct Status {
     pub error: Option<String>,
     /// What the independent check found, if it ever ran.
     pub comparison: Option<Comparison>,
+    /// What GitHub sent by itself. `None` if nothing arrived in the last seven days.
+    #[serde(default)]
+    pub events: Option<Events>,
+}
+
+/// The events that arrived in the last 24 hours.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Events {
+    /// The most frequent kind comes first.
+    pub counts: Vec<EventCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EventCount {
+    /// GitHub's name for this kind of event.
+    pub name: String,
+    pub arrived: i64,
+    /// How many of them guichet didn't understand.
+    pub unreadable: i64,
 }
 
 /// What `scripts/independent-check` found when it compared guichet with GitHub.
