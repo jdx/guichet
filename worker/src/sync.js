@@ -11,7 +11,10 @@ export function syncPage({ configured, progress: p, hours, recent }, now = Date.
       <a href="/">Inbox</a><a href="/activity">Activity</a><a href="/sync" aria-current="page">Feed sync</a>
     </nav></header>
     <div class="sync"><div class="bar"><h1>Feed sync</h1><a class="button" href="/sync">Refresh</a></div>
-      ${content}
+      <div class="buttons sync-actions"><button id="sync-pause" hidden>Pause</button>
+        <span id="sync-status" class="note" role="status"></span></div>
+      <div id="sync-snapshot" data-indexed="${p.backfilled}" data-total="${p.repositories}">${content}</div>
+      <script type="module" src="/sync-live.js"></script>
     </div>`, false));
   if (!configured) return page('<p class="doubt">Configure the GitHub App to collect repository activity.</p>');
 

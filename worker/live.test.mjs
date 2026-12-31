@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
+import { syncPage } from "./src/sync.js";
 import { activity } from "./src/activity.js";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
@@ -53,7 +54,11 @@ async function visit(t, items, size) {
     if (request.url === "/syntax.js") {
       return new Response(await readFile(new URL("build/syntax.txt", import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
-    if (["/live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
+    if (request.url === "/sync") {
+      if (world.down) return new Response("offline", { status: 503 });
+      return syncPage({ configured: true, progress: { backfilled: world.indexed, repositories: 9, failed: 0 }, hours: [], recent: 0 });
+    }
+    if (["/sync-live.js", "/live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/ship-status") {
@@ -140,6 +145,23 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("sync refresh shows progress, tolerates failures and can pause", async (t) => {
+    const world = await visit(t, []);
+    world.indexed = 1;
+    const { run, until } = await browser.tab(world.origin + "/sync", { script: FASTER });
+    world.indexed = 3;
+    await until('document.querySelector("#sync-status").textContent.includes("2 more indexed")');
+    world.down = true;
+    await until('document.querySelector("#sync-status").textContent.includes("failed")');
+    await run('document.querySelector("#sync-pause").click()');
+    world.down = false;
+    world.indexed = 4;
+    await sleep(1200);
+    assert.match(await run('document.querySelector(".coverage").textContent'), /3 of 9/);
+    await run('document.querySelector("#sync-pause").click()');
+    await until('document.querySelector("#sync-status").textContent.includes("3 more indexed")');
+  });
+
   test("activity refresh keeps filters, can pause and survives an outage", async (t) => {
     const world = await visit(t, []);
     const path = "/activity?owner=example&kind=issue";

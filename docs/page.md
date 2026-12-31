@@ -329,8 +329,9 @@ keeps the filters. Select **Apply** to see the latest matches again.
 
 ## Feed sync
 
-Select **Feed sync** on the inbox or open `/sync` after signing in. Refresh
-the page for a new snapshot. It reads D1 without calling GitHub. All times are UTC.
+Select **Feed sync** on the inbox or open `/sync` after signing in. The page
+refreshes every minute while visible and shows progress since opening.
+Use **Pause** to hold the snapshot or **Refresh** to reload immediately. It reads D1 without calling GitHub. All times are UTC.
 
 - **Indexing** counts repositories after both initial scans finish. The estimate
   extrapolates from first completions in up to the last hour, starting after

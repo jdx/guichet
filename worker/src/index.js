@@ -15,6 +15,7 @@
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, collect, happened, initSync, refresh, report, tapped } from "../build/guichet_worker.js";
+import SYNC_LIVE from "./sync-live.js";
 import { syncPage } from "./sync.js";
 import { activity } from "./activity.js";
 import { advisories, owners } from "./advisories.js";
@@ -42,7 +43,7 @@ const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "PO
 /** The name of a pull request, as "Hide" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
-const SCRIPTS = { "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX };
+const SCRIPTS = { "GET /sync-live.js": SYNC_LIVE, "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX };
 
 export default {
   async scheduled(_controller, env) {
