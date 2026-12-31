@@ -285,6 +285,18 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(focused), "w3");
   });
 
+  test("after a tap, the focus isn't lost behind a closed line", async (t) => {
+    const world = await visit(t, many(10));
+    const { run, until } = world.tab;
+    world.slow = 200;
+    await run(`document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()`);
+    // It takes the place of the next row, which is behind the line now.
+    world.items = [item(100), ...world.items];
+    await until(`!!document.querySelector("#more-waiting #w7") && !!document.getElementById("w100")`);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w5");
+    assert.equal(await run(`document.getElementById("more-waiting").open`), false);
+  });
+
   test("after the last row, the focus is on the line with Undo", async (t) => {
     const world = await visit(t, many(1));
     const { run, until } = world.tab;
