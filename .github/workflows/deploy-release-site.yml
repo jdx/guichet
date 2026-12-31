@@ -80,10 +80,18 @@ jobs:
             echo "::error::This version has another name or needs a migration. Deploy it by hand, then change .github/release-site.json."
             exit 1
           fi
+      - name: Read which mise communique needs
+        id: mise
+        run: |
+          version=$(sed -nE 's/^min_version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' communique/mise.toml)
+          [[ -n "$version" ]]
+          echo "min=$version" >>"$GITHUB_OUTPUT"
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false
           install: false
+          # It can be younger than the 24 hours that this action waits otherwise.
+          min_version: ${{ steps.mise.outputs.min }}
           working_directory: communique
       - working-directory: communique
         run: mise run build-site
