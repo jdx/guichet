@@ -45,6 +45,7 @@ tools = { "github:wasm-bindgen/wasm-bindgen" = "0.2.131" }
 run = "worker/build.sh"
 
 [tasks.setup-feeds]
+interactive = true
 description = "Set up public repository feeds on a new Cloudflare Worker"
 depends = ["build-worker"]
 tools = { node = "24", "npm:wrangler" = "4.177.0" }

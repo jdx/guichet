@@ -57,6 +57,11 @@ export function install({ dir, account, id, key }, run = spawnSync) {
     const secrets = run("wrangler", ["secret", "bulk", "--name", "guichet"], { ...args, input });
     if (secrets.status !== 0) throw new Error("Worker deployed. Finish the App ID and private key steps in the manual setup.");
     return url;
+  } catch (error) {
+    const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+    throw new Error(error.message + "\nBefore resuming setup in this shell, run:\n"
+      + "export CLOUDFLARE_ACCOUNT_ID=" + quote(account) + "\n"
+      + "export GUICHET_CONFIG_DIR=" + quote(dir));
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -80,7 +85,10 @@ async function main() {
   }
 }
 
-if (import.meta.main) main().catch((error) => {
-  console.error("Setup failed: " + error.message);
+if (import.meta.main) {
+  // EOF can leave a readline question pending when Node exits.
   process.exitCode = 1;
-});
+  main().then(() => { process.exitCode = 0; }).catch((error) => {
+    console.error("Setup failed: " + error.message);
+  });
+}
