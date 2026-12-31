@@ -367,7 +367,14 @@ async fn read_copy(
     clock: &impl Fn() -> Timestamp,
 ) -> Result<Option<PullCopy>> {
     let before = at.facts.as_ref().map(|facts| (&*facts.head, facts.head_at));
+    let began = clock();
     let found = copy::read(github, &at.repo, at.number, before, clock).await;
+    if let Err(err) = &found {
+        let why = format!("{err:#}");
+        store
+            .read_failed(&at.repo, at.number, &why, began, None)
+            .await?;
+    }
     match found.wrap_err("guichet couldn't read what was written")? {
         copy::Found::Pull(copy) => {
             store.save_copy(&at.repo, at.number, &copy, None).await?;
@@ -1970,12 +1977,19 @@ mod tests {
         assert_eq!((state, &*why), (Working, "it changed while guichet looked"));
 
         let world = World::new();
+        let copy = || {
+            let known = ready(world.store.copy("example/widget", 7, time(0))).unwrap();
+            known.copy
+        };
+        world.with_app(0);
+        assert!(copy().is_some());
         world
             .graph
             .replace(json!({ "errors": [{ "message": "Something went wrong" }] }));
-        let (state, why, _) = world.with_app(0);
+        let (state, why, _) = world.with_app(60);
         assert_eq!(state, Working);
         assert!(why.contains("Something went wrong"), "{why}");
+        assert!(copy().is_none(), "nobody gets the copy from before");
 
         // What isn't public is read as before, and isn't copied.
         let world = World::new();

@@ -56,4 +56,6 @@ instead.
 Titles, reviews and comments are written by anyone, and could be written to mislead an agent. A line
 says where they begin, and they are indented, so that none of them can look like a part of the
 answer. guichet leaves out what people don't see on GitHub: comments in HTML, and characters that are
-invisible, turn text around or control the terminal. It never runs anything from a text.
+invisible, turn text around or control the terminal. In code, people do see such a comment. There,
+`<!-- … -->` shows that something is left out, because hidden text could be made to look like code.
+Open the link to read it. guichet never runs anything from a text.

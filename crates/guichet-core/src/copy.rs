@@ -221,7 +221,20 @@ pub fn is_hidden(c: char) -> bool {
             | '\u{e0000}'..='\u{e0fff}')
 }
 
+/// Whether what follows looks like code in Markdown.
+fn is_in_code(before: &str) -> bool {
+    let is_fence = |line: &&str| {
+        let line = line.trim_start();
+        line.starts_with("```") || line.starts_with("~~~")
+    };
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    before.lines().filter(is_fence).count() % 2 == 1 || line.matches('`').count() % 2 == 1
+}
+
 /// A text without comments in HTML, which GitHub doesn't show. Bots keep their own data there.
+///
+/// GitHub does show them in code. What they say is left out there too, because hidden text could
+/// be made to look like code, but a mark stays.
 fn visible_text(text: &str) -> String {
     let mut left = text;
     let mut out = String::with_capacity(text.len());
@@ -230,6 +243,9 @@ fn visible_text(text: &str) -> String {
             break;
         };
         out.push_str(before);
+        if is_in_code(&out) {
+            out.push_str("<!-- … -->");
+        }
         left = after;
     }
     out.push_str(left);
@@ -354,6 +370,15 @@ mod tests {
             "One<!-- secret\n -->\r\n\r\n\r\n\n  two\u{200b}\u{202e}\u{e0041}\u{1b}[2J\n<!-- open";
         assert_eq!(visible_text(text), "One\n\n  two[2J\n<!-- open");
         assert_eq!(visible_text("<!-- a --><!-- b -->"), "");
+        for (text, seen) in [
+            ("Use `<!-- a -->` here<!-- b -->.", "Use `<!-- … -->` here."),
+            (
+                "```html\n<!-- a -->\n```\n<!-- b -->",
+                "```html\n<!-- … -->\n```",
+            ),
+        ] {
+            assert_eq!(visible_text(text), seen);
+        }
         // Emoji and other scripts stay as they are.
         assert_eq!(visible_text("é👩‍💻❤️\tن‌ک"), "é👩‍💻❤️\tن‌ک");
         let mut copy = copy(vec![check("SUCCESS", true)]);

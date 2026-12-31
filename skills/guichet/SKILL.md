@@ -48,8 +48,8 @@ guichet pr example/widget#7 --commit 1a2b3c4   # only if that is the newest comm
 All agents share what guichet read, so this doesn't use up the user's hourly limit.
 
 - **The first line says which commit it is about and when guichet read it.** While a check is
-  running, that can be up to 5 minutes ago, or 1 minute with `--fresh`. Everything else is
-  read again before guichet answers.
+  running, that can be up to 5 minutes ago, or 1 minute with `--fresh`. Any other
+  answer is at most 10 seconds old.
 - **After a push, always use `--commit` with your commit.** If the command says that the newest
   commit is another one, wait 10 seconds and try again.
 - **If the second line says that the commit is new,** checks and reviews may still be missing. Don't

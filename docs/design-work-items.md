@@ -252,7 +252,8 @@ hundreds of comments.
   depends on what it says.
 - **One read runs at a time.** Whoever asks meanwhile waits for it. Only a look can read at the same
   time. A copy never replaces a newer one, and a read that fails doesn't delete one.
-- **A failed read deletes the copy,** and nobody tries again for 10 seconds.
+- **A failed read deletes the copy,** also if it was a look that failed. Nothing that was read before
+  that is saved anymore. After a failed `guichet pr`, nobody tries again for 10 seconds.
 - **Nothing private is stored.** guichet asks for the text and whether the repository is private in
   one request, and drops all of it if it is. That also deletes a copy from before.
 - A copy that nobody has read again for two days is deleted, and one of more than 1.9 MB isn't kept.

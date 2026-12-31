@@ -3,6 +3,7 @@ CREATE TABLE copies (
   -- As it was asked for, in small letters.
   repo       TEXT NOT NULL,
   number     INTEGER NOT NULL,
+  -- When the last read began, in milliseconds, also if it failed. Nothing older is saved.
   read_at    INTEGER,
   -- Until then, nobody else reads it.
   busy_until INTEGER NOT NULL DEFAULT 0,

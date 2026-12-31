@@ -22,7 +22,8 @@ use std::time::Duration;
 const MOST_REQUESTS: u32 = 20;
 /// Nothing new is asked for after that long. The `guichet` command waits for a minute.
 const LONGEST: SignedDuration = SignedDuration::from_secs(20);
-/// Nobody else reads the same pull request meanwhile. The last request can take 30 seconds.
+/// Nobody else reads the same pull request meanwhile. The last request takes at most 30
+/// seconds, with the login.
 const TURN: SignedDuration = SignedDuration::from_secs(60);
 /// GitHub only works out whether something can be merged once someone asks for it.
 const UNTIL_MERGEABLE: Duration = Duration::from_secs(3);
@@ -715,9 +716,8 @@ pub async fn answer(
         Err(err) => {
             let why = format!("{err:#}");
             let until = clock() + READ_PAUSE;
-            store
-                .read_failed(repo, *number, &why, (now, turn), until)
-                .await?;
+            let turn = Some((turn, until));
+            store.read_failed(repo, *number, &why, now, turn).await?;
             bail!("{}", failed(&why));
         }
     }

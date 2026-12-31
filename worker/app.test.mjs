@@ -2,18 +2,37 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createPublicKey, verify } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { glob, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
+import { Host } from "./src/host.js";
 
 const url = process.env.GUICHET_TEST_APP_URL;
 const MINUTE = 60_000;
 const USER = "Bearer made-up-github-token";
 const LOGIN = ["/app/installations", "/app/installations/5/access_tokens"];
+
+test("a query has one time limit, together with the login", async (t) => {
+  // Cloudflare has it, but not every version of Node.js.
+  Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+  let begun;
+  const hangs = new Promise((done) => (begun = done));
+  t.mock.method(globalThis, "fetch", () => {
+    begun();
+    return new Promise(() => {});
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = new Host({ GITHUB_APP_ID: "slow", GITHUB_APP_KEY: key, GITHUB_API: "http://localhost" });
+  const answer = assert.rejects(host.query(JSON.stringify({ query: "query{viewer{login}}" })), /GitHub is too slow/);
+  await hangs;
+  t.mock.timers.tick(30_000);
+  await answer;
+});
 
 test("lookups use the app's login", { skip: !url }, async (t) => {
   const github = new GitHub(3);

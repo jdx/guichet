@@ -90,7 +90,7 @@ impl Store {
         turn: Option<Timestamp>,
     ) -> Result<()> {
         let text = serde_json::to_string(copy)?;
-        let read_at = copy.read_at.as_second();
+        let read_at = copy.read_at.as_millisecond();
         self.db
             .batch(&[
                 // With an error, nobody is reading. It only says when to try again.
@@ -113,7 +113,7 @@ impl Store {
                     turn.map_or(0, Timestamp::as_second),
                 ),
                 sql!(
-                    "DELETE FROM copies WHERE max(coalesce(read_at, 0), busy_until) < ?1",
+                    "DELETE FROM copies WHERE max(coalesce(read_at, 0) / 1000, busy_until) < ?1",
                     (copy.read_at - FORGOTTEN).as_second(),
                 ),
             ])
@@ -121,33 +121,41 @@ impl Store {
         Ok(())
     }
 
-    /// The read that `began` then has failed. The copy from before is gone then, so it can't
-    /// pass for an answer, and nobody tries again before `until`. A copy that someone else has
-    /// read since stays. Nothing happens if the `turn` was over, because someone else has it.
+    /// The read that `began` then has failed. An older copy is gone then, so it can't pass for
+    /// an answer, and none can be saved anymore. A copy that someone else has read since stays.
+    ///
+    /// With a `turn`, that ends too, and nobody tries again before `until`, except if there is
+    /// such a copy.
     pub async fn read_failed(
         &self,
         repo: &str,
         number: u64,
         error: &str,
-        (began, turn): (Timestamp, Timestamp),
-        until: Timestamp,
+        began: Timestamp,
+        turn: Option<(Timestamp, Timestamp)>,
     ) -> Result<()> {
-        self.db
-            .batch(&[sql!(
-                "UPDATE copies SET (error, busy_until, copy, read_at) =
-                   (SELECT ?3, ?4, NULL, NULL WHERE coalesce(copies.read_at, 0) < ?5
-                    UNION ALL
-                    SELECT NULL, 0, copies.copy, copies.read_at
-                    WHERE coalesce(copies.read_at, 0) >= ?5)
+        let began = began.as_millisecond();
+        let mut statements = vec![sql!(
+            "UPDATE copies SET copy = NULL, read_at = ?3
+             WHERE repo = ?1 AND number = ?2 AND coalesce(read_at, 0) < ?3",
+            key(repo),
+            number as i64,
+            began,
+        )];
+        if let Some((turn, until)) = turn {
+            statements.push(sql!(
+                "UPDATE copies SET error = CASE WHEN read_at > ?3 THEN NULL ELSE ?4 END,
+                   busy_until = CASE WHEN read_at > ?3 THEN 0 ELSE ?5 END
                  WHERE repo = ?1 AND number = ?2 AND busy_until = ?6 AND error IS NULL",
                 key(repo),
                 number as i64,
+                began,
                 error,
                 until.as_second(),
-                began.as_second(),
                 turn.as_second(),
-            )])
-            .await?;
+            ));
+        }
+        self.db.batch(&statements).await?;
         Ok(())
     }
 
@@ -205,7 +213,7 @@ mod tests {
         ready(store.save_copy(REPO, 7, &copy(160, "one"), Some(at(220)))).unwrap();
         assert_eq!(known(&store, 161), (Some("one".into()), None));
         assert!(begin(REPO, 162));
-        ready(store.read_failed(REPO, 7, "no", (at(162), at(222)), at(172))).unwrap();
+        ready(store.read_failed(REPO, 7, "no", at(162), Some((at(222), at(172))))).unwrap();
         assert_eq!(known(&store, 171), (None, Some("no".into())));
         assert!(!begin(REPO, 171));
         assert_eq!(known(&store, 172), (None, None));
@@ -221,8 +229,8 @@ mod tests {
             ready(store.save_copy(REPO, 7, &copy(second, title), turn.map(at))).unwrap();
         };
         let fail = |began, turn, until| {
-            let turn = (at(began), at(turn));
-            ready(store.read_failed(REPO, 7, "no", turn, at(until))).unwrap();
+            let turn = Some((at(turn), at(until)));
+            ready(store.read_failed(REPO, 7, "no", at(began), turn)).unwrap();
         };
         // A look saves its copy while someone reads. That read goes on, and then fails.
         assert!(begin(100));
@@ -239,7 +247,7 @@ mod tests {
         // That one took too long, and someone else reads now.
         assert!(begin(270));
         fail(210, 270, 290);
-        assert_eq!(known(&store, 280), (Some("newer".into()), None));
+        assert_eq!(known(&store, 280), (None, None), "it was older");
         assert!(!begin(280));
         // After a failure, a look can read it.
         fail(270, 330, 295);
@@ -247,6 +255,19 @@ mod tests {
         save(291, "again", None);
         assert_eq!(known(&store, 292), (Some("again".into()), None));
         assert!(begin(292));
+
+        // A look that began before a failed read ends after it.
+        fail(292, 352, 310);
+        save(280, "late", None);
+        assert_eq!(known(&store, 305), (None, Some("no".into())));
+        // A look fails. That deletes only what is older, and nobody has to wait.
+        save(320, "one", None);
+        let look = |second| ready(store.read_failed(REPO, 7, "no", at(second), None)).unwrap();
+        look(319);
+        assert_eq!(known(&store, 321).0.as_deref(), Some("one"));
+        look(321);
+        assert_eq!(known(&store, 322), (None, None));
+        assert!(begin(322));
     }
 
     #[test]
@@ -258,6 +279,14 @@ mod tests {
         };
         assert_eq!(save(200, "new").as_deref(), Some("new"));
         assert_eq!(save(100, "old").as_deref(), Some("new"));
+        // The same within a second.
+        let mut late = copy(200, "late");
+        for (millisecond, title) in [(900, "late"), (800, "late")] {
+            late.read_at = Timestamp::from_millisecond(200_000 + millisecond).unwrap();
+            ready(store.save_copy(REPO, 7, &late, None)).unwrap();
+            assert_eq!(known(&store, 201).0.as_deref(), Some(title));
+            late.title = "earlier".into();
+        }
         // It is too long for the database. The copy from before is gone then.
         assert_eq!(save(300, &"x".repeat(LONGEST)), None);
     }

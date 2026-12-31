@@ -50,7 +50,13 @@ export class Host {
    * can't change anything, and guichet has no query that would. */
   async query(body) {
     if (!/^query\b/.test(JSON.parse(body).query)) throw new Error("guichet only reads");
-    return JSON.stringify(await this.#asApp((token) => this.#send("graphql", token, { method: "POST", body })));
+    const answer = this.#asApp((token) => this.#send("graphql", token, { method: "POST", body }));
+    // With the login, and with a second try. Each of them has a limit of its own too.
+    let timer;
+    const late = new Promise((_, fail) => {
+      timer = setTimeout(() => fail(new Error("GitHub is too slow")), TIMEOUT);
+    });
+    return JSON.stringify(await Promise.race([answer, late]).finally(() => clearTimeout(timer)));
   }
 
   async pause(milliseconds) {
