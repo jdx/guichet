@@ -15,14 +15,17 @@ separately from scheduled work.
 
 ## Baseline
 
-With Wrangler 4.177.0, all 100,000 summaries were included at minute 1,000
-(16 hours 40 minutes). One aggregate page returned 100 entries, read 4,523
+Simulated responses report 4,000 of 5,000 GraphQL points remaining so the
+scheduler can use idle slots. With Wrangler 4.177.0, all 100,000 summaries
+were included at minute 500 (8 hours 20 minutes), down from minute 1,000.
+The first 12-hour recheck now fits in day one, so it includes 4,000 queries
+instead of 3,438. One aggregate page returned 100 entries, read 4,526
 rows and wrote none. The rolling peak was 240 GraphQL queries in an hour.
 
 | Simulated day | Catalog listings | GraphQL queries | Rows read | Rows written |
 | --- | ---: | ---: | ---: | ---: |
-| First sync | 144 | 3,438 | 3,528,701 | 515,576 |
-| No changes | 144 | 4,000 | 4,653,534 | 12,144 |
+| First sync | 144 | 4,000 | 4,159,829 | 516,276 |
+| No changes | 144 | 4,000 | 4,659,614 | 12,144 |
 
 Each catalog listing would take ten pages of 100 repositories, or 60 page
 requests per hour. This excludes installation discovery and authentication.
