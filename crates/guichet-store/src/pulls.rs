@@ -390,11 +390,11 @@ impl Store {
     }
 
     /// Look at it again soon, because GitHub said that something has changed that doesn't count as an
-    /// update there. A look that has already begun then doesn't count.
+    /// update there. This always changes `due_at`, so that a look that has already begun doesn't count.
     pub async fn look_again(&self, repo: &str, number: u64, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE pulls SET due_at = ?3 WHERE repo = ?1 AND number = ?2 AND due_at > ?3",
+                "UPDATE pulls SET due_at = ?3 WHERE repo = ?1 AND number = ?2",
                 repo,
                 number as i64,
                 (now + EVENT_SETTLES).as_second(),
@@ -842,12 +842,12 @@ mod tests {
         assert!(due(&store, 2009).is_empty());
         let slow = due(&store, 2010).remove(0);
         assert_eq!((slow.number, due(&store, 2010).len()), (1, 1));
-        // It never makes a look later, and one that has begun doesn't count anymore.
-        ready(store.look_again("example/widget", 1, at(3000))).unwrap();
-        assert_eq!(due(&store, 2010).len(), 1);
-        ready(store.looked_at_pull(&slow, &seen(3000, 100, vec![]), at(5000))).unwrap();
-        ready(store.look_again("example/widget", 1, at(4000))).unwrap();
-        assert_eq!(due(&store, 4010).len(), 1);
+        // That look has begun, and may not have seen what the next event is about.
+        ready(store.look_again("example/widget", 1, at(2011))).unwrap();
+        ready(store.looked_at_pull(&slow, &seen(2010, 100, vec![]), at(5000))).unwrap();
+        assert!(due(&store, 2020).is_empty());
+        let again = due(&store, 2021).remove(0);
+        assert_eq!(again.facts.unwrap().looked_at, at(1000));
     }
 
     #[test]

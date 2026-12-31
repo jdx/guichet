@@ -106,6 +106,8 @@ pub fn wait(
                         first.mergeable.clone_from(&pull.mergeable);
                         first.merge_state.clone_from(&pull.merge_state);
                     }
+                    // The first copy was from a guichet that didn't ask.
+                    first.auto_merge = first.auto_merge.or(pull.auto_merge);
                 }
                 if last
                     .as_ref()
@@ -408,6 +410,26 @@ mod tests {
         let (fake, ended) = run(true, 600, vec![(0, unknown), (30, conflict)]);
         assert!(ended.is_ok());
         assert_eq!(fake.waited, 30);
+    }
+
+    #[test]
+    fn any_ends_when_auto_merge_is_turned_on() {
+        fn auto_merge(is_on: Option<bool>) -> Result<Asked> {
+            let mut asked = read("a", &[])?;
+            if let Asked::Read { pull, .. } = &mut asked {
+                pull.auto_merge = is_on;
+            }
+            Ok(asked)
+        }
+        // The first copy doesn't say it, and finding that out is no change.
+        let answers: Vec<Answer> = vec![
+            (0, || auto_merge(None)),
+            (30, || auto_merge(Some(false))),
+            (60, || auto_merge(Some(true))),
+        ];
+        let (fake, ended) = run(true, 600, answers);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.waited, 60);
     }
 
     #[test]

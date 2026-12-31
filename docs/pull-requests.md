@@ -19,7 +19,7 @@ guichet reads it on GitHub once, and everyone who asks shares the copy. This nee
 everything for a program.
 
 The line with its state says `auto-merge: on` if GitHub merges it by itself once nothing that it
-requires is left, and `auto-merge: unknown` if guichet can't tell. If it is off, there is nothing about it.
+requires is left, and `auto-merge: unknown` if guichet can't tell. If it is off, or the pull request isn't open, there is nothing about it.
 With `--json`, `auto_merge` is `true`, `false` or `null`. On doesn't mean that nobody has to do anything:
 GitHub doesn't merge it with a conflict or a failed check that it requires, and
 [your approval](#what-waits-for-you) can still be missing.
