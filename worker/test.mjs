@@ -350,9 +350,12 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   // GitHub doesn't show it, but the test before this one saved a notification.
   const link = "https://github.com/example/widget/issues/7";
   let run = await guichet("one", "start", link);
-  assert.equal(run.stdout, `Started example/widget#7. It is yours: ${link}\n`);
+  const [started, ...reminder] = run.stdout.split("\n");
+  assert.equal(started, `Started example/widget#7. It is yours: ${link}`);
+  assert.ok(reminder.includes(`    Fixes ${link}`), run.stdout);
   assert.match((await guichet("one", "start", "example/widget#7")).stdout, /already yours/);
   run = await guichet("two", "start", link);
+  assert.doesNotMatch(run.stdout, /Fixes/);
   assert.equal(run.code, 1);
   assert.match(run.stdout, /is taken: claude \(session one\), started/);
 

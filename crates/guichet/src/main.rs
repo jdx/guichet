@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod inbox;
 mod pr;
+mod remind;
 mod session;
 #[cfg(unix)]
 mod socket;
