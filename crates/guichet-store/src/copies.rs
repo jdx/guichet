@@ -99,7 +99,8 @@ impl Store {
                      ON CONFLICT (repo, number) DO UPDATE SET read_at = excluded.read_at,
                        copy = excluded.copy, error = NULL,
                        busy_until = CASE WHEN error IS NULL THEN busy_until ELSE 0 END
-                     WHERE coalesce(read_at, 0) <= excluded.read_at",
+                     WHERE coalesce(read_at, 0) < excluded.read_at
+                       OR read_at = excluded.read_at AND copy IS NOT NULL",
                     key(repo),
                     number as i64,
                     read_at,
@@ -122,7 +123,8 @@ impl Store {
     }
 
     /// The read that `began` then has failed. An older copy is gone then, so it can't pass for
-    /// an answer, and none can be saved anymore. A copy that someone else has read since stays.
+    /// an answer, and none can be saved anymore. One that began at the same time counts as
+    /// older. A copy that someone else has read since stays.
     ///
     /// With a `turn`, that ends too, and nobody tries again before `until`, except if there is
     /// such a copy.
@@ -137,7 +139,7 @@ impl Store {
         let began = began.as_millisecond();
         let mut statements = vec![sql!(
             "UPDATE copies SET copy = NULL, read_at = ?3
-             WHERE repo = ?1 AND number = ?2 AND coalesce(read_at, 0) < ?3",
+             WHERE repo = ?1 AND number = ?2 AND coalesce(read_at, 0) <= ?3",
             key(repo),
             number as i64,
             began,
@@ -258,14 +260,16 @@ mod tests {
 
         // A look that began before a failed read ends after it.
         fail(292, 352, 310);
-        save(280, "late", None);
-        assert_eq!(known(&store, 305), (None, Some("no".into())));
+        for second in [280, 292] {
+            save(second, "late", None);
+            assert_eq!(known(&store, 305), (None, Some("no".into())));
+        }
         // A look fails. That deletes only what is older, and nobody has to wait.
         save(320, "one", None);
         let look = |second| ready(store.read_failed(REPO, 7, "no", at(second), None)).unwrap();
         look(319);
         assert_eq!(known(&store, 321).0.as_deref(), Some("one"));
-        look(321);
+        look(320);
         assert_eq!(known(&store, 322), (None, None));
         assert!(begin(322));
     }
