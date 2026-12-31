@@ -1,5 +1,8 @@
 name: deploy-worker
 
+# Only the job `deploy` has a concurrency group. A run that waits to be confirmed would
+# otherwise keep a newer one from starting, and `replace` could never cancel it.
+# arbitre ignore=concurrency-limits
 on:
   workflow_dispatch:
   push:
@@ -15,21 +18,56 @@ on:
 
 permissions: {}
 
-# A deploy that has started finishes, and only the newest one waits.
-concurrency:
-  group: deploy-worker
-  cancel-in-progress: false
-
 jobs:
+  # The environment can make a deploy wait until someone confirms it. This job is outside of
+  # it, so that it can cancel older runs that have not begun to deploy.
+  replace:
+    if: github.repository == 'jdx/guichet' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      newest: ${{ steps.replace.outputs.newest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: replace
+        run: .github/scripts/replace-waiting.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   deploy:
-    if: github.repository == 'jdx/guichet'
+    needs: replace
+    if: needs.replace.outputs.newest == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # A deploy that has started finishes before the next one begins.
+    concurrency:
+      group: deploy-worker
+      cancel-in-progress: false
+      # An older run that `replace` could not cancel must not push the newest one out of the queue.
+      queue: max
     # Only main can use this environment and its secrets.
     environment: cloudflare
     permissions:
+      actions: read
       contents: read
     steps:
+      - name: Go on only if this is still the newest run
+        # A newer one can have started since `replace` looked, or somebody repeats only this job.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-worker.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number')
+          [[ "$newest" =~ ^[0-9]+$ ]]
+          # GitHub's list can lag behind, so an older run in it means nothing.
+          if ((newest > GITHUB_RUN_NUMBER)); then
+            echo "::error::Run number $newest is newer. Nothing was deployed."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
