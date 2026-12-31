@@ -98,7 +98,8 @@ let kept;
  */
 export async function openReports(env, asked, longest = LONGEST) {
   const key = JSON.stringify([env.GITHUB_APP_ID, env.GITHUB_API, asked]);
-  if (kept?.key === key && Date.now() < kept.until) return kept.found;
+  const known = () => (kept?.key === key && Date.now() < kept.until ? kept.found : undefined);
+  if (known()) return known();
   let timer;
   const late = new Promise((_, fail) => {
     timer = setTimeout(() => fail(new Error("GitHub is too slow")), longest);
@@ -112,6 +113,8 @@ export async function openReports(env, asked, longest = LONGEST) {
   } finally {
     clearTimeout(timer);
   }
+  // Another request can have read more meanwhile. One that was slow or failed doesn't replace that.
+  if (known()?.unread.length < found.unread.length) return known();
   found.at = new Date().toISOString();
   kept = { key, found, until: Date.now() + (found.unread.length ? KEPT_UNREAD : KEPT) };
   return found;

@@ -172,6 +172,33 @@ test("no open report is never the same as one that couldn't be read", async (t) 
   assert.match(why, /needs guichet's GitHub App/);
 });
 
+test("a slow failure doesn't replace what another request has read", async (t) => {
+  const list = "/repos/example/widget/security-advisories";
+  const { env, requests } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 1 })] },
+    [list]: [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+  });
+  const send = globalThis.fetch;
+  let lists = 0;
+  let fail;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (!String(url).includes(list) || lists++) return send(url, options);
+    return new Promise((_, no) => (fail = no));
+  });
+  const repos = [asked("example/widget", 1)];
+  const slow = openReports(env, repos);
+  while (!fail) await new Promise((done) => setTimeout(done, 5));
+  const good = await openReports(env, repos);
+  assert.equal(good.open.length, 1);
+  fail(new Error("reset"));
+  assert.deepEqual(await slow, good);
+  const before = requests.length;
+  assert.deepEqual(await openReports(env, repos), good);
+  assert.equal(requests.length, before);
+});
+
 test("accounts are names, separated by commas", () => {
   assert.deepEqual(owners("Example, example-org,example"), ["example", "example-org"]);
   for (const text of [null, "", "example,", "example/widget", "../user", "a?b", "-a", Array.from({ length: 11 }, (_, n) => `a${n}`).join()]) {
