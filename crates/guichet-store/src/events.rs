@@ -12,7 +12,7 @@ const KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
 const RUNG: SignedDuration = SignedDuration::from_hours(1);
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 
-/// Public pull requests that something has changed on.
+/// Public issues, pull requests and discussions that something has changed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ring {
     pub repo: String,
@@ -151,17 +151,20 @@ mod tests {
     fn an_event_reaches_the_copies_it_is_about() {
         let store = Store::in_memory().unwrap();
         let save = |number: u64, second, head: &str| {
-            let copy = serde_json::from_value(serde_json::json!({
+            let copy: guichet_core::PullCopy = serde_json::from_value(serde_json::json!({
                 "read_at": at(second), "repo": "example/widget", "number": number, "title": "",
                 "url": "", "state": "OPEN", "draft": false, "mergeable": "MERGEABLE",
                 "merge_state": "CLEAN", "review": null, "branch": "topic", "onto": "main",
                 "head": head, "head_at": at(0), "updated_at": at(0), "checks": [], "threads": [],
                 "reviews": [], "comments": [],
-            }));
-            ready(store.save_copy("Example/Widget", number, &copy.unwrap(), None)).unwrap();
+            }))
+            .unwrap();
+            ready(store.save_copy("Example/Widget", number, &copy, None)).unwrap();
         };
         let rung = |number| {
-            let known = ready(store.copy("example/widget", number, at(0))).unwrap();
+            let known =
+                ready(store.copy::<guichet_core::PullCopy>("example/widget", number, at(0)))
+                    .unwrap();
             known.rung.pull.map(Timestamp::as_second)
         };
         let ring = |repo: &str, numbers: &[u64], commit: Option<&str>, second| {
@@ -181,7 +184,7 @@ mod tests {
         ring("example/widget", &[7], None, 115);
         assert_eq!((rung(7), rung(8)), (Some(120), None));
         let of_repo = || {
-            ready(store.copy("example/widget", 8, at(0)))
+            ready(store.copy::<guichet_core::PullCopy>("example/widget", 8, at(0)))
                 .unwrap()
                 .rung
                 .repo

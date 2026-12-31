@@ -6,6 +6,7 @@ mod pr;
 mod session;
 #[cfg(unix)]
 mod socket;
+mod topic;
 mod wait;
 
 use jdx_err::{PanicHook, Renderer};

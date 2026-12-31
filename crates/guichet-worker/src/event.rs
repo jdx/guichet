@@ -1,5 +1,5 @@
-//! GitHub's events. guichet only takes from one which pull requests have changed, and then
-//! reads them itself. So a late, repeated or wrong one can do no harm.
+//! GitHub's events. guichet only takes from one which issues, pull requests and discussions have
+//! changed, and then reads them itself. So a late, repeated or wrong one can do no harm.
 
 use guichet_store::{Ring, Store};
 use jdx_err::{Result, WrapErr};
@@ -9,8 +9,10 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct Event {
     repository: Option<Repository>,
-    pull_request: Option<Pull>,
-    issue: Option<Issue>,
+    pull_request: Option<Numbered>,
+    /// A pull request too, if someone wrote a comment there.
+    issue: Option<Numbered>,
+    discussion: Option<Numbered>,
     check_run: Option<CheckRun>,
     /// The commit that a `status` is about.
     sha: Option<String>,
@@ -24,15 +26,8 @@ struct Repository {
 }
 
 #[derive(Deserialize)]
-struct Pull {
+struct Numbered {
     number: u64,
-}
-
-#[derive(Deserialize)]
-struct Issue {
-    number: u64,
-    /// Only there if it is a pull request.
-    pull_request: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -59,16 +54,15 @@ struct BaseRepository {
     id: u64,
 }
 
-/// The pull requests that an event is about. Empty if it is about something else, or if the
+/// What an event is about. Empty if it is about something else, or if the
 /// repository is private.
 fn rings(body: &str) -> Result<Vec<Ring>> {
     let event: Event = serde_json::from_str(body).wrap_err("the event is unreadable")?;
     let Some(repository) = event.repository.filter(|repository| !repository.private) else {
         return Ok(Vec::new());
     };
-    let issue = event.issue.filter(|issue| issue.pull_request.is_some());
-    let numbers = (event.pull_request.map(|pull| pull.number).into_iter())
-        .chain(issue.map(|issue| issue.number));
+    let subjects = [event.pull_request, event.issue, event.discussion];
+    let numbers = subjects.into_iter().flatten().map(|subject| subject.number);
     let (commit, checked) = match event.check_run {
         Some(run) => (Some(run.head_sha), run.pull_requests),
         None => (event.sha, Vec::new()),
@@ -105,7 +99,7 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn events_name_their_pull_requests() {
+    fn events_name_what_has_changed() {
         let ring = |numbers: &[u64], commit: Option<&str>| {
             vec![Ring {
                 repo: "example/widget".into(),
@@ -113,7 +107,7 @@ mod tests {
                 commit: commit.map(Into::into),
             }]
         };
-        let cases: [(Value, Vec<Ring>); 6] = [
+        let cases: [(Value, Vec<Ring>); 7] = [
             (
                 json!({ "pull_request": { "number": 7 }, "action": "closed" }),
                 ring(&[7], None),
@@ -122,7 +116,8 @@ mod tests {
                 json!({ "issue": { "number": 7, "pull_request": {} } }),
                 ring(&[7], None),
             ),
-            (json!({ "issue": { "number": 7 } }), vec![]),
+            (json!({ "issue": { "number": 7 } }), ring(&[7], None)),
+            (json!({ "discussion": { "number": 7 } }), ring(&[7], None)),
             (
                 json!({ "check_run": { "head_sha": "abc", "pull_requests": [
                     { "number": 8, "base": { "repo": { "id": 1 } } },

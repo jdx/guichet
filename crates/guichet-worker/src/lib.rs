@@ -7,6 +7,7 @@ pub mod copy;
 pub mod event;
 pub mod look;
 pub mod pulls;
+pub mod topic;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 pub mod work;

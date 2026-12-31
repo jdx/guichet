@@ -124,7 +124,7 @@ fn read<T: DeserializeOwned>(
     let body = res.body_mut().read_to_string().wrap_err(broken)?;
     match status {
         200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
-        401 => bail!("the Worker refused the token"),
+        401 => bail!("the Worker refused the token, or is too old for this command"),
         _ => match serde_json::from_str::<Refusal>(&body) {
             Ok(refusal) => bail!("the Worker answered {status}: {}", refusal.error),
             // The Worker sends JSON, so this is likely the proxy, which says what is wrong.

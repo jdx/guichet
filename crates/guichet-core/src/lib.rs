@@ -3,6 +3,7 @@
 mod copy;
 mod pulls;
 mod runs;
+mod topic;
 mod work;
 
 use jiff::{SignedDuration, Timestamp};
@@ -16,6 +17,7 @@ pub use pulls::{
     Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge,
 };
 pub use runs::{RunCheck, WorkflowRun, WorkflowRuns, replaced, workflow_runs_of};
+pub use topic::{TopicAnswer, TopicComment, TopicCopy, TopicKind, TopicRequest};
 pub use work::{
     Claim, Done, DoneRequest, IgnoreRequest, Ignored, InProgress, Item, Link, Start, StartRequest,
     Started, StopRequest, Stopped, Subject, Worker,

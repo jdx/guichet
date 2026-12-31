@@ -1,4 +1,5 @@
-//! Reading a whole pull request with GraphQL, and sharing the copy.
+//! Reading a whole pull request with GraphQL, and sharing the copy. [`crate::topic`] does the same
+//! for issues and discussions, with the parts in here that aren't about pull requests.
 //!
 //! Usually this takes one request, whatever is written there. GraphQL has an hourly limit of its
 //! own. Every page is read, or the read has failed: a check or a finding that is missing must
@@ -6,10 +7,10 @@
 
 use guichet_core::{
     Author, Check, Comment, Link, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest, Review,
-    Thread, is_commit,
+    Rung, Thread, is_commit,
 };
 use guichet_github::GitHub;
-use guichet_store::{Known, Store};
+use guichet_store::{Known, Shared, Store};
 use jdx_err::{Result, WrapErr, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
@@ -32,8 +33,8 @@ const LATE: SignedDuration = SignedDuration::from_secs(12);
 
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
     headRefName baseRefName updatedAt";
-const POST: &str = "databaseId author{login __typename} body url createdAt lastEditedAt";
-const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
+pub(crate) const POST: &str = "databaseId author{login __typename} body url createdAt lastEditedAt";
+pub(crate) const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
 
 /// The lists of a pull request.
 #[derive(Clone, Copy)]
@@ -76,18 +77,18 @@ fn replies(after: &str) -> String {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Page<T> {
-    total_count: usize,
-    page_info: PageInfo,
+pub(crate) struct Page<T> {
+    pub total_count: usize,
+    pub page_info: PageInfo,
     /// GitHub leaves a hole for what it can't show. That is an error here.
-    nodes: Vec<T>,
+    pub nodes: Vec<T>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
+pub(crate) struct PageInfo {
+    pub has_next_page: bool,
+    pub end_cursor: Option<String>,
 }
 
 /// What every answer about a pull request says.
@@ -267,7 +268,7 @@ struct ThreadNode {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PostNode {
+pub(crate) struct PostNode {
     database_id: Option<u64>,
     author: Option<AuthorNode>,
     body: String,
@@ -322,9 +323,17 @@ struct CommentNode {
     post: PostNode,
 }
 
-/// What GitHub shows of a pull request.
-pub(crate) enum Found {
-    Pull(Box<PullCopy>),
+/// What GitHub shows of something.
+pub(crate) enum Found<T> {
+    Copy(Box<T>),
+    Gone(Gone),
+    /// It isn't what was asked for, but a pull request.
+    Pull,
+}
+
+/// Why nothing of it may be shown or stored.
+#[derive(Clone, Copy)]
+pub(crate) enum Gone {
     Private,
     Unknown,
 }
@@ -332,48 +341,63 @@ pub(crate) enum Found {
 /// What an answer says about the pull request.
 enum Answer {
     Pull(Value),
-    Private,
-    Unknown,
+    Gone(Gone),
 }
 
-struct Reader<'a, G, C> {
+pub(crate) struct Reader<'a, G, C> {
     github: &'a G,
     clock: &'a C,
-    repo: &'a str,
-    number: u64,
-    started: Timestamp,
+    pub repo: &'a str,
+    pub number: u64,
+    pub started: Timestamp,
     requests: Cell<u32>,
     /// A later answer said that not everyone can see it anymore.
-    gone: Cell<Option<Found>>,
+    pub gone: Cell<Option<Gone>>,
 }
 
-impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
-    /// Send a query, and get `data`, or `None` if GitHub doesn't find what it is about.
-    async fn ask(&self, query: String, variables: Value) -> Result<Option<Map<String, Value>>> {
-        #[derive(Deserialize)]
-        struct Reply {
-            data: Option<Map<String, Value>>,
-            #[serde(default)]
-            errors: Vec<Problem>,
-            /// Instead of both, if GitHub doesn't answer the query at all.
-            message: Option<String>,
+/// GitHub's answer to a query.
+#[derive(Deserialize)]
+pub(crate) struct Reply {
+    pub data: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub errors: Vec<Problem>,
+    /// Instead of both, if GitHub doesn't answer the query at all.
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Problem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    path: Vec<Value>,
+}
+
+impl Problem {
+    /// GitHub doesn't find all of what `root` asks for, and not only something in it.
+    pub fn is_missing(&self, root: &str) -> bool {
+        self.kind.as_deref() == Some("NOT_FOUND")
+            && self.path.len() <= 2
+            && self.path.first().is_some_and(|part| part == root)
+    }
+}
+
+impl<'a, G: GitHub, C: Fn() -> Timestamp> Reader<'a, G, C> {
+    pub fn new(github: &'a G, repo: &'a str, number: u64, clock: &'a C) -> Self {
+        Self {
+            github,
+            clock,
+            repo,
+            number,
+            started: clock(),
+            requests: Cell::new(0),
+            gone: Cell::new(None),
         }
-        #[derive(Deserialize)]
-        struct Problem {
-            #[serde(rename = "type")]
-            kind: Option<String>,
-            message: String,
-            #[serde(default)]
-            path: Vec<Value>,
-        }
-        impl Problem {
-            /// It is about the whole pull request, and not about something in it.
-            fn is_missing(&self) -> bool {
-                self.kind.as_deref() == Some("NOT_FOUND")
-                    && self.path.len() <= 2
-                    && self.path.first().is_some_and(|part| part == "repository")
-            }
-        }
+    }
+
+    /// Send a query. The answer can say that something is missing.
+    pub async fn send(&self, query: String, variables: Value) -> Result<Reply> {
         self.requests.set(self.requests.get() + 1);
         if self.requests.get() > MOST_REQUESTS {
             bail!("it is too long");
@@ -389,11 +413,16 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
             let why = why.map(|why| format!(": {why}")).unwrap_or_default();
             bail!("GitHub answered {}{why}", res.status);
         }
-        let reply = reply.wrap_err("GitHub's answer is unreadable")?;
+        reply.wrap_err("GitHub's answer is unreadable")
+    }
+
+    /// Send a query, and get `data`, or `None` if GitHub doesn't find what it is about.
+    async fn ask(&self, query: String, variables: Value) -> Result<Option<Map<String, Value>>> {
+        let reply = self.send(query, variables).await?;
         if let Some(problem) = reply.errors.first() {
             // Then everything in it is missing too. Anything else that GitHub doesn't show could
             // be a check or a finding.
-            if reply.errors.iter().any(Problem::is_missing) {
+            if reply.errors.iter().any(|p| p.is_missing("repository")) {
                 return Ok(None);
             }
             bail!("GitHub answered: {}", problem.message);
@@ -418,7 +447,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
             variables["after"] = after.into();
         }
         let Some(mut data) = self.ask(query, variables).await? else {
-            return Ok(Answer::Unknown);
+            return Ok(Answer::Gone(Gone::Unknown));
         };
         public_pull(&mut data)
     }
@@ -428,8 +457,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         let gone = match answer {
             Answer::Pull(pull) if part::<Newest>(&pull)?.head_ref_oid == head => return Ok(pull),
             Answer::Pull(_) => bail!("a new commit was pushed while guichet read it"),
-            Answer::Private => Found::Private,
-            Answer::Unknown => Found::Unknown,
+            Answer::Gone(gone) => gone,
         };
         self.gone.set(Some(gone));
         bail!("it was removed while guichet read it");
@@ -520,25 +548,25 @@ fn public_pull(data: &mut Map<String, Value>) -> Result<Answer> {
     }
     let repository = data.remove("repository").unwrap_or_default();
     let Some(repository) = part::<Option<Repository>>(&repository)? else {
-        return Ok(Answer::Unknown);
+        return Ok(Answer::Gone(Gone::Unknown));
     };
     // The app can see more than the public if it is installed there.
     if repository.is_private {
-        return Ok(Answer::Private);
+        return Ok(Answer::Gone(Gone::Private));
     }
     let mut pull = repository.pull_request;
     if let (Some(pull), Some(id)) = (&mut pull, repository.database_id) {
         pull["repositoryId"] = id.into();
     }
-    Ok(pull.map_or(Answer::Unknown, Answer::Pull))
+    Ok(pull.map_or(Answer::Gone(Gone::Unknown), Answer::Pull))
 }
 
 /// The part of an answer that `T` is about.
-fn part<T: DeserializeOwned>(answer: &Value) -> Result<T> {
+pub(crate) fn part<T: DeserializeOwned>(answer: &Value) -> Result<T> {
     T::deserialize(answer).wrap_err("GitHub's answer has an unexpected form")
 }
 
-fn complete<T>(nodes: Vec<T>, total: usize) -> Result<Vec<T>> {
+pub(crate) fn complete<T>(nodes: Vec<T>, total: usize) -> Result<Vec<T>> {
     if nodes.len() < total {
         bail!("GitHub only listed {} of {total} entries", nodes.len());
     }
@@ -559,25 +587,20 @@ pub(crate) async fn read(
     number: u64,
     before: Option<(&str, Timestamp)>,
     clock: &impl Fn() -> Timestamp,
-) -> Result<Found> {
-    let reader = Reader {
-        github,
-        clock,
-        repo,
-        number,
-        started: clock(),
-        requests: Cell::new(0),
-        gone: Cell::new(None),
-    };
+) -> Result<Found<PullCopy>> {
+    let reader = Reader::new(github, repo, number, clock);
     let found = read_all(&reader, before).await;
     // That isn't a failed read: nothing of it may stay, whoever has read it.
-    reader.gone.take().map_or(found, Ok)
+    reader
+        .gone
+        .take()
+        .map_or(found, |gone| Ok(Found::Gone(gone)))
 }
 
 async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     reader: &Reader<'_, G, C>,
     before: Option<(&str, Timestamp)>,
-) -> Result<Found> {
+) -> Result<Found<PullCopy>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Threads {
@@ -596,8 +619,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     let lists = lists.map(|list| list.page("")).join(" ");
     let pull = match reader.pull(&format!("{HEAD} {lists}"), None).await? {
         Answer::Pull(pull) => pull,
-        Answer::Private => return Ok(Found::Private),
-        Answer::Unknown => return Ok(Found::Unknown),
+        Answer::Gone(gone) => return Ok(Found::Gone(gone)),
     };
     let Newest { head_ref_oid: head } = part(&pull)?;
     let mut about: Head = part(&pull)?;
@@ -653,7 +675,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     let pushed = began.max(Some(about.updated_at)).unwrap_or(read_at);
     let seen = before.filter(|(commit, _)| *commit == head);
     let head_at = seen.map_or(pushed, |(_, at)| at.min(pushed)).min(read_at);
-    Ok(Found::Pull(Box::new(PullCopy {
+    Ok(Found::Copy(Box::new(PullCopy {
         read_at,
         repo: reader.repo.into(),
         repo_id: about.repository_id,
@@ -725,41 +747,48 @@ async fn find(
     if (request.commit.as_deref()).is_some_and(|commit| !is_commit(commit)) {
         bail!("this isn't a commit. It takes at least the first 7 characters of its name");
     }
-    let Link { repo, number, .. } = &link;
+    let answers = |copy: &PullCopy, rung, now| copy.answers(request, rung, now);
+    let read = async |known: Option<&PullCopy>| {
+        let before = known.map(|copy| (&*copy.head, copy.head_at));
+        read(github, &link.repo, link.number, before, clock).await
+    };
+    Ok(match shared(store, &link, clock, answers, read).await? {
+        None => ReadAnswer::Busy,
+        Some(Found::Copy(copy)) => about(*copy, request),
+        Some(Found::Gone(Gone::Private)) => ReadAnswer::Private,
+        Some(Found::Gone(Gone::Unknown) | Found::Pull) => ReadAnswer::Unknown,
+    })
+}
+
+/// Get the copy if it `answers`, or `read` it on GitHub for everyone who asks. `None` if someone
+/// else is reading it now.
+pub(crate) async fn shared<T: Shared>(
+    store: &Store,
+    link: &Link,
+    clock: &impl Fn() -> Timestamp,
+    answers: impl Fn(&T, Rung, Timestamp) -> bool,
+    read: impl AsyncFnOnce(Option<&T>) -> Result<Found<T>>,
+) -> Result<Option<Found<T>>> {
+    let Link { repo, number, .. } = link;
     let now = clock();
     let failed = |why: &str| format!("guichet couldn't read it on GitHub: {why}");
     let Known {
         copy: known,
         error,
         rung,
-    } = store.copy(repo, *number, now).await?;
+    } = store.copy::<T>(repo, *number, now).await?;
     if let Some(error) = error {
         bail!("{}", failed(&error));
     }
-    if let Some(copy) = known
-        .as_ref()
-        .filter(|copy| copy.answers(request, rung, now))
-    {
-        return Ok(about(copy.clone(), request));
+    if known.as_ref().is_some_and(|copy| answers(copy, rung, now)) {
+        return Ok(known.map(|copy| Found::Copy(Box::new(copy))));
     }
     let turn = now + TURN;
     if !store.begin_read(repo, *number, now, turn).await? {
-        return Ok(ReadAnswer::Busy);
+        return Ok(None);
     }
-    let before = known.as_ref().map(|copy| (&*copy.head, copy.head_at));
-    match read(github, repo, *number, before, clock).await {
-        Ok(Found::Pull(copy)) => {
-            store.save_copy(repo, *number, &copy, Some(turn)).await?;
-            Ok(about(*copy, request))
-        }
-        Ok(Found::Private) => {
-            store.forget_copy(repo, *number, clock()).await?;
-            Ok(ReadAnswer::Private)
-        }
-        Ok(Found::Unknown) => {
-            store.forget_copy(repo, *number, clock()).await?;
-            Ok(ReadAnswer::Unknown)
-        }
+    let found = match read(known.as_ref()).await {
+        Ok(found) => found,
         Err(err) => {
             let why = format!("{err:#}");
             let until = clock() + READ_PAUSE;
@@ -767,7 +796,13 @@ async fn find(
             store.read_failed(repo, *number, &why, now, turn).await?;
             bail!("{}", failed(&why));
         }
+    };
+    match &found {
+        Found::Copy(copy) => store.save_copy(repo, *number, &**copy, Some(turn)).await?,
+        Found::Gone(_) => store.forget_copy(repo, *number, clock()).await?,
+        Found::Pull => store.end_read(repo, *number, turn).await?,
     }
+    Ok(Some(found))
 }
 
 fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
@@ -787,6 +822,57 @@ fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
 #[cfg(test)]
 pub(crate) mod example {
     use super::*;
+    use guichet_github::Response;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    /// GitHub that answers with these, one after the other. The last one stays.
+    #[derive(Default)]
+    pub struct Fake {
+        pub replies: RefCell<VecDeque<Value>>,
+        pub asked: RefCell<Vec<Value>>,
+        pub pauses: Cell<u32>,
+        pub status: Cell<u16>,
+    }
+
+    impl Fake {
+        pub fn new(replies: impl IntoIterator<Item = Value>) -> Self {
+            Self {
+                replies: RefCell::new(replies.into_iter().collect()),
+                status: Cell::new(200),
+                ..Self::default()
+            }
+        }
+
+        pub fn set(&self, reply: Value) {
+            *self.replies.borrow_mut() = VecDeque::from([reply]);
+        }
+
+        pub fn count(&self) -> usize {
+            self.asked.borrow().len()
+        }
+    }
+
+    impl GitHub for Fake {
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("this only takes GraphQL")
+        }
+
+        async fn query(&self, body: &str) -> Result<Response> {
+            self.asked.borrow_mut().push(serde_json::from_str(body)?);
+            let mut replies = self.replies.borrow_mut();
+            let reply = match replies.len() {
+                1 => replies[0].clone(),
+                _ => replies.pop_front().unwrap(),
+            };
+            Ok(Response::new(self.status.get(), &[], reply.to_string()))
+        }
+
+        async fn pause(&self, _: Duration) -> Result<()> {
+            self.pauses.set(self.pauses.get() + 1);
+            Ok(())
+        }
+    }
 
     pub fn page(nodes: Value) -> Value {
         let total = nodes.as_array().unwrap().len();
@@ -831,10 +917,7 @@ mod tests {
     use super::example::*;
     use super::*;
     use crate::pulls::APPROVAL_CHECK;
-    use guichet_github::Response;
     use guichet_store::ready;
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
 
     /// 2027-01-15T08:00:00Z
     const START: i64 = 1_800_000_000;
@@ -844,35 +927,14 @@ mod tests {
         Timestamp::from_second(START + second).unwrap()
     }
 
-    /// GitHub that answers with these, one after the other. The last one stays.
-    #[derive(Default)]
-    struct Fake {
-        replies: RefCell<VecDeque<Value>>,
-        asked: RefCell<Vec<Value>>,
-        pauses: Cell<u32>,
-        status: Cell<u16>,
-    }
-
     impl Fake {
-        fn new(replies: impl IntoIterator<Item = Value>) -> Self {
-            Self {
-                replies: RefCell::new(replies.into_iter().collect()),
-                status: Cell::new(200),
-                ..Self::default()
-            }
-        }
-
-        fn set(&self, reply: Value) {
-            *self.replies.borrow_mut() = VecDeque::from([reply]);
-        }
-
-        fn read(&self) -> Result<Found> {
+        fn read(&self) -> Result<Found<PullCopy>> {
             ready(read(self, "example/widget", 7, None, &|| time(0)))
         }
 
         fn copy(&self) -> PullCopy {
             match self.read().unwrap() {
-                Found::Pull(copy) => *copy,
+                Found::Copy(copy) => *copy,
                 _ => panic!("GitHub shows it"),
             }
         }
@@ -880,31 +942,6 @@ mod tests {
         fn problem(&self) -> String {
             let found = self.read().map(|_| "it was read".to_string());
             found.unwrap_or_else(|err| format!("{err:#}"))
-        }
-
-        fn count(&self) -> usize {
-            self.asked.borrow().len()
-        }
-    }
-
-    impl GitHub for Fake {
-        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
-            panic!("this only takes GraphQL")
-        }
-
-        async fn query(&self, body: &str) -> Result<Response> {
-            self.asked.borrow_mut().push(serde_json::from_str(body)?);
-            let mut replies = self.replies.borrow_mut();
-            let reply = match replies.len() {
-                1 => replies[0].clone(),
-                _ => replies.pop_front().unwrap(),
-            };
-            Ok(Response::new(self.status.get(), &[], reply.to_string()))
-        }
-
-        async fn pause(&self, _: Duration) -> Result<()> {
-            self.pauses.set(self.pauses.get() + 1);
-            Ok(())
         }
     }
 
@@ -1114,7 +1151,7 @@ mod tests {
             })
         };
         let found = ready(read(&fake, "example/widget", 7, None, &clock)).unwrap();
-        assert!(matches!(found, Found::Pull(copy) if copy.mergeable == "UNKNOWN"));
+        assert!(matches!(found, Found::Copy(copy) if copy.mergeable == "UNKNOWN"));
         assert_eq!((fake.count(), fake.pauses.get()), (1, 0));
         // GitHub never says it once it is merged.
         let mut merged = with(unknown);
@@ -1264,7 +1301,7 @@ mod tests {
         fake.set(private);
         let asked = ask(&fake, &store, 100, None, false).unwrap();
         assert_eq!(asked, ReadAnswer::Private);
-        let known = || ready(store.copy("example/widget", 7, time(100))).unwrap();
+        let known = || ready(store.copy::<PullCopy>("example/widget", 7, time(100))).unwrap();
         assert!(known().copy.is_none());
         fake.set(json!({ "data": { "repository": null },
             "errors": [{ "type": "NOT_FOUND", "message": "No", "path": ["repository"] }] }));
@@ -1318,7 +1355,7 @@ mod tests {
                 }))
                 .unwrap();
                 assert_eq!(answer, expected);
-                let known = ready(store.copy("example/widget", 7, time(120))).unwrap();
+                let known = ready(store.copy::<PullCopy>("example/widget", 7, time(120))).unwrap();
                 assert!(known.copy.is_none() && known.error.is_none());
             }
         }
@@ -1376,7 +1413,7 @@ mod tests {
         };
         assert_eq!(pull.comments[0].post.body, "Hi");
         // Bots' marks are kept for the lists on the page.
-        let known = ready(store.copy("example/widget", 7, time(0))).unwrap();
+        let known = ready(store.copy::<PullCopy>("example/widget", 7, time(0))).unwrap();
         assert!(
             known.copy.unwrap().comments[0]
                 .post

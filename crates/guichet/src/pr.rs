@@ -152,11 +152,11 @@ fn checks(checks: &[Check], out: &mut Vec<String>) {
 }
 
 /// GitHub's name for something, such as `CHANGES_REQUESTED`.
-fn words(name: &str) -> String {
+pub fn words(name: &str) -> String {
     name.to_lowercase().replace('_', " ")
 }
 
-fn indented(body: &str) -> String {
+pub fn indented(body: &str) -> String {
     if body.is_empty() {
         return "  (nothing that people see)".into();
     }

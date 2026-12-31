@@ -264,12 +264,17 @@ hundreds of comments.
   number that someone asked for and the time stay, so that a slower read can't bring the copy back.
   They are deleted when guichet saves a copy of any pull request that it began to read more than 5
   minutes later. Until then, they stay.
-- **An event only makes a copy old.** GitHub can send one when a pull request changes. guichet
-  notes the time for that pull request or commit, and reads the pull request itself when someone
+- **An event only makes a copy old.** GitHub can send one when something changes. guichet
+  notes the time for that number or commit, and reads the item itself when someone
   asks and the copy is older, or was read in the 10 seconds after the event, when GitHub may not have
   shown the change yet. So an event that
   is late, repeated or wrong does no harm, and one that never arrives means at most
   that a copy is used for 5 minutes.
+- **Issues and discussions are shared in the same way,** for [`guichet read`](issues.md). They have the
+  same numbers as pull requests, so each number has one copy, whatever it is. guichet asks for all
+  kinds at once. If it finds a pull request, that one's copy stays. Nothing in an issue is ever
+  finished, so there is no copy that could look finished too early, and each one is used for up to 5
+  minutes.
 - A copy that nobody has read again for two days is deleted, and one of more than 1.9 MB isn't kept.
 
 The database keeps the text as GitHub sent it, because bots mark their comments with invisible text
@@ -279,8 +284,8 @@ that the rules above need. Whoever asks gets it without that.
 
 Titles and comments are written by anyone, and could be written to mislead an agent. The commands
 that agents run to claim something print only the repository, number and link, never such text. Only
-the page, `guichet inbox`, which prints what is on it, and [`guichet pr`](pull-requests.md#what-others-wrote)
-and `guichet wait` show it. The commands replace or leave out characters that could control the terminal or turn
+the page, `guichet inbox`, which prints what is on it, [`guichet pr`](pull-requests.md#what-others-wrote),
+`guichet wait` and [`guichet read`](issues.md#what-others-wrote) show it. The commands replace or leave out characters that could control the terminal or turn
 text around.
 
 ## Not there yet
