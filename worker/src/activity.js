@@ -133,7 +133,7 @@ export async function activity(params, timeZone, read) {
       `${closed ? "Closed" : "Open"} ${entry.kind.replace("_", " ")}`;
     const count = comments == null ? "" : ` · ${comments} comment${comments === 1 ? "" : "s"}`;
     const previewButton = entry.kind === "workflow" ? "" :
-      `<button class="preview" aria-label="Preview ${escape(repo)}#${number}">Preview</button>`;
+      `<button class="activity-preview-button" aria-label="Preview ${escape(repo)}#${number}">Preview</button>`;
     const receipt = entry.receipt;
     const action = !receipt ? "" : receipt.read ? '<span class="meta">Read</span>'
       : mark([receipt], "Mark read", "Mark " + repo + "#" + number + " read in guichet");

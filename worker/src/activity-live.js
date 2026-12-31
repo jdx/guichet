@@ -157,7 +157,7 @@ if (rows && dialog) {
     } else if (index >= 0 && ["m", "o", "p"].includes(event.key)) {
       event.preventDefault();
       if (event.key === "o") target.click();
-      else target.closest(".row").querySelector(event.key === "m" ? ".read-activity button" : ".preview")?.click();
+      else target.closest(".row").querySelector(event.key === "m" ? ".read-activity button" : ".activity-preview-button")?.click();
     }
   });
 
@@ -167,7 +167,7 @@ if (rows && dialog) {
     loading = undefined;
   });
   rows.addEventListener("click", async event => {
-    const button = event.target.closest(".preview");
+    const button = event.target.closest(".activity-preview-button");
     if (!button || dialog.open) return;
     const link = button.closest(".row").querySelector(".title");
     const label = dialog.querySelector("h3");

@@ -176,8 +176,8 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
 .unread-dot { color: var(--act); font-size: .8em; }
 .read-activity button { font-size: .8rem; }
 :not(.activity-actions) > .read-activity { margin-block: .65rem; }
-.activity .preview { display: none; font-size: .8rem; }
-.activity-ready .activity .preview { display: inline-block; }
+.activity .activity-preview-button { display: none; font-size: .8rem; }
+.activity-ready .activity .activity-preview-button { display: inline-block; }
 .activity .row:has(.title:focus) { box-shadow: inset .2rem 0 var(--act); background: var(--raised); }
 .activity .row .title:focus { outline-offset: 3px; }
 #activity-preview { background: var(--page); color: var(--ink); border: 1px solid var(--line); border-radius: .8rem; width: min(35rem, 85vw); overflow-wrap: anywhere; }
