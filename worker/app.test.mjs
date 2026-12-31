@@ -181,6 +181,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const env = { ...process.env, GUICHET_CONFIG_DIR: dir };
   const reportFile = join(dir, "report.json");
   const report = { overview: "<script>alert(1)</script>", behavior: "Returns zero", tests: "Passed", findings: "None", risks: "Clock skew", rollout: "Revert" };
+  report.walkthrough = [{ file: "cache.rs", side: "new", line: 42, symbol: "age", why: "Prevent underflow", test: "Clock reset" }];
   await writeFile(reportFile, JSON.stringify(report));
   const head = "a".repeat(40);
   const base = "b".repeat(40);
@@ -199,12 +200,14 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const sent = await submit();
   assert.equal(sent.code, 0, sent.stderr);
   assert.match(await ship(), /&#60;script&#62;alert/);
+  assert.match(await ship(), /data-file="cache.rs" data-line="42" data-side="new"/);
   github.pages[path].base.repo.private = true;
   assert.doesNotMatch(await ship(), /&#60;script&#62;alert/);
   assert.equal((await submit()).code, 1);
   github.pages[path].base.repo.private = false;
   github.pages[path].base.sha = "c".repeat(40);
   assert.match(await ship(), /Outdated report/);
+  assert.doesNotMatch(await ship(), /data-file="cache.rs"/);
   assert.equal((await submit()).code, 1);
   github.pages[path].node_id = "PR_other";
   assert.match(await ship(), /No agent report yet/);

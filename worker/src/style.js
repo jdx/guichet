@@ -101,15 +101,23 @@ dd { margin: 0; }
 .change article h3 { margin: 0 0 .4rem; font-size: 1.05rem; }
 .change section p { white-space: pre-wrap; line-height: 1.65; }
 .change .decision { border-left: 3px solid var(--act); background: var(--raised); padding: 1rem; }
+.tour ol { list-style: none; padding: 0; }
+.tour li { margin-top: 1rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 10px; }
+.tour small { color: var(--act); }
+.tour code { display: block; margin: 1rem 0 .4rem; font-size: .9rem; }
+.tour .note { margin-bottom: 0; }
+.excerpt { color: var(--soft); }
+.excerpt pre { color: var(--ink); margin-bottom: .6rem; }
+.focus-line { box-shadow: inset 3px 0 var(--act); }
 .diff h2 { display: flex; justify-content: space-between; gap: 1rem; }
 .diff h2 a { text-transform: none; letter-spacing: normal; }
 .diff summary { position: sticky; top: 0; background: var(--page); }
 .diff details { border-top: 1px solid var(--line); }
 .diff p { color: var(--soft); padding: .75rem 0; }
-.diff pre { margin: 0 0 1rem; overflow: auto; tab-size: 4; font: 13px/1.55 ui-monospace, monospace; background: var(--raised); }
-.diff pre span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
-.diff .addition { background: light-dark(#d9fbe3, #123c29); }
-.diff .deletion { background: light-dark(#ffe3e3, #50232b); }
+.change pre { margin: 0 0 1rem; overflow: auto; tab-size: 4; font: 13px/1.55 ui-monospace, monospace; background: var(--raised); }
+.change pre span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
+.change .addition { background: light-dark(#d9fbe3, #123c29); }
+.change .deletion { background: light-dark(#ffe3e3, #50232b); }
 .diff .hunk { color: var(--act); background: light-dark(#e8eaff, #282846); }
 .preview { margin-top: 1.4rem; padding-top: 1rem; border-top: 1px dashed var(--line); color: var(--soft); }
 .preview p { margin: .5rem 0; }

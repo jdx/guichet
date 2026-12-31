@@ -183,6 +183,14 @@ pub async fn submit(
     {
         bail!("fill in all required report sections");
     }
+    for step in &report.walkthrough {
+        if [&step.file, &step.symbol, &step.why, &step.test]
+            .iter()
+            .any(|s| s.trim().is_empty())
+        {
+            bail!("fill in every walkthrough step");
+        }
+    }
     if serde_json::to_vec(&submission)?.len() > 64 * 1024 {
         bail!("the report exceeds 64 KiB");
     }

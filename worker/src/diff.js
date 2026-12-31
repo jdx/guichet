@@ -39,6 +39,55 @@ async function showChecks() {
 }
 showChecks();
 
+// Only the reviewed patch can supply code. Match changed lines on the indicated
+// side of each hunk, so a deletion cannot point at an unrelated new line.
+function illustrate(file, fold, code) {
+  const steps = [...document.querySelectorAll("#current-report .excerpt")].filter((step) => step.dataset.file === file.filename);
+  if (!steps.length) return;
+  for (const step of steps) step.textContent = "No matching patch line available.";
+  if (!code) return;
+  const lines = [...code.children];
+  let oldLine;
+  let newLine;
+  for (const [index, span] of lines.entries()) {
+    const text = span.textContent;
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (header) {
+      oldLine = Number(header[1]);
+      newLine = Number(header[2]);
+      continue;
+    }
+    if (oldLine === undefined) continue;
+    if (text.startsWith(" ")) {
+      oldLine++;
+      newLine++;
+      continue;
+    }
+    const side = text.startsWith("+") ? "new" : text.startsWith("-") ? "old" : null;
+    if (!side) continue;
+    const number = side === "new" ? newLine++ : oldLine++;
+    for (const step of steps) {
+      if (step.dataset.side !== side || Number(step.dataset.line) !== number) continue;
+      step.replaceChildren();
+      const excerpt = add(step, "pre");
+      let first = index;
+      let last = index;
+      while (first > 0 && first > index - 5 && !lines[first - 1].classList.contains("hunk")) first--;
+      while (last + 1 < lines.length && last < index + 5 && !lines[last + 1].classList.contains("hunk")) last++;
+      for (let i = first; i <= last; i++) {
+        const copy = lines[i].cloneNode(true);
+        if (i === index) copy.classList.add("focus-line");
+        excerpt.append(copy);
+      }
+      add(step, "button", "See in full diff").onclick = () => {
+        fold.open = true;
+        fold.querySelector("summary").focus({ preventScroll: true });
+        span.scrollIntoView({ block: "center" });
+      };
+    }
+  }
+}
+
 let page = 1;
 async function load() {
   next.hidden = true;
@@ -74,6 +123,7 @@ async function load() {
       add(summary, "span", " · " + file.status + "  +" + file.additions + " −" + file.deletions).className = "meta";
       fold.open = files.childElementCount === 1;
       if (!file.patch) {
+        illustrate(file, fold);
         add(fold, "p", "GitHub supplied no text patch for this file.");
         continue;
       }
@@ -90,7 +140,13 @@ async function load() {
           minus++;
         } else if (line.startsWith("@@")) span.className = "hunk";
       }
+      illustrate(file, fold, code);
       if (plus !== file.additions || minus !== file.deletions) add(fold, "p", "The patch looks incomplete. Check Files on GitHub.");
+    }
+    if (!data.more) {
+      for (const step of document.querySelectorAll("#current-report .excerpt")) {
+        if (!step.childElementCount) step.textContent = "No matching patch line available.";
+      }
     }
     page++;
     status.textContent = total ? files.childElementCount + " of " + total + " files" : "No changed files.";

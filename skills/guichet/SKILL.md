@@ -162,11 +162,51 @@ a merge or a separate request. After another push, repeat the review and replace
 report when findings settle again. Update it if later findings or test results change it.
 
 If the CLI or Worker doesn't support reports yet, tell the user the report wasn't submitted.
-Otherwise, write a JSON file outside the checkout
-with plain text fields `overview`, `behavior`, `risks`, `findings`, `tests`, `rollout`, and an optional
-`decision` for the user. Explain tradeoffs, fixes and declined findings, what actually ran,
-what remains untested and how to recover. Keep the submission under 64 KiB. Include only
-public information. Leave out credentials, private context and session transcripts.
+
+Write the report as a **guided code tour** for the person deciding whether to ship.
+Start with the decision they still own, if any. Keep a small fix short. For a larger change,
+follow one real input through the code in the order a reader needs to understand it.
+Group related edits across files. Skip mechanical edits unless they change behavior.
+
+Write a JSON file outside the checkout. Use plain text for these fields.
+
+- `decision` (optional) asks the most important unresolved question and gives the consequence
+  of each choice. Omit it if no decision remains.
+- `overview` names the problem, who encounters it and the intended outcome. In `behavior`,
+  give one concrete input and the result before and after the change.
+- `walkthrough` is an ordered array of stops. At each stop explain what the reader should
+  notice, why this change matters and how it leads to the next one. Name the test that
+  demonstrates it, or say what's untested. Anchor it to one changed line in the reviewed
+  diff. Use the exact repository-relative filename GitHub lists, including the new path
+  for a rename. Use `new` and the head line number for an addition, or `old` and the
+  pre-change line number for a deletion. Count from 1. Guichet inserts the actual patch.
+  Never paste code into the explanation or invent a line number. Use an empty array
+  when there is no meaningful text diff.
+- `risks` describes the most consequential tradeoff, a failure case and who would notice.
+  Explain rejected alternatives or surprising complexity where relevant. Identify
+  assumptions and distinguish possible failures from observed ones.
+- `findings` records fixes and reasons for declining findings. On follow-ups, lead with
+  what changed since the last review if you know that baseline.
+- `tests` lists what ran, the results and gaps. Mention a failing regression test before
+  the fix when observed. Passing CI alone says nothing about coverage.
+- `rollout` covers compatibility, migrations, deployment order and what a revert would
+  leave behind, as applicable.
+
+Example stop in `walkthrough`:
+
+```json
+{
+  "file": "src/cache.rs",
+  "symbol": "age",
+  "side": "new",
+  "line": 42,
+  "why": "Clamping the age to zero avoids underflow after a clock reset. The expiry check now treats that entry as fresh until the clock catches up.",
+  "test": "clock_moves_backwards checks a five-minute rollback. A large forward jump is untested."
+}
+```
+
+Keep the submission under 64 KiB. Include only public information. Leave out credentials,
+private context and session transcripts.
 
 ```bash
 revision=$(guichet report example/widget#7)

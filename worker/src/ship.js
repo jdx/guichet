@@ -1,14 +1,26 @@
 import { escape, githubIcon, respond, whole } from "./page.js";
 
+function walkthrough(steps, stale) {
+  if (!steps?.length) return "";
+  const stops = steps.map(({ file, symbol, line, side, why, test }, i) => {
+    const path = escape(file);
+    const excerpt = stale ? "" : `<div class="excerpt" data-file="${path}" data-line="${line}" data-side="${side}">Excerpt unavailable until the file loads.</div>`;
+    return `<li><small>Step ${i + 1} of ${steps.length}</small><h3>${escape(symbol)}</h3>
+      <p>${escape(why)}</p><code>${path} · ${side} line ${line}</code>${excerpt}
+      <p class="note">Verification · ${escape(test)}</p></li>`;
+  });
+  return `<section class="tour"><h3>Code tour</h3><ol>${stops.join("")}</ol></section>`;
+}
+
 function account(saved, head, base) {
   if (!saved) return '<p class="note">No agent report yet.</p>';
   const stale = saved.head !== head || saved.base !== base;
   const fields = [
-    ["decision", "Decision needed"], ["overview", "Overview"], ["behavior", "Behavior changes"],
+    ["decision", "Decision needed"], ["overview", "Overview"], ["behavior", "Behavior changes"], ["walkthrough"],
     ["risks", "Risks and tradeoffs"], ["findings", "Review findings"], ["tests", "Test evidence"], ["rollout", "Rollout and recovery"],
   ];
   const sections = fields.filter(([key]) => saved.report[key]).map(([key, label]) =>
-    `<section class="${key}"><h3>${label}</h3><p>${escape(saved.report[key])}</p></section>`
+    key === "walkthrough" ? walkthrough(saved.report.walkthrough, stale) : `<section class="${key}"><h3>${label}</h3><p>${escape(saved.report[key])}</p></section>`
   ).join("");
   const stamp = `<p class="note">Submitted ${escape(saved.submitted.replace("T", " ").replace(/(:\d\d)(?:\.\d+)?Z$/, "$1 UTC"))} · Base ${escape(saved.base.slice(0, 8))} · Head ${escape(saved.head.slice(0, 8))}</p>`;
   return stale

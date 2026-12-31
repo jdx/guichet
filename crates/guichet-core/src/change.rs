@@ -12,6 +12,26 @@ pub struct ChangeReport {
     pub tests: String,
     pub rollout: String,
     pub decision: Option<String>,
+    #[serde(default)]
+    pub walkthrough: Vec<Step>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub file: String,
+    pub symbol: String,
+    pub side: Side,
+    pub line: std::num::NonZeroU32,
+    pub why: String,
+    pub test: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Old,
+    New,
 }
 
 #[derive(Serialize, Deserialize)]

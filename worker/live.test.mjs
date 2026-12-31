@@ -41,7 +41,11 @@ async function visit(t, items, size) {
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, async () => ({
-        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account" } },
+        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", walkthrough: [
+          { file: "<img>", side: "new", line: 11, symbol: "render", why: "Escape HTML", test: "Browser" },
+          { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
+          { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
+        ] } },
         pull: { title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
     }
@@ -118,7 +122,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
       return Response.json({
         head: "abcdef123", base: "base" + request.page, total: 3, more: true,
         files: [
-          { filename: "<img>", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+<script>" },
+          { filename: "<img>", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +0,0 @@\n-old\n@@ -9,1 +10,2 @@\n context\n+<script>" },
           { filename: "new", previous_filename: "old", status: "renamed", additions: 0, deletions: 0 },
         ],
       });
@@ -133,7 +137,11 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.getElementById("checks")?.textContent.includes("2 failed · 0 pending · 3 open review threads")');
     assert.deepEqual(requests, [{ pull: "example/widget#7", page: 1 }]);
     assert.equal(await run('document.querySelector(".diff .addition").textContent.trim()'), "+<script>");
-    assert.equal(await run('document.querySelector(".diff img, .diff script")'), null);
+    assert.equal(await run('document.querySelector(".diff img, .diff script, .tour img, .tour script")'), null);
+    assert.deepEqual(await run('[...document.querySelectorAll(".tour .focus-line")].map(s => s.textContent.trim())'), ["+<script>", "-old"]);
+    assert.match(await run('document.querySelector(".tour li:last-child .excerpt").textContent'), /No matching/);
+    await run('document.querySelector(".diff details").open = false; document.querySelector(".tour button").click()');
+    assert.equal(await run('document.querySelector(".diff details").open'), true);
     assert.match(await run('document.querySelector(".diff").textContent'), /old → new.*no text patch/);
     await run('document.querySelector(".diff > button").click()');
     await until('document.querySelector(".diff").textContent.includes("Reload")');
