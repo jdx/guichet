@@ -315,8 +315,7 @@ pub async fn api(
             "/pr" => {
                 let app = needed_app(&host)?;
                 let settings = settings_in(&env);
-                let check = settings.approval_check;
-                let answer = copy::answer(&app, &store, &request(&body)?, check, clock).await?;
+                let answer = copy::answer(&app, &store, &request(&body)?, &settings, clock).await?;
                 let site = Asked::new(host);
                 let approval =
                     approval::of(&answer, &app, &store, &site, &settings, clock()).await?;

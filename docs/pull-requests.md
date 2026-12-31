@@ -66,6 +66,59 @@ a while, the command tries again for 10 minutes.
 Your Worker has to be at least as new as the command. With one that is too old, the command says so
 and fails.
 
+## Watching it until it needs something
+
+Once a pull request is finished, a check can still fail, someone can write, or it can get a conflict.
+`--until-needed` waits for that, for days if it has to:
+
+```bash
+guichet wait example/widget#7 --until-needed --since 2026-01-31T12:00:00Z
+```
+
+It ends when:
+
+- a check fails, except those that you leave out with `--except`
+- the pull request conflicts with its base branch
+- a bot writes a review or a comment with findings, or opens or answers a review thread
+- someone else than you writes a comment or a review, approves, or edits what they wrote
+- the pull request is merged or closed
+
+The first lines say why it ended, and then comes what `guichet pr` shows, with only the texts that are
+new. In `--json`, the reasons are in `why`.
+
+It doesn't end when a check starts or passes, or when a bot says that it has started, how far it is or
+that it found nothing. guichet can't always tell. A review by a bot that it doesn't know counts as one
+with findings. A plain comment by a bot only counts if it has a heading that review bots use for
+findings.
+
+**For the first start, use `--since` with the time in the line `Commit … read …` of the answer that you
+read last.** Then it also ends at once for what has happened between that answer and the start. That
+includes the last 10 seconds before the answer, because GitHub can show something late. A conflict that
+is there at the start always counts then, because GitHub doesn't say since when there is one. Without
+`--since`, nothing that is there at the start counts, and the command names it.
+
+**To go on after it has ended, use the `--since` and `--shown` that it prints.** `--shown` names what it
+has shown and what `--since` alone would count again, such as a conflict that has to stay for now. So
+nothing ends it twice, and what GitHub shows a few seconds late is still new. The texts after the reasons
+can include one from those seconds that you have seen. In `--json`, both are in
+`again`.
+
+**A push doesn't end it.** It goes on with the new commit, and a check that fails there counts even if it
+failed before. But it doesn't say when everything has passed. For that, run `guichet wait` with
+`--commit` too. With both `--until-needed` and `--commit`, the command only makes sure that it begins
+with your commit.
+
+It takes 7 days at most, or what you give with `--timeout`, and exits with 1 then. It also exits with 1
+if it can't reach your Worker or GitHub for an hour, because nobody watches the pull request anymore then.
+At the start, that takes only 2 minutes. `--any` can't be used with it.
+
+It has to know which words are yours, so your Worker needs [`GITHUB_TOKEN`](start.md) for this. Without it,
+the command says so and fails.
+
+It asks your Worker once a minute. That reads the pull request on GitHub again when
+[GitHub says that something has changed](start.md#events), and otherwise every 5 minutes. There is no event
+for a conflict, so the command can notice one about 6 minutes late, or later if GitHub is slow to work it out.
+
 ## What waits for you
 
 If only [your approval](approvals/README.md) is missing, `guichet pr` and `guichet wait` show the link

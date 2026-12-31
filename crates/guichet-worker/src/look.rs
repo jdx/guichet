@@ -139,7 +139,7 @@ impl<'a> People<'a> {
         user.is_some_and(|user| self.is_my_name(&user.login))
     }
 
-    fn is_machine(&self, who: &str) -> bool {
+    pub fn is_machine(&self, who: &str) -> bool {
         self.machines.iter().any(|m| who.eq_ignore_ascii_case(m))
     }
 

@@ -1,6 +1,6 @@
 ---
 name: guichet
-description: Claim a GitHub issue, pull request or discussion before working on it, read a whole issue or discussion, read a pull request's checks, reviews and comments, wait until they are finished, and see who is waiting for the user on GitHub, with the direct link to whatever the user has to approve. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need to read an issue or a discussion, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, when a pull request or a deployment waits for the user's approval, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
+description: Claim a GitHub issue, pull request or discussion before working on it, read a whole issue or discussion, read a pull request's checks, reviews and comments, wait until they are finished, watch it until it needs something, and see who is waiting for the user on GitHub, with the direct link to whatever the user has to approve. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need to read an issue or a discussion, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, when a pull request or a deployment waits for the user's approval, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
 ---
 
 # guichet
@@ -121,6 +121,29 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
 - **A check that only holds pull requests**, such as until a release is out, never finishes by work.
   Leave it out with `--except NAME`, which can be repeated.
 - **After every push, start a new one** with the new commit.
+
+### Watch it until it is merged
+
+Once the pull request is finished and you have handled everything, keep watching it in the background:
+
+```bash
+guichet wait example/widget#7 --until-needed --since TIME
+```
+
+TIME is the one in the line `Commit … read …` of the answer that you read last, so nothing in between is
+missed. It ends when a check fails, when there is a conflict, when a bot writes findings, when
+someone else than the user writes something, or when the pull request is merged or closed. The first
+lines say why.
+
+- **Handle what it ended for, then start it again with the `--since` and `--shown` that it prints.** The time in
+  the line `Commit … read …` is only for the first start. If the pull request was merged or closed,
+  don't start it again.
+- **If there is a conflict that you can't solve,** tell the user, and start it again too. It doesn't
+  end for the same one twice, unless there is a new commit.
+- **A push doesn't end it,** so don't start a second one. It doesn't say when all checks have
+  passed. For that, still use `guichet wait` with `--commit`.
+- **With exit code 1, nobody watches anymore:** guichet couldn't be reached for a long time, or 7 days are
+  over. Read the message, and start it again.
 
 ## When something waits for the user's approval
 

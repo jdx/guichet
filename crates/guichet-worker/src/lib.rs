@@ -9,6 +9,7 @@ pub mod deploys;
 pub mod event;
 pub mod feed;
 pub mod look;
+mod needs;
 mod over;
 pub mod pulls;
 pub mod topic;
