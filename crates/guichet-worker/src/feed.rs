@@ -12,15 +12,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub async fn answer(store: &Store, mut request: FeedRequest, now: Timestamp) -> Result<Feed> {
-    if let Some(kind) = &request.kind {
-        if request.repo.is_some()
+    if let Some(kind) = &request.kind
+        && (request.repo.is_some()
             || !matches!(
                 kind.as_str(),
                 "all" | "issue" | "discussion" | "pull_request" | "workflow"
-            )
-        {
-            bail!("use kind all, issue, discussion, pull_request or workflow without a repository");
-        }
+            ))
+    {
+        bail!("use kind all, issue, discussion, pull_request or workflow without a repository");
     }
     if let Some(repo) = &mut request.repo {
         repo.make_ascii_lowercase();
