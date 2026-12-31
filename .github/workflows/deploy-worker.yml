@@ -60,7 +60,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           newest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-worker.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number')
-          if [[ "$newest" != "$GITHUB_RUN_NUMBER" ]]; then
+          [[ "$newest" =~ ^[0-9]+$ ]]
+          # GitHub's list can lag behind, so an older run in it means nothing.
+          if ((newest > GITHUB_RUN_NUMBER)); then
             echo "::error::Run number $newest is newer. Nothing was deployed."
             exit 1
           fi
