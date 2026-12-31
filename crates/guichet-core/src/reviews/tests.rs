@@ -116,6 +116,14 @@ fn marks_in_a_thread_are_counted_outside_of_code() {
         assert_eq!(in_thread(&body), 1, "{body}");
         assert_eq!(hidden_lines(&body).count(), 2, "{body}");
     }
+    // This isn't a fence outside of a list.
+    for text in ["    ```", "\t~~~"] {
+        let fence = text.trim();
+        let body = format!("{mark}\n\n{text}\n\n{fence}\n{mark}\n{fence}\n");
+        assert_eq!(in_thread(&body), 1, "{body}");
+    }
+    let list = format!("- One:\n\n    ```\n    code\n    ```\n\n{mark}");
+    assert_eq!(in_thread(&list), 1);
     assert_eq!(in_thread(&format!("```\n{mark}")), 0);
     let indented = mark.replace("<!--", "    <!--");
     assert_eq!(in_thread(&format!("Text.\n\n{indented}")), 0);

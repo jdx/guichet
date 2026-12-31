@@ -27,19 +27,30 @@ pub fn hidden_lines(body: &str) -> impl Iterator<Item = &str> {
     shown.map(|(line, _)| line)
 }
 
-/// The lines that aren't empty, and whether each is in a block of code or begins or ends one.
+/// The lines that aren't empty, and whether each may be in a block of code or begin or end one.
+///
+/// A fence that is indented by four columns or more is one in a list, but text elsewhere.
+/// Telling them apart takes all of Markdown, so this reads the text both ways.
 fn lines(body: &str) -> impl Iterator<Item = (&str, bool)> {
-    let mut code: Option<Fence> = None;
+    let (mut in_list, mut elsewhere) = (None, None);
     let lines = body.lines().map(str::trim_end);
     lines.filter(|line| !line.is_empty()).map(move |line| {
-        let was_code = code.is_some();
-        match (&code, Fence::of(line)) {
-            (Some(open), Some(fence)) if open.is_closed_by(&fence) => code = None,
-            (None, Some(fence)) if fence.can_open() => code = Some(fence),
-            _ => {}
-        }
-        (line, was_code || code.is_some())
+        let shallow = Fence::of(line).filter(|fence| fence.indent < 4);
+        // Both have to see every line.
+        let is_code = is_code(&mut in_list, Fence::of(line)) | is_code(&mut elsewhere, shallow);
+        (line, is_code)
     })
+}
+
+/// Whether a line is code if `open` began before it. `fence` is what the line is.
+fn is_code<'a>(open: &mut Option<Fence<'a>>, fence: Option<Fence<'a>>) -> bool {
+    let was_code = open.is_some();
+    match (&open, fence) {
+        (Some(begun), Some(fence)) if begun.is_closed_by(&fence) => *open = None,
+        (None, Some(fence)) if fence.can_open() => *open = Some(fence),
+        _ => {}
+    }
+    was_code || open.is_some()
 }
 
 fn is_mark(line: &str, name: &str) -> bool {
