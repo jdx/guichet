@@ -2,7 +2,7 @@
 
 Run `mise run test-feed-scale` from the repository root. It builds the real
 Worker and starts a separate local entry point with a disposable D1 database.
-Use `GUICHET_TEST_PORT` to change the default port of 19871. Let it finish
+It takes a free port, or the one in `GUICHET_TEST_PORT`. Let it finish
 before editing the Worker so Wrangler won't reload it mid-run.
 
 The test advances a simulated clock by a minute for each call to the feed

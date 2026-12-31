@@ -25,7 +25,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const github = new GitHub(120);
   github.pages["/user"] = { login: "me", type: "User" };
   const lists = () => github.requests.filter((r) => r.path === "/notifications");
-  const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
+  const server = await github.listen(process.env.GUICHET_TEST_GITHUB);
   t.after(() => server.close());
 
   // Cloudflare starts it every minute, and it isn't always time for a check.
@@ -418,7 +418,7 @@ async function guichetAt(address, session, ...args) {
 
 test("two sessions don't get the same work", { skip: !url }, async (t) => {
   const github = new GitHub(0);
-  const server = await github.listen(process.env.GUICHET_TEST_GITHUB_PORT);
+  const server = await github.listen(process.env.GUICHET_TEST_GITHUB);
   t.after(() => server.close());
 
   // GitHub doesn't show it, but the test before this one saved a notification.
