@@ -1,7 +1,8 @@
-//! GitHub's events. guichet only takes from one which issues, pull requests and discussions have
+//! Signed workflow completions update the main branch inbox directly.
+//! For other events, guichet tracks which issues, pull requests and discussions have
 //! changed, and then reads them itself. So a late, repeated or wrong one can do no harm.
 
-use guichet_store::{Ring, Store};
+use guichet_store::{Completion, Ring, Store};
 use jdx_err::{Result, WrapErr};
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -117,6 +118,72 @@ fn rings(event: Event) -> Vec<Ring> {
     }]
 }
 
+#[derive(Deserialize)]
+struct WorkflowEvent {
+    action: String,
+    repository: Repository,
+    workflow_run: WorkflowRun,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    id: u64,
+    workflow_id: u64,
+    name: Option<String>,
+    event: String,
+    head_branch: Option<String>,
+    head_repository: Option<BaseRepository>,
+    status: String,
+    conclusion: Option<String>,
+    run_number: u64,
+    run_attempt: u64,
+    updated_at: Timestamp,
+}
+
+fn completion(body: &str) -> Result<Option<Completion>> {
+    let WorkflowEvent {
+        action,
+        repository,
+        workflow_run: run,
+    } = serde_json::from_str(body).wrap_err("the workflow event is unreadable")?;
+    // A pull request can also have a head branch called main.
+    if action != "completed"
+        || run.status != "completed"
+        || repository.private
+        || run.head_branch.as_deref() != Some("main")
+        || !matches!(
+            run.event.as_str(),
+            "push" | "schedule" | "workflow_dispatch"
+        )
+        || run
+            .head_repository
+            .is_none_or(|head| head.id != repository.id)
+    {
+        return Ok(None);
+    }
+    let Some(result) = run.conclusion else {
+        jdx_err::bail!("the completed workflow has no conclusion")
+    };
+    Ok(Some(Completion {
+        repo: repository.full_name.to_ascii_lowercase(),
+        repository_id: repository.id,
+        workflow: run.workflow_id,
+        number: run.run_number,
+        run: run.id,
+        attempt: run.run_attempt,
+        updated: run.updated_at,
+        name: run
+            .name
+            .map(|s| guichet_core::visible_line(&s))
+            .unwrap_or_else(|| format!("Workflow {}", run.workflow_id)),
+        failed: match result.as_str() {
+            "failure" | "timed_out" | "startup_failure" | "action_required" => true,
+            "success" | "neutral" | "skipped" | "cancelled" | "stale" => false,
+            _ => jdx_err::bail!("the workflow conclusion is unknown"),
+        },
+    }))
+}
+
 fn event(body: &str) -> Result<Event> {
     serde_json::from_str(body).wrap_err("the event is unreadable")
 }
@@ -124,6 +191,16 @@ fn event(body: &str) -> Result<Event> {
 /// Take an event whose signature is right. One that guichet doesn't understand is counted
 /// too, and then an error, so that GitHub shows it as failed. Return whether to wake the feed queue.
 pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Result<bool> {
+    if name == "workflow_run" {
+        let completed = completion(body);
+        store
+            .event(name, completed.as_ref().ok().map(|_| &[][..]), now)
+            .await?;
+        if let Some(run) = completed? {
+            store.workflow_completed(&run).await?;
+        }
+        return Ok(false);
+    }
     let event = event(body);
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
     let auto_merge = event.as_ref().ok().and_then(auto_merge);
@@ -288,6 +365,57 @@ mod tests {
             .events
             .unwrap();
         assert_eq!(events.counts[0].arrived, 2);
+    }
+
+    #[test]
+    fn latest_public_main_workflow_completion_wins() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let mut body = json!({"action":"completed","repository":{"id":1,"full_name":"Example/Widget","private":false},
+            "workflow_run":{"id":10,"name":"Build","workflow_id":5,"head_branch":"main","head_repository":{"id":1},
+              "event":"schedule","status":"completed","run_number":2,"run_attempt":1,"conclusion":"failure",
+              "updated_at":now}});
+        let send =
+            |body: &Value| ready(take(&store, "workflow_run", &body.to_string(), now)).unwrap();
+        let failures = || ready(store.workflow_failures(now)).unwrap();
+        send(&body);
+        ready(store.catalog(&[("example/widget".into(), 1)], now)).unwrap();
+        assert!(failures().is_empty());
+        for (path, bad) in [
+            ("/repository/private", json!(true)),
+            ("/repository/id", json!(2)),
+            ("/workflow_run/head_branch", json!("feature")),
+            ("/workflow_run/head_repository/id", json!(2)),
+            ("/workflow_run/event", json!("pull_request")),
+            ("/action", json!("requested")),
+            ("/workflow_run/status", json!("in_progress")),
+        ] {
+            let mut other = body.clone();
+            *other.pointer_mut(path).unwrap() = bad;
+            send(&other);
+            assert!(failures().is_empty(), "{path}");
+        }
+        send(&body);
+        send(&body);
+        assert_eq!(failures().len(), 1);
+        let old = body.clone();
+        body["workflow_run"]["run_attempt"] = json!(2);
+        body["workflow_run"]["conclusion"] = json!("success");
+        send(&body);
+        send(&old);
+        assert!(failures().is_empty());
+        body["workflow_run"]["run_number"] = json!(3);
+        body["workflow_run"]["run_attempt"] = json!(1);
+        body["workflow_run"]["conclusion"] = json!("timed_out");
+        send(&body);
+        assert_eq!(failures().len(), 1);
+        ready(store.catalog(
+            &[("example/widget".into(), 2)],
+            Timestamp::from_second(1).unwrap(),
+        ))
+        .unwrap();
+        send(&old);
+        assert!(failures().is_empty());
     }
 
     #[test]

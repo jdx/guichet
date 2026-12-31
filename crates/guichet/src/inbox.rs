@@ -14,6 +14,7 @@ struct Inbox {
     problems: Vec<String>,
     /// An older Worker doesn't have it.
     deployments: Option<List>,
+    failures: Option<List>,
     waiting: Waiting,
     ready: Ready,
     /// An older Worker doesn't have it, and counts these in `rest`.
@@ -161,6 +162,17 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
             if let Some(next) = &row.next {
                 out.line(4, &format!("{}: {}", next.label, next.url));
             }
+        });
+    }
+
+    if let Some(failures) = &inbox.failures {
+        if !failures.rows.is_empty() {
+            out.heading("Failed workflows on main");
+        }
+        out.list(failures, all, |out, row| {
+            out.line(2, &row.title);
+            out.line(4, row.meta());
+            out.line(4, &row.url);
         });
     }
 
@@ -399,6 +411,14 @@ mod tests {
             ),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn failed_workflow_has_a_link() {
+        let mut answer = answer();
+        answer["failures"] = json!({"rows":[{"title":"Build","name":"example/widget","meta":"example/widget · main","url":"https://github.com/example/widget/actions/runs/1/attempts/1"}]});
+        let shown = text(answer, false).unwrap();
+        assert!(shown.contains("Failed workflows on main\n  Build\n    example/widget · main\n    https://github.com/example/widget/actions/runs/1/attempts/1"));
     }
 
     #[test]

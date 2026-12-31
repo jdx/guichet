@@ -190,6 +190,8 @@ less than 10 seconds old. This is optional too.
    **Status**. The token for lookups still can't read more than what is public.
    For discussions, set **Discussions** to **Read-only** too, and subscribe to **Discussion** and
    **Discussion comment**. For changes to an issue itself, subscribe to **Issues**.
+   For [failed workflows on main](page.md#failed-workflows-on-main), set **Actions** to
+   **Read-only** and subscribe to **Workflow run**.
 4. GitHub asks you to accept the new permissions. Then install the app on the public
    repositories that you want events from. No others send any.
 
