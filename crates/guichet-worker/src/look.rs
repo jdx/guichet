@@ -197,6 +197,7 @@ async fn look(
     let thing: Thing = match res.status {
         304 => return Ok(Look::Unchanged),
         404 | 410 | 451 => return Ok(Look::Hidden),
+        403 if is_private(github, at, &res).await? => return Ok(Look::Hidden),
         _ => read(&res)?,
     };
     let mut state = State {
@@ -260,6 +261,34 @@ async fn look(
         state.word = Some((word.who, word.at));
     }
     Ok(Look::Seen(state))
+}
+
+/// Whether GitHub refuses because guichet has no access to what is private. If the app is
+/// installed on a private repository, that is 403. Anywhere else, it is 404.
+///
+/// A rate limit and a suspended app are 403 too. Those have another message, and GitHub
+/// wouldn't show the repository then either. That is asked now, because what a notification
+/// said about it can be outdated.
+async fn is_private(github: &impl GitHub, at: &Due, refusal: &Response) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        message: String,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        private: bool,
+    }
+    let is_limit = refusal.header("retry-after").is_some()
+        || refusal.number("x-ratelimit-remaining") == Some(0);
+    let message = serde_json::from_str(&refusal.body).map(|Refusal { message }| message);
+    if is_limit || !message.is_ok_and(|text| text.starts_with("Resource not accessible")) {
+        return Ok(false);
+    }
+    let repo = follow(github, &format!("repos/{}", at.repo), None).await?;
+    match repo.status {
+        404 | 410 | 451 => Ok(true),
+        _ => Ok(read::<Repository>(&repo)?.private),
+    }
 }
 
 struct Newest {
@@ -337,15 +366,21 @@ mod tests {
             let body = self.pages.borrow().get(path).cloned();
             let (status, body) = match body {
                 Some(body) if body == "broken" => (500, body),
+                Some(body) if body.starts_with(r#"{"message""#) => (403, body),
                 Some(body) if etag == Some(&body) => (304, body),
                 Some(body) => (200, body),
                 None => (404, "{}".into()),
             };
-            let headers = [
+            let used_up = status == 403 && body.contains("used up");
+            let left = if used_up { 0 } else { self.left.get() };
+            let mut headers = vec![
                 ("etag", body.clone()),
                 ("x-ratelimit-limit", "5000".into()),
-                ("x-ratelimit-remaining", self.left.get().to_string()),
+                ("x-ratelimit-remaining", left.to_string()),
             ];
+            if status == 403 && body.contains("wait") {
+                headers.push(("retry-after", "60".into()));
+            }
             Ok(Response::new(status, &headers, body))
         }
     }
@@ -1188,6 +1223,60 @@ mod tests {
         world.notify("Issue", 3, 1070);
         world.run(1070).unwrap();
         assert_eq!(world.unknown(), 2);
+    }
+
+    const NO_ACCESS: &str = r#"{"message":"Resource not accessible by integration"}"#;
+
+    #[test]
+    fn no_access_to_a_private_repository_is_no_failure() {
+        let repo = |private| format!(r#"{{"id":5,"full_name":"x","private":{private}}}"#);
+        let limit = r#"{"message":"You have exceeded a secondary rate limit."}"#;
+        let suspended = r#"{"message":"This installation has been suspended"}"#;
+        let used_up = NO_ACCESS.replace('}', r#","note":"used up"}"#);
+        let wait = NO_ACCESS.replace('}', r#","note":"wait"}"#);
+        for (name, refusal, repo, hidden) in [
+            ("private", NO_ACCESS, Some(repo(true)), true),
+            ("gone since", NO_ACCESS, None, true),
+            ("public", NO_ACCESS, Some(repo(false)), false),
+            ("limit", &used_up, Some(repo(true)), false),
+            ("told to wait", &wait, Some(repo(true)), false),
+            ("another limit", limit, Some(repo(true)), false),
+            ("suspended", suspended, Some(repo(true)), false),
+            ("unreadable", NO_ACCESS, Some("broken".into()), false),
+        ] {
+            let world = World::new();
+            world.answer("issues/7", refusal.into());
+            if let Some(repo) = repo {
+                let path = "repos/example/widget".to_string();
+                world.fake.pages.borrow_mut().insert(path, repo);
+            }
+            world.notify("Issue", 7, 1000);
+            assert_eq!(world.run(1000).is_ok(), hidden, "{name}");
+            let waiting = ready(world.store.waiting(time(1000))).unwrap();
+            let found = (waiting.unseen.len() == 1, waiting.failed == 1);
+            assert_eq!(found, (hidden, !hidden), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_failed_for_lack_of_access_recovers() {
+        let world = World::new();
+        world.answer("issues/7", NO_ACCESS.into());
+        world.notify("Issue", 7, 1000);
+        // As an older version saved it.
+        let due = ready(world.store.due(time(1000), 1)).unwrap().remove(0);
+        let failed = Look::Failed("GitHub answered 403".into());
+        let again = Some(time(2800));
+        ready(world.store.looked(&due, &failed, again, time(1000))).unwrap();
+        // The next one isn't held up anymore.
+        world.thing("issues/8", "someone", None, &[]);
+        world.notify("Issue", 8, 2700);
+        world.run(2800).unwrap();
+        let waiting = ready(world.store.waiting(time(2800))).unwrap();
+        let counts = (waiting.failed, waiting.unseen.len(), waiting.items.len());
+        assert_eq!(counts, (0, 1, 1));
+        world.run(2920).unwrap();
+        assert!(world.run(99_999).unwrap().iter().all(|p| !p.contains("/7")));
     }
 
     #[test]

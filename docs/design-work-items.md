@@ -144,6 +144,12 @@ again after half an hour. What the Worker can't see, such as items in private re
 is listed apart, because that doesn't change by waiting. While there is any, the page says
 "Nothing needs you that guichet can see" at most.
 
+GitHub answers 404 for a private repository. If [the app](design-catching.md#the-app-for-lookups) is
+installed there, it answers 403, because the token for lookups can't read issues in it. guichet counts
+a 403 as "can't see" only if GitHub says that the resource isn't accessible, and the repository is
+private when guichet asks. A 403 or 429 because of a limit, a suspended app or anything in a public
+repository is a look that has failed.
+
 ### Security reports
 
 A private security report sends a notification without a link, a number or a state. Reading
