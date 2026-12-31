@@ -16,13 +16,13 @@ separately from scheduled work.
 ## Baseline
 
 With Wrangler 4.177.0, all 100,000 summaries were included at minute 1,000
-(16 hours 40 minutes). One aggregate page returned 100 entries, read 4,520
+(16 hours 40 minutes). One aggregate page returned 100 entries, read 4,523
 rows and wrote none. The rolling peak was 240 GraphQL queries in an hour.
 
 | Simulated day | Catalog listings | GraphQL queries | Rows read | Rows written |
 | --- | ---: | ---: | ---: | ---: |
-| First sync | 144 | 3,438 | 3,339,878 | 803,164 |
-| No changes | 144 | 4,000 | 4,437,212 | 812,144 |
+| First sync | 144 | 3,438 | 3,528,701 | 515,576 |
+| No changes | 144 | 4,000 | 4,653,534 | 12,144 |
 
 Each catalog listing would take ten pages of 100 repositories, or 60 page
 requests per hour. This excludes installation discovery and authentication.
@@ -31,9 +31,13 @@ The GraphQL query requests one page and a comment count per entry. Using
 budget about one point per query here. Only GitHub can report the actual
 charge. The test counts queries and does not simulate throttling.
 
-Even unchanged lists have their scan markers rewritten during reconciliation.
-At the second day's rate, 30 days would use about 24.4 million row writes
-and 133 million row reads. Compare those numbers with the account's
+For a complete list on one page, the collector compares entry numbers
+directly. This reduced writes on the unchanged day from 812,144 to 12,144.
+The test checks that this day stays below 100,000 writes. A list spanning
+multiple pages still needs scan markers to remember entries between pages.
+
+At the second day's rate, 30 days would use about 364,000 row writes
+and 140 million row reads. Compare those numbers with the account's
 [Cloudflare D1 allowances](https://developers.cloudflare.com/d1/platform/pricing/).
 Local metadata is an estimate of production usage. Other Workers, storage,
 queue deliveries, personal notifications and interactive traffic are outside

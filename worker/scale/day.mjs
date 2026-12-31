@@ -31,5 +31,6 @@ for (let day = 0; day < 2; day++) {
   console.log({ day: day + 1, ...totals, peakGraphqlPerHour: peak });
   assert.equal(totals.catalogs, 144);
   assert.ok(totals.graphql >= 2000);
+  if (day === 1) assert.ok(totals.written < 100_000, "unchanged feeds should stay below 100,000 daily writes");
   assert.ok(totals.read > 0 && totals.written > 0);
 }
