@@ -31,6 +31,7 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Done(MarkDone),
+    Feed(ShowFeed),
     Ignore(IgnoreItem),
     Inbox(ShowInbox),
     List(List),
@@ -228,6 +229,7 @@ struct Usage {}
 pub fn run() -> Result<()> {
     match Cli::parse().command {
         Commands::Done(args) => done(args),
+        Commands::Feed(args) => show_feed(args),
         Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
         Commands::List(_) => list(),
@@ -645,4 +647,60 @@ fn print_status(status: &Status, now: Timestamp) {
             println!("  {doubt}");
         }
     }
+}
+
+/// List public issues and discussions by last update, including ones you never heard about
+#[derive(Debug, usage_rs::Args)]
+struct ShowFeed {
+    /// A repository configured on the Worker, such as example/widget
+    repo: String,
+    /// Only open issues and discussions
+    #[usage(long)]
+    open: bool,
+    /// Continue from the previous page
+    #[usage(long)]
+    after: Option<String>,
+    /// Output in JSON format
+    #[usage(long)]
+    json: bool,
+}
+
+fn show_feed(args: ShowFeed) -> Result<()> {
+    use guichet_core::feed::{Feed, FeedRequest};
+    let request = FeedRequest {
+        repo: args.repo,
+        open: args.open,
+        after: args.after,
+    };
+    let feed: Feed = client()?.post("feed", &request)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&feed)?);
+        return Ok(());
+    }
+    let Some(checked) = feed.checked else {
+        println!("Waiting for the first repository check");
+        return Ok(());
+    };
+    println!("Checked {checked}");
+    if let Some(at) = feed.reconciled {
+        println!("Last full scan {at}");
+    }
+    if feed.scanning {
+        println!("Scan in progress. Some entries may be missing.");
+    }
+    for entry in feed.entries {
+        let kind = match entry.kind {
+            guichet_core::TopicKind::Issue => "issue",
+            guichet_core::TopicKind::Discussion => "discussion",
+        };
+        let state = if entry.closed { "closed" } else { "open" };
+        println!(
+            "{} {}#{} {kind} {state}  {}",
+            entry.updated, request.repo, entry.number, entry.title
+        );
+    }
+    if let Some(next) = feed.next {
+        println!("Continue with --after {next}");
+    }
+    Ok(())
 }

@@ -5,6 +5,7 @@ pub mod budget;
 pub mod catch;
 pub mod copy;
 pub mod event;
+pub mod feed;
 pub mod look;
 mod over;
 pub mod pulls;

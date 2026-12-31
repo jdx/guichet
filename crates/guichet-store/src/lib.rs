@@ -4,6 +4,7 @@ mod app;
 mod copies;
 mod database;
 mod events;
+pub mod feed;
 mod items;
 mod pulls;
 mod states;
@@ -41,7 +42,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 16] = [
+const MIGRATIONS: [&str; 17] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -58,6 +59,7 @@ const MIGRATIONS: [&str; 16] = [
     include_str!("copies.sql"),
     include_str!("events.sql"),
     include_str!("preview.sql"),
+    include_str!("feed.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.

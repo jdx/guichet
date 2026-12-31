@@ -1,0 +1,274 @@
+//! The app reads summaries for selected repositories. Webhooks only wake the reader.
+use guichet_core::{
+    Link, TopicKind,
+    feed::{Entry, Feed, FeedRequest},
+    visible_line,
+};
+use guichet_github::GitHub;
+use guichet_store::{Store, feed::Scan};
+use jdx_err::{OptionExt, Result, bail};
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+fn repositories(setting: &str) -> Result<Vec<String>> {
+    let mut repos = Vec::new();
+    for repo in setting.split_whitespace() {
+        if Link::parse(&format!("{repo}#1")).is_none_or(|link| link.repo != repo) {
+            bail!("FEED_REPOS needs space-separated owner/repository names");
+        }
+        repos.push(repo.to_ascii_lowercase());
+    }
+    Ok(repos)
+}
+
+pub async fn answer(
+    store: &Store,
+    setting: &str,
+    mut request: FeedRequest,
+    now: Timestamp,
+) -> Result<Feed> {
+    request.repo.make_ascii_lowercase();
+    if !repositories(setting)?.contains(&request.repo) {
+        bail!("that repository isn't in the Worker's FEED_REPOS");
+    }
+    store.feed(&request, now).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    total_count: usize,
+    nodes: Vec<Node>,
+    page_info: Info,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Info {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Node {
+    number: u64,
+    updated_at: Timestamp,
+    title: String,
+    closed: bool,
+}
+
+async fn read(github: &impl GitHub, scan: &Scan) -> Result<Option<(Page, Vec<Node>)>> {
+    let (owner, name) = scan.repo.split_once('/').wrap_err("invalid repository")?;
+    let field = match scan.kind {
+        TopicKind::Issue => "issues",
+        TopicKind::Discussion => "discussions",
+    };
+    // While paging through older items, refresh the front too.
+    let latest = if scan.cursor.is_some() {
+        format!(
+            "latest:{field}(first:100,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{number updatedAt title closed}}}}"
+        )
+    } else {
+        String::new()
+    };
+    let query = format!(
+        "query($owner:String!,$name:String!,$after:String){{
+        repository(owner:$owner,name:$name){{isPrivate nameWithOwner
+        page:{field}(first:100,after:$after,orderBy:{{field:UPDATED_AT,direction:DESC}}){{
+        totalCount pageInfo{{hasNextPage endCursor}} nodes{{number updatedAt title closed}}}}
+        {latest}}}}}"
+    );
+    let body = json!({"query":query,"variables":{"owner":owner,"name":name,"after":scan.cursor}});
+    let response = github.query(&body.to_string()).await?;
+    if response.status != 200 {
+        bail!("GitHub refused the feed request")
+    }
+    let result: Value = serde_json::from_str(&response.body)?;
+    let repo = &result["data"]["repository"];
+    if repo["isPrivate"] == true
+        || result["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().any(|e| e["type"] == "NOT_FOUND"))
+    {
+        return Ok(None);
+    }
+    if !result["errors"].is_null() || repo["isPrivate"] != false {
+        bail!("GitHub didn't return a public repository");
+    }
+    if !repo["nameWithOwner"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(&scan.repo))
+    {
+        return Ok(None);
+    }
+    let page = serde_json::from_value(repo["page"].clone())?;
+    let latest = if scan.cursor.is_some() {
+        serde_json::from_value(repo["latest"]["nodes"].clone())?
+    } else {
+        vec![]
+    };
+    Ok(Some((page, latest)))
+}
+
+async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> {
+    let Some((page, latest)) = read(github, scan).await? else {
+        return store.feed_failed(scan, true).await;
+    };
+    let full = scan.started.is_some()
+        || scan.total != Some(page.total_count)
+        || scan
+            .reconciled
+            .is_none_or(|last| scan.attempted - last >= 6 * 3_600_000)
+        || !page.page_info.has_next_page;
+    let started = full.then_some(scan.started.unwrap_or(scan.attempted));
+    let cursor = if full && page.page_info.has_next_page {
+        let cursor = page
+            .page_info
+            .end_cursor
+            .as_deref()
+            .wrap_err("missing feed cursor")?;
+        if page.nodes.is_empty() || cursor.is_empty() || Some(cursor) == scan.cursor.as_deref() {
+            bail!("feed didn't advance")
+        }
+        Some(cursor)
+    } else {
+        None
+    };
+    let entries = page
+        .nodes
+        .into_iter()
+        .chain(latest)
+        .map(|node| Entry {
+            kind: scan.kind,
+            number: node.number,
+            title: visible_line(&node.title),
+            updated: node.updated_at,
+            closed: node.closed,
+        })
+        .collect::<Vec<_>>();
+    store
+        .save_feed(scan, &entries, page.total_count, started, cursor)
+        .await
+}
+
+pub async fn sync(
+    github: &impl GitHub,
+    store: &Store,
+    setting: &str,
+    now: Timestamp,
+) -> Result<()> {
+    let scans = store.due_feeds(&repositories(setting)?, now).await?;
+    let mut result = Ok(());
+    for scan in scans {
+        if let Err(error) = update(github, store, &scan).await {
+            store.feed_failed(&scan, false).await?;
+            result = Err(error);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guichet_github::Response;
+    use guichet_store::ready;
+    use std::cell::Cell;
+
+    const REPO: &str = "example/widget";
+    struct App {
+        count: Cell<usize>,
+        private: Cell<bool>,
+        calls: Cell<usize>,
+    }
+    impl GitHub for App {
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("only GraphQL")
+        }
+        async fn query(&self, body: &str) -> Result<Response> {
+            self.calls.set(self.calls.get() + 1);
+            let request: Value = serde_json::from_str(body)?;
+            let query = request["query"].as_str().unwrap();
+            assert!(query.starts_with("query("));
+            assert_eq!(request["variables"]["owner"], "example");
+            let second = request["variables"]["after"] == "next";
+            let issues = query.contains("page:issues(");
+            let count = if issues { self.count.get() } else { 1 };
+            let nodes = (1..=count)
+                .rev()
+                .map(|n| {
+                    json!({
+                        "number":if issues {n}else{500},"updatedAt":"2026-01-01T00:00:00Z",
+                        "title":"one\nline","closed":!issues,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let (first, last) = nodes.split_at(count.min(100));
+            let repository = json!({
+                "isPrivate":self.private.get(),"nameWithOwner":"Example/Widget",
+                "page":{"totalCount":count,"nodes":if second {last}else{first},
+                        "pageInfo":{"hasNextPage":!second && !last.is_empty(),"endCursor":"next"}},
+                "latest":{"nodes":first}
+            });
+            Ok(Response::new(
+                200,
+                &[],
+                json!({"data":{"repository":repository}}).to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn backfill_refresh_and_retire() {
+        let store = Store::in_memory().unwrap();
+        let app = App {
+            count: Cell::new(101),
+            private: Cell::new(false),
+            calls: Cell::new(0),
+        };
+        let at = |minute: i64| Timestamp::from_second(1_800_000_000 + 60 * minute).unwrap();
+        let run = |minute| ready(sync(&app, &store, REPO, at(minute))).unwrap();
+        let get = |minute, open, after| {
+            ready(answer(
+                &store,
+                REPO,
+                FeedRequest {
+                    repo: REPO.to_uppercase(),
+                    open,
+                    after,
+                },
+                at(minute),
+            ))
+        };
+        assert!(get(0, false, None).unwrap().checked.is_none());
+        run(0);
+        assert!(get(0, false, None).unwrap().scanning);
+        run(1);
+        let first = get(1, false, None).unwrap();
+        assert!(!first.scanning);
+        assert_eq!(first.entries.len(), 100);
+        assert_eq!(first.entries[0].kind, TopicKind::Discussion);
+        assert_eq!(first.entries[0].title, "one line");
+        let last = get(1, false, first.next).unwrap();
+        assert_eq!(last.entries.len(), 2);
+        assert_eq!(last.entries[1].number, 1);
+        assert!(last.next.is_none());
+        assert_eq!(get(1, true, None).unwrap().entries[0].number, 101);
+        run(2);
+        assert_eq!(app.calls.get(), 3);
+        let event = r#"{"repository":{"id":1,"full_name":"Example/Widget","private":false},"issue":{"number":101}}"#;
+        ready(crate::event::take(&store, "issues", event, at(2))).unwrap();
+        app.count.set(1);
+        run(3);
+        assert_eq!(app.calls.get(), 4);
+        assert_eq!(get(3, true, None).unwrap().entries.len(), 1);
+        assert!(get(20, false, None).is_err());
+        app.private.set(true);
+        run(9);
+        assert!(get(9, false, None).is_err());
+        ready(sync(&app, &store, "", at(10))).unwrap();
+        assert!(get(10, false, None).unwrap().checked.is_none());
+        assert!(repositories("example/widget other/tool").is_ok());
+        assert!(repositories("example/widget/foo").is_err());
+    }
+}

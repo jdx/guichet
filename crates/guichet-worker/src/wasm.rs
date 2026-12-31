@@ -135,6 +135,7 @@ fn thrown(err: jdx_err::Report) -> JsError {
 #[derive(Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 struct Env {
+    feed_repos: Option<String>,
     machines: Option<String>,
     reviewers: Option<String>,
     approval_check: Option<String>,
@@ -157,6 +158,9 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
             approval_check: approval_check(&env),
         };
         let store = store(&host).await?;
+        if env.feed_repos.is_none() {
+            store.clear_feeds().await?;
+        }
         let app = Login::app(&host);
         // `None` if another check is running, or GitHub asked for a pause.
         let report = catch::run(Login::user(&host), &store, clock).await?;
@@ -259,6 +263,18 @@ pub async fn api(
         let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
+            "/feed" => {
+                needed_app(&host)?;
+                json(
+                    &crate::feed::answer(
+                        &store,
+                        env.feed_repos.as_deref().unwrap_or_default(),
+                        request(&body)?,
+                        clock(),
+                    )
+                    .await?,
+                )
+            }
             "/status" => json(&status(&store, clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/pr" => {
@@ -300,4 +316,20 @@ fn json(answer: &impl Serialize) -> Result<String> {
 
 fn request<T: DeserializeOwned>(body: &str) -> Result<T> {
     serde_json::from_str(body).wrap_err("the request is unreadable")
+}
+
+/// Repository collection runs independently of notification checks.
+#[wasm_bindgen]
+pub async fn collect(host: Host, repos: String, standalone: bool) -> Result<(), JsError> {
+    let run = async {
+        let store = store(&host).await?;
+        if standalone {
+            store.forget_events(clock()).await?;
+        }
+        if repos.trim().is_empty() {
+            return store.clear_feeds().await;
+        }
+        crate::feed::sync(&needed_app(&host)?, &store, &repos, clock()).await
+    };
+    run.await.map_err(thrown)
 }

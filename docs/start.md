@@ -23,6 +23,9 @@ GitHub.
 
 ## The Worker
 
+For [repository feeds](#repository-feeds) alone, skip steps 1 and 2. You can add the
+personal notification list later by setting `GITHUB_TOKEN`.
+
 1. Make a [classic token](https://github.com/settings/tokens/new?scopes=notifications&description=guichet)
    on GitHub with only the `notifications` scope. Other kinds of token can't read
    notifications.
@@ -79,6 +82,44 @@ but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
 
 5. Open [the page](page.md) two minutes later. If the app can't log in, it says why. Between the
    two commands, that is normal. Then delete the downloaded file. You can always make another key.
+
+### Repository feeds
+
+With the app above you can follow every issue and discussion in a public repository,
+including ones you never got a notification about. Set `FEED_REPOS` on the Worker.
+Enter names separated by spaces, for example `example/widget example/tool`.
+
+```bash
+mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put FEED_REPOS --name guichet
+```
+
+The next scheduled run starts reading the repositories. Each reader shares the same
+copy in D1. Reading a feed makes no requests to GitHub.
+
+```bash
+guichet feed example/widget
+guichet feed example/widget --open --json
+guichet read example/widget#7
+```
+
+The feed shows up to 100 summaries per page, most recently updated first. Pass
+`--after` the cursor it prints for the next page. Entries can move between reads.
+Use `guichet read` for the whole conversation. The [inbox](page.md) and
+[notification status](status.md) still describe personal notifications.
+
+The Worker checks up to four lists each minute. Issues and discussions count
+separately. It reads the latest 100 of each about every five minutes, sooner
+when [events](#events) arrive. A full scan starts on the first check, when the
+count changes and every six hours. Each check advances it by one page and reads
+the latest updates too. Only a scan that agrees with GitHub's count removes
+missing entries. A missed event can leave an old entry until the next full scan.
+
+The feed shows the older of the two check times and when both lists last had
+a full scan. It warns while still collecting and refuses to show results if
+a check failed or is over 15 minutes old. Start with a few repositories so
+all lists can be checked in time. Removing a name from the setting denies
+access immediately and removes its feed rows on the next run. To clear all
+feeds, remove the setting.
 
 ### Events
 

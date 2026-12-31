@@ -38,6 +38,17 @@ impl Store {
             i64::from(rings.is_none()),
         )];
         for ring in rings.unwrap_or_default() {
+            let kind = match name {
+                "issues" | "issue_comment" => Some("issue"),
+                "discussion" | "discussion_comment" => Some("discussion"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                statements.push(sql!(
+                    "UPDATE feeds SET dirty=?1 WHERE repo=?2 AND kind=?3 AND (dirty IS NULL OR dirty<?1)",
+                    now.as_millisecond(), ring.repo.to_ascii_lowercase(), kind,
+                ));
+            }
             let numbers = ring.numbers.iter().map(|number| format!("#{number}"));
             let what = numbers.chain(ring.commit.clone()).collect::<Vec<_>>();
             statements.push(sql!(

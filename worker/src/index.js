@@ -5,15 +5,15 @@
 // They change guichet's own database and nothing on GitHub.
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
-// page. It, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
+// page. It, `/feed`, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
 // nothing else, and the token doesn't open it.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
-// pull request has changed. `events.js` checks the signature.
+// pull request, issue or discussion has changed. `events.js` checks the signature.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { api, check, happened, initSync, report, tapped } from "../build/guichet_worker.js";
+import { api, check, collect, happened, initSync, report, tapped } from "../build/guichet_worker.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
@@ -23,7 +23,7 @@ import { errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["POST /feed", "GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 
@@ -35,7 +35,13 @@ export default {
   async scheduled(_controller, env) {
     // What went wrong with the check is in the database. This marks the run in
     // Cloudflare too.
-    if (!(await check(new Host(env), settings(env)))) throw new Error("the check failed; see the status page");
+    const host = new Host(env);
+    if (!host.hasUser()) return collect(host, env.FEED_REPOS ?? "", true);
+    try {
+      if (!(await check(host, settings(env)))) throw new Error("the check failed; see the status page");
+    } finally {
+      if (env.FEED_REPOS !== undefined) await collect(host, env.FEED_REPOS, false);
+    }
   },
 
   async fetch(request, env, ctx) {
@@ -92,8 +98,8 @@ export default {
 };
 
 /** The settings that the code in Rust needs. */
-function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK }) {
-  return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
+function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK, FEED_REPOS }) {
+  return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK, FEED_REPOS });
 }
 
 /** What the page and `guichet inbox` are made of. */

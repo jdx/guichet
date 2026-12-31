@@ -16,7 +16,6 @@ export GUICHET_TEST_APP_GITHUB_PORT=$((port + 4))
 export GUICHET_TEST_APP_STATE=$dir/app-state GUICHET_TEST_APP_KEY=$dir/app.pem
 cat >"$dir/env" <<ENV
 TOKEN_SHA256=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
-GITHUB_TOKEN=made-up-github-token
 ENV
 # Like the app's, this secret isn't in `secrets.required`, so wrangler doesn't take it from the file.
 advisories=$(printf %s made-up-advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1)
@@ -50,14 +49,17 @@ start() {
 
 worker/build.sh
 cargo build --package guichet
-start worker/wrangler.jsonc "$port" "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE"
+start worker/wrangler.jsonc "$port" "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE" --var GITHUB_TOKEN:made-up-github-token
 # The same Worker, with someone signed in.
 access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@example.com" } } },'
 sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
-start "$dir/wrangler.jsonc" $((port + 1)) "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE"
+start "$dir/wrangler.jsonc" $((port + 1)) "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE" --var GITHUB_TOKEN:made-up-github-token
 start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUICHET_TEST_APP_STATE" \
-  --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
-node --test worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
+  --var GITHUB_TOKEN:made-up-github-token --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
+export GUICHET_TEST_FEED_URL=http://127.0.0.1:$((port + 5)) GUICHET_TEST_FEED_PORT=$((port + 6))
+start worker/wrangler.jsonc $((port + 5)) "$GUICHET_TEST_FEED_PORT" "$dir/feed" \
+  --var FEED_REPOS:example/widget --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
+node --test worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))"
   exit 1
 }

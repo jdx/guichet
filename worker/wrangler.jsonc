@@ -12,7 +12,7 @@
   // How often GitHub is checked.
   "triggers": { "crons": ["* * * * *"] },
   // See docs/start.md.
-  "secrets": { "required": ["GITHUB_TOKEN", "TOKEN_SHA256"] },
+  "secrets": { "required": ["TOKEN_SHA256"] },
   // Requests carry notifications, so nothing about them is logged.
   "observability": { "enabled": false }
 }

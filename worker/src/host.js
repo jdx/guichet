@@ -26,6 +26,10 @@ export class Host {
     return JSON.stringify(results.map(({ results }) => results));
   }
 
+  hasUser() {
+    return Boolean(this.#env.GITHUB_TOKEN);
+  }
+
   /** Whether there is a GitHub App for lookups. */
   hasApp() {
     return Boolean(this.#app);

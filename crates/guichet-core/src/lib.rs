@@ -1,6 +1,7 @@
 //! Types shared by the guichet crates.
 
 mod copy;
+pub mod feed;
 mod pulls;
 mod runs;
 mod topic;
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub use copy::{
     Author, Check, Comment, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
-    Review, Rung, Thread, beginning, is_commit, is_hidden,
+    Review, Rung, Thread, beginning, is_commit, is_hidden, visible_line,
 };
 pub use pulls::{
     Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge,
