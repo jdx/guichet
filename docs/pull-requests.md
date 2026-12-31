@@ -21,6 +21,37 @@ everything for a program.
 Only pull requests in public repositories can be read. guichet stores nothing that a private one says.
 Read it with your own login, such as with `gh pr view`.
 
+## Waiting for it
+
+`guichet wait` waits until nothing is going on anymore, and then shows the pull request:
+
+```bash
+guichet wait example/widget#7 --commit 1a2b3c4   # after a push
+guichet wait example/widget#7 --any              # until something changes
+```
+
+It waits for all of these:
+
+- every check
+- each review bot that has reviewed in that repository in the last two weeks, except on a draft
+- until the newest commit is 5 minutes old, because checks can start late
+
+If the pull request is merged or closed, there is nothing to wait for. The check that waits for
+[your approval](approvals/README.md) doesn't count. Before the command ends, guichet looks at GitHub
+once more, unless it has done that in the last 10 seconds.
+
+**Finished doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
+without a review, such as at its limit. So read what it shows.
+
+It exits with 1 if the time runs out, which is after 30 minutes or what you give with `--timeout`. It
+shows the state then too, and says what it was still waiting for. With `--commit`, it also ends if
+there is a newer commit.
+
+Nobody has to ask GitHub for this. The command asks your Worker every 15 seconds. That reads
+the pull request again when [GitHub says that something has changed](start.md#events), and otherwise
+every 5 minutes, or every minute if no events come from that repository. If your Worker or GitHub can't be reached for
+a while, the command tries again for 10 minutes.
+
 ## How old an answer is
 
 The first line says which commit the answer is about, and when guichet read it:

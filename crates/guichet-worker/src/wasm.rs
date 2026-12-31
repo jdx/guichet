@@ -132,6 +132,11 @@ struct Env {
     approval_check: Option<String>,
 }
 
+fn approval_check(env: &Env) -> &str {
+    let name = env.approval_check.as_deref();
+    name.unwrap_or(pulls::APPROVAL_CHECK)
+}
+
 /// Run the check that is due, and then look at what the notifications are about, and at
 /// the user's pull requests. Returns whether nothing went wrong.
 #[wasm_bindgen]
@@ -141,10 +146,7 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         let settings = Settings {
             machines: env.machines.as_deref().unwrap_or_default(),
             reviewers: env.reviewers.as_deref().unwrap_or(pulls::REVIEWERS),
-            approval_check: env
-                .approval_check
-                .as_deref()
-                .unwrap_or(pulls::APPROVAL_CHECK),
+            approval_check: approval_check(&env),
         };
         let store = store(&host).await?;
         let app = Login::app(&host);
@@ -238,9 +240,15 @@ struct SavedRequest {
 /// Answer a request that `worker/src/index.js` let through. `path` is one of its
 /// `API`.
 #[wasm_bindgen]
-pub async fn api(host: Host, path: String, body: String) -> Result<String, JsError> {
+pub async fn api(
+    host: Host,
+    path: String,
+    body: String,
+    settings: String,
+) -> Result<String, JsError> {
     let run = async {
         let store = store(&host).await?;
+        let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
             "/status" => json(&status(&store, clock()).await?),
@@ -251,7 +259,10 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
                         "this needs a GitHub App: https://guichet.jdx.dev/start#a-limit-of-its-own"
                     );
                 };
-                json(&copy::answer(&app, &store, &request(&body)?, clock).await?)
+                json(
+                    &copy::answer(&app, &store, &request(&body)?, approval_check(&env), clock)
+                        .await?,
+                )
             }
             "/saved" => json(&store.saved(request::<SavedRequest>(&body)?.after).await?),
             "/compared" => json(&match request(&body)? {

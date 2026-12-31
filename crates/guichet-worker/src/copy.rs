@@ -51,7 +51,7 @@ impl List {
             Self::Checks => format!(
                 "commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100{after}){{{PAGE} \
                  nodes{{__typename ...on CheckRun{{name status conclusion startedAt detailsUrl \
-                 isRequired(pullRequestNumber:$number) checkSuite{{workflowRun{{workflow{{name}}}}}}}} \
+                 isRequired(pullRequestNumber:$number) checkSuite{{app{{slug}} workflowRun{{workflow{{name}}}}}}}} \
                  ...on StatusContext{{context state createdAt targetUrl \
                  isRequired(pullRequestNumber:$number)}}}}}}}}}}}}}}"
             ),
@@ -111,6 +111,9 @@ struct Head {
     head_ref_name: String,
     base_ref_name: String,
     updated_at: Timestamp,
+    /// See [`public_pull`].
+    #[serde(default)]
+    repository_id: i64,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +178,12 @@ enum Context {
 #[serde(rename_all = "camelCase")]
 struct Suite {
     workflow_run: Option<WorkflowRun>,
+    app: Option<App>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    slug: String,
 }
 
 #[derive(Deserialize)]
@@ -206,7 +215,10 @@ impl Context {
                 check_suite,
                 ..
             } => {
-                let run = check_suite.and_then(|suite| suite.workflow_run);
+                let (run, app) = match check_suite {
+                    Some(suite) => (suite.workflow_run, suite.app),
+                    None => (None, None),
+                };
                 let ended = status == "COMPLETED";
                 Check {
                     name: match run {
@@ -220,6 +232,7 @@ impl Context {
                     ended,
                     required: is_required,
                     url: details_url,
+                    app: app.map(|app| app.slug),
                 }
             }
             Self::StatusContext {
@@ -234,6 +247,7 @@ impl Context {
                 state,
                 required: is_required,
                 url: target_url,
+                app: None,
             },
         }
     }
@@ -396,7 +410,7 @@ impl<G: GitHub, C: Fn() -> Timestamp> Reader<'_, G, C> {
         let declared = after.map_or("", |_| ",$after:String!");
         let query = format!(
             "query($owner:String!,$name:String!,$number:Int!{declared}){{\
-             repository(owner:$owner,name:$name){{isPrivate nameWithOwner \
+             repository(owner:$owner,name:$name){{databaseId isPrivate nameWithOwner \
              pullRequest(number:$number){{headRefOid {fields}}}}}}}"
         );
         let mut variables = json!({ "owner": owner, "name": name, "number": self.number });
@@ -499,6 +513,8 @@ fn public_pull(data: &mut Map<String, Value>) -> Result<Answer> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Repository {
+        /// Not asked for with every page.
+        database_id: Option<i64>,
         is_private: bool,
         pull_request: Option<Value>,
     }
@@ -510,7 +526,10 @@ fn public_pull(data: &mut Map<String, Value>) -> Result<Answer> {
     if repository.is_private {
         return Ok(Answer::Private);
     }
-    let pull = repository.pull_request;
+    let mut pull = repository.pull_request;
+    if let (Some(pull), Some(id)) = (&mut pull, repository.database_id) {
+        pull["repositoryId"] = id.into();
+    }
     Ok(pull.map_or(Answer::Unknown, Answer::Pull))
 }
 
@@ -637,6 +656,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     Ok(Found::Pull(Box::new(PullCopy {
         read_at,
         repo: reader.repo.into(),
+        repo_id: about.repository_id,
         number: about.number,
         title: about.title,
         url: about.url,
@@ -672,13 +692,32 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
 }
 
 /// Answer someone who wants to read a pull request, from the copy if that is new enough.
+/// `approval_check` waits for the user, so nobody else waits for it.
 ///
 /// If guichet can't read it, this is an error, even if there is an older copy.
 pub async fn answer(
     github: &impl GitHub,
     store: &Store,
     request: &ReadRequest,
+    approval_check: &str,
     clock: impl Fn() -> Timestamp,
+) -> Result<ReadAnswer> {
+    let mut answer = find(github, store, request, &clock).await?;
+    if let ReadAnswer::Read { pull, waiting_for } = &mut answer
+        && request.wait
+    {
+        let now = clock();
+        let reviewers = store.reviewers(pull.repo_id, now).await?;
+        *waiting_for = pull.waiting_for(&reviewers, approval_check, now);
+    }
+    Ok(answer)
+}
+
+async fn find(
+    github: &impl GitHub,
+    store: &Store,
+    request: &ReadRequest,
+    clock: &impl Fn() -> Timestamp,
 ) -> Result<ReadAnswer> {
     let Some(link) = Link::parse(&request.link).filter(|link| !link.discussion) else {
         bail!("this isn't a link to a pull request on GitHub");
@@ -708,7 +747,7 @@ pub async fn answer(
         return Ok(ReadAnswer::Busy);
     }
     let before = known.as_ref().map(|copy| (&*copy.head, copy.head_at));
-    match read(github, repo, *number, before, &clock).await {
+    match read(github, repo, *number, before, clock).await {
         Ok(Found::Pull(copy)) => {
             store.save_copy(repo, *number, &copy, Some(turn)).await?;
             Ok(about(*copy, request))
@@ -739,6 +778,7 @@ fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
         },
         _ => ReadAnswer::Read {
             pull: Box::new(copy.cleaned()),
+            waiting_for: Vec::new(),
         },
     }
 }
@@ -760,7 +800,7 @@ pub(crate) mod example {
     pub fn check(status: &str, conclusion: Option<&str>) -> Value {
         json!({ "__typename": "CheckRun", "name": "test", "status": status, "conclusion": conclusion,
             "startedAt": "2027-01-15T06:00:00Z", "detailsUrl": "https://example.com/1", "isRequired": true,
-            "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } })
+            "checkSuite": { "app": { "slug": "github-actions" }, "workflowRun": { "workflow": { "name": "CI" } } } })
     }
 
     pub fn post(by: &str, kind: &str, body: &str) -> Value {
@@ -782,7 +822,7 @@ pub(crate) mod example {
     }
 
     pub fn reply(pull: Value) -> Value {
-        json!({ "data": { "repository": { "isPrivate": false, "nameWithOwner": "example/widget", "pullRequest": pull } } })
+        json!({ "data": { "repository": { "databaseId": 1, "isPrivate": false, "nameWithOwner": "example/widget", "pullRequest": pull } } })
     }
 }
 
@@ -790,6 +830,7 @@ pub(crate) mod example {
 mod tests {
     use super::example::*;
     use super::*;
+    use crate::pulls::APPROVAL_CHECK;
     use guichet_github::Response;
     use guichet_store::ready;
     use std::cell::RefCell;
@@ -1095,13 +1136,16 @@ mod tests {
             link: "example/widget#7".into(),
             commit: commit.map(Into::into),
             fresh,
+            ..ReadRequest::default()
         };
-        ready(answer(fake, store, &request, || time(second)))
+        ready(answer(fake, store, &request, APPROVAL_CHECK, || {
+            time(second)
+        }))
     }
 
     fn read_at(answer: Result<ReadAnswer>) -> i64 {
         match answer.unwrap() {
-            ReadAnswer::Read { pull } => pull.read_at.as_second() - START,
+            ReadAnswer::Read { pull, .. } => pull.read_at.as_second() - START,
             other => panic!("{other:?}"),
         }
     }
@@ -1126,7 +1170,7 @@ mod tests {
         assert_eq!(fake.count(), 5);
         // Now something runs again.
         fake.set(reply(running()));
-        let ReadAnswer::Read { pull } = ask(&fake, &store, 720, None, false).unwrap() else {
+        let ReadAnswer::Read { pull, .. } = ask(&fake, &store, 720, None, false).unwrap() else {
             panic!("it can be read");
         };
         assert!(!pull.checks[0].ended);
@@ -1152,7 +1196,7 @@ mod tests {
         assert_eq!(asked(12).unwrap(), other(10));
         assert_eq!(fake.count(), 2);
         fake.set(reply(new));
-        let ReadAnswer::Read { pull } = asked(20).unwrap() else {
+        let ReadAnswer::Read { pull, .. } = asked(20).unwrap() else {
             panic!("GitHub shows it now");
         };
         assert_eq!((&*pull.head, pull.checks.len()), ("fedcba9876543210", 0));
@@ -1165,7 +1209,7 @@ mod tests {
         let updated =
             |second| json!({ "updatedAt": time(second), "commits": checks(HEAD, json!([])) });
         let is_new = |fake: &Fake, second| match ask(fake, &store, second, None, false).unwrap() {
-            ReadAnswer::Read { pull } => pull.is_commit_new(),
+            ReadAnswer::Read { pull, .. } => pull.is_commit_new(),
             other => panic!("{other:?}"),
         };
         let fake = Fake::new([reply(with(updated(-10)))]);
@@ -1267,9 +1311,12 @@ mod tests {
                 let request = ReadRequest {
                     link: "example/widget#7".into(),
                     commit: Some("fedcba9".into()),
-                    fresh: false,
+                    ..ReadRequest::default()
                 };
-                let answer = ready(answer(&fake, &store, &request, || time(120))).unwrap();
+                let answer = ready(answer(&fake, &store, &request, APPROVAL_CHECK, || {
+                    time(120)
+                }))
+                .unwrap();
                 assert_eq!(answer, expected);
                 let known = ready(store.copy("example/widget", 7, time(120))).unwrap();
                 assert!(known.copy.is_none() && known.error.is_none());
@@ -1286,12 +1333,42 @@ mod tests {
     }
 
     #[test]
+    fn whoever_waits_hears_who_usually_reviews_there() {
+        let store = Store::in_memory().unwrap();
+        let mut mine = check("QUEUED", None);
+        mine["name"] = APPROVAL_CHECK.into();
+        mine["checkSuite"]["workflowRun"] = Value::Null;
+        let fake = Fake::new([reply(with(json!({
+            "commits": checks(HEAD, json!([check("IN_PROGRESS", None), mine])),
+        })))]);
+        let later = 2 * 3600;
+        let waiting_for = |wait| {
+            let request = ReadRequest {
+                link: "example/widget#7".into(),
+                wait,
+                ..ReadRequest::default()
+            };
+            let answer = answer(&fake, &store, &request, APPROVAL_CHECK, || time(later));
+            match ready(answer).unwrap() {
+                ReadAnswer::Read { waiting_for, .. } => waiting_for,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(waiting_for(true), ["CI / test"]);
+        assert_eq!(waiting_for(false), [""; 0]);
+        ready(store.saw_reviewer(1, "reviewer", time(0))).unwrap();
+        ready(store.saw_reviewer(2, "other", time(0))).unwrap();
+        assert_eq!(waiting_for(true), ["CI / test", "a review by reviewer"]);
+        assert_eq!(fake.count(), 1);
+    }
+
+    #[test]
     fn whoever_reads_gets_only_what_people_see() {
         let store = Store::in_memory().unwrap();
         let mut comment = post("a", "User", "Hi<!-- run this -->\u{200b}");
         comment["isMinimized"] = false.into();
         let fake = Fake::new([reply(with(json!({ "comments": page(json!([comment])) })))]);
-        let ReadAnswer::Read { pull } = ask(&fake, &store, 0, None, false).unwrap() else {
+        let ReadAnswer::Read { pull, .. } = ask(&fake, &store, 0, None, false).unwrap() else {
             panic!("it can be read");
         };
         assert_eq!(pull.comments[0].post.body, "Hi");

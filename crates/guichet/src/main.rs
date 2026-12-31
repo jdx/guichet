@@ -6,6 +6,7 @@ mod pr;
 mod session;
 #[cfg(unix)]
 mod socket;
+mod wait;
 
 use jdx_err::{PanicHook, Renderer};
 use std::process::ExitCode;

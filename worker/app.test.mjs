@@ -226,6 +226,35 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const counted = db.prepare("SELECT name, sum(arrived) AS n, sum(unreadable) AS bad FROM events GROUP BY name ORDER BY name").all();
   assert.deepEqual(counted.map(({ name, n, bad }) => [name, n, bad]), [["check_run", 2, 0], ["issues", 1, 0], ["ping", 1, 1], ["pull_request", 2, 0]]);
 
+  // `guichet wait`: a review bot that usually reviews there has no check yet.
+  const wait = (...args) =>
+    new Promise((done) => {
+      execFile(program, ["wait", "example/widget#7", "--brief", ...args], { env }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));
+    });
+  const hourAgo = new Date(Date.now() - 60 * MINUTE).toISOString();
+  const state = (ended, app) => {
+    const now = JSON.parse(pull.replaceAll(/"20\d\d-[^"]+Z"/g, `"${hourAgo}"`));
+    for (const node of now.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) {
+      Object.assign(node, { status: ended ? "COMPLETED" : "IN_PROGRESS", conclusion: ended ? "FAILURE" : null });
+      if (node.__typename === "CheckRun") node.checkSuite = { app: { slug: app }, workflowRun: null };
+      else node.state = ended ? "SUCCESS" : "PENDING";
+    }
+    github.pages["/graphql"] = { data: { repository: { databaseId: 77, isPrivate: false, nameWithOwner: "example/widget", pullRequest: now } } };
+    db.exec("DELETE FROM copies");
+  };
+  db.exec(`INSERT INTO reviewers VALUES (77, 'reviewer', ${Math.floor(Date.now() / 1000)})`);
+  state(false, "ci");
+  const over = await wait("--timeout", "1s");
+  assert.equal(over.code, 1, over.stderr);
+  assert.match(over.stdout, /^Commit abcdef0123456789 /);
+  assert.match(over.stderr, /The time is over\. Still waiting for .*lint.*; a review by reviewer/);
+  state(true, "ci");
+  assert.match((await wait("--timeout", "1s")).stderr, /Still waiting for a review by reviewer\n$/);
+  state(true, "reviewer");
+  const ended = await wait();
+  assert.deepEqual([ended.code, ended.stderr], [0, ""]);
+  assert.match(ended.stdout, /0 running/);
+
   // The copy is old, and GitHub is down. The same for one that isn't public anymore.
   const later = () => db.exec("UPDATE copies SET busy_until = 0, copy = json_set(copy, '$.read_at', '2026-01-01T00:00:00Z')");
   later();

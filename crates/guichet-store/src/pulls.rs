@@ -169,6 +169,39 @@ fn facts(text: Option<&str>) -> Option<Facts> {
 }
 
 impl Store {
+    /// The review bots that have reviewed in that repository lately.
+    pub async fn reviewers(&self, repo_id: i64, now: Timestamp) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Reviewer {
+            name: String,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT name FROM reviewers WHERE repo_id = ?1 AND seen_at > ?2 ORDER BY name",
+                repo_id,
+                (now - FORGOTTEN).as_second(),
+            )])
+            .await?;
+        let name = |row| parse::<Reviewer>(row).map(|row| row.name);
+        results[0].iter().map(name).collect()
+    }
+
+    /// Only for tests. Otherwise the looks save them.
+    #[cfg(feature = "sqlite")]
+    pub async fn saw_reviewer(&self, repo_id: i64, name: &str, at: Timestamp) -> Result<()> {
+        let at = at.as_second();
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO reviewers VALUES (?1, ?2, ?3)",
+                repo_id,
+                name,
+                at
+            )])
+            .await?;
+        Ok(())
+    }
+
     /// It is time to search for the user's pull requests.
     pub async fn should_search(&self, now: Timestamp) -> Result<bool> {
         let results = self
