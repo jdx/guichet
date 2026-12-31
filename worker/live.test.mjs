@@ -62,8 +62,11 @@ async function visit(t, items, size) {
     if (request.url === "/activity/preview") {
       if (!world.busySeen) {
         world.busySeen = true;
+        // With FASTER these two requests span 75s, individually under 60s.
+        await sleep(600);
         return Response.json({ busy: true }, { status: 202 });
       }
+      await sleep(650);
       world.preview = body;
       return Response.json({ label: "Latest comment by alex", text: "<img src=x>" });
     }

@@ -180,19 +180,23 @@ if (rows && dialog) {
     const controller = new AbortController();
     loading?.abort();
     loading = controller;
-    // Use the same overall wait and busy cadence as the CLI. Only retry
-    // when the Worker says another reader is already fetching this copy.
-    const timeout = setTimeout(() => controller.abort(), 70000);
+    // Bound attempts to join an existing read separately from the time
+    // allowed for an individual request to finish.
+    const busyUntil = Date.now() + 70000;
+    let timeout;
     try {
       let response;
       while (true) {
+        timeout = setTimeout(() => controller.abort(), 60000);
         response = await fetch("/activity/preview", {
           method: "POST", body: link.href, signal: controller.signal, redirect: "error",
         });
         if (!response.ok) throw new Error();
         if (response.status !== 202) break;
         await response.text();
+        clearTimeout(timeout);
         if (loading !== controller || !dialog.open) return;
+        if (Date.now() >= busyUntil) throw new Error();
         text.textContent = "Waiting for the shared conversation…";
         await new Promise(resolve => setTimeout(resolve, 2000));
         if (loading !== controller || !dialog.open) return;
