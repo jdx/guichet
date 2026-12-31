@@ -39,6 +39,8 @@ pub struct Ended {
 /// Wait until nothing is going on anymore, or with `any` for the next change.
 pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ended> {
     let mut last: Option<(Box<PullCopy>, Vec<String>)> = None;
+    // With `any`, what every state is compared with.
+    let mut first: Option<Box<PullCopy>> = None;
     let mut latest = false;
     let mut failing_since = None;
     loop {
@@ -48,10 +50,9 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                 mut waiting_for,
             }) => {
                 failing_since = None;
-                let done = match (&last, any) {
-                    (Some((first, _)), true) => first.differs(&pull),
-                    (None, true) => false,
-                    (_, false) => waiting_for.is_empty(),
+                let done = match any {
+                    true => first.as_ref().is_some_and(|first| first.differs(&pull)),
+                    false => waiting_for.is_empty(),
                 };
                 if done && (any || latest) {
                     return Ok(Ended {
@@ -67,6 +68,12 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                 latest = false;
                 if any {
                     waiting_for = vec!["a change".into()];
+                    let first = first.get_or_insert_with(|| pull.clone());
+                    // GitHub has found that out only now.
+                    if first.mergeable == "UNKNOWN" {
+                        first.mergeable.clone_from(&pull.mergeable);
+                        first.merge_state.clone_from(&pull.merge_state);
+                    }
                 }
                 if last
                     .as_ref()
@@ -74,10 +81,7 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                 {
                     world.say(format!("Waiting for {}", list(&waiting_for)));
                 }
-                // With `any`, every state is compared with the first one.
-                if !any || last.is_none() {
-                    last = Some((pull, waiting_for));
-                }
+                last = Some((pull, waiting_for));
             }
             Ok(Asked::OtherCommit(why)) => {
                 latest = false;
@@ -224,6 +228,38 @@ mod tests {
         assert_eq!(fake.waited, 45);
         let (_, ended) = run(true, 60, vec![(0, || read("a", &[]))]);
         assert_eq!(ended.unwrap().waiting_for, Some(vec!["a change".into()]));
+    }
+
+    fn merge(mergeable: &str, state: &str, read_at: &str) -> Result<Asked> {
+        let Asked::Read { mut pull, .. } = read("a", &[])? else {
+            unreachable!()
+        };
+        pull.mergeable = mergeable.into();
+        pull.merge_state = state.into();
+        pull.read_at = read_at.parse().unwrap();
+        Ok(Asked::Read {
+            pull,
+            waiting_for: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn what_github_finds_out_later_is_where_any_begins() {
+        let unknown = || merge("UNKNOWN", "UNKNOWN", "2027-01-15T06:00:00Z");
+        let blocked = || merge("MERGEABLE", "BLOCKED", "2027-01-15T06:01:00Z");
+        let clean = || merge("MERGEABLE", "CLEAN", "2027-01-15T06:02:00Z");
+        let (fake, ended) = run(true, 600, vec![(0, unknown), (30, blocked), (60, clean)]);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.waited, 60);
+        // At the end of the time, it shows the last state and not the first one.
+        let (_, ended) = run(true, 60, vec![(0, unknown), (30, blocked)]);
+        let ended = ended.unwrap();
+        assert!(ended.waiting_for.is_some());
+        assert_eq!(ended.pull.merge_state, "BLOCKED");
+        let conflict = || merge("CONFLICTING", "DIRTY", "2027-01-15T06:01:00Z");
+        let (fake, ended) = run(true, 600, vec![(0, unknown), (30, conflict)]);
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 30);
     }
 
     #[test]

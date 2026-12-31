@@ -162,7 +162,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     });
   const pull = (await readFile(new URL("pull.json", import.meta.url), "utf8")).replaceAll("NOW", new Date().toISOString());
   const answers = (isPrivate, delay = 0) => {
-    github.pages["/graphql"] = { data: { repository: { isPrivate, nameWithOwner: "example/widget", pullRequest: JSON.parse(pull) } } };
+    github.pages["/graphql"] = { data: { repository: { databaseId: 77, isPrivate, nameWithOwner: "example/widget", pullRequest: JSON.parse(pull) } } };
     github.delay = delay;
     github.requests = [];
   };

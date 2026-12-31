@@ -227,8 +227,8 @@ impl PullCopy {
         waiting
     }
 
-    /// Whether something is different in the other one, apart from what GitHub was still working
-    /// out.
+    /// Whether something is different in the other one, which is newer. While GitHub is still
+    /// working out whether it can be merged, that is no change, but a conflict that it finds is.
     pub fn differs(&self, other: &Self) -> bool {
         let mut other = other.clone();
         other.read_at = self.read_at;
@@ -236,7 +236,8 @@ impl PullCopy {
         if self.head == other.head {
             other.head_at = self.head_at;
         }
-        if [&self.mergeable, &other.mergeable].contains(&&"UNKNOWN".to_string()) {
+        let found_out = self.mergeable == "UNKNOWN" && other.mergeable != "CONFLICTING";
+        if other.mergeable == "UNKNOWN" || found_out {
             other.mergeable.clone_from(&self.mergeable);
             other.merge_state.clone_from(&self.merge_state);
         }
@@ -534,6 +535,12 @@ mod tests {
         let mut other = one.clone();
         other.merge_state = "DIRTY".into();
         assert!(one.differs(&other));
+        let mut unknown = one.clone();
+        unknown.mergeable = "UNKNOWN".into();
+        unknown.merge_state = "UNKNOWN".into();
+        assert!(!unknown.differs(&one));
+        other.mergeable = "CONFLICTING".into();
+        assert!(unknown.differs(&other));
     }
 
     /// For how many seconds the copy answers such a request.
