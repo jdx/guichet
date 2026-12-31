@@ -47,6 +47,8 @@ GitHub closes an issue when a pull request with `Fixes` is merged into the defau
 the repository has turned that off. It never does that for a discussion: someone has to close it, or
 an action in the repository that reads the line.
 
+If the line is missing, [`guichet wait`](pull-requests.md#a-missing-link) says so.
+
 ## If the other work has stopped
 
 Take it over with `start --take`, or end the claim with `stop --force`.

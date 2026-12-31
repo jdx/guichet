@@ -9,8 +9,8 @@ use crate::look::People;
 use crate::needs;
 use crate::pulls::Settings;
 use guichet_core::{
-    Author, Check, Comment, Link, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest, Review,
-    Rung, Thread, is_commit,
+    Author, Check, Comment, Link, Links, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
+    Review, Rung, Thread, is_commit,
 };
 use guichet_github::GitHub;
 use guichet_store::{Known, Shared, Store};
@@ -36,7 +36,10 @@ const LATE: SignedDuration = SignedDuration::from_secs(12);
 
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
     headRefName baseRefName updatedAt mergeCommit{oid} autoMergeRequest{enabledAt} \
-    baseRepository{defaultBranchRef{name}}";
+    baseRepository{defaultBranchRef{name}} body \
+    closingIssuesReferences(first:50){totalCount nodes{url}}";
+/// An issue in there can be one that guichet may not see.
+const CLOSES: &str = "closingIssuesReferences";
 pub(crate) const POST: &str = "databaseId author{login __typename} body url createdAt publishedAt \
     lastEditedAt";
 pub(crate) const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
@@ -121,6 +124,8 @@ struct Head {
     #[serde(default, deserialize_with = "is_there")]
     auto_merge_request: Option<bool>,
     base_repository: Option<BaseRepository>,
+    body: Option<String>,
+    closing_issues_references: Option<Closes>,
     /// See [`public_pull`].
     #[serde(default)]
     repository_id: i64,
@@ -148,6 +153,20 @@ struct MergeCommit {
 #[serde(rename_all = "camelCase")]
 struct BaseRepository {
     default_branch_ref: Option<Branch>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Closes {
+    total_count: usize,
+    /// With a hole for each that GitHub doesn't show. It isn't in the same repository, which is
+    /// public.
+    nodes: Vec<Option<ClosedIssue>>,
+}
+
+#[derive(Deserialize)]
+struct ClosedIssue {
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -419,6 +438,11 @@ pub(crate) struct Problem {
 }
 
 impl Problem {
+    /// It is only about the issues that a merge closes. Without them, the rest is still whole.
+    fn is_about_closes(&self) -> bool {
+        self.path.iter().any(|part| part == CLOSES)
+    }
+
     /// GitHub doesn't find all of what `root` asks for, and not only something in it.
     pub fn is_missing(&self, root: &str) -> bool {
         self.kind.as_deref() == Some("NOT_FOUND")
@@ -463,7 +487,8 @@ impl<'a, G: GitHub, C: Fn() -> Timestamp> Reader<'a, G, C> {
     /// Send a query, and get `data`, or `None` if GitHub doesn't find what it is about.
     async fn ask(&self, query: String, variables: Value) -> Result<Option<Map<String, Value>>> {
         let reply = self.send(query, variables).await?;
-        if let Some(problem) = reply.errors.first() {
+        let mut problems = reply.errors.iter().filter(|p| !p.is_about_closes());
+        if let Some(problem) = problems.next() {
             // Then everything in it is missing too. Anything else that GitHub doesn't show could
             // be a check or a finding.
             if reply.errors.iter().any(|p| p.is_missing("repository")) {
@@ -624,6 +649,18 @@ fn commit_checks(commits: Commits) -> Option<(String, Option<Page<Context>>)> {
     Some((commit.oid, contexts))
 }
 
+/// What it links in its own repository. `None` if GitHub doesn't say all of it.
+fn links(about: &Head) -> Option<Links> {
+    // The link that someone asked with can have an old name of the repository.
+    let repo = Link::parse(&about.url)?.repo;
+    let closes = about.closing_issues_references.as_ref()?;
+    if closes.nodes.len() < closes.total_count {
+        return None;
+    }
+    let closes = closes.nodes.iter().flatten().map(|issue| &*issue.url);
+    Some(Links::read(&repo, about.body.as_deref()?, closes))
+}
+
 /// Read all of a pull request. `before` is a commit that was there at a time.
 pub(crate) async fn read(
     github: &impl GitHub,
@@ -713,6 +750,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         about.merge = reader.more(fields, None, &head).await?;
     }
 
+    let links = links(&about);
     // A push changes `updated_at` too, and the checks begin after it. So the commit is at
     // least as old as both say.
     let began = contexts.iter().filter_map(Context::began).min();
@@ -739,6 +777,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         head,
         head_at,
         updated_at: about.updated_at,
+        links,
         merge_commit: about.merge_commit.map(|commit| commit.oid),
         auto_merge: about.auto_merge_request,
         checks: contexts.into_iter().map(Context::check).collect(),
@@ -979,7 +1018,7 @@ pub(crate) mod example {
             "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": null,
             "headRefName": "topic", "baseRefName": "main",
             "baseRepository": { "defaultBranchRef": { "name": "main" } }, "headRefOid": head, "updatedAt": "2027-01-15T07:00:00Z",
-            "autoMergeRequest": null,
+            "autoMergeRequest": null, "body": "", "closingIssuesReferences": { "totalCount": 0, "nodes": [] },
             "commits": checks(head, json!([check("COMPLETED", Some("SUCCESS"))])),
             "reviewThreads": page(json!([])), "reviews": page(json!([])), "comments": page(json!([])) })
     }
@@ -1228,6 +1267,38 @@ mod tests {
         let mut unsaid = pull(HEAD);
         unsaid.as_object_mut().unwrap().remove("autoMergeRequest");
         assert_eq!(Fake::new([reply(unsaid)]).copy().auto_merge, None);
+    }
+
+    #[test]
+    fn a_copy_says_what_the_pull_request_links() {
+        let issue = |repo: &str, number: u64| json!({ "url": format!("https://github.com/{repo}/issues/{number}") });
+        let closes = |total: usize, nodes: Value| json!({ "totalCount": total, "nodes": nodes });
+        let body = "Fixes https://github.com/example/widget/discussions/3\n\nRefs #4";
+        let all = [
+            issue("example/widget", 5),
+            issue("example/other", 6),
+            Value::Null,
+        ];
+        let mut linked = reply(with(
+            json!({ "body": body, "closingIssuesReferences": closes(3, json!(all)) }),
+        ));
+        // GitHub says so about the one that it leaves out.
+        linked["errors"] = json!([{ "type": "FORBIDDEN", "message": "Not for you",
+            "path": ["repository", "pullRequest", "closingIssuesReferences", "nodes", 2] }]);
+        let fake = Fake::new([linked]);
+        let links = fake.copy().links.unwrap();
+        assert_eq!((links.issues, links.discussions), (vec![5, 4], vec![3]));
+        assert_eq!(fake.count(), 1);
+
+        let none = Fake::new([reply(pull(HEAD))]).copy().links;
+        assert_eq!(none, Some(Links::default()));
+        for unsaid in [
+            json!({ "body": null }),
+            json!({ "closingIssuesReferences": null }),
+            json!({ "closingIssuesReferences": closes(51, json!([])) }),
+        ] {
+            assert_eq!(Fake::new([reply(with(unsaid))]).copy().links, None);
+        }
     }
 
     #[test]

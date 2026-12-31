@@ -61,7 +61,15 @@ impl Client {
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.get_within(path, LONGEST_REQUEST)
+    }
+
+    /// The same for someone who has only that much time.
+    pub fn get_within<T: DeserializeOwned>(&self, path: &str, time: Duration) -> Result<T> {
         let request = self.agent.get(format!("{}/{path}", self.url));
+        let request = request.config();
+        let request = request.timeout_global(Some(time.min(LONGEST_REQUEST)));
+        let request = request.build();
         let request = request.header("authorization", &self.authorization);
         read(request.call(), self.proxied)
     }

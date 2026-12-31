@@ -143,6 +143,10 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
 - **A check that only holds pull requests**, such as until a release is out, never finishes by work.
   Leave it out with `--except NAME`, which can be repeated.
 - **After every push, start a new one** with the new commit.
+- **If it says that the description doesn't link something that you have claimed,** and the pull request
+  is about that, add the line that it prints. For a discussion, reply there too, if you may write there
+  and haven't yet. If the pull request is about something else, leave it as it is. `--until-needed`
+  doesn't say this.
 
 ### Watch it until it is merged
 

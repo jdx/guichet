@@ -5,7 +5,7 @@
 //! finished is only used again if GitHub would have said that something changed, and none for more
 //! than a few minutes.
 
-use crate::{COMMIT_SETTLES, Need};
+use crate::{COMMIT_SETTLES, Links, Need};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,9 @@ pub struct PullCopy {
     /// Whether it goes into the default branch, so that it isn't on top of another one.
     #[serde(default)]
     pub into_default: bool,
+    /// What it links. `None` if guichet can't tell, or if the copy is from one that didn't ask.
+    #[serde(default)]
+    pub links: Option<Links>,
     pub checks: Vec<Check>,
     pub threads: Vec<Thread>,
     pub reviews: Vec<Review>,
@@ -281,6 +284,8 @@ impl PullCopy {
         let mut other = other.clone();
         other.read_at = self.read_at;
         other.updated_at = self.updated_at;
+        // Whoever waits doesn't have to know of a better description.
+        other.links.clone_from(&self.links);
         if self.head == other.head {
             other.head_at = self.head_at;
         }
@@ -552,6 +557,7 @@ mod tests {
             merge_commit: None,
             auto_merge: Some(false),
             into_default: true,
+            links: None,
             checks,
             threads: Vec::new(),
             reviews: Vec::new(),
@@ -767,6 +773,10 @@ mod tests {
         // A copy from an older guichet doesn't say it.
         automatic.auto_merge = None;
         assert!(!one.differs(&automatic) && !automatic.differs(&one));
+
+        let mut linked = one.clone();
+        linked.links = Some(Links::default());
+        assert!(!one.differs(&linked) && !linked.differs(&one));
     }
 
     /// For how many seconds the copy answers such a request.
