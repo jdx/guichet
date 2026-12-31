@@ -24,6 +24,7 @@ import { shipPage } from "./ship.js";
 import DIFF from "./diff.js";
 import SYNTAX from "../build/syntax.txt";
 import LIVE from "./live.js";
+import ACTIVITY_LIVE from "./activity-live.js";
 import VIEWS from "./saved-views.js";
 import { reportPreview } from "./report-preview.js";
 import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
@@ -40,7 +41,7 @@ const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "PO
 /** The name of a pull request, as "Hide" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
-const SCRIPTS = { "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /syntax.js": SYNTAX };
+const SCRIPTS = { "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX };
 
 export default {
   async scheduled(_controller, env) {

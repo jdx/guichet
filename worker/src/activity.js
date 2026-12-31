@@ -100,7 +100,11 @@ export async function activity(params, timeZone, read) {
   if (search) more.set("search", search);
   if (since) more.set("since", since);
   if (feed.next) more.set("after", feed.next);
-  return send(200, coverage + source + (warning ? `<p class="doubt">${warning}</p>` : "")
+  const live = after ? "" : `<div class="note buttons" hidden>
+    <span id="activity-status" role="status">Updates every minute</span>
+    <button id="activity-show" hidden>Show updates</button><button id="activity-toggle">Pause</button>
+    </div><script type="module" src="/activity-live.js"></script>`;
+  return send(200, live + '<div id="activity-results">' + coverage + source + (warning ? `<p class="doubt">${warning}</p>` : "")
     + '<h2>Last updated</h2>' + (rows.length ? `<ul>${rows.join("")}</ul>` : '<p class="empty">No matching entries on this page.</p>')
-    + (feed.next ? `<a class="button all" href="/activity?${escape(more)}">Older activity</a>` : ""));
+    + (feed.next ? `<a class="button all" href="/activity?${escape(more)}">Older activity</a>` : "") + "</div>");
 }

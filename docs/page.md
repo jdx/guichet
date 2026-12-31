@@ -299,6 +299,12 @@ a notification. It shows how many repositories are included and warns about
 incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
+The first page checks the cached feed every minute while the tab is visible.
+It updates in place and keeps your draft filters. When you scroll down, focus
+a result or select text, choose **Show updates** to see changes. Use **Pause**
+to stop checking and **Resume** to check immediately. Older pages stay still.
+If a check fails, the previous results stay visible with a warning.
+
 Use the shortcuts for unanswered issues, discussions updated today or in the
 previous six UTC days, and failed workflows. To save a combination, set the
 filters, enter a name and choose **Save view**. The link always opens the
