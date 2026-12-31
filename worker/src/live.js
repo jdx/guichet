@@ -204,8 +204,12 @@ function answered(form, next, mine) {
       // The button lost the focus when it was disabled. Now the user may have it elsewhere.
       const isLost = [document.body, button].includes(document.activeElement);
       show(next);
-      const controls = ids.map((id) => document.getElementById(id)?.querySelector("summary, button"));
-      if (isLost) controls.find(Boolean)?.focus({ preventScroll: true });
+      for (const id of isLost ? ids : []) {
+        const control = document.getElementById(id)?.querySelector("summary, button");
+        control?.focus({ preventScroll: true });
+        // What is behind a closed line can't have it.
+        if (control && document.activeElement === control) break;
+      }
       wait += next.at - Date.now();
     }
   } finally {
