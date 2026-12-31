@@ -7,8 +7,8 @@ description: What guichet needs, and how to run it on your own Cloudflare accoun
 guichet runs on Cloudflare. A Worker checks your notification list every minute
 and saves what it finds in a D1 database. The Worker is read-only by default.
 It never marks a notification as read or done, unsubscribes or comments.
-If you enable [merging from Ship](page.md#merge-from-ship), you can also
-merge pull requests or turn on auto-merge from the dashboard.
+If the GitHub App has write permissions, anyone signed in to the dashboard
+can [merge from Ship](page.md#merge-from-ship) or turn on auto-merge.
 
 ## What you need
 

@@ -8,7 +8,8 @@
 guichet saves every GitHub notification you get, shows who is waiting for you, and says
 so when it can't be sure that it has everything. It also lets agents claim what they work
 on, so that two don't do the same work. Notification checks and the CLI only read GitHub.
-You can also enable the owner to [merge from Ship](https://guichet.jdx.dev/page#merge-from-ship).
+Anyone signed in to the dashboard can [merge from Ship](https://guichet.jdx.dev/page#merge-from-ship)
+where the GitHub App has write access. Restrict dashboard access to yourself.
 
 The name is French for a service counter, and sounds like "ghee-SHAY".
 

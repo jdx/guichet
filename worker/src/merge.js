@@ -1,4 +1,4 @@
-// Owner-only Ship actions. The CLI, scheduled checks and the notification
+// Dashboard-only Ship actions. The CLI, scheduled checks and the notification
 // token never enter this path. Keep the only GitHub writes here.
 import { App } from "./app.js";
 import { GITHUB } from "./host.js";
@@ -117,18 +117,31 @@ async function merge(send, repo, top) {
   }
 }
 
+async function inspect(response, repo, input, planning) {
+  if (!response.ok) throw new Error();
+  const { data, errors } = await response.json();
+  const repository = data?.repository;
+  const id = repository?.databaseId;
+  if (errors?.length || !Number.isSafeInteger(id) || id <= 0 ||
+      repository.nameWithOwner?.toLowerCase() !== repo || repository.isPrivate !== false) {
+    return problem(403, "Couldn't verify this public repository with the GitHub App.");
+  }
+  const result = scope(repository, input, planning);
+  if (result instanceof Response) return result;
+  return { ...result, id };
+}
+
 // Only these fixed operations are available. Never accept a URL, query,
 // merge method, bypass option or target PR from a confirmation.
-export async function handle(request, setting, ctx, app, call = github) {
+export async function handle(request, ctx, app, call = github) {
   const url = new URL(request.url);
   const action = url.pathname;
   if (request.method !== "POST" || !["/merge/plan", "/merge/now", "/merge/auto"].includes(action)) return problem(404, "Unknown action.");
-  if (!setting) return problem(404, "Merging isn't configured on this site.");
-  const { origin, owner: email, repositories } = JSON.parse(setting);
-  if (!email || url.origin !== origin || url.protocol !== "https:" ||
-      request.headers.get("origin") !== origin || request.headers.get("sec-fetch-site") !== "same-origin" ||
-      request.headers.get("content-type") !== "application/json" ||
-      (await ctx.access?.getIdentity())?.email !== email) return problem(403, "Owner sign-in required.");
+  if (!(await ctx.access?.getIdentity())?.email) return problem(401, "Dashboard sign-in required.");
+  if (url.protocol !== "https:" || request.headers.get("origin") !== url.origin ||
+      request.headers.get("sec-fetch-site") !== "same-origin" ||
+      request.headers.get("content-type") !== "application/json") return problem(403, "Use the dashboard to merge.");
+  if (!app) return problem(403, "Merging requires a GitHub App.");
   if (Number(request.headers.get("content-length") ?? Infinity) > 65536) return problem(413, "Request too large.");
   const input = await request.json();
   const planning = action === "/merge/plan";
@@ -137,26 +150,32 @@ export async function handle(request, setting, ctx, app, call = github) {
   if (!match || [".", ".."].includes(match[2])) return changed();
   const [, owner, name, number] = match;
   const repo = (owner + "/" + name).toLowerCase();
-  const id = repositories?.[repo];
-  if (!Number.isSafeInteger(id) || id <= 0) return problem(403, "Merging isn't configured for this repository.");
-  const token = planning ? await app.token() : await app.mergeToken(repo, id);
+  // Resolve the public repository on GitHub, never from an ID in the browser.
+  const metadata = await app.token();
   const read = (credential) => call(credential, "graphql", "POST", { query, variables: { owner, name, number: Number(number) } });
-  let response = await read(token);
+  let response = await read(metadata);
   // GitHub can retire a cached metadata token early. Never retry a write.
-  if (planning && response.status === 401) {
-    app.forget(token);
+  if (response.status === 401) {
+    app.forget(metadata);
     response = await read(await app.token());
   }
-  if (!response.ok) throw new Error();
-  const { data, errors } = await response.json();
-  const repository = data?.repository;
-  if (errors?.length || repository?.databaseId !== id || repository.nameWithOwner.toLowerCase() !== repo || repository.isPrivate !== false) {
-    return problem(403, "Couldn't verify this public repository with the GitHub App.");
+  const preview = await inspect(response, repo, input, true);
+  if (preview instanceof Response) return preview;
+  if (!planning && input.revision !== preview.plan.revision) return changed();
+  const installation = await app.mergeInstallation(repo);
+  if (!installation) {
+    const reason = "The GitHub App needs Contents and Pull requests write access to this repository.";
+    if (!planning) return problem(403, reason);
+    preview.plan.blocked = reason;
   }
-  const result = scope(repository, input, planning);
+  if (planning) return reply(200, preview.plan);
+  if (preview.plan.blocked) return problem(409, preview.plan.blocked);
+
+  // Recheck the revision and GitHub's viewer permissions as the actual writer.
+  const token = await app.mergeToken(installation, preview.id);
+  const result = await inspect(await read(token), repo, input, false);
   if (result instanceof Response) return result;
   const { plan, top } = result;
-  if (planning) return reply(200, plan);
   if (input.revision !== plan.revision) return changed();
   if (plan.blocked) return problem(409, plan.blocked);
   const send = (...args) => call(token, ...args);
@@ -175,7 +194,7 @@ export async function handle(request, setting, ctx, app, call = github) {
 
 export async function shipMerge(request, env, ctx) {
   try {
-    return await handle(request, env.MERGE, ctx, App.from(env, GITHUB));
+    return await handle(request, ctx, App.from(env, GITHUB));
   } catch {
     return problem(502, "Couldn't confirm the result with GitHub. Check the app permissions and reload.");
   }

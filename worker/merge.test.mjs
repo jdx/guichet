@@ -5,7 +5,7 @@ import { App } from "./src/app.js";
 import { handle } from "./src/merge.js";
 
 const origin = "https://desk.example";
-const owner = "owner@example.org";
+const user = "user@example.org";
 const member = (number) => ({
   id: "PR_" + number, number, state: "OPEN", isDraft: false, isCrossRepository: false,
   headRefOid: "commit" + number, headRefName: "topic" + number,
@@ -21,30 +21,36 @@ function desk(stacked = false) {
   };
   const nodes = [1, 2, 3].map((position) => ({ position, pullRequest: member(position) }));
   if (stacked) selected.stack = { number: 29, size: 3, baseRefName: "main", entries: { totalCount: 3, nodes } };
-  const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, outcome: "merged" };
+  const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, installation: 9, outcome: "merged" };
   const call = async (token, path, method, body) => {
     assert.ok(token === "write" || (token === "read" && body.query?.startsWith("query")));
-    if (state.expired) return new Response(null, { status: 401 });
-    if (body.query?.startsWith("query")) return Response.json({ data: { repository: repo } });
+    if (state.expired === token) return new Response(null, { status: 401 });
+    if (body.query?.startsWith("query")) {
+      const repository = token === "write" ? state.writerRepo ?? repo : repo;
+      return Response.json({ data: { repository } });
+    }
     state.writes.push({ path, method, body });
     if (method === "PUT") return Response.json({ status: state.outcome });
     assert.match(body.query, /^mutation Auto/);
     const pullRequest = { id: body.variables.input.pullRequestId, covered: { mergeMethod: "SQUASH" } };
     return Response.json({ data: { enablePullRequestAutoMerge: { pullRequest } } });
   };
-  state.ask = async (action, extra, headers, email = owner) => {
-    const body = JSON.stringify({ pull: "example/widget#1", id: "PR_1", head: "commit1", base: "commit0", ...extra });
+  state.ask = async (action, extra, headers, email = user) => {
+    const body = JSON.stringify({ pull: repo.nameWithOwner + "#1", id: "PR_1", head: "commit1", base: "commit0", ...extra });
     const request = new Request(origin + "/merge/" + action, { method: "POST", body, headers: {
       origin, "sec-fetch-site": "same-origin", "content-type": "application/json", "content-length": String(body.length), ...headers,
     } });
-    const setting = JSON.stringify({ origin, owner, repositories: { "example/widget": 4 } });
     const ctx = { access: { getIdentity: async () => ({ email }) } };
-    return handle(request, setting, ctx, {
+    return handle(request, ctx, {
       async token() { state.logins++; return "read"; },
-      forget(token) { assert.equal(token, "read"); state.expired = false; },
-      async mergeToken(repo, id) {
-        assert.equal(repo, "example/widget");
-        assert.equal(id, 4);
+      forget(token) { assert.equal(token, "read"); state.expired = null; },
+      async mergeInstallation(name) {
+        assert.equal(name, repo.nameWithOwner.toLowerCase());
+        return state.installation;
+      },
+      async mergeToken(installation, id) {
+        assert.equal(installation, state.installation);
+        assert.equal(id, repo.databaseId);
         state.logins++;
         state.writeTokens++;
         return "write";
@@ -55,31 +61,67 @@ function desk(stacked = false) {
   return state;
 }
 
-test("only the signed-in owner on this origin and a configured repo can ask", async () => {
+test("only a human dashboard login and same-origin JSON can ask", async () => {
   const world = desk();
+  assert.equal((await world.ask("now", {}, {}, null)).status, 401);
   for (const result of [
-    await world.ask("now", {}, {}, "other@example.org"),
     await world.ask("auto", {}, { "sec-fetch-site": "cross-site" }),
     await world.ask("auto", {}, { origin: "https://other.example" }),
     await world.ask("auto", {}, { "content-type": "text/plain" }),
-    await world.ask("auto", { pull: "example/other#1", revision: "test" }),
   ]) assert.equal(result.status, 403);
   assert.equal(world.logins, 0);
-  world.repo.databaseId++;
-  assert.equal((await world.ask("plan")).status, 403);
+});
+
+test("Ship follows the App across installations without a repository list", async () => {
+  const world = desk();
+  world.repo.nameWithOwner = "Another/Project";
+  world.repo.databaseId = 71;
+  world.installation = 15;
+  const plan = await world.plan();
+  assert.equal(plan.blocked, undefined);
+  const result = await world.ask("now", { ...plan, databaseId: 4, installation: 9 }, {}, "signed-in@example.org");
+  assert.equal(result.status, 200);
+  assert.equal(world.writes[0].path, "repos/another/project/pulls/1/merge-async");
+});
+
+test("a missing installation blocks actions without losing stack links", async () => {
+  const world = desk(true);
+  const plan = await world.plan();
+  world.installation = null;
+  const blocked = await world.plan();
+  assert.deepEqual(blocked.members, plan.members);
+  assert.match(blocked.blocked, /write access/);
+  for (const action of ["now", "auto"]) assert.equal((await world.ask(action, plan)).status, 403);
+  assert.equal(world.writeTokens, 0);
   assert.deepEqual(world.writes, []);
 });
 
-test("only a preview retries a rejected metadata token", async () => {
+test("only GitHub can identify the public repository, even across a rename or replacement", async () => {
+  for (const change of [{ isPrivate: true }, { databaseId: null }, { databaseId: 0 }, { databaseId: 22 }]) {
+    const world = desk();
+    const plan = await world.plan();
+    Object.assign(world.repo, change);
+    assert.equal((await world.ask("now", plan)).status, change.databaseId === 22 ? 409 : 403);
+    assert.equal(world.writeTokens, 0);
+  }
   const world = desk();
-  world.expired = true;
+  assert.equal((await world.ask("plan", { pull: "example/other#1" })).status, 403);
+  const plan = await world.plan();
+  world.writerRepo = { ...world.repo, databaseId: 22 };
+  assert.equal((await world.ask("auto", plan)).status, 409);
+  assert.deepEqual(world.writes, []);
+});
+
+test("only metadata reads retry a rejected token", async () => {
+  const world = desk();
+  world.expired = "read";
   const plan = await world.plan();
   assert.equal(plan.members.length, 1);
   assert.equal(world.logins, 2);
   assert.equal(world.writeTokens, 0);
-  world.expired = true;
+  world.expired = "write";
   await assert.rejects(world.ask("now", plan));
-  assert.equal(world.logins, 3);
+  assert.equal(world.logins, 4);
   assert.equal(world.writeTokens, 1);
   assert.deepEqual(world.writes, []);
 });
@@ -173,17 +215,30 @@ test("the same app uses an uncached write token scoped to one repository", async
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
   const app = new App("test", key, "https://api.example");
   const tokens = [];
+  const installed = { id: 9, permissions: { contents: "write", pull_requests: "write" } };
   t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
     const path = new URL(url).pathname;
     if (path === "/app/installations") return Response.json([{ id: 5 }]);
-    if (path === "/repos/example/widget/installation") return Response.json({ id: 9 });
+    if (path === "/repos/example/widget/installation") return Response.json(installed);
+    if (path === "/repos/example/other/installation") return new Response(null, { status: 404 });
     assert.equal(method, "POST");
     tokens.push([path, JSON.parse(body)]);
     return Response.json({ token: "fake-" + tokens.length, expires_at: new Date(Date.now() + 3600000).toISOString() });
   });
   assert.equal(await app.token(), "fake-1");
-  assert.equal(await app.mergeToken("example/widget", 4), "fake-2");
-  assert.equal(await app.mergeToken("example/widget", 4), "fake-3");
+  assert.equal(await app.mergeInstallation("example/other"), null);
+  installed.suspended_at = "2026-01-01";
+  assert.equal(await app.mergeInstallation("example/widget"), null);
+  installed.suspended_at = null;
+  for (const permission of ["contents", "pull_requests"]) {
+    installed.permissions[permission] = "read";
+    assert.equal(await app.mergeInstallation("example/widget"), null);
+    installed.permissions[permission] = "write";
+  }
+  const installation = await app.mergeInstallation("example/widget");
+  assert.equal(installation, 9);
+  assert.equal(await app.mergeToken(installation, 4), "fake-2");
+  assert.equal(await app.mergeToken(installation, 4), "fake-3");
   assert.equal(await app.token(), "fake-1");
   const write = ["/app/installations/9/access_tokens", { repository_ids: [4], permissions: { contents: "write", pull_requests: "write" } }];
   assert.deepEqual(tokens, [["/app/installations/5/access_tokens", { permissions: { metadata: "read" } }], write, write]);

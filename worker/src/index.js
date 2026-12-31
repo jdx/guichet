@@ -68,7 +68,7 @@ export default {
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
       }
-      if (pathname.startsWith("/merge/") && (await isSignedIn(ctx))) return shipMerge(request, env, ctx);
+      if (pathname.startsWith("/merge/")) return shipMerge(request, env, ctx);
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
       if (ship && (await isSignedIn(ctx))) {
         return shipPage(ship[1], ship[2], async (name) =>

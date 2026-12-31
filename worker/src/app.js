@@ -1,7 +1,7 @@
 // The login of guichet's own GitHub App. Lookups use it, because it has a request limit of
 // its own. This is the only place that uses the app's key. Its only POST asks for a
 // token. All of guichet shares one that can read what is public. `advisories.js` gets others, which
-// can read security advisories too. Only Ship's owner-confirmed merge actions request
+// can read security advisories too. Only Ship's confirmed merge actions request
 // a write token. That token is never cached or returned to the browser.
 
 const TIMEOUT = 20_000;
@@ -113,12 +113,19 @@ export class App {
     return { token: answer.token, isEverything: installed.repository_selection === "all" };
   }
 
-  async mergeToken(repo, id) {
-    const login = await this.#login();
-    const installed = await this.#ask(`repos/${repo}/installation`, login);
-    if (!Number.isSafeInteger(installed.id) || installed.suspended_at) throw new Error(UNREADABLE);
+  /** The installation, including any repository selection, is Ship's access list. */
+  async mergeInstallation(repo) {
+    const installed = await this.#ask(`repos/${repo}/installation`, await this.#login(), undefined, { 404: null });
+    if (!installed || installed.suspended_at || installed.permissions?.contents !== "write" ||
+        installed.permissions?.pull_requests !== "write") return null;
+    if (!Number.isSafeInteger(installed.id) || installed.id <= 0) throw new Error(UNREADABLE);
+    return installed.id;
+  }
+
+  async mergeToken(installation, id) {
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(installation) || installation <= 0) throw new Error(UNREADABLE);
     const body = JSON.stringify({ repository_ids: [id], permissions: { contents: "write", pull_requests: "write" } });
-    const { token } = await this.#ask(`app/installations/${installed.id}/access_tokens`, login, body);
+    const { token } = await this.#ask(`app/installations/${installation}/access_tokens`, await this.#login(), body);
     if (typeof token !== "string" || !token) throw new Error(UNREADABLE);
     return token;
   }

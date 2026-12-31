@@ -25,7 +25,8 @@ Without a login in front of it, the page stays closed:
    the Cloudflare dashboard.
 2. Protect that domain with a self-hosted application in
    [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/),
-   and allow only yourself.
+   and allow only yourself. Anyone who can sign in to the dashboard can
+   [merge from Ship](#merge-from-ship) wherever the GitHub App can merge.
 
 The `guichet` command keeps using the `workers.dev` address and its token. Don't put the
 login in front of that one.
@@ -234,37 +235,28 @@ asks what waits. It can't approve or refuse anything there.
 
 ## Merge from Ship
 
-Ship uses the [existing GitHub App](start.md#a-limit-of-its-own) and the
-same Worker. Merging is off by default. To enable it:
+Ship uses your dashboard sign-in and the [existing GitHub App](start.md#a-limit-of-its-own).
+Every public repository covered by a writable installation is eligible.
+There is no separate Worker secret or list of repositories.
+
+**Before granting write access**, restrict [Cloudflare Access](#open-it-for-yourself)
+to yourself on every dashboard domain. Anyone signed in there can use the
+app's permissions, even if their own GitHub account has no access.
+If you used the old `MERGE` setting, it no longer restricts people or repositories.
 
 1. In the app's **Permissions & events**, set **Contents** and **Pull requests**
-   to **Read and write** and approve the permission update on the installation.
-   Under **Install App**, include every repository you list in `MERGE`.
-   The app can preview a public pull request even if it isn't installed there,
-   but it needs the installation to merge. Keep the app off bypass lists.
-   In each repository allow squash merging and, if wanted, auto-merge.
-2. Protect the dashboard with [Cloudflare Access](#open-it-for-yourself).
-   Set the Worker secret `MERGE` to JSON with the exact origin (no trailing
-   slash), Access email and lowercase repository names with numeric GitHub
-   IDs. Find the IDs with `gh api repos/example/widget --jq .id`.
-
-   ```json
-   {
-     "origin": "https://desk.example.org",
-     "owner": "owner@example.org",
-     "repositories": { "example/widget": 12345 }
-   }
-   ```
-
-3. Open a test PR in Ship. Check the commits shown before confirming.
-   Remove `MERGE` to turn the controls off. Existing auto-merge requests
-   on GitHub stay active.
+   to **Read and write**. Approve the update on each installation.
+2. Under **Install App**, choose **All repositories** to include new repositories
+   automatically, or select the ones you want. Keep the app off bypass lists.
+   Allow squash merging and, if wanted, auto-merge in each repository.
+3. Open a pull request in Ship. Check the commits shown before confirming.
+   To turn merging off, revoke the app's write permissions. Existing
+   auto-merge requests on GitHub stay active.
 
 Notification checks, the CLI and merge previews use read-only tokens.
-On confirmation, Ship requests a fresh token for one allowed repository.
-The app's private key can request write access across its installations,
-even outside this list. Protect Worker deployments and the signed-in browser.
-Limit the app's installation to repositories where that access is acceptable.
+On confirmation, Ship gets the repository ID from GitHub and requests a fresh
+write token for that repository alone. Protect the app's private key, Worker
+deployments and the signed-in browser.
 
 **Merge** requests a squash into the default branch, one commit per PR. It
 never bypasses branch rules. A pending request or a queue entry is distinct
