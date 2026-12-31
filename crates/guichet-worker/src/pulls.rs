@@ -280,8 +280,14 @@ async fn look(
     };
     let mut blockers = std::mem::take(&mut checks.blockers);
     let changed = || Blocker::Unknown("it changed while guichet looked".into());
-    if copy.is_some_and(|copy| copy.head != pull.head.sha) {
+    if (copy.as_ref()).is_some_and(|copy| copy.head != pull.head.sha) {
         blockers.push(changed());
+    }
+    // This is also about the older branch protection, whose rules can't be read.
+    let review = copy.as_ref().and_then(|copy| copy.review.as_deref());
+    if review.is_some_and(|review| review != "APPROVED") {
+        let why = "GitHub requires a review by someone else";
+        blockers.push(Blocker::Blocked(why.into()));
     }
     if let Some(blocker) = obstacle(&pull, &checks) {
         blockers.push(blocker);
@@ -1984,6 +1990,31 @@ mod tests {
         review["state"] = "COMMENTED".into();
         let reviews = json!({ "reviews": example::page(json!([review])) });
         assert!(with(reviews).1.contains("coderabbitai wrote findings"));
+
+        // The older branch protection can require one, and nothing else says so.
+        for (review, state) in [
+            ("REVIEW_REQUIRED", Settled),
+            ("CHANGES_REQUESTED", Settled),
+            ("APPROVED", Ready),
+        ] {
+            assert_eq!(with(json!({ "reviewDecision": review })).0, state);
+        }
+    }
+
+    #[test]
+    fn a_required_review_isnt_only_ci() {
+        for (review, is_ci) in [(Value::Null, true), ("REVIEW_REQUIRED".into(), false)] {
+            let world = World::new();
+            world.answer(
+                RUNS,
+                runs(&[test_run(None), rabbit(Some("success"), "Finished")]),
+            );
+            let mut pull = example::pull("abc");
+            pull["reviewDecision"] = review;
+            world.graph.replace(example::reply(pull));
+            assert_eq!(world.with_app(0).0, Settled);
+            assert_eq!(world.pulls(0).ci.len() == 1, is_ci);
+        }
     }
 
     #[test]

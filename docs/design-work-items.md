@@ -214,9 +214,10 @@ running anymore, it is a reason of its own.
 
 The older branch protection isn't part of these rules. GitHub shows every token which checks
 it requires, so guichet compares them. It shows the rest only to an administrator's token,
-which guichet doesn't have. So if the older protection requires a review next to
-`owner-approval`, guichet can't see that, and a pull request may be listed as ready too
-early. Require reviews with a ruleset there.
+which guichet doesn't have. With [an app](design-catching.md#the-app-for-lookups), GitHub says if a
+review is still required, whatever requires it. Without one, guichet can't see a review that the older
+protection requires next to `owner-approval` or to a check that is still running. Then a pull request may
+be listed as ready, or with only CI left, too early. Require reviews with a ruleset there.
 
 ### Review bots
 
