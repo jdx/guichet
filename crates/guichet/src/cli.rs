@@ -8,9 +8,10 @@ use crate::topic;
 use crate::wait::{self, Asked, BUSY_PAUSE, Ended, Until, World};
 use crate::watch::{self, Again, Reason, Start, Watched};
 use guichet_core::{
-    Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest,
-    Ignored, InProgress, Link, PullAnswer, PullCopy, ReadAnswer, ReadRequest, StartRequest,
-    Started, Status, StopRequest, Stopped, TopicAnswer, TopicCopy, TopicRequest, Worker, ago,
+    Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, Hidden, HideRequest,
+    IgnoreRequest, Ignored, InProgress, Link, PullAnswer, PullCopy, ReadAnswer, ReadRequest,
+    StartRequest, Started, Status, StopRequest, Stopped, TopicAnswer, TopicCopy, TopicRequest,
+    Worker, ago,
 };
 use jdx_err::{Result, WrapErr, bail, bail_exit};
 use jiff::{SignedDuration, Timestamp};
@@ -35,6 +36,7 @@ pub struct Cli {
 enum Commands {
     Done(MarkDone),
     Feed(ShowFeed),
+    Hide(HidePull),
     Ignore(IgnoreItem),
     Inbox(ShowInbox),
     List(List),
@@ -85,6 +87,20 @@ struct MarkDone {
     #[usage(long, value_name = "TIME")]
     seen: Option<String>,
     /// Put it back on the list
+    #[usage(long)]
+    undo: bool,
+}
+
+/// Don't list one of your own pull requests as stuck until another person writes there
+///
+/// For one that others have to act on, such as one that keeps getting conflicts. Whoever writes
+/// there still waits for you, and it is still listed once it is ready. Agents: only do this when
+/// the user says so. Nothing on GitHub is changed.
+#[derive(Debug, usage_rs::Args)]
+struct HidePull {
+    /// A link to it, or `owner/repository#7`
+    link: String,
+    /// Show it again
     #[usage(long)]
     undo: bool,
 }
@@ -253,6 +269,7 @@ pub fn run() -> Result<()> {
     match Cli::parse().command {
         Commands::Done(args) => done(args),
         Commands::Feed(args) => show_feed(args),
+        Commands::Hide(args) => hide(args),
         Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
         Commands::List(_) => list(),
@@ -675,6 +692,26 @@ fn done(args: MarkDone) -> Result<()> {
         Done::NotWaiting => println!("Nobody waits for you there."),
         Done::Undone => println!("Not done anymore. guichet looks at it again within minutes."),
         Done::NotDone => println!("It wasn't marked as done."),
+    }
+    Ok(())
+}
+
+fn hide(args: HidePull) -> Result<()> {
+    let request = HideRequest {
+        hide: link(args.link)?,
+        undo: args.undo,
+    };
+    match client()?.post("ignore", &request)? {
+        Hidden::Hidden { name } => {
+            println!("Hidden: {name} isn't listed as stuck until another person writes there.");
+            println!("Use --undo to take that back.");
+        }
+        Hidden::NotHidden { name } => println!("{name} isn't hidden."),
+        Hidden::Unknown => bail!(
+            "guichet doesn't know {:?} as an open pull request of yours. It can't see private \
+             ones, leaves out drafts, and needs some minutes for a new one",
+            request.hide
+        ),
     }
     Ok(())
 }

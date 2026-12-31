@@ -138,7 +138,7 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
   .bar { align-items: stretch; flex-direction: column; padding: 1rem 0; }
   h1 { font-size: 1.05rem; }
   .row { padding: .65rem .25rem .65rem .6rem; column-gap: .25rem; }
-  .wait .does, .row .button { grid-area: 5 / 1 / 6 / -1; margin-top: .45rem; justify-self: start; }
+  .wait .does, .row .button, .row > form { grid-area: 5 / 1 / 6 / -1; margin-top: .45rem; justify-self: start; }
   .row button, .row .button { min-height: 2.4rem; }
   .enhanced .inspect { min-width: 2.5rem; }
   .enhanced footer { display: none; }

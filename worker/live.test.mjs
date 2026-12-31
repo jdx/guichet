@@ -36,7 +36,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], work: [], ignored: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], work: [], ignored: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -49,6 +49,13 @@ async function visit(t, items, size) {
     }
     if (request.method === "POST") {
       world.origins.push(request.headers.origin);
+      const name = new URLSearchParams(body).get("pull");
+      if (name) {
+        const [from, to] = request.url === "/hide" ? ["stuck", "hidden"] : ["hidden", "stuck"];
+        world[to] = [...world[to], ...world[from].filter((pull) => pull.name === name)];
+        world[from] = world[from].filter((pull) => pull.name !== name);
+        return new Response(null, { status: 303, headers: { location: "/" } });
+      }
       const id = Number(new URLSearchParams(body).get("item"));
       world.sent.push([id, Number(new URLSearchParams(body).get("until"))]);
       const { loads } = world;
@@ -62,7 +69,7 @@ async function visit(t, items, size) {
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -453,6 +460,28 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await other.tab.until(`!document.getElementById("w1")`);
     assert.equal(await other.tab.run(`!!document.getElementById("done")`), true);
     assert.equal(await other.tab.run(`document.activeElement.textContent`), "1 ignored");
+  });
+
+  test("a stuck pull request can be hidden and shown again", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const since = { why: ["it has a conflict"], hidden: at(NOW) };
+    world.stuck = [pull(1, since), pull(2, since)];
+    await until(`document.querySelectorAll("#ship .row").length === 2`);
+    await run(`location.hash = "ship"`);
+    const hide = () => run(`{ const button = document.querySelector('#ship .row:nth-of-type(1) form button'); button.focus(); button.click(); }`);
+    await hide();
+    await until(`document.querySelectorAll("#hidden li").length === 1`);
+    // It stays closed, and the focus goes to the next row.
+    assert.equal(await run(`document.getElementById("hidden").open`), false);
+    assert.equal(await run(visible("hidden")), true);
+    assert.equal(await run(`document.activeElement.closest(".row").id`), "pr-example/widget#2");
+    await hide();
+    await until(`document.querySelectorAll("#hidden li").length === 2`);
+    assert.equal(await run(`document.activeElement.textContent`), "2 pull requests of yours hidden");
+    await run(`document.getElementById("hidden").open = true; document.querySelector("#hidden button").click()`);
+    await until(`document.querySelectorAll("#ship .row").length === 1`);
+    assert.equal(await run(`document.activeElement.textContent`), "1 pull request of yours hidden");
   });
 
   test("no update gets in the way of a slow tap", async (t) => {

@@ -181,8 +181,27 @@ a check can have failed since.
 **One that merges by itself** is in neither the list of the ready ones nor the one with only CI left,
 because it needs nothing from the user. [Auto-merge](#auto-merge) has the rules.
 
-The page lists the ready ones, those with only CI left and the stuck ones, and the others behind a
-line, with the reasons why they are there. `guichet inbox --json` has the state of each.
+**"Hide" takes one off the list of stuck ones** until another person writes there. The user knows then that
+others have to act, so what machines, time and the base branch do is no news:
+
+- **It is about the pull request, not about its reasons.** A new conflict, a check that fails for another
+  reason or a new finding doesn't bring it back. While it isn't stuck, but isn't ready either, it stays with the
+  hidden ones, so that it doesn't come and go with each change.
+- **Ready ones and those with only CI left are listed as always.** Being ready is what the user
+  waits for. That doesn't end the hiding: if it gets a conflict again, it is hidden again.
+- **It has no effect on [who is waiting](#who-is-waiting).** When a look there finds that another person had
+  the last word, and wrote it after the user hid the pull request, the hiding ends. If the user has
+  answered before that look, it goes on, because they have seen it.
+- **It belongs to the repository's number and the number of the pull request.** So it survives a new name of
+  the repository, and a time as a draft. GitHub can't move a pull request, so there is nothing to follow.
+- Others on top of a hidden one are listed as if it weren't hidden.
+
+It is not the same as "Ignore", which silences people and has no effect here. `guichet hide` uses the
+address `/ignore` all the same, so that a [proxy](start.md#keep-the-token-on-another-computer) that lets
+only known addresses through needs no change. An older Worker refuses the request.
+
+The page lists the ready ones, those with only CI left and the stuck ones, and the others and the hidden ones behind a
+line each, with the reasons why they are there. `guichet inbox --json` has the state of each.
 
 One with the label `release` is in none of these lists. The page only counts them. guichet knows
 the label after its first look, so a new one can be behind the line for some minutes.

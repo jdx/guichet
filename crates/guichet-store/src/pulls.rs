@@ -1,7 +1,7 @@
 //! The user's open pull requests, and how far along they are.
 
 use crate::database::sql;
-use crate::{Store, deploys, one, parse};
+use crate::{Statement, Store, deploys, one, parse};
 use guichet_core::{
     Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_only_ci, is_stuck, judge,
 };
@@ -57,6 +57,8 @@ pub struct Pulls {
     /// Only checks that are still running are left.
     pub ci: Vec<Pull>,
     pub stuck: Vec<Pull>,
+    /// The user has hidden these, and they are neither ready nor down to CI.
+    pub hidden: Vec<Pull>,
     /// All the others.
     pub rest: Vec<Pull>,
     /// When GitHub was last searched for them. Without a time, never.
@@ -90,6 +92,8 @@ pub struct Pull {
     pub size: Option<Size>,
     /// It releases a new version.
     pub release: bool,
+    /// Since when the user doesn't want to see it as stuck, whichever list it is in now.
+    pub hidden: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +109,7 @@ enum List {
     Ready,
     Ci,
     Stuck,
+    Hidden,
     Rest,
 }
 
@@ -203,6 +208,19 @@ fn let_go(pulls: &mut [Placed]) {
             placed.pull.merges_itself = true;
             let why = "it merges by itself, because auto-merge is on";
             placed.pull.why.push(why.into());
+        }
+    }
+}
+
+/// Take what the user has hidden off the list of stuck ones. While it isn't stuck, it is with the
+/// hidden ones too, so that it doesn't come and go there with each change. This is last, because it
+/// makes no difference for what is on top of it, and one that is ready or merges by itself is
+/// still shown as that.
+fn hide(pulls: &mut [Placed]) {
+    for placed in pulls {
+        let is_unready = matches!(placed.list, List::Stuck | List::Rest);
+        if placed.pull.hidden.is_some() && is_unready && !placed.pull.merges_itself {
+            placed.list = List::Hidden;
         }
     }
 }
@@ -435,6 +453,73 @@ impl Store {
         Ok(())
     }
 
+    /// Don't list one of the user's pull requests as stuck until another person writes there. Who
+    /// waits for the user stays as it is. If it is hidden already, what was written until `now`
+    /// doesn't count anymore either. Returns its name, or `None` if guichet doesn't know it as
+    /// an open pull request of the user, or hasn't looked at it yet.
+    pub async fn hide_pull(
+        &self,
+        repo: &str,
+        number: u64,
+        now: Timestamp,
+    ) -> Result<Option<String>> {
+        let hide = sql!(
+            "INSERT INTO hidden_pulls (repo_id, number, hidden_at)
+             SELECT facts ->> '$.repo_id', number, ?3 FROM pulls
+             WHERE lower(repo) = lower(?1) AND number = ?2 AND facts ->> '$.repo_id' IS NOT NULL
+             ON CONFLICT DO UPDATE SET hidden_at = excluded.hidden_at",
+            repo,
+            number as i64,
+            now.as_second(),
+        );
+        self.change_hidden(hide, repo, number).await
+    }
+
+    /// Take [`Store::hide_pull`] back.
+    pub async fn show_pull(&self, repo: &str, number: u64) -> Result<Option<String>> {
+        let show = sql!(
+            "DELETE FROM hidden_pulls WHERE (repo_id, number) IN
+               (SELECT facts ->> '$.repo_id', number FROM pulls
+                WHERE lower(repo) = lower(?1) AND number = ?2)",
+            repo,
+            number as i64,
+        );
+        self.change_hidden(show, repo, number).await
+    }
+
+    /// The same for one that [`Store::pulls`] doesn't have, such as a draft.
+    pub async fn show_unlisted_pull(&self, repo_id: i64, number: u64) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "DELETE FROM hidden_pulls WHERE repo_id = ?1 AND number = ?2",
+                repo_id,
+                number as i64,
+            )])
+            .await?;
+        Ok(())
+    }
+
+    async fn change_hidden(
+        &self,
+        change: Statement,
+        repo: &str,
+        number: u64,
+    ) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Known {
+            repo: String,
+        }
+        let known = sql!(
+            "SELECT repo FROM pulls
+             WHERE lower(repo) = lower(?1) AND number = ?2 AND facts ->> '$.repo_id' IS NOT NULL",
+            repo,
+            number as i64,
+        );
+        let results = self.db.batch(&[change, known]).await?;
+        let known = results[1].first().map(parse::<Known>).transpose()?;
+        Ok(known.map(|Known { repo }| format!("{repo}#{number}")))
+    }
+
     /// How far along the user's pull requests are. One that needs work is stuck if nobody
     /// has claimed it and nothing has changed for `stuck_after`.
     pub async fn pulls(&self, stuck_after: SignedDuration, now: Timestamp) -> Result<Pulls> {
@@ -448,6 +533,7 @@ impl Store {
             facts: Option<String>,
             error: Option<String>,
             claimed: i64,
+            hidden_at: Option<i64>,
         }
         #[derive(Deserialize)]
         struct Search {
@@ -469,8 +555,11 @@ impl Store {
                        EXISTS (SELECT 1 FROM subjects s JOIN items i ON i.subject_id = s.id
                            JOIN claims c ON c.item_id = coalesce(i.moved_to, i.id)
                          WHERE s.repo_id = p.facts ->> '$.repo_id' AND s.type = 'PullRequest'
-                           AND s.ref = CAST(p.number AS TEXT) AND c.ended_at IS NULL) AS claimed
-                     FROM pulls p ORDER BY p.updated_at DESC, p.repo, p.number"
+                           AND s.ref = CAST(p.number AS TEXT) AND c.ended_at IS NULL) AS claimed,
+                       h.hidden_at
+                     FROM pulls p LEFT JOIN hidden_pulls h
+                       ON h.repo_id = p.facts ->> '$.repo_id' AND h.number = p.number
+                     ORDER BY p.updated_at DESC, p.repo, p.number"
                 ),
                 sql!("SELECT found_at, partial FROM pull_search"),
                 sql!(
@@ -491,6 +580,7 @@ impl Store {
             ready: Vec::new(),
             ci: Vec::new(),
             stuck: Vec::new(),
+            hidden: Vec::new(),
             rest: Vec::new(),
             searched,
             partial: search.partial != 0 || !searched.is_some_and(is_recent),
@@ -541,6 +631,7 @@ impl Store {
                 below: Vec::new(),
                 size: facts.as_ref().and_then(|f| f.size),
                 release: facts.as_ref().is_some_and(|f| f.release),
+                hidden: row.hidden_at.map(Timestamp::from_second).transpose()?,
             };
             placed.push(Placed {
                 list,
@@ -554,11 +645,13 @@ impl Store {
         }
         stack(&mut placed);
         let_go(&mut placed);
+        hide(&mut placed);
         for Placed { list, pull, .. } in placed {
             match list {
                 List::Ready => pulls.ready.push(pull),
                 List::Ci => pulls.ci.push(pull),
                 List::Stuck => pulls.stuck.push(pull),
+                List::Hidden => pulls.hidden.push(pull),
                 List::Rest => pulls.rest.push(pull),
             }
         }
@@ -670,6 +763,62 @@ mod tests {
         assert_eq!(names(&pulls(4).rest), ["example/widget#2"]);
         ready(store.stop(item.id, Some(&who), at(NOW))).unwrap();
         assert_eq!(pulls(4).stuck.len(), 1);
+    }
+
+    #[test]
+    fn what_is_hidden_isnt_stuck_until_it_is_shown_again() {
+        let store = Store::in_memory().unwrap();
+        let look = |now: i64, updated: i64, checks: &[Blocker]| {
+            search(&store, &[1, 2], updated, now);
+            for at_pull in due(&store, now) {
+                let facts = seen(now, updated, checks.to_vec());
+                ready(store.looked_at_pull(&at_pull, &facts, at(now + 600))).unwrap();
+            }
+            ready(store.pulls(SignedDuration::from_hours(4), at(now))).unwrap()
+        };
+        let hide = |number| ready(store.hide_pull("Example/Widget", number, at(NOW))).unwrap();
+        // guichet doesn't know anything about them yet.
+        search(&store, &[1, 2], NOW - 20_000, NOW);
+        assert_eq!(hide(1), None);
+        let both = look(NOW, NOW - 20_000, &[Blocker::Conflict]);
+        assert_eq!(both.stuck.len(), 2);
+
+        assert_eq!(hide(1).as_deref(), Some("example/widget#1"));
+        assert_eq!(hide(3), None);
+        let day = 86_400;
+        // A conflict stays, one is solved and there is a new one, and another check fails.
+        let failed = Blocker::ChecksFailed(vec!["test".into()]);
+        for (days, updated, checks) in [
+            (0, NOW - 20_000, vec![Blocker::Conflict]),
+            (9, NOW - 20_000, vec![Blocker::Conflict]),
+            (10, NOW + 10 * day - 600, vec![Blocker::Conflict]),
+            (11, NOW + 10 * day, vec![Blocker::Conflict, failed]),
+        ] {
+            let now = NOW + days * day;
+            let pulls = look(now, updated, &checks);
+            assert_eq!(names(&pulls.hidden), ["example/widget#1"], "{days}");
+            assert_eq!(pulls.hidden[0].hidden, Some(at(NOW)), "{days}");
+            assert_eq!(pulls.stuck.len() + pulls.rest.len(), 1, "{days}");
+        }
+        // Ready is news, and so is that only CI is left. A conflict after that isn't.
+        let (now, updated) = (NOW + 12 * day, NOW + 10 * day + 1);
+        let pulls = look(now, updated, &[]);
+        assert_eq!((pulls.ready.len(), pulls.hidden.len()), (2, 0));
+        let pulls = look(now + 700, updated, &[Blocker::ChecksRunning(1)]);
+        assert_eq!((pulls.ci.len(), pulls.hidden.len()), (2, 0));
+        let pulls = look(now + 1400, updated, &[Blocker::Conflict]);
+        assert_eq!((pulls.stuck.len(), pulls.hidden.len()), (1, 1));
+
+        // While it is a draft, it is in no list. It is still hidden afterwards.
+        search(&store, &[2], updated, now + 2100);
+        let pulls = look(now + 2101, updated, &[Blocker::Conflict]);
+        assert_eq!((pulls.stuck.len(), pulls.hidden.len()), (1, 1));
+
+        let show = || ready(store.show_pull("example/widget", 1)).unwrap();
+        assert_eq!(show().as_deref(), Some("example/widget#1"));
+        assert_eq!(show().as_deref(), Some("example/widget#1"));
+        let pulls = look(now + 2800, updated, &[Blocker::Conflict]);
+        assert_eq!((pulls.stuck.len(), pulls.hidden.len()), (2, 0));
     }
 
     #[test]

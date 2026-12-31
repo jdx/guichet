@@ -294,10 +294,10 @@ The key for [security advisories](#security-advisories) opens only those, and no
 The token shows the status, who works on what, and [what is on the page](page.md), with
 titles, names and the beginning of comments. That includes titles and names from private repositories. For the independent check, it shows
 when each update was saved and which repository, type and number it is about. It doesn't open
-the database or GitHub's JSON. All it can change is who works on what, what is done or
-ignored, and the result of the independent check. So it can take items off the list of who
+the database or GitHub's JSON. All it can change is who works on what, what is done,
+ignored or hidden, and the result of the independent check. So it can take items off the list of who
 is waiting: with a claim until that ends, with `guichet done` until someone writes again,
-and with `guichet ignore` for good.
+and with `guichet ignore` for good. It can also hide one of your pull requests from the stuck ones.
 
 ### The status page
 

@@ -34,7 +34,7 @@ export function row(change = {}, status = {}) {
 }
 
 export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ignored: [], ...change });
-export const pulls = (change) => ({ ready: [], ci: [], stuck: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
+export const pulls = (change) => ({ ready: [], ci: [], stuck: [], hidden: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
 
 export const deploys = (waiting, change) => ({ waiting, others: 0, failed: [], behind: 0, ...change });
 
@@ -89,6 +89,7 @@ export function pull(number, change = {}) {
     onto: null,
     size: { additions: 41, deletions: 9 },
     release: false,
+    hidden: null,
     below: below.map(([number, approved]) => ({ number, url: url(number), approved })),
     ...rest,
   };
@@ -119,6 +120,9 @@ const READY = [
 const STUCK = [
   pull(409, { repo: "example/lathe", title: "test: run the slow tests on Windows too", age: 5 * HOUR, state: "settled", why: ["failed: test (windows-latest)"] }),
 ];
+const HIDDEN = [
+  pull(77, { repo: "example/sprocket", title: "Put the <plugin> where it is found", age: 6 * DAY, state: "settled", why: ["it has a conflict"], hidden: at(NOW - 2 * DAY) }),
+];
 const CI = [
   pull(422, { repo: "example/lathe", title: "docs: a page about versions", state: "settled", why: ["2 checks still running"] }),
   pull(423, { repo: "example/lathe", title: "docs: link to the page about versions", state: "settled", why: ["it is on top of #422, where only CI is left"], onto: "versions", below: [[422, false]] }),
@@ -142,7 +146,7 @@ const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list
 
 /** Every state of the page. */
 export const STATES = {
-  normal: row({ deploys: deploys(DEPLOYMENTS, { others: 1 }), waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, ci: CI, stuck: STUCK, rest: REST }), work: WORK }),
+  normal: row({ deploys: deploys(DEPLOYMENTS, { others: 1 }), waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, ci: CI, stuck: STUCK, hidden: HIDDEN, rest: REST }), work: WORK }),
   busy: row({
     waiting: waiting([{ ...WAITING[0], id: 99, done: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
     pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),

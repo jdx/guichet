@@ -317,8 +317,8 @@ pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guichet_core::{Kind, Start, Subject, Worker};
-    use guichet_store::ready;
+    use guichet_core::{Facts, Kind, Start, Subject, Worker};
+    use guichet_store::{Found, ready};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
@@ -480,6 +480,74 @@ mod tests {
         assert_eq!(mark(Some(date), false, 720), tag);
         assert_eq!(mark(Some("soon"), true, 720), tag);
         assert_eq!(mark(None, true, 720), tag);
+    }
+
+    #[test]
+    fn only_another_person_ends_hiding() {
+        let world = World::new();
+        let (issue, stuck) = ("issues/7", SignedDuration::from_hours(4));
+        let found = [Found {
+            repo: "example/widget".into(),
+            number: 7,
+            title: "Example 7".into(),
+            updated_at: time(100),
+        }];
+        let saved = world
+            .store
+            .searched(&found, false, time(1000), time(90_000));
+        ready(saved).unwrap();
+        let due = ready(world.store.due_pulls(time(1000), 1)).unwrap();
+        let facts: Facts = serde_json::from_value(serde_json::json!({
+            "repo_id": 5, "head": "abc", "head_at": time(100), "looked_at": time(1000),
+            "updated_at": time(100), "onto": null, "finished": true, "approved": false,
+            "reviewers": {}, "checks": [{ "kind": "conflict" }],
+            "talk": { "read_at": time(1000), "blockers": [], "reviewers": {}, "threads": 0 },
+        }))
+        .unwrap();
+        let looked = world.store.looked_at_pull(&due[0], &facts, time(90_000));
+        ready(looked).unwrap();
+        ready(world.store.hide_pull("example/widget", 7, time(2000))).unwrap();
+        let lists = |second| {
+            let pulls = ready(world.store.pulls(stuck, time(second))).unwrap();
+            (pulls.stuck.len(), pulls.hidden.len())
+        };
+        let mut comments = vec![("someone", 1500)];
+        let mut write = |by, second| {
+            comments.push((by, second));
+            world.thing(issue, "me", None, &comments);
+            world.answer("pulls/7/reviews?per_page=100&page=1", "[]".into());
+            world.notify("PullRequest", 7, second);
+            world.run(second).unwrap();
+            world.run(second + 120).unwrap();
+        };
+        // What was written before that is no news, even if guichet only sees it now.
+        write("me", 1600);
+        assert_eq!(lists(20_000), (0, 1));
+        for by in ["ci[bot]", "robot", "me"] {
+            write(by, 20_000);
+            assert_eq!((lists(20_200), world.waiting().len()), ((0, 1), 0), "{by}");
+        }
+        // The user has read this before guichet sees it, and hides it again.
+        ready(world.store.hide_pull("example/widget", 7, time(20_600))).unwrap();
+        write("someone", 20_500);
+        assert_eq!((lists(20_700), world.waiting().len()), ((0, 1), 1));
+        // A look that another one has overtaken says nothing about now.
+        world.notify("PullRequest", 7, 20_800);
+        let slow = ready(world.store.due(time(20_800), 1)).unwrap().remove(0);
+        world.run(20_800).unwrap();
+        let old = Look::Seen(State {
+            word: Some(("someone".into(), time(20_650))),
+            waiting: true,
+            ..State::default()
+        });
+        ready(world.store.looked(&slow, &old, None, time(20_801))).unwrap();
+        assert_eq!(lists(20_801), (0, 1));
+        write("someone", 21_000);
+        assert_eq!(world.waiting(), [("someone".into(), 21_000, Some(true))]);
+        assert_eq!(lists(21_200), (1, 0));
+        // An answer doesn't hide it again.
+        write("me", 22_000);
+        assert_eq!((lists(22_200), world.waiting().len()), ((1, 0), 0));
     }
 
     #[test]

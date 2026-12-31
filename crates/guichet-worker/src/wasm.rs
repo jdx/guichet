@@ -5,7 +5,7 @@ use crate::budget::Lookups;
 use crate::deploys::{Asked, Site};
 use crate::pulls::Settings;
 use crate::{approval, catch, copy, deploys, event, look, pulls, topic, work};
-use guichet_core::{Outcome, PullAnswer};
+use guichet_core::{Hidden, HideRequest, IgnoreRequest, Outcome, PullAnswer};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
@@ -257,6 +257,22 @@ enum Tap {
     Unignore {
         item: i64,
     },
+    /// `pull` is a name such as `example/widget#7`.
+    Hide {
+        pull: String,
+    },
+    Unhide {
+        pull: String,
+    },
+}
+
+/// What `/ignore` takes. `guichet hide` uses that address too, so that a proxy that only lets known
+/// addresses through needs no change.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Quiet {
+    Hide(HideRequest),
+    Ignore(IgnoreRequest),
 }
 
 /// Do what the user tapped on the page. This only changes guichet's own database.
@@ -274,10 +290,23 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
             }
             Tap::Ignore { item } => store.ignore(item, clock()).await?,
             Tap::Unignore { item } => store.unignore(item, clock()).await?,
+            Tap::Hide { pull } => hide(&host, &store, pull, false).await?,
+            Tap::Unhide { pull } => hide(&host, &store, pull, true).await?,
         }
         Ok(())
     };
     run.await.map_err(thrown)
+}
+
+/// The repository may have a new name since the page was loaded, or the pull request may be a draft
+/// now. Then this asks GitHub.
+async fn hide(host: &Host, store: &Store, pull: String, undo: bool) -> Result<()> {
+    let github = Login::app(host).unwrap_or_else(|| Login::user(host));
+    let ask = HideRequest { hide: pull, undo };
+    if work::hide(&github, store, &ask, clock()).await? == Hidden::Unknown {
+        bail!("guichet doesn't know this as an open pull request of yours");
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -334,7 +363,10 @@ pub async fn api(
             "/start" => json(&work::start(&github, &store, &request(&body)?, clock()).await?),
             "/stop" => json(&work::stop(&github, &store, &request(&body)?, clock()).await?),
             "/done" => json(&work::done(&github, &store, &request(&body)?, clock()).await?),
-            "/ignore" => json(&work::ignore(&github, &store, &request(&body)?, clock()).await?),
+            "/ignore" => match request(&body)? {
+                Quiet::Hide(ask) => json(&work::hide(&github, &store, &ask, clock()).await?),
+                Quiet::Ignore(ask) => json(&work::ignore(&github, &store, &ask, clock()).await?),
+            },
             _ => bail!("there is no {path}"),
         }
     };

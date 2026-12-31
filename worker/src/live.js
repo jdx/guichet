@@ -126,8 +126,8 @@ let choices = [];
 let restoreText = new Map();
 function rememberRemoved(page) {
   const next = new Map();
-  for (const { value } of page.querySelectorAll('#done input[name="item"], #ignored input[name="item"]')) {
-    const text = get("w" + value)?.textContent ?? restoreText.get(value);
+  for (const { name, value } of page.querySelectorAll("#done input, #ignored input, #hidden input")) {
+    const text = get((name === "pull" ? "pr-" : "w") + value)?.textContent ?? restoreText.get(value);
     if (text) next.set(value, text);
   }
   restoreText = next;
@@ -302,7 +302,7 @@ function workspace(bookmarked = false) {
   document.documentElement.classList.add("enhanced");
   // Old bookmarks can name a list even while it is empty.
   const fragment = fragmentId();
-  const shipping = /^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment);
+  const shipping = /^(ship|rest|hidden|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment);
   const claims = /^(agents|work|claim-.+)$/.test(fragment);
   const view = shipping ? "ship" : claims ? "agents" : "inbox";
   for (const tab of root().querySelectorAll("nav a")) {
@@ -316,15 +316,15 @@ function workspace(bookmarked = false) {
   choices = [];
   for (const group of lists.children) {
     if (group.id === "no-results") continue;
-    const secondary = ["done", "ignored", "unseen"].includes(group.id);
-    const owner = secondary ? "inbox" : group.id === "rest" ? "ship" : group.id;
+    const secondary = ["done", "ignored", "unseen", "hidden"].includes(group.id);
+    const owner = ["rest", "hidden"].includes(group.id) ? "ship" : secondary ? "inbox" : group.id;
     group.hidden = owner !== view;
     if (group.hidden) continue;
     for (const fold of [group, ...group.querySelectorAll("details")]) {
       if (fold.matches("details") && (!secondary || query)) fold.open = true;
     }
     for (const row of group.querySelectorAll(".row, li")) {
-      const original = query && secondary ? restoreText.get(row.querySelector('input[name="item"]')?.value) : undefined;
+      const original = query && secondary ? restoreText.get(row.querySelector('input[name="item"], input[name="pull"]')?.value) : undefined;
       row.hidden = !!query && !row.textContent.toLowerCase().includes(query) && !original?.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
@@ -482,11 +482,12 @@ async function tap(form, path, body, mine, sent) {
  * Undo, because pressing the key again would take back something else.
  */
 function near(form) {
-  const rows = [...root().querySelectorAll("#inbox .row")];
+  const isPull = !!form.closest("#ship, #hidden");
+  const rows = [...root().querySelectorAll(isPull ? "#stuck ~ .row, #more-stuck .row" : "#inbox .row")];
   const at = rows.indexOf(form.closest(".row"));
-  const folds = [...root().querySelectorAll("#done, #unseen, #ignored, #proof")].map(({ id }) => id);
+  const folds = [...root().querySelectorAll(isPull ? "#hidden, #proof" : "#done, #unseen, #ignored, #proof")].map(({ id }) => id);
   if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
-  const taken = form.getAttribute("action") === "/ignore" ? "ignored" : "done";
+  const taken = isPull ? "hidden" : form.getAttribute("action") === "/ignore" ? "ignored" : "done";
   return [...[...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id), taken, ...folds];
 }
 

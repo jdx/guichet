@@ -333,6 +333,24 @@ impl Store {
                 claim,
             ));
         }
+        if let Look::Seen(State {
+            waiting: true,
+            word: Some((_, wrote)),
+            ..
+        }) = look
+        {
+            // A person wrote, so the user may care about the rest of it again. Like the claims
+            // above, this comes before `save`, which changes `due_at`.
+            statements.push(sql!(
+                "DELETE FROM hidden_pulls WHERE hidden_at <= ?2 AND (repo_id, number) =
+                   (SELECT repo_id, CAST(ref AS INTEGER) FROM subjects
+                    WHERE id = ?1 AND type = 'PullRequest')
+                   AND EXISTS (SELECT 1 FROM states WHERE subject_id = ?1 AND due_at = ?3)",
+                id,
+                wrote.as_second(),
+                at.due_at,
+            ));
+        }
         statements.push(save);
         if again.is_none() && !matches!(look, Look::Hidden) {
             statements.push(sql!(

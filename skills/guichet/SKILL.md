@@ -251,6 +251,20 @@ seen is taken off too. Always pass on what `done` prints.
 
 Both only change who is waiting. The user's own pull requests stay in the ready and stuck lists.
 
+### Hide a stuck pull request
+
+```bash
+guichet hide example/widget#7          # not listed as stuck until another person writes there
+guichet hide --undo example/widget#7
+```
+
+This is for one of the user's own pull requests that only others can finish. Only hide one if the user
+says so. That you can't solve a conflict or a failed check isn't a reason: tell the user instead. People
+who write there still wait for the user, and it is listed again once it is ready.
+
+`guichet inbox` counts the hidden ones, `--all` lists them, and in the JSON they are in `hidden`. Mention
+how many there are when you report which pull requests are stuck.
+
 ## Is anything missing?
 
 `guichet status` compares what was saved with what GitHub lists. It exits with 1 and
