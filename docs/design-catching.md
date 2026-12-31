@@ -181,6 +181,9 @@ that are missing, such as `example/widget#7`. If anything isn't saved, guichet i
 anymore, and the page and `guichet status` name it. guichet's own checks don't depend on this one, so
 if it is overdue, the page and `guichet status` only say so.
 
+It is optional. If you stop running it, run `independent-check stop` once. guichet then forgets
+its last result, which would otherwise stay a doubt or be overdue for good.
+
 ## Access to GitHub
 
 GitHub only lets classic tokens read notifications. The `notifications` scope is

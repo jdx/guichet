@@ -261,6 +261,15 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const said = (await guichet("1", "status")).stdout;
   assert.match(said, /Compared +2 missing, 0 late, 1 not checked/);
   assert.ok(said.includes(`something that isn't saved: ${names.join("; ")}.`), said);
+
+  // It doesn't run anymore.
+  const dir = await configured();
+  const stopped = await run("python3", ["scripts/independent-check", "stop", dir]);
+  await rm(dir, { recursive: true });
+  assert.equal(stopped.code, 0, stopped.stderr);
+  now = await status();
+  assert.deepEqual([doubted(), now.comparison], [false, null]);
+  assert.doesNotMatch((await guichet("1", "status")).stdout, /Compared/);
 });
 
 /** The local D1, past the Worker, which has no way in for this. */

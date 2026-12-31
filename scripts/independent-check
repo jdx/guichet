@@ -6,6 +6,8 @@
     independent-check compare DIR CONF  look up everything recorded in what
                                         guichet saved, day by day, and tell
                                         guichet the result
+    independent-check stop CONF         make guichet forget the last result,
+                                        because the check doesn't run anymore
 
 Run `record` a few times a day, at times that have nothing to do with guichet's.
 CONF is the directory with guichet's `config.toml` and `token`. This only reads
@@ -352,5 +354,8 @@ if __name__ == "__main__":
             record(folder)
         case ["compare", folder, config]:
             sys.exit(compare(folder, config))
+        case ["stop", config]:
+            worker(config)("/compared", None)
+            print("guichet forgot what this check found. Its next run counts again.")
         case _:
             sys.exit(__doc__)

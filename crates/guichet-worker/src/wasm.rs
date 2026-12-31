@@ -253,7 +253,10 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
                 json(&copy::answer(&app, &store, &request(&body)?, clock).await?)
             }
             "/saved" => json(&store.saved(request::<SavedRequest>(&body)?.after).await?),
-            "/compared" => json(&store.compared(request(&body)?, clock()).await?),
+            "/compared" => json(&match request(&body)? {
+                Some(found) => store.compared(found, clock()).await?,
+                None => store.forget_comparison().await?,
+            }),
             "/start" => json(&work::start(&github, &store, &request(&body)?, clock()).await?),
             "/stop" => json(&work::stop(&github, &store, &request(&body)?, clock()).await?),
             "/done" => json(&work::done(&github, &store, &request(&body)?, clock()).await?),
