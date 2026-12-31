@@ -173,22 +173,26 @@ async function tap(form, path, body, mine, sent) {
   const next = await load(path, body).catch(() => null);
   if (!next && mine === started) doubt();
   // The next tap doesn't wait for this.
-  calm(sent).then(() => answered(form, next, mine, body.get("item")));
+  calm(sent).then(() => answered(form, next, mine));
 }
 
 /**
  * Where the focus can go after a tap: the row itself, or the nearest one if it is gone. After
- * Undo, it is the row that is back, or else the line that the button was behind.
+ * Undo, it is the line that the button was behind, or the next one if that is gone. It is never
+ * another Undo, because pressing the key again would take back something else.
  */
-function near(form, item) {
+function near(form) {
   const rows = [...root().querySelectorAll(".row")];
   const at = rows.indexOf(form.closest(".row"));
-  if (at < 0) return [`w${item}`, form.closest("[id]").id, ...rows.map(({ id }) => id)];
+  if (at < 0) {
+    const folds = [...root().querySelectorAll(".fold")];
+    return folds.slice(folds.indexOf(form.closest(".fold"))).map(({ id }) => id);
+  }
   return [...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id);
 }
 
 /** Show the answer to a tap. Without `next`, there was none. */
-function answered(form, next, mine, item) {
+function answered(form, next, mine) {
   const button = form.querySelector("button");
   let wait = EVERY;
   try {
@@ -197,17 +201,12 @@ function answered(form, next, mine, item) {
       button.textContent = "Didn't work. Try again";
       if (mine === started) outdated();
     } else if (mine === started) {
-      const ids = near(form, item);
+      const ids = near(form);
       // The button lost the focus when it was disabled. Now the user may have it elsewhere.
       const isLost = [document.body, button].includes(document.activeElement);
       show(next);
-      // Behind a line, never another button: pressing the key again would do the same there.
-      const control = ids.map((id) => document.getElementById(id)?.querySelector("summary, button")).find(Boolean);
-      if (isLost && control) {
-        const fold = control.closest(".row")?.closest("details");
-        if (fold) fold.open = true;
-        control.focus({ preventScroll: true });
-      }
+      const controls = ids.map((id) => document.getElementById(id)?.querySelector("summary, button"));
+      if (isLost) controls.find(Boolean)?.focus({ preventScroll: true });
       wait += next.at - Date.now();
     }
   } finally {

@@ -195,19 +195,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(undo);
     await until(`document.querySelectorAll("#done li").length === 1 && !!document.getElementById("w2")`);
     const focused = `document.activeElement.closest("[id]").id + document.activeElement.textContent`;
-    assert.equal(await run(focused), "w2Done", "the focus is on the row that is back");
+    assert.match(await run(focused), /^done1 just/, "the focus isn't on another Undo");
     assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
     assert.equal(await run("window.same"), true);
 
-    // Someone else has dealt with it meanwhile, so it isn't back.
-    await press(2);
-    await until(`document.querySelectorAll("#done li").length === 2`);
-    const all = world.items;
-    world.items = all.filter(({ id }) => id !== 2);
+    // The line is gone after the last one, so the focus goes to the next line.
     await run(undo);
-    await until(`document.querySelectorAll("#done li").length === 1`);
-    assert.match(await run(focused), /^done1 just/, "the focus isn't on another Undo");
-    world.items = all.map((it) => (it.id === 2 ? { ...it, done: false } : it));
+    await until(`!document.getElementById("done") && !!document.getElementById("w3")`);
+    assert.match(await run(focused), /^proof/);
 
     // The page still updates itself after several taps.
     world.items = [...world.items, item(50)];
@@ -215,8 +210,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
 
     // The same without the script. The browser has to say where the form is from.
     await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
-    await until(`!window.same && document.querySelectorAll("#done li").length === 2`);
-    assert.deepEqual(world.origins, Array(6).fill(world.origin));
+    await until(`!window.same && document.querySelectorAll("#done li").length === 1`);
+    assert.deepEqual(world.origins, Array(5).fill(world.origin));
   });
 
   test("a tap is about what the user saw, also if others are still on their way", async (t) => {
