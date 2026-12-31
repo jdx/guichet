@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { NOW, SETTINGS, STATES, at, deployment, deploys, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { deploymentSite, waitingDeployments } from "./src/deployments.js";
 import { approvalPage, approveLink, doubts, holes, render, renderError, stuckHours, view } from "./src/page.js";
+import { activity } from "./src/activity.js";
 
 const html = (row, settings = SETTINGS) => render(row, NOW, "America/Chicago", "n", settings);
 const headline = (page) => /<h1[^>]*>(.*?)<\/h1>/.exec(page)[1].replace(/<[^>]+>/g, "");
@@ -219,7 +220,7 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   // Without the setting, everything leads to GitHub, and a wrong one is said.
   for (const none of [undefined, "", " ", "example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
     const page = html(row({ pulls: pulls({ ready }) }), { APPROVALS: none });
-    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/preview\/report$|\/$)/.test(link)), none);
+    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/activity$|\/preview\/report$|\/$)/.test(link)), none);
     assert.equal(page.includes("APPROVALS doesn&#39;t start with an https address"), Boolean(none?.trim()));
   }
   const { has } = approvalPage(SETTINGS.APPROVALS);
@@ -385,4 +386,53 @@ test("an error never looks like an empty list", () => {
   assert.match(page, /the database failed, at Jan 15, 2027, 2:00:00 AM/);
   assert.deepEqual(links(page), ["/", "https://github.com/notifications"]);
   assert.doesNotMatch(page, /Nothing needs you|Nothing missed/);
+});
+
+test("repository activity keeps filters through pagination and labels incomplete coverage", async () => {
+  const params = new URLSearchParams({ owner: "example", search: '"><script>', since: "2026-01-01", state: "unanswered", repo: "ignored" });
+  const response = await activity(params, "UTC", async (filters) => {
+    assert.deepEqual(filters, { owner: "example", search: '"><script>', since: "2026-01-01T00:00:00Z", unanswered: true, open: false, after: undefined });
+    return { coverage: { included: 3, repositories: 4, stale: 1 }, checked: "2026-01-04T08:00:00Z", next: "1767398400000.42.discussion.example/widget.js",
+      entries: [{ repo: "example/widget", kind: "discussion", number: 42, title: "<img src=x>", closed: false,
+        updated: "2026-01-03T00:00:00Z", comments: 0 }] };
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.match(response.headers.get("content-security-policy"), /default-src 'none'/);
+  const body = await response.text();
+  assert.match(body, /3 of 4 repositories included/);
+  assert.match(body, /Coverage is incomplete/);
+  assert.match(body, /older than 15 minutes/);
+  assert.match(body, /0 comments/);
+  assert.doesNotMatch(body, /<script|<img/);
+  assert.ok(links(body).includes("https://github.com/example/widget/discussions/42"));
+  const older = links(body).at(-1).replaceAll("&#38;", "&");
+  const query = new URL(older, "https://example.org").searchParams;
+  assert.equal(query.get("after"), "1767398400000.42.discussion.example/widget.js");
+  assert.equal(query.get("search"), params.get("search"));
+  assert.equal(query.get("state"), "unanswered");
+  assert.equal(query.has("repo"), false);
+  const second = await activity(query, "UTC", ({ after }) => {
+    assert.equal(after, query.get("after"));
+    return { coverage: { included: 3, repositories: 4, stale: 1 }, entries: [] };
+  });
+  assert.equal(second.status, 200);
+});
+
+test("activity errors differ from an empty result and empty pages can have more matches", async () => {
+  const params = new URLSearchParams();
+  const error = await activity(params, "UTC", () => { throw new Error("<no catalog>"); });
+  assert.equal(error.status, 503);
+  assert.match(await error.text(), /Unable to load activity.*&#60;no catalog&#62;/);
+  const page = await activity(params, "UTC", () => ({ coverage: { included: 3, repositories: 3, stale: 0 }, entries: [], next: "more" }));
+  assert.match(await page.text(), /No matching entries on this page.*Older activity/);
+});
+
+test("invalid activity filters return a client error before querying D1", async () => {
+  for (const filters of [{ state: "missing" }, { owner: "@example" }, { search: "é".repeat(257) },
+    { since: "2026-02-31" }, { since: "2026-13-01" }, { after: "missing" },
+    { after: "999999999999999999999.1.issue.example/widget" }]) {
+    const response = await activity(new URLSearchParams(filters), "UTC", () => assert.fail("unexpected read"));
+    assert.equal(response.status, 400);
+  }
 });

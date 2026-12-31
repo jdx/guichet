@@ -14,6 +14,7 @@
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, collect, happened, initSync, refresh, report, tapped } from "../build/guichet_worker.js";
+import { activity } from "./activity.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
@@ -52,6 +53,11 @@ export default {
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
+      if (route === "GET /activity" && (await isSignedIn(ctx))) {
+        return await activity(searchParams, request.cf?.timezone, async (filters) =>
+          JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
+        );
+      }
       if (route === "GET /preview/report" && (await isSignedIn(ctx))) return reportPreview();
       if (route === "GET /" && (await isSignedIn(ctx))) {
         try {

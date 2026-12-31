@@ -89,6 +89,25 @@ dd { margin: 0; }
 .preview button { margin-right: .4rem; }
 #proof { margin: 2rem 0 1rem; border-block: 1px solid var(--line); }
 kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3rem; border-radius: 4px; }
+.links, .filters { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.links a { flex: auto; }
+.filters { margin-bottom: 1rem; align-items: end; }
+.filters label { display: grid; gap: .25rem; font-weight: 550; font-size: .82rem; }
+.filters input { font-weight: 400; width: 100%; }
+.filters label:first-child { flex: 1 1 15rem; }
+.filters select { font: inherit; background: var(--page); color: var(--ink); padding: .45rem; border: 1px solid var(--line); border-radius: 6px; }
+.activity .row { grid-template-columns: minmax(0,1fr) auto; padding-block: .85rem; }
+.activity .row:hover { background: var(--raised); }
+.activity .row time { grid-area: 1 / 2 / 3 / 3; font-variant-numeric: tabular-nums; }
+.activity .kind { grid-area: auto; font-weight: 600; }
+.activity .closed { color: var(--soft); }
+@media (max-width: 600px) {
+  .activity .row time { grid-area: 3 / 1; }
+  .activity .row { grid-template-columns: 1fr; }
+  .filters label { flex: 1 1 10rem; min-width: 0; }
+  .filters input, .filters select { min-width: 0; width: 100%; }
+  .filters button { flex: 1 0 100%; }
+}
 @media (min-width: 801px) {
   .desk:has(#detail:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) clamp(18rem, 27vw, 25rem); align-items: start; gap: 2vw; }
   #detail { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; }

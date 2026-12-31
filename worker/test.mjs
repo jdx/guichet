@@ -482,6 +482,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const headers of [{}, { authorization }, { "cf-access-jwt-assertion": "x.y.z" }]) {
     assert.equal(await get(url, "/", headers), 401);
     assert.equal(await get(url, "/preview/report", headers), 401);
+    assert.equal(await get(url, "/activity", headers), 401);
   }
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {

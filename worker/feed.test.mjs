@@ -98,5 +98,11 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.deepEqual(feed.coverage, { repositories: 999, included: 1, stale: 0 });
   assert.equal(feed.scanning, true);
   assert.deepEqual(feed.entries.map((e) => [e.repo, e.number, e.comments]), [["example/widget", 1, 0]]);
+  const page = await fetch(`${url}/activity?owner=example&search=edit&state=unanswered`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /1 of 999 repositories included/);
+  assert.match(html, /example\/widget\/issues\/1/);
+  assert.doesNotMatch(html, /example\/widget\/discussions/);
   assert.equal(github.requests.length, 16);
 });
