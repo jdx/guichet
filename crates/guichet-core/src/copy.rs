@@ -2,18 +2,32 @@
 //!
 //! A copy can be out of date. If it says that something is still going on, that only costs
 //! time. If it says that everything is finished, someone may act on it. So a copy that looks
-//! finished is hardly ever used again, and the others for a few minutes at most.
+//! finished is only used again if GitHub would have said that something changed, and none for more
+//! than a few minutes.
 
 use crate::COMMIT_SETTLES;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// A copy is used for this long while something is going on in it.
+/// A copy is used for this long while something is going on in it, or if GitHub sends events.
 const LASTS: SignedDuration = SignedDuration::from_mins(5);
 /// The same for whoever wants a fresh one.
 pub const LASTS_IF_FRESH: SignedDuration = SignedDuration::from_mins(1);
 /// Nobody makes guichet read a pull request again before this, whatever they ask for.
 pub const READ_PAUSE: SignedDuration = SignedDuration::from_secs(10);
+/// GitHub may not show a change yet when it sends the event.
+const CHANGE_SETTLES: SignedDuration = SignedDuration::from_secs(10);
+/// A repository without any event for this long may not send them anymore.
+const EVENTS_LAST: SignedDuration = SignedDuration::from_hours(1);
+
+/// When GitHub last sent events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rung {
+    /// About the pull request or the commit of the copy.
+    pub pull: Option<Timestamp>,
+    /// About anything in its repository that can change a pull request.
+    pub repo: Option<Timestamp>,
+}
 /// A shorter part of a commit's name could mean another commit.
 const SHORTEST_COMMIT: usize = 7;
 
@@ -180,20 +194,14 @@ impl PullCopy {
 
     /// Whether this copy answers the request. If not, guichet has to read again.
     ///
-    /// `rung_at` is when GitHub last said that something changed. Such events come in bursts,
-    /// so a copy that is only some seconds old still answers.
-    pub fn answers(
-        &self,
-        request: &ReadRequest,
-        rung_at: Option<Timestamp>,
-        now: Timestamp,
-    ) -> bool {
+    /// Events come in bursts, so a copy that is only some seconds old answers in any case.
+    pub fn answers(&self, request: &ReadRequest, rung: Rung, now: Timestamp) -> bool {
         // A copy from the future is as wrong as an old one.
         let age = now.duration_since(self.read_at).abs();
         if age < READ_PAUSE {
             return true;
         }
-        if rung_at.is_some_and(|rung_at| rung_at >= self.read_at) {
+        if (rung.pull).is_some_and(|rung_at| rung_at + CHANGE_SETTLES > self.read_at) {
             return false;
         }
         let commit = request.commit.as_deref();
@@ -201,7 +209,12 @@ impl PullCopy {
             true => LASTS_IF_FRESH,
             false => LASTS,
         };
-        self.is_unfinished() && age <= lasts && commit.is_none_or(|commit| self.is_at(commit))
+        let sends = (rung.repo).is_some_and(|at| now.duration_since(at) <= EVENTS_LAST);
+        // There is no event for whether it can be merged.
+        let is_settled = !self.is_commit_new() && !(self.is_open() && self.mergeable == "UNKNOWN");
+        (self.is_unfinished() || sends && is_settled)
+            && age <= lasts
+            && commit.is_none_or(|commit| self.is_at(commit))
     }
 
     /// The same for someone who reads it: without anything that people don't see on GitHub.
@@ -348,6 +361,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_finished_copy_lasts_longer_where_events_arrive() {
+        let finished = copy(vec![check("SUCCESS", true)]);
+        let answers = |copy: &PullCopy, repo: Option<i64>, fresh, age| {
+            let commit = Some("abcdef0".into());
+            let request = ReadRequest {
+                link: String::new(),
+                commit,
+                fresh,
+            };
+            let rung = Rung {
+                pull: None,
+                repo: repo.map(|repo| at(READ + repo)),
+            };
+            copy.answers(&request, rung, at(READ + age))
+        };
+        for (repo, fresh, age, expected) in [
+            (None, false, 10, false),
+            (Some(-100), false, 300, true),
+            (Some(-100), false, 301, false),
+            (Some(-100), true, 60, true),
+            (Some(-100), true, 61, false),
+            // The last event of the repository is an hour old.
+            (Some(-3500), false, 100, true),
+            (Some(-3500), false, 101, false),
+        ] {
+            assert_eq!(
+                answers(&finished, repo, fresh, age),
+                expected,
+                "{repo:?} {fresh} {age}"
+            );
+        }
+        // Checks may still be missing, or GitHub doesn't know yet if it can be merged.
+        let mut new = finished.clone();
+        new.head_at = at(READ - 60);
+        let mut unknown = finished;
+        unknown.mergeable = "UNKNOWN".into();
+        for mut copy in [new, unknown] {
+            assert!(!answers(&copy, Some(0), false, 10));
+            copy.state = "MERGED".into();
+            assert!(answers(&copy, Some(0), false, 10));
+        }
+    }
+
     /// For how many seconds the copy answers such a request.
     fn lasts(copy: &PullCopy, commit: Option<&str>, fresh: bool) -> i64 {
         let request = ReadRequest {
@@ -355,7 +412,7 @@ mod tests {
             commit: commit.map(Into::into),
             fresh,
         };
-        let answers = |age: &i64| copy.answers(&request, None, at(READ + age));
+        let answers = |age: &i64| copy.answers(&request, Rung::default(), at(READ + age));
         (0..1000).take_while(answers).count() as i64
     }
 
@@ -369,14 +426,23 @@ mod tests {
             commit: None,
             fresh: false,
         };
-        assert!(!running.answers(&request, None, at(READ - 301)));
-        // Something has changed since, or only before it was read.
-        for (rung, age, answers) in [(0, 9, true), (0, 10, false), (5, 20, false), (-1, 20, true)] {
-            let rung = Some(at(READ + rung));
+        assert!(!running.answers(&request, Rung::default(), at(READ - 301)));
+        // Something has changed since, or so shortly before that GitHub may not have shown it.
+        for (pull, age, answers) in [
+            (0, 9, true),
+            (0, 10, false),
+            (5, 20, false),
+            (-9, 20, false),
+            (-10, 20, true),
+        ] {
+            let rung = Rung {
+                pull: Some(at(READ + pull)),
+                repo: None,
+            };
             assert_eq!(
                 running.answers(&request, rung, at(READ + age)),
                 answers,
-                "{rung:?} {age}"
+                "{pull} {age}"
             );
         }
         for checks in [

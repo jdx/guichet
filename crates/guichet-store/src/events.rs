@@ -162,7 +162,7 @@ mod tests {
         };
         let rung = |number| {
             let known = ready(store.copy("example/widget", number, at(0))).unwrap();
-            known.rung_at.map(Timestamp::as_second)
+            known.rung.pull.map(Timestamp::as_second)
         };
         let ring = |repo: &str, numbers: &[u64], commit: Option<&str>, second| {
             let ring = Ring {
@@ -180,6 +180,13 @@ mod tests {
         ring("EXAMPLE/widget", &[7], None, 120);
         ring("example/widget", &[7], None, 115);
         assert_eq!((rung(7), rung(8)), (Some(120), None));
+        let of_repo = || {
+            ready(store.copy("example/widget", 8, at(0)))
+                .unwrap()
+                .rung
+                .repo
+        };
+        assert_eq!(of_repo(), Some(at(120)));
         ring("example/widget", &[], Some("def"), 130);
         assert_eq!((rung(7), rung(8)), (Some(120), Some(130)));
 
