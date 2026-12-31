@@ -948,6 +948,17 @@ fn judge_talk(
         .filter(|text| people.is_mine(&text.post) && answers(text, &reviewers))
         .filter_map(|text| text.post.created_at)
         .max();
+    let missing = |name: &str| {
+        let by_bot = |text: &&Text| {
+            text.state.is_some() && settings.reviewer_account(text.post.user.as_ref()) == Some(name)
+        };
+        let bodies = texts
+            .iter()
+            .filter(by_bot)
+            .filter_map(|t| t.body.as_deref());
+        let threads = threads.iter().map(|t| findings_in(t, settings, name));
+        bodies.map(announced).sum::<usize>() > threads.sum()
+    };
     let mut findings: Vec<&str> = Vec::new();
     for text in &texts {
         let Some(name) = settings.reviewer_account(text.post.user.as_ref()) else {
@@ -957,7 +968,12 @@ fn judge_talk(
         let written = text.updated_at.max(text.post.created_at);
         let is_new = answered.is_none_or(|answered| written.is_none_or(|at| at >= answered));
         let body = text.body.as_deref().unwrap_or_default();
-        if is_new && !findings.contains(&name) && has_findings(body, text.state.is_some()) {
+        // CodeRabbit says how many threads it began. One that is missing is a finding too.
+        let is_missing = || announced(body) > 0 && missing(name);
+        if is_new
+            && !findings.contains(&name)
+            && (has_findings(body, text.state.is_some()) || is_missing())
+        {
             findings.push(name);
         }
     }
@@ -1043,9 +1059,101 @@ fn answers(text: &Text, reviewers: &BTreeMap<String, Timestamp>) -> bool {
         && (body.contains("finding") || reviewers.keys().any(|name| about(name)))
 }
 
+/// How many findings with a thread CodeRabbit announces in a review.
+fn announced(body: &str) -> usize {
+    body.matches("<!-- actionable-inline:").count()
+}
+
+/// How many findings CodeRabbit wrote into this thread. It puts those about the same lines
+/// into one.
+fn findings_in(thread: &Thread, settings: &Settings<'_>, name: &str) -> usize {
+    let first = thread.remarks.first();
+    first
+        .filter(|first| settings.reviewer_account(first.user.as_ref()) == Some(name))
+        .map_or(0, |first| first.body.matches("<!-- cr-comment:").count())
+}
+
+/// A review by CodeRabbit that only repeats the findings that have a thread: how many there
+/// are, and a prompt with all of them. Every line has to be as expected, because anything
+/// else could be a finding without a thread.
+fn only_repeats_threads(body: &str) -> bool {
+    let mut lines = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_hidden_line(line))
+        .peekable();
+    if !body
+        .trim_start()
+        .starts_with("<!-- coderabbit-ai-generated")
+    {
+        return false;
+    }
+    let count = lines
+        .next()
+        .and_then(|line| line.strip_prefix("#### Actionable comments posted: "))
+        .and_then(|rest| match rest.strip_prefix('[') {
+            Some(link) => link
+                .strip_suffix(')')?
+                .split_once("](")
+                .filter(|(_, url)| !url.contains(char::is_whitespace))
+                .map(|(count, _)| count),
+            None => Some(rest),
+        })
+        .and_then(|count| count.parse::<usize>().ok());
+    let Some(count) = count.filter(|count| *count > 0 && *count == announced(body)) else {
+        return false;
+    };
+    lines.next_if(|line| {
+        line.starts_with("- [ ] <!-- ")
+            && line.ends_with(" --> Ask CodeRabbit to fix comments on this review")
+            && line.matches("-->").count() == 1
+    });
+    let before = |line: &str| {
+        line.starts_with("<summary><picture>")
+            && line.ends_with("</picture> Prompt to fix issues</summary>")
+            && line.matches("</picture>").count() == 1
+    };
+    if lines.next() != Some("<details>")
+        || !lines.next().is_some_and(before)
+        || lines.next() != Some("<dl>")
+        || lines.next() != Some("<dd>")
+    {
+        return false;
+    }
+    let Some(fence) = lines
+        .next()
+        .filter(|line| line.len() >= 3 && line.chars().all(|c| c == '`'))
+    else {
+        return false;
+    };
+    if !lines.by_ref().any(|line| line == fence) || !lines.eq(["</dd>", "</dl>", "</details>"]) {
+        return false;
+    }
+    // The prompt has a part for each kind of finding, and only this kind has threads. A text
+    // that looks like the beginning of another part counts as one.
+    let prompt = || {
+        let after = body.lines().skip_while(move |line| line.trim() != fence);
+        after.skip(1).take_while(move |line| line.trim() != fence)
+    };
+    let parts = prompt().filter(|line| line.trim() == "---" || line.trim().ends_with("comments:"));
+    parts.eq(["Inline comments:"])
+        && prompt().filter(|line| line.starts_with("- ")).count() == count
+}
+
+/// Nobody sees this line on GitHub.
+fn is_hidden_line(line: &str) -> bool {
+    let inside = line
+        .strip_prefix("<!--")
+        .and_then(|l| l.strip_suffix("-->"));
+    inside.is_some_and(|text| !text.contains("-->"))
+}
+
 /// A review bot wrote findings here that may have no thread. In a review, everything that
 /// guichet doesn't know is one.
 fn has_findings(body: &str, is_review: bool) -> bool {
+    if is_review && only_repeats_threads(body) {
+        return false;
+    }
     let lower = body.to_lowercase();
     let named = [
         "architecture findings",
@@ -1654,6 +1762,104 @@ mod tests {
             with(&[], &[text(bot, -90, None, "## Walkthrough")]).0,
             Ready
         );
+    }
+
+    /// A review by CodeRabbit in the layout that only repeats what has a thread.
+    fn repeating(count: usize) -> String {
+        let marks = "<!-- actionable-inline:0a1b -->\n".repeat(count);
+        let entries = "- Line 7: Update the example, because\nof this:\nnothing.\n".repeat(count);
+        format!(
+            "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n\
+             #### Actionable comments posted: [{count}](<https://example.com/files?a=b>)\n\n{marks}\n\
+             <!-- autofix_checkbox_start -->\n\
+             - [ ] <!-- {{\"checkboxId\":\"1\"}} --> Ask CodeRabbit to fix comments on this review\n\
+             <!-- autofix_checkbox_end -->\n\n<details>\n\
+             <summary><picture><img src=\"https://example.com/a.svg\"></picture> Prompt to fix issues</summary>\n\
+             <dl>\n<dd>\n\n```\nVerify each finding.\n\nInline comments:\n\
+             Review comments at @src/example.rs:\n{entries}\nVisit https://example.com\n```\n\n\
+             </dd>\n</dl>\n</details>\n\n<!-- This is an auto-generated comment -->\n"
+        )
+    }
+
+    #[test]
+    fn a_review_that_repeats_its_threads_has_no_findings_of_its_own() {
+        let bot = "coderabbitai[bot]";
+        let look = "needs a look: coderabbitai wrote findings without a thread";
+        let look = (Settling, look.to_string());
+        let with = |body: &str, marks: usize, comments: &[Value]| {
+            let world = World::new();
+            world.answer(REVIEWS, json!([text(bot, -70, Some("COMMENTED"), body)]));
+            // Two findings about the same lines share a thread.
+            let found = "A bug.\n<!-- cr-comment:v1:0a -->\n".repeat(marks);
+            let done = format!("{found}<!-- <review_comment_addressed> -->");
+            world.answer(THREADS, json!([remark(1, None, bot, &done)]));
+            world.answer(COMMENTS, json!(comments));
+            world.state()
+        };
+        assert_eq!(with(&repeating(1), 1, &[]).0, Ready);
+        assert_eq!(with(&repeating(2), 2, &[]).0, Ready);
+        // The text of a finding can mention other kinds.
+        let mentions = repeating(1).replace("the example", "\"Outside diff\"");
+        assert_eq!(with(&mentions, 1, &[]).0, Ready);
+
+        // GitHub doesn't have as many as CodeRabbit announced.
+        assert_eq!(with(&repeating(2), 1, &[]), look);
+        assert_eq!(with(&repeating(1), 0, &[]), look);
+        let old = "<!-- coderabbit-ai-generated:v1 -->\n## Review comments\n#### Inline Comments\n\
+                   <li>One<!-- actionable-inline:0a --></li>";
+        assert_eq!(with(old, 1, &[]).0, Ready);
+        assert_eq!(with(old, 0, &[]), look);
+        let answer = text("me", -60, None, "The other finding is fixed too.");
+        assert_eq!(with(&repeating(2), 1, &[answer]).0, Ready);
+
+        let good = repeating(1);
+        let kinds = [
+            "Minor comments:",
+            "Outside diff comments:",
+            "Nitpick comments:",
+            "Architecture findings:",
+        ];
+        for kind in kinds {
+            let more =
+                format!("\n---\n\n{kind}\nReview comments at @b.rs:\n- Line 1: Fix.\n\nVisit");
+            let prompt = good.replace("\nVisit", &more);
+            assert_eq!(with(&prompt, 1, &[]), look, "{kind}");
+            // Without the line between them.
+            let prompt = prompt.replace("---\n", "");
+            assert_eq!(with(&prompt, 1, &[]), look, "{kind}");
+        }
+        let changes = [
+            ("Inline comments:", "Something new:"),
+            ("posted: [1]", "posted: [2]"),
+            ("posted: [1]", "posted: [0]"),
+            ("posted: [1]", "posted: [some]"),
+            (">)\n", ">) and one more\n"),
+            ("#### Actionable comments posted", "#### Something new"),
+            ("Prompt to fix issues", "Nitpicks"),
+            ("Prompt to fix issues", "Additional comments</summary>"),
+            ("on this review\n", "on this review\nAlso rename it.\n"),
+            (
+                "\n<details>",
+                "\n<details>\n<summary>Outside diff</summary>\n</details>\n<details>",
+            ),
+            ("</details>\n", "</details>\n\nAlso rename it.\n"),
+            (
+                "</details>\n",
+                "</details>\n<!-- a --> Also rename it. <!-- b -->\n",
+            ),
+            ("```\n\n</dd>", "```\nAlso rename it.\n</dd>"),
+            ("```\n\n</dd>", "</dd>"),
+            ("<!-- coderabbit-ai-generated:v1 -->", ""),
+        ];
+        for (from, to) in changes {
+            let changed = good.replacen(from, to, 1);
+            assert_ne!(changed, good, "{from}");
+            assert_eq!(with(&changed, 1, &[]), look, "{from} -> {to}");
+        }
+        // Only a review is written like this.
+        let world = World::new();
+        world.answer(COMMENTS, json!([text(bot, -70, None, &good)]));
+        assert_eq!(world.state(), look);
     }
 
     #[test]
