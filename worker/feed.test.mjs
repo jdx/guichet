@@ -60,7 +60,9 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const until = async (condition) => {
     for (let attempt = 0; attempt < 100; attempt++) {
       await pause(250);
-      const response = await feedFor("example/widget");
+      // Poll the aggregate so the test never sends a second immediate
+      // refresh that could run before the next webhook has settled.
+      const response = await feedFor();
       const feed = await response.json();
       if (response.ok && condition(feed)) return;
     }
