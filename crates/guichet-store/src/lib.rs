@@ -48,7 +48,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 25] = [
+const MIGRATIONS: [&str; 26] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -74,6 +74,7 @@ const MIGRATIONS: [&str; 25] = [
     include_str!("changes.sql"),
     include_str!("seed_rank.sql"),
     include_str!("activity.sql"),
+    include_str!("sync.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
