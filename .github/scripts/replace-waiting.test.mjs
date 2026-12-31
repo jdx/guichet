@@ -29,35 +29,50 @@ function run(t, gh) {
   return { status, output: read("output"), calls: read("calls").split("\n") };
 }
 
-const answers = (newest, waiting) => `case "$*" in
-  *status=waiting*) printf '%s' '${waiting}' ;;
-  *per_page=1*) echo '${newest}' ;;
-esac`;
+/** `runs` and `jobs` are GitHub's answers, and jq applies the filter of the script to them. */
+const answers = (runs, jobs = {}) => `case "$2" in
+  -X) exit ;;
+  */jobs*) id=\${2#*/runs/}; body=$(jq -c --arg id "\${id%%/*}" '{jobs: .[$id]}' <<<'${JSON.stringify(jobs)}') ;;
+  *) body='${JSON.stringify({ workflow_runs: runs })}' ;;
+esac
+jq -r "$4" <<<"$body"`;
+const older = (id, run_number, status) => ({ id, run_number, status });
+const newest = older(70, 7, "in_progress");
+const cancelled = (calls) => calls.filter((call) => call.includes("/cancel"));
+const cancel = (id) => `api -X POST repos/example/widget/actions/runs/${id}/cancel --silent`;
 
-test("cancels older runs that wait", (t) => {
-  const { status, output, calls } = run(t, answers(7, "11\n12\n"));
+test("cancels every older run that hasn't begun to deploy", (t) => {
+  const { status, output, calls } = run(t, answers(
+    [newest, older(60, 6, "waiting"), older(50, 5, "pending"), older(40, 4, "in_progress"),
+      older(30, 3, "in_progress"), older(20, 2, "completed")],
+    {
+      60: [{ name: "replace", status: "completed" }, { name: "deploy", status: "waiting" }],
+      50: [{ name: "replace", status: "completed" }, { name: "deploy", status: "pending" }],
+      40: [{ name: "replace", status: "in_progress" }],
+      30: [{ name: "replace", status: "completed" }, { name: "deploy", status: "in_progress" }],
+    }));
   assert.equal(status, 0);
   assert.equal(output, "newest=true");
   assert.match(calls[0], /^api repos\/example\/widget\/actions\/workflows\/deploy\.yml\/runs\?branch=main&per_page=1 /);
-  assert.match(calls[1], /select\(\.run_number < 7\)/);
-  assert.deepEqual(calls.slice(2), [11, 12].map((id) => `api -X POST repos/example/widget/actions/runs/${id}/cancel --silent`));
+  assert.deepEqual(cancelled(calls), [60, 50, 40].map(cancel));
 });
 
 test("deploys nothing if a newer run exists, and leaves that one alone", (t) => {
-  const { status, output, calls } = run(t, answers(8, "11"));
+  const { status, output, calls } = run(t, answers([older(80, 8, "queued"), newest, older(60, 6, "waiting")]));
   assert.equal(status, 0);
   assert.equal(output, "newest=false");
   assert.equal(calls.length, 1);
 });
 
 test("goes on if a run ended before it could be cancelled", (t) => {
-  const { status, output } = run(t, `case "$*" in *cancel*) exit 1 ;; esac\n${answers(7, "11")}`);
+  const { status, output } = run(t, `case "$*" in *cancel*) exit 1 ;; esac\n${
+    answers([newest, older(60, 6, "waiting")], { 60: [] })}`);
   assert.equal(status, 0);
   assert.equal(output, "newest=true");
 });
 
 test("fails if GitHub doesn't answer", (t) => {
-  for (const gh of ["exit 1", answers("null", ""), `case "$*" in *waiting*) exit 1 ;; esac\necho 7`]) {
+  for (const gh of ["exit 1", answers([]), `case "$*" in *per_page=100*) exit 1 ;; esac\necho 7`]) {
     const { status, output } = run(t, gh);
     assert.notEqual(status, 0);
     assert.equal(output, "");
