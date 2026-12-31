@@ -112,13 +112,14 @@ jobs:
       actions: read
     steps:
       # No checkout, package manager or code of the repository on the runner with the token.
-      - name: Refuse to go back to an older version
+      - name: Go on only if this is still the newest run
+        # A newer one can have started since `replace` looked, or somebody repeats only this job.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          deployed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-release-site.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].run_number // 0')
-          if ((deployed > GITHUB_RUN_NUMBER)); then
-            echo "::error::Run number $deployed has already deployed a newer version."
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-release-site.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number')
+          if [[ "$newest" != "$GITHUB_RUN_NUMBER" ]]; then
+            echo "::error::Run number $newest is newer. Nothing was deployed."
             exit 1
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
