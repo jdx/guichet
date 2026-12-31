@@ -121,6 +121,10 @@ const get = (id) => document.getElementById(id);
 let preferred;
 let displayed;
 let choices = [];
+// A dismissed row loses its comment and status. Keep its restore action
+// visible for the filter that showed it, until the query changes.
+const dismissed = new Set();
+let previousQuery = "";
 
 function describe(button) {
   const panel = get("detail");
@@ -202,6 +206,8 @@ function workspace(bookmarked = false) {
     else tab.removeAttribute("aria-current");
   }
   const query = filter.value.trim().toLowerCase();
+  if (query !== previousQuery) dismissed.clear();
+  previousQuery = query;
   const lists = get("lists");
   lists.classList.toggle("filtering", !!query);
   let matches = 0;
@@ -216,7 +222,8 @@ function workspace(bookmarked = false) {
       if (fold.matches("details") && (!secondary || query)) fold.open = true;
     }
     for (const row of group.querySelectorAll(".row, li")) {
-      row.hidden = !!query && !row.textContent.toLowerCase().includes(query);
+      const restore = secondary && dismissed.size && row.querySelector('input[name="item"]');
+      row.hidden = !!query && !dismissed.has(restore?.value) && !row.textContent.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
       const button = row.querySelector(".inspect");
@@ -291,10 +298,10 @@ document.addEventListener("keydown", (event) => {
     choices[current]?.parentElement.querySelector("a").click();
   }
 });
-workspace(true);
-addEventListener("load", () => {
-  if (location.hash && !touched) navigate();
-}, { once: true });
+// Module scripts run after parsing. Position the fragment as soon as the
+// correct view is visible, before layout-induced scroll events can run.
+if (location.hash) navigate();
+else workspace(true);
 
 function show({ page, title, at }) {
   inPlace(() => inFocus(() => {
@@ -412,6 +419,8 @@ document.addEventListener("submit", (event) => {
   const form = event.target;
   // It is about what the user sees now, whatever arrives before it is sent.
   const [path, body, mine, sent] = [form.getAttribute("action"), new URLSearchParams(new FormData(form)), ++started, Date.now()];
+  if (previousQuery && form.closest(".wait")) dismissed.add(body.get("item"));
+  else dismissed.delete(body.get("item"));
   form.querySelector("button").disabled = true;
   tapping++;
   taps = taps.then(() => tap(form, path, body, mine, sent));

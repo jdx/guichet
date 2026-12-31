@@ -123,7 +123,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`document.querySelector("#w2 .inspect").click();
       const search = document.getElementById("filter");
       search.focus();
-      search.value = "widget";
+      search.value = "Never answered";
       search.dispatchEvent(new Event("input", { bubbles: true }));
       search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
     assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
