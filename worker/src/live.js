@@ -167,10 +167,10 @@ function describe(button) {
   }
 }
 
-function select(button) {
+function select(button, remember = true) {
   get("lists").querySelector(".selected")?.classList.remove("selected");
   button?.parentElement.classList.add("selected");
-  selected = button?.parentElement.querySelector("a").href;
+  if (remember) selected = button?.parentElement.querySelector("a").href;
   describe(button);
 }
 
@@ -183,7 +183,7 @@ function fragmentId() {
   }
 }
 
-function workspace() {
+function workspace(bookmarked = false) {
   const filter = get("filter");
   if (!filter) return;
   document.documentElement.classList.add("enhanced");
@@ -220,15 +220,17 @@ function workspace() {
   }
   get("no-results").hidden = !query || matches > 0;
   const current = choices.find((button) => button.parentElement.querySelector("a").href === selected);
-  const bookmark = choices.find((button) => button.parentElement.id === fragment);
-  select(current ?? bookmark ?? choices[0]);
+  // A fragment selects once, on navigation. Filtering may temporarily hide
+  // the chosen subject, so keep its URL until the user chooses another.
+  const bookmark = bookmarked ? choices.find((button) => button.parentElement.id === fragment) : null;
+  select(bookmark ?? current ?? choices[0], !query);
 }
 
 function navigate() {
   if (!get("filter")) return;
   get("filter").value = "";
   selected = undefined;
-  workspace();
+  workspace(true);
   const target = get(fragmentId());
   if (target && !target.matches("#inbox, #ship, #agents")) target.scrollIntoView();
   else scrollTo(0, 0);
@@ -279,7 +281,7 @@ document.addEventListener("keydown", (event) => {
     choices[current]?.parentElement.querySelector("a").click();
   }
 });
-workspace();
+workspace(true);
 addEventListener("load", () => {
   if (location.hash && !touched) navigate();
 }, { once: true });

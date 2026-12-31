@@ -144,6 +144,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
       await until(`document.querySelector(".selected")?.id === "${decodeURIComponent(hash)}"`);
       assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example " + hash.at(-1));
     }
+    await run(`document.getElementById("pr-example/widget#9").querySelector(".inspect").click();
+      const filterRows = value => {
+        const field = document.getElementById("filter");
+        field.value = value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      filterRows("no results"); filterRows("")`);
+    assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example 9");
     await run('location.hash = "work"');
     await until('document.querySelector("#work li")?.checkVisibility()');
     await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
