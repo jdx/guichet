@@ -154,7 +154,7 @@ can't tell which are closed or published.
 ## The user's pull requests
 
 guichet knows how far along each open pull request of the user is. Drafts don't count.
-The notification Worker decides the state without AI and never merges anything.
+The notification check decides the state without AI and never triggers a merge.
 
 | State | Meaning |
 | --- | --- |

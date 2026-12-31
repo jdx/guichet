@@ -234,8 +234,10 @@ same Worker. Merging is off by default. To enable it:
 
 1. In the app's **Permissions & events**, set **Contents** and **Pull requests**
    to **Read and write** and approve the permission update on the installation.
-   Keep the app off bypass lists. In each repository allow squash merging and,
-   if wanted, auto-merge.
+   Under **Install App**, include every repository you list in `MERGE`.
+   The app can preview a public pull request even if it isn't installed there,
+   but it needs the installation to merge. Keep the app off bypass lists.
+   In each repository allow squash merging and, if wanted, auto-merge.
 2. Protect the dashboard with [Cloudflare Access](#open-it-for-yourself).
    Set the Worker secret `MERGE` to JSON with the exact origin (no trailing
    slash), Access email and lowercase repository names with numeric GitHub
