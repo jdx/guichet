@@ -33,7 +33,7 @@ export function row(change = {}, status = {}) {
 }
 
 export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ignored: [], ...change });
-export const pulls = (change) => ({ ready: [], stuck: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
+export const pulls = (change) => ({ ready: [], ci: [], stuck: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
 
 export function item(id, change = {}) {
   const { repo = "example/widget", path = "issues", number = id, age = HOUR, ...rest } = change;
@@ -91,9 +91,13 @@ const READY = [
 const STUCK = [
   pull(409, { repo: "example/lathe", title: "test: run the slow tests on Windows too", age: 5 * HOUR, state: "settled", why: ["failed: test (windows-latest)"] }),
 ];
+const CI = [
+  pull(422, { repo: "example/lathe", title: "docs: a page about versions", state: "settled", why: ["2 checks still running"] }),
+  pull(423, { repo: "example/lathe", title: "docs: link to the page about versions", state: "settled", why: ["it is on top of #422, where only CI is left"], onto: "versions", below: [[422, false]] }),
+];
 const REST = [
   pull(2240, { title: "feat: ask before a large download", state: "settling", why: ["reviewer is still reviewing"] }),
-  pull(422, { repo: "example/lathe", title: "docs: a page about versions", state: "settled", why: ["2 checks still running"] }),
+  pull(424, { repo: "example/lathe", title: "feat: start faster", state: "settled", why: ["it has a conflict", "2 checks still running"] }),
 ];
 const WORK = [
   { name: "example/widget#2229", url: "https://github.com/example/widget/issues/2229", by: { agent: "claude", session: "0b5c" }, since: at(NOW - 25 * MINUTE) },
@@ -109,7 +113,7 @@ const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list
 
 /** Every state of the page. */
 export const STATES = {
-  normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, stuck: STUCK, rest: REST }), work: WORK }),
+  normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, ci: CI, stuck: STUCK, rest: REST }), work: WORK }),
   busy: row({
     waiting: waiting([{ ...WAITING[0], id: 99, done: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
     pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),

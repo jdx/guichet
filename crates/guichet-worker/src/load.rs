@@ -253,7 +253,9 @@ fn hours(active: u64) -> (Option<i64>, i64, BTreeMap<String, u32>) {
         if first.is_none() && !pulls.rest.iter().any(unseen) && quiet.all(is_ready) {
             first = Some(minute);
         }
-        let all = pulls.ready.iter().chain(&pulls.stuck).chain(&pulls.rest);
+        let all = (pulls.ready.iter().chain(&pulls.ci))
+            .chain(&pulls.stuck)
+            .chain(&pulls.rest);
         let all: BTreeSet<_> = all.map(number).collect();
         if !all.into_iter().eq(1..=PULLS) {
             problem("some are gone".into());

@@ -14,7 +14,7 @@ const NOTIFICATIONS = "https://github.com/notifications";
 /** So many pull requests fit in one confirmation of `guichet-approve`. */
 const MOST_APPROVALS = 50;
 /** So many rows of a list are shown. The others are behind a line with their number. */
-const ROWS = { waiting: 6, ready: 7, stuck: 6 };
+const ROWS = { waiting: 6, ready: 7, ci: 7, stuck: 6 };
 /** With more to look at, guichet has just started, and not just fallen behind. */
 const FIRST_START = 100;
 /**
@@ -195,10 +195,10 @@ function reportsRow({ why, title, repos, meta }) {
 }
 
 /** The lists without the pull requests that release a new version, and how many those are. */
-function withoutReleases({ ready = [], stuck = [], rest = [] } = {}) {
-  const releases = [...ready, ...stuck, ...rest].filter(({ release }) => release).length;
-  const [others, halted, unready] = [ready, stuck, rest].map((pulls) => pulls.filter(({ release }) => !release));
-  return { releases, ready: others, stuck: halted, rest: unready };
+function withoutReleases({ ready = [], ci = [], stuck = [], rest = [] } = {}) {
+  const releases = [...ready, ...ci, ...stuck, ...rest].filter(({ release }) => release).length;
+  const [others, running, halted, unready] = [ready, ci, stuck, rest].map((pulls) => pulls.filter(({ release }) => !release));
+  return { releases, ready: others, ci: running, stuck: halted, rest: unready };
 }
 
 /** The pull requests that have to be approved for this one, with those below it. */
@@ -206,7 +206,7 @@ const unapproved = ({ url, approved, below }) =>
   approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
 
 function readyView(pull, approvals, now) {
-  const { name, url, title, updated, approved, onto, below, size } = pull;
+  const { name, url, title, state, updated, approved, onto, below, size } = pull;
   const parts = [name];
   if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
   if (below.length) parts.push(`on top of #${below[0].number}`);
@@ -219,7 +219,7 @@ function readyView(pull, approvals, now) {
     : links.length
     ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
     : { label: "Merge on GitHub", url };
-  return { title, name, url, updated, approved, meta: parts.join(" · "), next };
+  return { title, name, url, state, updated, approved, meta: parts.join(" · "), next };
 }
 
 function readyRow({ title, name, url, meta, next, approved, updated }) {
@@ -227,9 +227,17 @@ function readyRow({ title, name, url, meta, next, approved, updated }) {
   return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a>${details}</div>`;
 }
 
-function stuckView({ name, url, title, why, updated }, now) {
+/** One that isn't ready, with all the reasons. */
+const unreadyView = ({ name, url, title, state, why, updated }) =>
+  ({ title, name, url, state, updated, why, meta: [name, ...why].join(" · ") });
+
+function ciRow({ name, url, title, why, meta, updated }) {
+  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
+}
+
+function stuckView({ name, url, title, state, why, updated }, now) {
   const since = ago(seconds(updated), now).replace(/ ago$/, "");
-  return { title, name, url, updated, why: `${why.join(", ")}, and nobody has worked on it for ${since}` };
+  return { title, name, url, state, updated, why: `${why.join(", ")}, and nobody has worked on it for ${since}` };
 }
 
 function stuckRow({ name, url, title, why, updated }) {
@@ -332,11 +340,12 @@ function proof(row, now, time, releases) {
   return { facts, overdue };
 }
 
-/** "At least 5 waiting for you, 2 ready to merge and 1 stuck". `link` can lead to the lists. */
-function headline({ waiting, ready, stuck, sure, blind }, link = (text) => text) {
+/** "At least 5 waiting for you, 2 ready to merge, 3 with only CI left and 1 stuck". `link` can lead to the lists. */
+function headline({ waiting, ready, ci, stuck, sure, blind }, link = (text) => text) {
   const parts = [
     [waiting.count, "waiting for you", "waiting"],
     [ready.count, "ready to merge", "ready"],
+    [ci.count, "with only CI left", "ci"],
     [stuck.count, "stuck", "stuck"],
   ]
     .filter(([n]) => n)
@@ -364,7 +373,7 @@ export function view(row, now, timeZone, settings = {}) {
   // What is done is only there for Undo.
   const [items, done] = [listed.filter(({ done }) => !done), listed.filter(({ done }) => done)];
   // The user releases when they choose, so a release never needs them here.
-  const { releases, ready, stuck, rest } = withoutReleases(row.pulls);
+  const { releases, ready, ci, stuck, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
 
   const isFirst = !row.report || behind >= FIRST_START;
@@ -383,9 +392,10 @@ export function view(row, now, timeZone, settings = {}) {
       ...listView(ready.map((pull) => readyView(pull, approvals, now)), ROWS.ready, more),
       approve: approveAll(ready, approvals),
     },
+    ci: listView(ci.map(unreadyView), ROWS.ci, more),
     stuck: listView(stuck.map((pull) => stuckView(pull, now)), ROWS.stuck, more),
   };
-  const isEmpty = !lists.waiting.count && !lists.ready.count && !lists.stuck.count;
+  const isEmpty = !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
   const { facts, overdue } = proof(row, now, time, releases);
   const said = { sure, blind: unseen.length + security.length > 0, ...lists };
   return {
@@ -410,7 +420,7 @@ export function view(row, now, timeZone, settings = {}) {
     rest: rest.length
       ? {
           text: `${count(rest.length, "other pull request")} of yours, not ready yet`,
-          rows: rest.map(({ name, url, title, why, updated }) => ({ title, name, url, updated, why, meta: [name, ...why].join(" · ") })),
+          rows: rest.map(unreadyView),
           approvals: approvals.list ?? null,
         }
       : null,
@@ -448,7 +458,7 @@ export function view(row, now, timeZone, settings = {}) {
 
 export function render(row, now, timeZone, nonce, settings = {}) {
   const seen = view(row, now, timeZone, settings);
-  const { waiting, ready, stuck, unseen, rest, work, done, ignored, proof } = seen;
+  const { waiting, ready, ci, stuck, unseen, rest, work, done, ignored, proof } = seen;
   const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
   const doubt = seen.doubt
     ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
@@ -460,6 +470,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const section = (id, name, body) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}</h2>${body}</section>` : "");
   const waits = (waiting.reports ? reportsRow(waiting.reports) : "") + listRows("waiting", waiting, waitingRow);
   const merge = listRows("ready", ready, readyRow) + (ready.approve ? approveButton(ready.approve) : "");
+  const running = listRows("ci", ci, ciRow);
   const halted = listRows("stuck", stuck, stuckRow);
 
   const links = (rows) =>
@@ -492,10 +503,10 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const linked = headline(seen, (text, id) => `<a href="#${id}">${text}</a>`);
   const tab = (id, label, total, path) =>
     `<a href="#${id}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>${label}<span>${number(total)}</span></a>`;
-  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
+  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
   const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
   const inbox = `<div id="inbox">${section("waiting", "Waiting for you", waits) || empty("No visible items waiting for you.")}</div>`;
-  const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("stuck", "Stuck", halted)}${pending || merge || halted ? "" : empty("No visible pull requests.")}</div>`;
+  const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("ci", "Only CI is left", running)}${section("stuck", "Stuck", halted)}${pending || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
   const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
   return whole(
     seen.headline,

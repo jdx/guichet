@@ -14,7 +14,8 @@ pub use copy::{
     Review, Rung, Thread, beginning, is_commit, is_hidden,
 };
 pub use pulls::{
-    Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_stuck, judge,
+    Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Talk, is_only_ci,
+    is_stuck, judge,
 };
 pub use runs::{RunCheck, WorkflowRun, WorkflowRuns, replaced, workflow_runs_of};
 pub use topic::{TopicAnswer, TopicComment, TopicCopy, TopicKind, TopicRequest};

@@ -132,7 +132,10 @@ fn again(facts: &Facts, now: Timestamp) -> SignedDuration {
     let runs = |b: &Blocker| {
         matches!(
             b,
-            Blocker::Reviewing(_) | Blocker::ChecksRunning(_) | Blocker::Unknown(_)
+            Blocker::Reviewing(_)
+                | Blocker::ChecksRunning(_)
+                | Blocker::CheckMissing(_)
+                | Blocker::Unknown(_)
         )
     };
     if facts.is_fresh() {
@@ -258,7 +261,7 @@ async fn look(
     if pull.state != "open" || pull.draft {
         return Ok(None);
     }
-    let checks = checks(github, &at.repo, &pull.head.sha, settings).await?;
+    let mut checks = checks(github, &at.repo, &pull.head.sha, settings).await?;
     let copy = match github.has_app() {
         true => read_copy(github, store, at, clock).await?,
         false => None,
@@ -275,39 +278,42 @@ async fn look(
         }
         _ => talk(github, at, people, settings, now).await?,
     };
-    let mut blockers = checks.blockers;
+    let mut blockers = std::mem::take(&mut checks.blockers);
     let changed = || Blocker::Unknown("it changed while guichet looked".into());
     if copy.is_some_and(|copy| copy.head != pull.head.sha) {
         blockers.push(changed());
     }
-    if let Some(blocker) = obstacle(&pull, checks.approved, checks.replaced) {
+    if let Some(blocker) = obstacle(&pull, &checks) {
         blockers.push(blocker);
     }
-    let ready = blockers.is_empty() && talk.blockers.is_empty();
+    // What else is in the way has to be known too if only CI seems to be left.
+    let is_ci = |blocker: &Blocker| matches!(blocker, Blocker::ChecksRunning(_));
+    let only_ci = blockers.iter().all(is_ci) && talk.blockers.is_empty();
+    let ready = only_ci && blockers.is_empty();
     let state = pull.mergeable_state.as_deref();
-    if ready && state == Some("blocked") {
+    if only_ci && state == Some("blocked") {
         let branch = &pull.base.branch;
         let threads = talk.threads > 0;
-        let why = blocked(github, &at.repo, branch, &checks.passed, threads, settings).await?;
+        let why = blocked(github, &at.repo, branch, &checks, threads, settings).await?;
         blockers.extend(why);
     }
+    if only_ci && pull.author_association != "OWNER" {
+        let repo = &pull.base.repo.full_name;
+        blockers.extend(match can_merge(github, repo, now).await {
+            Ok(true) => None,
+            Ok(false) => {
+                let why = "only others can merge it in this project";
+                Some(Blocker::Blocked(why.into()))
+            }
+            // The user's own limit can be used up while the app's isn't.
+            Err(_) if github.has_app() => {
+                let why = "guichet couldn't read whether you may merge it";
+                Some(Blocker::Unknown(why.into()))
+            }
+            Err(err) => return Err(err),
+        });
+    }
     if ready {
-        if pull.author_association != "OWNER" {
-            let repo = &pull.base.repo.full_name;
-            blockers.extend(match can_merge(github, repo, now).await {
-                Ok(true) => None,
-                Ok(false) => {
-                    let why = "only others can merge it in this project";
-                    Some(Blocker::Blocked(why.into()))
-                }
-                // The user's own limit can be used up while the app's isn't.
-                Err(_) if github.has_app() => {
-                    let why = "guichet couldn't read whether you may merge it";
-                    Some(Blocker::Unknown(why.into()))
-                }
-                Err(err) => return Err(err),
-            });
-        }
         // There may be a new commit, comment or conflict since the first request.
         let still = follow(github, &path, answer.header("etag")).await?;
         let facts = |p: &PullRequest| {
@@ -449,15 +455,17 @@ async fn can_merge(github: &Lookups<impl GitHub>, repo: &str, now: Timestamp) ->
 
 /// Why GitHub wouldn't merge it, as far as `mergeable_state` says. What `blocked` means
 /// takes another request.
-fn obstacle(pull: &PullRequest, approved: Option<bool>, replaced: bool) -> Option<Blocker> {
+fn obstacle(pull: &PullRequest, checks: &Checks) -> Option<Blocker> {
     let state = pull.mergeable_state.as_deref().unwrap_or("unknown");
     match (pull.mergeable, state) {
         (Some(false), _) | (_, "dirty") => Some(Blocker::Conflict),
         (Some(true), "clean" | "has_hooks" | "blocked") => None,
         // An approval that isn't required, and that the user hasn't given or took back.
-        (Some(true), "unstable") if approved == Some(false) => None,
+        (Some(true), "unstable") if checks.approved == Some(false) => None,
         // GitHub counts a cancelled check that a newer one replaced. All others were looked at.
-        (Some(true), "unstable") if replaced => None,
+        (Some(true), "unstable") if checks.replaced => None,
+        // It is about these.
+        (Some(true), "unstable") if !checks.unfinished.is_empty() => None,
         (Some(true), "unstable") => Some(Blocker::Blocked(
             "GitHub says that something hasn't passed".into(),
         )),
@@ -473,7 +481,9 @@ fn obstacle(pull: &PullRequest, approved: Option<bool>, replaced: bool) -> Optio
 struct Checks {
     blockers: Vec<Blocker>,
     finished: bool,
-    passed: Vec<Passed>,
+    passed: Vec<Named>,
+    /// Those that are still running, without those of review bots.
+    unfinished: Vec<Named>,
     reviewers: BTreeMap<String, Timestamp>,
     /// `None` if there is no such check.
     approved: Option<bool>,
@@ -483,9 +493,8 @@ struct Checks {
     began: Option<Timestamp>,
 }
 
-/// A check that passed, and the app that it is from. GitHub doesn't say the app of a commit
-/// status.
-struct Passed {
+/// A check, and the app that it is from. GitHub doesn't say the app of a commit status.
+struct Named {
     name: String,
     app: Option<i64>,
 }
@@ -500,10 +509,10 @@ struct Required {
 }
 
 impl Required {
-    fn is_met(&self, passed: &[Passed]) -> bool {
+    fn is_in(&self, checks: &[Named]) -> bool {
         // -1 is any app too.
         let app = self.integration_id.filter(|id| *id >= 0);
-        passed
+        checks
             .iter()
             .any(|p| p.name == self.context && (app.is_none() || p.app == app))
     }
@@ -599,7 +608,6 @@ async fn checks(
         }
     }
     let replaced = replaced(&known, &workflows.workflow_runs);
-    let mut running = 0;
     let mut failed = Vec::new();
     for (run, replaced) in runs.into_iter().zip(replaced) {
         if run.head_sha != head {
@@ -623,7 +631,7 @@ async fn checks(
             let unfinished = unfinished(name, &run);
             // GitHub's rules can require it too.
             if unfinished.is_none() {
-                checks.passed.push(Passed {
+                checks.passed.push(Named {
                     name: run.name,
                     app,
                 });
@@ -632,9 +640,12 @@ async fn checks(
         } else {
             checks.finished |= conclusion.is_some();
             match conclusion {
-                None => running += 1,
+                None => checks.unfinished.push(Named {
+                    name: run.name,
+                    app,
+                }),
                 Some("success" | "neutral" | "skipped") => {
-                    checks.passed.push(Passed {
+                    checks.passed.push(Named {
                         name: run.name,
                         app,
                     });
@@ -646,8 +657,11 @@ async fn checks(
     for Status { context, state } in statuses.statuses {
         checks.finished |= state != "pending";
         match state.as_str() {
-            "pending" => running += 1,
-            "success" => checks.passed.push(Passed {
+            "pending" => checks.unfinished.push(Named {
+                name: context,
+                app: None,
+            }),
+            "success" => checks.passed.push(Named {
                 name: context,
                 app: None,
             }),
@@ -657,7 +671,8 @@ async fn checks(
     if !failed.is_empty() {
         checks.blockers.push(Blocker::ChecksFailed(failed));
     }
-    if running > 0 {
+    if !checks.unfinished.is_empty() {
+        let running = checks.unfinished.len();
         checks.blockers.push(Blocker::ChecksRunning(running));
     }
     Ok(checks)
@@ -691,14 +706,14 @@ fn unfinished(name: &str, run: &CheckRun) -> Option<Blocker> {
     (!done).then(|| Blocker::Unreviewed(name.into(), why.chars().take(100).collect()))
 }
 
-/// GitHub doesn't allow merging, although no check is running or has failed. That is
-/// fine if only the user's approval is missing. Any rule that could be another reason
-/// counts as one, because GitHub doesn't say which it is.
+/// GitHub doesn't allow merging, although no check has failed. That is fine if only the
+/// user's approval or a check that is still running is missing. Any rule that could be another
+/// reason counts as one, because GitHub doesn't say which it is.
 async fn blocked(
     github: &impl GitHub,
     repo: &str,
     branch: &str,
-    passed: &[Passed],
+    checks: &Checks,
     has_threads: bool,
     settings: &Settings<'_>,
 ) -> Result<Option<Blocker>> {
@@ -722,6 +737,9 @@ async fn blocked(
     }
     let blocked = |why: String| Ok(Some(Blocker::Blocked(why)));
     let hasnt_passed = |name: &str| blocked(format!("the required check {name} hasn't passed"));
+    let is_running = !checks.unfinished.is_empty();
+    // A job only shows up on GitHub once those that it needs have ended.
+    let (mut awaited, mut missing) = (false, None);
     let branch = escape(branch);
     let path = format!("repos/{repo}/rules/branches/{branch}?per_page=100");
     let answer = follow(github, &path, None).await?;
@@ -746,8 +764,13 @@ async fn blocked(
         for check in rule.required_status_checks {
             if check.context == settings.approval_check {
                 approval = true;
-            } else if !check.is_met(passed) {
-                return hasnt_passed(&check.context);
+            } else if check.is_in(&checks.unfinished) {
+                awaited = true;
+            } else if !check.is_in(&checks.passed) {
+                if !is_running {
+                    return hasnt_passed(&check.context);
+                }
+                missing.get_or_insert(check.context);
             }
         }
         if rule.strict_required_status_checks_policy {
@@ -764,8 +787,10 @@ async fn blocked(
             return blocked("GitHub may require a review by someone else".into());
         }
     }
-    if !approval {
-        return blocked("GitHub doesn't allow merging it, and guichet can't see why".into());
+    let unexplained =
+        || blocked("GitHub doesn't allow merging it, and guichet can't see why".into());
+    if !approval && !is_running {
+        return unexplained();
     }
 
     // The older branch protection isn't in the rules. Without an administrator's token,
@@ -785,11 +810,21 @@ async fn blocked(
     let path = format!("repos/{repo}/branches/{branch}");
     let answer: Branch = read(&follow(github, &path, None).await?)?;
     for check in answer.protection.required_status_checks.checks {
-        if check.context != settings.approval_check && !check.is_met(passed) {
-            return hasnt_passed(&check.context);
+        if check.context == settings.approval_check {
+            approval = true;
+        } else if check.is_in(&checks.unfinished) {
+            awaited = true;
+        } else if !check.is_in(&checks.passed) {
+            if !is_running {
+                return hasnt_passed(&check.context);
+            }
+            missing.get_or_insert(check.context);
         }
     }
-    Ok(None)
+    if !approval && !awaited && missing.is_none() {
+        return unexplained();
+    }
+    Ok(missing.map(Blocker::CheckMissing))
 }
 
 /// A branch's name as a part of a path.
@@ -1250,7 +1285,9 @@ mod tests {
 
         fn now(&self, minute: i64) -> (PullState, String) {
             let pulls = self.pulls(minute);
-            let mut all = pulls.ready.into_iter().chain(pulls.stuck).chain(pulls.rest);
+            let mut all = (pulls.ready.into_iter().chain(pulls.ci))
+                .chain(pulls.stuck)
+                .chain(pulls.rest);
             let pull = all.next().unwrap();
             (pull.state, pull.why.join("; "))
         }
@@ -2026,6 +2063,87 @@ mod tests {
         let reviewers = BTreeMap::from([("CodeRabbitAI".into(), time(0))]);
         assert!(answers(&text("On CodeRabbit's review: fixed."), &reviewers));
         assert!(!answers(&text("Thanks!"), &reviewers));
+    }
+
+    #[test]
+    fn only_ci_is_left_if_no_rule_is_in_the_way() {
+        let with = |state: &str, rules: Value, classic_checks: Value, change: Value| {
+            let world = World::new();
+            let build = run("github-actions", "build", Some("success"), "");
+            let checks = [test_run(None), build, rabbit(Some("success"), "Finished")];
+            world.answer(RUNS, runs(&checks));
+            world.change(PULL, json!({ "mergeable_state": state }));
+            world.change(PULL, change);
+            world.answer(RULES, rules);
+            world.answer(BRANCH, classic(classic_checks));
+            let (state, why) = world.state();
+            assert_eq!(state, Settled);
+            (world.pulls(5).ci.len() == 1, why)
+        };
+        let required = |names: &[&str]| {
+            let checks: Vec<_> = names.iter().map(|n| json!({ "context": n })).collect();
+            json!({ "type": "required_status_checks", "parameters": { "required_status_checks": checks } })
+        };
+        let running = "1 check still running";
+        let none = || json!([]);
+        let blocked = |rules, classic| with("blocked", rules, classic, json!({}));
+
+        // GitHub calls it unstable because of the check that is running.
+        for state in ["unstable", "clean"] {
+            assert_eq!(
+                with(state, none(), none(), json!({})),
+                (true, running.into())
+            );
+        }
+        let rules = json!([required(&["test", "build", "owner-approval"])]);
+        assert_eq!(blocked(rules, none()), (true, running.into()));
+        // That it runs is the reason, also without `owner-approval`.
+        assert_eq!(
+            blocked(json!([required(&["test"])]), none()),
+            (true, running.into())
+        );
+        let classic = json!([{ "context": "test", "app_id": null }]);
+        assert_eq!(blocked(none(), classic), (true, running.into()));
+        // It only shows up once the others have ended.
+        let later = "1 check still running; the required check final hasn't begun";
+        assert_eq!(
+            blocked(json!([required(&["test", "final"])]), none()),
+            (true, later.into())
+        );
+        let classic = json!([{ "context": "final", "app_id": null }]);
+        assert_eq!(blocked(none(), classic), (true, later.into()));
+
+        // Something else is in the way too.
+        let review = json!({ "type": "pull_request",
+            "parameters": { "required_approving_review_count": 1 } });
+        let mut strict = required(&["test"]);
+        strict["parameters"]["strict_required_status_checks_policy"] = json!(true);
+        let other = json!({ "type": "something_new" });
+        for rule in [review, strict, other] {
+            let rules = json!([required(&["test", "final"]), rule]);
+            assert!(!blocked(rules, none()).0, "{rule}");
+        }
+        let (is_ci, why) = blocked(json!([required(&["build"])]), none());
+        assert!(!is_ci && why.contains("guichet can't see why"), "{why}");
+        for change in [
+            json!({ "mergeable_state": "behind" }),
+            json!({ "mergeable": false, "mergeable_state": "dirty" }),
+            // The user may not push.
+            json!({ "author_association": "MEMBER" }),
+        ] {
+            let world = World::new();
+            world.answer(
+                RUNS,
+                runs(&[test_run(None), rabbit(Some("success"), "Finished")]),
+            );
+            world.answer(
+                "repos/example/widget",
+                json!({ "permissions": { "push": false } }),
+            );
+            world.change(PULL, change.clone());
+            assert_eq!(world.state().0, Settled, "{change}");
+            assert!(world.pulls(5).ci.is_empty(), "{change}");
+        }
     }
 
     #[test]
