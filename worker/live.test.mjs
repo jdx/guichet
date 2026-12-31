@@ -139,6 +139,11 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.getElementById("more-ready")?.checkVisibility()');
     await run('location.hash = "s-ready"');
     await until('Math.abs(document.getElementById("s-ready").getBoundingClientRect().top) < 2');
+    for (const hash of ["pr-example/widget#7", "pr-example/widget%238"]) {
+      await run(`location.hash = "${hash}"`);
+      await until(`document.querySelector(".selected")?.id === "${decodeURIComponent(hash)}"`);
+      assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example " + hash.at(-1));
+    }
     await run('location.hash = "work"');
     await until('document.querySelector("#work li")?.checkVisibility()');
     await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');

@@ -174,12 +174,21 @@ function select(button) {
   describe(button);
 }
 
+function fragmentId() {
+  const raw = location.hash.slice(1);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function workspace() {
   const filter = get("filter");
   if (!filter) return;
   document.documentElement.classList.add("enhanced");
   // Old bookmarks can name a list even while it is empty.
-  const fragment = location.hash.slice(1);
+  const fragment = fragmentId();
   const shipping = /^(ship|rest|(?:more-|s-)?(?:ready|stuck)|pr-.+)$/.test(fragment);
   const claims = /^(agents|work|claim-.+)$/.test(fragment);
   const view = shipping ? "ship" : claims ? "agents" : "inbox";
@@ -210,7 +219,9 @@ function workspace() {
     }
   }
   get("no-results").hidden = !query || matches > 0;
-  select(choices.find((button) => button.parentElement.querySelector("a").href === selected) ?? choices[0]);
+  const current = choices.find((button) => button.parentElement.querySelector("a").href === selected);
+  const bookmark = choices.find((button) => button.parentElement.id === fragment);
+  select(current ?? bookmark ?? choices[0]);
 }
 
 function navigate() {
@@ -218,7 +229,7 @@ function navigate() {
   get("filter").value = "";
   selected = undefined;
   workspace();
-  const target = get(location.hash.slice(1));
+  const target = get(fragmentId());
   if (target && !target.matches("#inbox, #ship, #agents")) target.scrollIntoView();
   else scrollTo(0, 0);
 }
