@@ -241,17 +241,21 @@ impl Store {
         id: u64,
         number: u64,
         updated: Timestamp,
+        reviewed: bool,
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "INSERT INTO activity_comments(repo,number,updated)
-                 SELECT repo,?3,?4 FROM feed_repositories WHERE repo=?1 AND github_id=?2
-                 ON CONFLICT(repo,number) DO UPDATE SET updated=excluded.updated
-                 WHERE excluded.updated>activity_comments.updated",
+                "INSERT INTO activity_comments(repo,number,updated,reviewed)
+                 SELECT repo,?3,?4,?5 FROM feed_repositories WHERE repo=?1 AND github_id=?2
+                 ON CONFLICT(repo,number) DO UPDATE SET
+                   updated=max(activity_comments.updated,excluded.updated),
+                   reviewed=max(activity_comments.reviewed,excluded.reviewed)
+                 WHERE excluded.updated>activity_comments.updated OR excluded.reviewed>activity_comments.reviewed",
                 repo,
                 id,
                 number,
-                updated.as_millisecond()
+                updated.as_millisecond(),
+                i64::from(reviewed)
             )])
             .await?;
         Ok(())
@@ -344,7 +348,7 @@ impl Store {
                 ($scope:literal $(,$owner:expr)?) => {
                     sql!(concat!("SELECT repo,'pull_request' AS kind,number,updated,closed,title,
                             CASE WHEN NOT EXISTS(SELECT 1 FROM activity_comments c
-                                 WHERE c.repo=p.repo AND c.number=p.number AND c.updated>=p.updated)
+                                 WHERE c.repo=p.repo AND c.number=p.number AND (c.updated>=p.updated OR (c.reviewed=1 AND p.comments=0)))
                                  THEN comments END AS comments
                          FROM activity_pulls p WHERE closed IS NOT NULL AND ", $scope,
                         "(updated,repo,number,'pull_request')<(?1,?2,?3,?4) AND updated>=?5

@@ -43,6 +43,7 @@ struct Pull {
 
 #[derive(Deserialize)]
 struct Comment {
+    body: Option<String>,
     updated_at: Option<Timestamp>,
     submitted_at: Option<Timestamp>,
 }
@@ -284,6 +285,13 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
             repo.id,
             number,
             changed,
+            // GitHub counts inline comments separately and omits the review body.
+            name == "pull_request_review"
+                && event
+                    .review
+                    .as_ref()
+                    .and_then(|r| r.body.as_deref())
+                    .is_some_and(|body| !body.trim().is_empty()),
         ))
     });
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
@@ -297,9 +305,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     if let Some((id, entry)) = summary {
         store.activity_pull(id, &entry).await?;
     }
-    if let Some((repo, id, number, changed)) = comment {
+    if let Some((repo, id, number, changed, reviewed)) = comment {
         store
-            .pull_comments_changed(&repo, id, number, changed)
+            .pull_comments_changed(&repo, id, number, changed, reviewed)
             .await?;
     }
     if let Some(repo) = deploys {

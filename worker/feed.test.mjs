@@ -129,8 +129,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   })).json();
   await complete(1, "failure");
   const sent = Date.now();
-  const pull = async (title, age, id = 1000, hidden = false, state = "open", name = "pull_request") => {
-    const body = JSON.stringify({ action: "opened",
+  const pull = async (title, age, id = 1000, hidden = false, state = "open", name = "pull_request", review) => {
+    const body = JSON.stringify({ action: review ? "submitted" : "opened", review,
       repository: { id, full_name: "example/widget", private: hidden },
       ...(name === "issue_comment" ? { issue: { number: 7, pull_request: {}, updated_at: new Date(sent - age) } } :
         { pull_request: { number: 7, state, updated_at: new Date(sent - age), title, comments: 0, review_comments: 0 } }) });
@@ -185,6 +185,10 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.deepEqual(await unanswered(), []);
   await pull("Fresh summary", 30000);
   assert.equal((await unanswered()).length, 1);
+  await pull("Written review", 35000, 1000, false, "open", "pull_request_review", { body: "Please fix this" });
+  await pull("After review", 20000);
+  assert.deepEqual(await unanswered(), []);
+  assert.equal((await timeline({ kind: "pull_request" }))[0].comments, null);
   await complete(2, "success");
   assert.deepEqual(await timeline({ kind: "workflow" }), []);
   assert.equal((await inbox()).failures.count, 0);

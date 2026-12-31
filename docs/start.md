@@ -187,6 +187,8 @@ through webhooks in the last seven days. Missed events can leave gaps.
 The comment count on a pull request includes review comments as of its last
 **Pull request** event. A comment or review makes the total unknown and removes
 the pull request from unanswered results until a newer summary arrives.
+GitHub excludes review bodies from both counts. A written review keeps the
+pull request out of unanswered results even after a new push reports zero.
 Conflicting titles or states at the same timestamp hide a pull request until
 its next update. Open and unanswered filters exclude workflow runs.
 

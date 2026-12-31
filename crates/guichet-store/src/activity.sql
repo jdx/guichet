@@ -16,6 +16,7 @@ CREATE TABLE activity_comments (
   repo TEXT NOT NULL REFERENCES feed_repositories(repo) ON DELETE CASCADE,
   number INTEGER NOT NULL,
   updated INTEGER NOT NULL,
+  reviewed INTEGER NOT NULL,
   PRIMARY KEY (repo,number)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX activity_comments_recent ON activity_comments(updated);
