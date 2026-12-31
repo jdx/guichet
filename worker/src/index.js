@@ -103,10 +103,10 @@ export default {
         const event = await signed(request, env.WEBHOOK_SECRET);
         if (event) {
           const host = new Host(env);
-          await happened(host, event.name, event.body);
+          const wake = await happened(host, event.name, event.body);
           // Give GitHub time to show the change. If publishing fails the scheduled
           // scan still sees the durable wake recorded above.
-          if (env.FEED_REFRESH && host.hasApp() && ["issues", "issue_comment", "discussion", "discussion_comment"].includes(event.name)) {
+          if (wake && env.FEED_REFRESH && host.hasApp()) {
             ctx.waitUntil(env.FEED_REFRESH.send("refresh", { delaySeconds: 11 }));
           }
           return new Response(null, { status: 204 });

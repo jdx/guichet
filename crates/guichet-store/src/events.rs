@@ -17,8 +17,20 @@ const DAY: SignedDuration = SignedDuration::from_hours(24);
 pub struct Ring {
     pub repo: String,
     pub numbers: Vec<u64>,
+    pub pull_request: bool,
     /// Those with this as their newest commit too. Checks don't always name a pull request.
     pub commit: Option<String>,
+}
+
+impl Ring {
+    /// Used for both the durable wake and the optional queue notification.
+    pub fn feed_kind(&self, name: &str) -> Option<&'static str> {
+        match name {
+            "issues" | "issue_comment" if !self.pull_request => Some("issue"),
+            "discussion" | "discussion_comment" => Some("discussion"),
+            _ => None,
+        }
+    }
 }
 
 fn hour(at: Timestamp) -> i64 {
@@ -47,12 +59,7 @@ impl Store {
             ));
         }
         for ring in rings.unwrap_or_default() {
-            let kind = match name {
-                "issues" | "issue_comment" => Some("issue"),
-                "discussion" | "discussion_comment" => Some("discussion"),
-                _ => None,
-            };
-            if let Some(kind) = kind {
+            if let Some(kind) = ring.feed_kind(name) {
                 statements.push(sql!(
                     "INSERT INTO feed_wakes(repo,kind,dirty) VALUES(?2,?3,?1)
                      ON CONFLICT(repo,kind) DO UPDATE SET dirty=max(dirty,excluded.dirty)",
@@ -194,6 +201,7 @@ mod tests {
             let ring = Ring {
                 repo: repo.into(),
                 numbers: numbers.into(),
+                pull_request: false,
                 commit: commit.map(Into::into),
             };
             ready(store.event("check_run", Some(&[ring]), at(second))).unwrap();

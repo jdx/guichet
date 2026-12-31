@@ -322,6 +322,7 @@ mod tests {
                 Some(&[Ring {
                     repo: repo.into(),
                     numbers: vec![7],
+                    pull_request: false,
                     commit: None,
                 }]),
                 now,

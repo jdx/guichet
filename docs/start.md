@@ -110,6 +110,7 @@ Set up [events](#events) for issues, discussions and their comments. A feed
 request reads from D1 and never waits on GitHub. The Worker saves pending
 refreshes in D1 and picks them up on its scheduled runs. Repeated events for
 one list can share a refresh.
+Comments on pull requests invalidate the cached pull request without refreshing the issue feed.
 
 For faster updates, set up [Cloudflare Queues](https://developers.cloudflare.com/queues/)
 once in the Cloudflare dashboard after deploying the Worker. Keep the deploy token
