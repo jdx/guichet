@@ -140,8 +140,13 @@ export async function handle(request, setting, ctx, app, call = github) {
   const id = repositories?.[repo];
   if (!Number.isSafeInteger(id) || id <= 0) return problem(403, "Merging isn't configured for this repository.");
   const token = planning ? await app.token() : await app.mergeToken(repo, id);
-  const send = (...args) => call(token, ...args);
-  const response = await send("graphql", "POST", { query, variables: { owner, name, number: Number(number) } });
+  const read = (credential) => call(credential, "graphql", "POST", { query, variables: { owner, name, number: Number(number) } });
+  let response = await read(token);
+  // GitHub can retire a cached metadata token early. Never retry a write.
+  if (planning && response.status === 401) {
+    app.forget(token);
+    response = await read(await app.token());
+  }
   if (!response.ok) throw new Error();
   const { data, errors } = await response.json();
   const repository = data?.repository;
@@ -154,6 +159,7 @@ export async function handle(request, setting, ctx, app, call = github) {
   if (planning) return reply(200, plan);
   if (input.revision !== plan.revision) return changed();
   if (plan.blocked) return problem(409, plan.blocked);
+  const send = (...args) => call(token, ...args);
   if (action === "/merge/now") return merge(send, repo, top);
   if (plan.automatic || !plan.canEnable) return problem(409, "Auto-merge isn't available. Reload to check the status.");
   const options = { pullRequestId: top.id, expectedHeadOid: top.headRefOid, mergeMethod: "SQUASH", includeStack: Boolean(plan.stack) };

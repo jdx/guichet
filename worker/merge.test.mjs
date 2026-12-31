@@ -24,6 +24,7 @@ function desk(stacked = false) {
   const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, outcome: "merged" };
   const call = async (token, path, method, body) => {
     assert.ok(token === "write" || (token === "read" && body.query?.startsWith("query")));
+    if (state.expired) return new Response(null, { status: 401 });
     if (body.query?.startsWith("query")) return Response.json({ data: { repository: repo } });
     state.writes.push({ path, method, body });
     if (method === "PUT") return Response.json({ status: state.outcome });
@@ -40,6 +41,7 @@ function desk(stacked = false) {
     const ctx = { access: { getIdentity: async () => ({ email }) } };
     return handle(request, setting, ctx, {
       async token() { state.logins++; return "read"; },
+      forget(token) { assert.equal(token, "read"); state.expired = false; },
       async mergeToken(repo, id) {
         assert.equal(repo, "example/widget");
         assert.equal(id, 4);
@@ -65,6 +67,20 @@ test("only the signed-in owner on this origin and a configured repo can ask", as
   assert.equal(world.logins, 0);
   world.repo.databaseId++;
   assert.equal((await world.ask("plan")).status, 403);
+  assert.deepEqual(world.writes, []);
+});
+
+test("only a preview retries a rejected metadata token", async () => {
+  const world = desk();
+  world.expired = true;
+  const plan = await world.plan();
+  assert.equal(plan.members.length, 1);
+  assert.equal(world.logins, 2);
+  assert.equal(world.writeTokens, 0);
+  world.expired = true;
+  await assert.rejects(world.ask("now", plan));
+  assert.equal(world.logins, 3);
+  assert.equal(world.writeTokens, 1);
   assert.deepEqual(world.writes, []);
 });
 
