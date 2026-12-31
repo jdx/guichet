@@ -88,7 +88,8 @@ but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
 Choose repositories when installing the GitHub App. **All repositories** includes
 future repositories too. guichet follows public repositories across all active
 installations of the app. It ignores private and internal repositories. There is
-no second list to maintain.
+no second list to maintain. If you already use a [shared proxy](#keep-the-token-on-another-computer),
+add `/feed` to the allowed paths.
 
 ```bash
 guichet feed example/widget
@@ -240,7 +241,7 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read"]
+   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed"]
    ```
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.

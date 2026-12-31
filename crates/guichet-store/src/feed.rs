@@ -71,6 +71,8 @@ impl Store {
                   WHERE true
                   ON CONFLICT(repo,kind) DO UPDATE SET dirty=max(coalesce(dirty,0),excluded.dirty)
                   WHERE excluded.dirty>0"),
+            sql!("UPDATE feed_repositories SET seed_at=NULL WHERE seed_at IS NOT NULL
+                  AND repo IN (SELECT repo FROM feed_wakes)"),
             sql!("DELETE FROM feed_wakes WHERE repo IN (SELECT repo FROM feed_repositories) OR dirty<?1-3600000",at),
             sql!("INSERT OR IGNORE INTO feeds(repo,kind)
                   SELECT repo,kind FROM
@@ -86,7 +88,7 @@ impl Store {
                     ORDER BY attempted,repo,kind LIMIT 4)
                   RETURNING repo,kind,attempted,started,cursor,total,reconciled",at,urgent),
         ]).await?;
-        rows[4].iter().map(parse).collect()
+        rows[5].iter().map(parse).collect()
     }
 
     /// Retry the unfinished page on the next run, including after a timeout.
@@ -189,10 +191,11 @@ impl Store {
                       SELECT repo,kind,0 FROM feed_repositories CROSS JOIN
                         (SELECT 'issue' AS kind UNION ALL SELECT 'discussion') WHERE repo=?1
                       ON CONFLICT(repo,kind) DO UPDATE SET dirty=0
-                      WHERE checked<=?2-300000 AND dirty IS NULL",
+                      WHERE (checked IS NULL OR checked<=?2-300000) AND dirty IS NULL",
                     request.repo,
                     now.as_millisecond()
                 ),
+                sql!("UPDATE feed_repositories SET seed_at=NULL WHERE repo=?1 AND seed_at IS NOT NULL", request.repo),
                 sql!(
                     "SELECT count(*) AS lists,(SELECT checked FROM feed_catalog) AS catalog,
                   CASE WHEN count(checked)=2 THEN min(checked) END AS checked,
@@ -228,7 +231,7 @@ impl Store {
             scanning: i64,
             failed: i64,
         }
-        let state: State = one(&rows[1])?;
+        let state: State = one(&rows[2])?;
         if state
             .catalog
             .is_none_or(|at| now.as_millisecond() - at > 1_200_000)
@@ -250,7 +253,7 @@ impl Store {
         let mut entries = Vec::new();
         let mut next = None;
         if checked.is_some() {
-            for row in rows[2].iter().take(100) {
+            for row in rows[3].iter().take(100) {
                 #[derive(Deserialize)]
                 struct Item {
                     kind: TopicKind,
@@ -267,7 +270,7 @@ impl Store {
                     closed: item.closed != 0,
                     updated: Timestamp::from_millisecond(item.updated)?,
                 });
-                if entries.len() == 100 && rows[2].len() > 100 {
+                if entries.len() == 100 && rows[3].len() > 100 {
                     next = Some(format!(
                         "{}.{}.{}",
                         item.updated,
@@ -332,6 +335,38 @@ mod tests {
     }
 
     #[test]
+    fn reading_a_seeded_repository_promotes_it_to_the_queue() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let repos: Vec<_> = (1..=3).map(|id| (format!("example/r{id}"), id)).collect();
+        ready(store.catalog(&repos[2..], now)).unwrap();
+        let at = now + jiff::SignedDuration::from_mins(1);
+        ready(store.catalog(&repos, at)).unwrap();
+        let request = |repo: &str| FeedRequest {
+            repo: repo.into(),
+            open: false,
+            after: None,
+        };
+        // Cron seeds r3 while its four slots are occupied by r1 and r2.
+        for repo in ["example/r1", "example/r2"] {
+            ready(store.feed(&request(repo), at)).unwrap();
+        }
+        let batch = ready(store.due_feeds(at, false)).unwrap();
+        assert_eq!(batch.len(), 4);
+        assert!(batch.iter().all(|job| job.repo != "example/r3"));
+        assert!(ready(store.due_feeds(at, true)).unwrap().is_empty());
+        assert!(
+            ready(store.feed(&request("example/r3"), at))
+                .unwrap()
+                .checked
+                .is_none()
+        );
+        let jobs = ready(store.due_feeds(at, true)).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|job| job.repo == "example/r3"));
+    }
+
+    #[test]
     fn a_thousand_grants_start_with_activity_then_sweep_slowly() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::from_second(1_800_000_000).unwrap();
@@ -362,9 +397,17 @@ mod tests {
         let refresh = later + jiff::SignedDuration::from_mins(1);
         ready(store.catalog(&repos, refresh)).unwrap();
         assert!(ready(store.due_feeds(refresh, true)).unwrap().is_empty());
+        let first = FeedRequest {
+            repo: "example/repo1".into(),
+            open: false,
+            after: None,
+        };
+        ready(store.feed(&first, refresh)).unwrap();
+        let active = ready(store.due_feeds(refresh, true)).unwrap();
+        assert_eq!(active.len(), 2);
         let quiet = ready(store.due_feeds(refresh, false)).unwrap();
         assert_eq!(quiet.len(), 2);
-        assert!(quiet.iter().all(|job| job.repo == "example/repo1"));
+        assert!(quiet.iter().all(|job| job.repo == "example/repo10"));
         assert!(
             ready(store.feed(&request, refresh))
                 .unwrap()
