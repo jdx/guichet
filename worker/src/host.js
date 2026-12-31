@@ -11,6 +11,11 @@ const TIMEOUT = 30_000;
 export class Host {
   #env;
   #app;
+  #usage = { read: 0, written: 0, unavailable: 0, budget: null };
+
+  usage() {
+    return JSON.stringify(this.#usage);
+  }
 
   constructor(env) {
     this.#env = env;
@@ -24,6 +29,12 @@ export class Host {
     const results = await DB.batch(
       JSON.parse(statements).map(({ sql, params }) => DB.prepare(sql).bind(...params)),
     );
+    for (const { meta } of results) {
+      if (Number.isSafeInteger(meta?.rows_read) && Number.isSafeInteger(meta.rows_written)) {
+        this.#usage.read += meta.rows_read;
+        this.#usage.written += meta.rows_written;
+      } else this.#usage.unavailable++;
+    }
     return JSON.stringify(results.map(({ results }) => results));
   }
 
@@ -148,6 +159,15 @@ export class Host {
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT),
     });
+    if (path === "graphql") {
+      const value = (key) => response.headers.get("x-ratelimit-" + key);
+      const fields = ["limit", "remaining", "reset"].map(value);
+      const [quota, remaining, reset] = fields.map(Number);
+      if (fields.every((n) => /^\d+$/.test(n)) && Number.isSafeInteger(quota) && quota > 0 &&
+          remaining <= quota && Number.isSafeInteger(reset * 1000) && reset * 1000 < 8640000000000000) {
+        this.#usage.budget = { quota, remaining, resets: reset * 1000, observed: Date.now() };
+      }
+    }
     return {
       status: response.status,
       headers: [...response.headers],

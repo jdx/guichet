@@ -50,6 +50,9 @@ extern "C" {
     #[wasm_bindgen(method, js_name = hasApp)]
     fn has_app(this: &Host) -> bool;
 
+    #[wasm_bindgen(method)]
+    fn usage(this: &Host) -> String;
+
     #[wasm_bindgen(method, js_name = hasFeedQueue)]
     fn has_feed_queue(this: &Host) -> bool;
 
@@ -363,6 +366,14 @@ pub async fn api(
                 needed_app(&host)?;
                 json(&crate::feed::answer(&store, request(&body)?, clock()).await?)
             }
+            "/sync" => {
+                let now = clock();
+                let progress = store.feed_status(now, host.has_feed_queue()).await?;
+                let (hours, recent) = store.sync_usage(now).await?;
+                json(&serde_json::json!({
+                    "configured":host.has_app(), "progress":progress, "hours":hours, "recent":recent
+                }))
+            }
             "/status" => {
                 let now = clock();
                 let mut report = status(&store, now).await?;
@@ -435,7 +446,11 @@ pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
                 bail!("the app could not log in. See the status page")
             }
         }
-        crate::feed::sync(&needed_app(&host)?, &store, clock()).await
+        let result = crate::feed::sync(&needed_app(&host)?, &store, clock()).await;
+        store
+            .record_usage(clock(), false, request(&host.usage())?)
+            .await?;
+        result
     };
     run.await.map_err(thrown)
 }
@@ -444,7 +459,12 @@ pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
 #[wasm_bindgen]
 pub async fn refresh(host: Host) -> Result<(), JsError> {
     let run = async {
-        crate::feed::drain(&needed_app(&host)?, &store(&host).await?, clock(), true).await
+        let store = store(&host).await?;
+        let result = crate::feed::drain(&needed_app(&host)?, &store, clock(), true).await;
+        store
+            .record_usage(clock(), true, request(&host.usage())?)
+            .await?;
+        result
     };
     run.await.map_err(thrown)
 }

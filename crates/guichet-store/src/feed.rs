@@ -198,7 +198,8 @@ impl Store {
                   AND NOT failed AND dirty<=?3-10000",scan.repo, scan.kind, scan.attempted),
             sql!("UPDATE feeds SET total=NULL WHERE repo=?1 AND kind=?2 AND attempted=?3 AND failed",
                   scan.repo, scan.kind, scan.attempted),
-            sql!("UPDATE feeds SET reconciled=?3 WHERE repo=?1 AND kind=?2 AND attempted=?3 AND ?4 AND NOT failed",
+            sql!("UPDATE feeds SET reconciled=?3,
+                    first_reconciled=iif(reconciled IS NULL,?3,first_reconciled) WHERE repo=?1 AND kind=?2 AND attempted=?3 AND ?4 AND NOT failed",
                   scan.repo, scan.kind, scan.attempted, finished),
             sql!("DELETE FROM feed_entries WHERE repo=?1 AND kind=?2 AND ?4
                   AND EXISTS(SELECT 1 FROM feeds WHERE repo=?1 AND kind=?2 AND attempted=?5 AND reconciled=?5 AND NOT failed)

@@ -318,3 +318,25 @@ Search by title, limit the results to an owner, or choose a start date in UTC.
 **Open without comments** counts comments by anyone, including bots and the
 author. Select a title to read the conversation on GitHub. **Older activity**
 keeps the filters. Select **Apply** to see the latest matches again.
+
+## Feed sync
+
+Select **Feed sync** on the inbox or open `/sync` after signing in. Refresh
+the page for a new snapshot. It reads D1 without calling GitHub. All times are UTC.
+
+- **Indexing** counts repositories after both initial scans finish. The estimate
+  extrapolates from first completions in up to the last hour, starting after
+  five minutes of measurements. Old scans from before the upgrade do not count
+  toward the rate. A stale catalog, a stalled scheduler, failed checks or login
+  problems prevent an estimate.
+- **Queue** shows the producer binding and the last observed queue batch. A
+  binding alone cannot confirm consumer health. Delivery to refresh measures the
+  latest recorded webhook refresh, including the settling delay and any retries.
+  A scheduled scan can also finish that refresh.
+- **GitHub App** shows the last GraphQL budget reported to a background run.
+  The points can change between observations. The sample expires at reset.
+- **D1** counts rows reported by successful database calls in scheduled checks
+  and queue batches in the current UTC hour and the previous 23 hours. This
+  includes notification checks that share the scheduled run. It excludes HTTP
+  requests, the writes that save these counters and runs that never reported
+  them. Use Cloudflare for billing totals and queue depth.

@@ -11,6 +11,7 @@ mod items;
 mod pulls;
 mod states;
 mod status;
+pub mod sync;
 mod turn;
 mod workflows;
 

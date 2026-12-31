@@ -29,7 +29,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     const issue = query.includes("page:issues(");
     const nodes = [{ number: issue ? 1 : 2, title, comments: { totalCount: 0 }, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
     const page = { totalCount: 1, nodes, pageInfo: { hasNextPage: false } };
-    return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } }];
+    return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } },
+      { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4031", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) }];
   };
   const server = await github.listen(process.env.GUICHET_TEST_FEED_PORT);
   t.after(() => server.close());
@@ -86,6 +87,15 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.ok(latency_ms >= 10000);
   assert.deepEqual([progress.pending, progress.backfilled, progress.failed], [998, 1, 0]);
   assert.ok(progress.last_reconciled && progress.last_event_hour);
+  const dashboard = await fetch(`${url}/sync`);
+  assert.equal(dashboard.status, 200);
+  assert.equal(dashboard.headers.get("cache-control"), "no-store");
+  const sync = await dashboard.text();
+  assert.match(sync, /1 of 999/);
+  assert.match(sync, /4,031 of 5,000/);
+  assert.match(sync, /Rows read<\/dt><dd>[1-9]/);
+  assert.match(sync, /Last queue batch<\/dt><dd>20/);
+  assert.match(sync, /Delivery to refresh<\/dt><dd>\d+\.\d s/);
   for (const open of [true, false]) {
     const response = await fetch(`${url}/feed`, {
       method: "POST",
