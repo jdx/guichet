@@ -173,6 +173,7 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
 .filters .unread-only input { width: auto; margin: 0; }
 .unread-dot { color: var(--act); font-size: .8em; }
 .read-activity button { font-size: .8rem; }
+:not(.activity-actions) > .read-activity { margin-block: .65rem; }
 .activity .row:hover { background: var(--raised); }
 .activity .row .activity-actions { grid-area: 1 / 2 / 3 / 3; display: flex; align-items: center; gap: .6rem; font-variant-numeric: tabular-nums; }
 .activity .kind { grid-area: auto; font-weight: 600; }
