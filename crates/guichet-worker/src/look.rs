@@ -4,8 +4,9 @@
 //! the user is on GitHub, and the user's own answers never send one.
 
 use crate::budget::{Lookups, MOST_REQUESTS};
+use crate::over;
 use crate::work::follow;
-use guichet_core::beginning;
+use guichet_core::{Link, beginning};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
 use jdx_err::{Result, WrapErr, bail};
@@ -89,6 +90,9 @@ struct Thing {
     /// GitHub doesn't have this for discussions.
     #[serde(default)]
     closed_at: Option<Timestamp>,
+    /// Where it is now.
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 /// A comment or a review.
@@ -187,7 +191,8 @@ async fn look(
         .word_by
         .as_deref()
         .is_some_and(|who| people.is_machine(who));
-    let etag = at.etag.as_deref().filter(|_| !outdated);
+    let may_be_over = over::may_be(at, now);
+    let etag = at.etag.as_deref().filter(|_| !outdated && !may_be_over);
     let res = follow(github, &path, etag).await?;
     let thing: Thing = match res.status {
         304 => return Ok(Look::Unchanged),
@@ -221,8 +226,12 @@ async fn look(
     let Some(comments) = newest(github, people, &format!("{path}/comments"), last).await? else {
         return Ok(Look::Hidden);
     };
-    words.extend(comments.words);
-    let mut all = comments.all;
+    let place = thing.html_url.as_deref().and_then(Link::parse);
+    let repo = place.map_or_else(|| at.repo.clone(), |place| place.repo);
+    let (all, comments) = (comments.all, comments.words);
+    state.over = over::is_over(github, at, &repo, people, &comments, all, now).await;
+    words.extend(comments);
+    let mut all = all;
     if at.kind == "PullRequest" {
         // GitHub lists each comment on the code as a review too, also replies.
         let path = format!("repos/{}/pulls/{}/reviews", at.repo, at.number);
@@ -308,7 +317,7 @@ pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guichet_core::{Kind, Link, Start, Subject, Worker};
+    use guichet_core::{Kind, Start, Subject, Worker};
     use guichet_store::ready;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -590,6 +599,241 @@ mod tests {
         ready(world.store.start(item.id, &who, false, time(1099))).unwrap();
         world.run(1222).unwrap();
         assert!(ready(world.store.in_progress()).unwrap().is_empty());
+    }
+
+    const HOUR: i64 = 3600;
+    const DAY: i64 = 24 * HOUR;
+    const PULL: &str = "https://github.com/example/widget/pull/8";
+
+    /// A discussion that session `one` has claimed at 1200.
+    struct Claimed {
+        world: World,
+        item: i64,
+        comments: RefCell<Vec<(&'static str, i64, String)>>,
+    }
+
+    impl Claimed {
+        fn new() -> Self {
+            let world = World::new();
+            world.thing("discussions/7", "someone", None, &[]);
+            world.notify("Discussion", 7, 1000);
+            world.run(1000).unwrap();
+            let link = Link::parse("example/widget#7").unwrap();
+            let item = ready(world.store.find(&link)).unwrap().unwrap().id;
+            let claimed = Self {
+                world,
+                item,
+                comments: RefCell::default(),
+            };
+            assert_eq!(claimed.start("one", 1200), Start::Started);
+            claimed
+        }
+
+        fn start(&self, session: &str, second: i64) -> Start {
+            let who = Worker {
+                agent: "claude".into(),
+                session: session.into(),
+            };
+            ready(self.world.store.start(self.item, &who, false, time(second))).unwrap()
+        }
+
+        fn write(&self, by: &'static str, second: i64, text: &str) {
+            let mut comments = self.comments.borrow_mut();
+            comments.push((by, second, text.into()));
+            let list: Vec<_> = comments.iter().map(|c| (c.0, c.1)).collect();
+            self.world.thing("discussions/7", "someone", None, &list);
+            let posts = comments.iter().map(|(by, at, text)| {
+                serde_json::json!({
+                    "user": serde_json::from_str::<serde_json::Value>(&user(by)).unwrap(),
+                    "created_at": time(*at),
+                    "body": text,
+                })
+            });
+            let page = serde_json::Value::from_iter(posts).to_string();
+            let path = "discussions/7/comments?per_page=100&page=1";
+            self.world.answer(path, page);
+        }
+
+        fn pull(&self, number: u32, closed: Option<i64>) {
+            let pull = serde_json::json!({ "pull_request": {}, "closed_at": closed.map(time) });
+            let path = format!("issues/{number}");
+            self.world.answer(&path, pull.to_string());
+        }
+
+        /// Whether it is still claimed after the looks until then.
+        fn is_held(&self, second: i64) -> bool {
+            self.world.run(second).unwrap();
+            !ready(self.world.store.in_progress()).unwrap().is_empty()
+        }
+
+        fn ended(&self) -> Vec<Option<i64>> {
+            ready(self.world.store.claims_of(self.item)).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_claim_ends_a_day_after_its_work_is_finished() {
+        let it = Claimed::new();
+        it.write("me", 2000, &format!("{PULL} adds this."));
+        it.write("ci[bot]", 9000, "Implemented");
+        it.pull(8, Some(HOUR));
+        assert!(it.is_held(HOUR + DAY - 1));
+        let end = HOUR + DAY - 1 + 30 * 60;
+        assert!(!it.is_held(end));
+        assert_eq!(it.ended(), [Some(end)]);
+        // Someone who writes later waits, as always.
+        assert!(it.world.waiting().is_empty());
+        it.write("someone", 3 * DAY, "One more thing");
+        it.world.notify("Discussion", 7, 3 * DAY);
+        it.world.run(3 * DAY).unwrap();
+        assert_eq!(it.world.waiting().len(), 1);
+    }
+
+    #[test]
+    fn an_answer_without_a_pull_request_ends_a_claim_too() {
+        let it = Claimed::new();
+        it.write("me", 2000, "This works already, see #9 and #404.");
+        it.world.thing("issues/9", "someone", None, &[]);
+        assert!(it.is_held(2000 + DAY - 1));
+        assert!(!it.is_held(2 * DAY));
+    }
+
+    #[test]
+    fn a_claim_stays_while_its_work_can_go_on() {
+        type Set = fn(&Claimed);
+        let cases: [(&str, Set); 13] = [
+            ("nobody wrote", |_| {}),
+            ("only others wrote", |it| it.write("someone", 2000, "+1")),
+            ("the answer is older than the claim", |it| {
+                it.write("me", 1100, "On it")
+            }),
+            ("the pull request is open", |it| {
+                it.write("me", 2000, PULL);
+                it.pull(8, None);
+            }),
+            ("one of two is open", |it| {
+                it.write("me", 2000, PULL);
+                it.write("me", 2100, "And #9.");
+                it.pull(8, Some(3000));
+                it.pull(9, None);
+            }),
+            ("the pull request was merged only now", |it| {
+                it.write("me", 2000, PULL);
+                it.pull(8, Some(9 * DAY));
+            }),
+            ("GitHub doesn't show the pull request", |it| {
+                it.write("me", 2000, PULL)
+            }),
+            ("a pull request in another repository can't be seen", |it| {
+                it.write("me", 2000, "example/other#8")
+            }),
+            ("GitHub doesn't answer about the pull request", |it| {
+                it.write("me", 2000, "GH-8");
+                it.world.answer("issues/8", "broken".into());
+            }),
+            (
+                "GitHub's answer about the pull request is unreadable",
+                |it| {
+                    it.write("me", 2000, "GH-8");
+                    it.world.answer("issues/8", "[".into());
+                },
+            ),
+            ("someone wrote only now", |it| {
+                it.write("me", 2000, "Done");
+                it.write("someone", 9 * DAY, "Thanks");
+            }),
+            ("it has a lot of links", |it| {
+                let links: Vec<_> = (20..31).map(|n| format!("#{n}")).collect();
+                it.write("me", 2000, &links.join(" "));
+            }),
+            (
+                "someone wrote before the claim and after the answer",
+                |it| {
+                    it.write("me", 1100, PULL);
+                    it.write("someone", 1150, "It also needs this");
+                    it.pull(8, Some(3000));
+                },
+            ),
+        ];
+        for (name, set) in cases {
+            let it = Claimed::new();
+            set(&it);
+            assert!(it.is_held(2 * DAY), "{name}");
+            assert!(it.is_held(9 * DAY + HOUR), "{name}");
+        }
+    }
+
+    #[test]
+    fn links_in_a_moved_thread_are_about_its_new_repository() {
+        for (closed, held) in [(None, true), (Some(3000), false)] {
+            let it = Claimed::new();
+            it.write("me", 2000, "#8 adds this.");
+            it.pull(8, Some(3000));
+            let mut pages = it.world.fake.pages.borrow_mut();
+            let thing = pages.get_mut("repos/example/widget/discussions/7").unwrap();
+            let url = r#"{"html_url":"https://github.com/example/new/discussions/2","#;
+            *thing = thing.replacen('{', url, 1);
+            let pull = serde_json::json!({ "pull_request": {}, "closed_at": closed.map(time) });
+            pages.insert("repos/example/new/issues/8".into(), pull.to_string());
+            drop(pages);
+            assert_eq!(it.is_held(2 * DAY), held, "{closed:?}");
+        }
+    }
+
+    #[test]
+    fn older_comments_that_werent_read_keep_a_claim() {
+        let it = Claimed::new();
+        for i in 0..101 {
+            it.write("me", 2000 + i, "Done");
+        }
+        // The first page has the other hundred.
+        it.world
+            .thing("discussions/7", "someone", None, &[("me", 2000); 101]);
+        assert!(it.is_held(9 * DAY));
+    }
+
+    #[test]
+    fn a_claim_to_finish_a_linked_pull_request_ends_with_it() {
+        let it = Claimed::new();
+        it.write("me", 1100, PULL);
+        it.pull(8, Some(3000));
+        assert!(it.is_held(3000 + DAY - 1));
+        assert!(!it.is_held(2 * DAY));
+        // It was merged before the claim, so that is about something else.
+        let it = Claimed::new();
+        it.write("me", 1100, PULL);
+        it.pull(8, Some(1150));
+        assert!(it.is_held(9 * DAY));
+    }
+
+    #[test]
+    fn starting_again_keeps_a_claim_whose_work_was_finished() {
+        let it = Claimed::new();
+        it.write("me", 2000, "Done");
+        it.write("someone", 3000, "It also needs this");
+        assert_eq!(it.start("one", DAY), Start::AlreadyYours);
+        assert!(it.is_held(9 * DAY));
+        assert_eq!(it.ended(), [Some(DAY), None]);
+        it.write("me", 9 * DAY, "Done too");
+        assert!(it.is_held(10 * DAY - 1));
+        assert!(!it.is_held(11 * DAY));
+    }
+
+    #[test]
+    fn a_claim_on_a_pull_request_stays_until_it_is_closed() {
+        let world = World::new();
+        world.thing("issues/7", "me", None, &[("me", 2000)]);
+        world.answer("pulls/7/reviews?per_page=100&page=1", "[]".into());
+        world.notify("PullRequest", 7, 1000);
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap();
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        ready(world.store.start(item.id, &who, false, time(1200))).unwrap();
+        world.run(9 * DAY).unwrap();
+        assert_eq!(ready(world.store.in_progress()).unwrap().len(), 1);
     }
 
     #[test]

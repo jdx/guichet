@@ -29,11 +29,16 @@ run it again before you have run `stop`, and ask the user if you can't tell whos
 - **If it fails with anything else,** that says nothing about the item. Tell the user, and
   go on. Both exit with 1, so read the message.
 - **`start --take` and `stop --force`** can end the claim of someone else. Only do that
-  if the user says so. A claim doesn't expire, so an old one may be left
+  if the user says so. Age alone doesn't end a claim, so an old one may be left
   over from a session that has ended. guichet can't tell, so ask.
 
 Run `stop` when the work is finished or given up. Closing the item on GitHub ends the
 claim too, within about 30 minutes.
+
+If you don't run `stop`, a claim on an issue or discussion ends by itself a day after the user's
+account has answered there and every pull request linked in the answer is merged or closed. So if
+you go on after an answer, run `start` again before you do. In Claude Code and Codex, it says
+`is already yours`, and the claim stays. With `--agent NAME`, end your own claim first, as above.
 
 `guichet list` shows everything that is claimed, and by whom.
 

@@ -36,11 +36,41 @@ stops, an end, so the history stays.
   `guichet stop` for it. If someone writes there afterwards, [they wait](#who-is-waiting) like
   anyone else. A claim that began after the closing stays, because it is about what was
   written since.
-- **A claim doesn't expire.** While the item is open, guichet can't see whether a session
-  still runs. It shows how old the claim is, and `--take` hands the item over.
+- **Finished work ends a claim.** That is [a rule](#when-work-is-finished) about what is on GitHub.
+- **Age alone doesn't end a claim.** guichet can't see whether a session still runs. It shows how old
+  the claim is, and `--take` hands the item over.
+- **Starting again begins a new claim.** If a session that guichet can tell apart runs `guichet start` for what it already has, there
+  is more to do. So guichet ends its claim and begins another one in the same moment. What was
+  finished before then doesn't end the new one.
 - **Otherwise, only its own session ends a claim,** unless `--force` is used. So a session that
   didn't get the item, or doesn't know if it did, can't end someone else's claim.
   If guichet can't tell the session, it always takes `--force`.
+
+### When work is finished
+
+Agents often stop without running `guichet stop`. So a claim ends once the user has answered in the
+thread since it began, every pull request linked in the answer is merged or closed, and nothing of
+that has happened for a day.
+
+- **The day begins again** whenever a person writes in the thread, whoever it is, and when a linked pull
+  request is merged or closed. Machines don't count.
+- **All answers since the claim began count,** with the pull requests and `#7` in them. Links
+  to issues and discussions make no difference.
+- **An older answer counts too** if it is still the last word, and a pull request linked in it was merged or
+  closed after the claim began. Then the claim was there to finish that pull request.
+- **What guichet can't tell keeps the claim:** if GitHub doesn't answer about a linked pull request or doesn't
+  show it, if it doesn't show what is linked in another repository, which could be one, if the
+  answers have more than 10 links, or if there are so many comments that it hasn't read all since the
+  claim began.
+- **A claim on a pull request** only ends this way when the pull request is closed.
+
+Two agents on the same work are worse than a claim that stays for too long. That is why it waits
+for a day: agents often answer first, and then work on the pull request for some more hours. An
+agent that works for longer than that after its answer, without a link to an open pull request and
+without starting again, loses its claim.
+
+The claim stays in the database with the time at which guichet ended it. If someone has written after the
+answer, the item stays on the list of [who is waiting](#who-is-waiting), without the name of the agent.
 
 ## Links
 
@@ -98,7 +128,9 @@ A notification doesn't say who wrote, so the Worker looks at what it is about, r
 after the check that found it, and once more two minutes later. GitHub can take some
 seconds to show a review. The user's own answers send no notification. So it looks
 at everything on the list again every 10 minutes, and at what is claimed every 30 minutes,
-to see if it was closed. That is free while nothing changed. GitHub doesn't say when a
+to see if it was closed or [finished](#when-work-is-finished). That is free while nothing changed. Once a
+claim is a day old, it takes about two requests, and one more for each linked pull request after a day
+without a new comment. GitHub doesn't say when a
 discussion was closed. So a claim that began after the last look, but also after the closing,
 ends too.
 

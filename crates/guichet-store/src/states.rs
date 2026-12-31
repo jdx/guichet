@@ -20,6 +20,9 @@ pub struct Due {
     open_at: Option<i64>,
     done_until: Option<i64>,
     ignored: i64,
+    /// The open claim on it, and when that began.
+    claim_id: Option<i64>,
+    claimed_at: Option<i64>,
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
     pub repo: String,
@@ -51,6 +54,11 @@ impl Due {
     /// There was a notification since the last look.
     pub fn was_notified(&self) -> bool {
         self.notified != 0
+    }
+
+    /// When whoever works on it began.
+    pub fn claimed_at(&self) -> Option<Timestamp> {
+        Timestamp::from_second(self.claimed_at?).ok()
     }
 
     /// The latest time at which it is known to have been open.
@@ -88,6 +96,8 @@ pub struct State {
     pub mine: bool,
     /// It was someone else's, and nobody has answered.
     pub waiting: bool,
+    /// Whoever had claimed it before this look has finished.
+    pub over: bool,
 }
 
 /// For the page: what waits for the user, and how sure that is.
@@ -207,9 +217,11 @@ impl Store {
                     concat!(
                         "SELECT st.subject_id, st.due_at, st.waiting, st.notified, st.word_by, st.open_at, st.done_until, st.etag,
                            s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-                           EXISTS (SELECT 1 FROM items i JOIN items here ON here.id = coalesce(i.moved_to, i.id)
-                             WHERE i.subject_id = s.id AND here.ignored_at IS NOT NULL) AS ignored
+                           here.ignored_at IS NOT NULL AS ignored, c.id AS claim_id, c.started_at AS claimed_at
                          FROM states st JOIN subjects s ON s.id = st.subject_id
+                           LEFT JOIN items i ON i.subject_id = s.id
+                           LEFT JOIN items here ON here.id = coalesce(i.moved_to, i.id)
+                           LEFT JOIN claims c ON c.item_id = here.id AND c.ended_at IS NULL
                          WHERE st.due_at <= ?1 ORDER BY st.due_at ",
                         $order,
                         " LIMIT ?2"
@@ -237,7 +249,8 @@ impl Store {
     /// notification or another look meanwhile, because then this one may be outdated.
     ///
     /// Closing something ends the claim on it. One that began after that stays, because
-    /// then someone works on what was written since.
+    /// then someone works on what was written since. If the work is over, that ends only the
+    /// claim that the look was about.
     pub async fn looked(
         &self,
         at: &Due,
@@ -308,6 +321,16 @@ impl Store {
                 at.due_at,
                 state.closed_at.map(Timestamp::as_second),
                 now.as_second(),
+            ));
+        }
+        if let (Look::Seen(State { over: true, .. }), Some(claim)) = (look, at.claim_id) {
+            statements.push(sql!(
+                "UPDATE claims SET ended_at = ?3 WHERE id = ?4 AND ended_at IS NULL
+                   AND EXISTS (SELECT 1 FROM states WHERE subject_id = ?1 AND due_at = ?2)",
+                id,
+                at.due_at,
+                now.as_second(),
+                claim,
             ));
         }
         statements.push(save);
@@ -1325,5 +1348,35 @@ mod tests {
             Some(unseen.name.replace("example/widget#", "Example "))
         );
         assert_eq!(names().len(), 2);
+    }
+
+    #[test]
+    fn a_look_only_ends_the_claim_that_it_was_about() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 7, 100);
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(store.find(&link)).unwrap().unwrap().id;
+        let who = Worker {
+            agent: "claude".into(),
+            session: "one".into(),
+        };
+        let start = |second| ready(store.start(item, &who, false, at(second))).unwrap();
+        let over = Look::Seen(State {
+            over: true,
+            ..State::default()
+        });
+        start(200);
+        let due = ready(store.due(at(300), 1)).unwrap().remove(0);
+        assert_eq!(due.claimed_at(), Some(at(200)));
+        // The session goes on during the look.
+        start(301);
+        ready(store.looked(&due, &over, Some(at(400)), at(302))).unwrap();
+        assert_eq!(ready(store.claims_of(item)).unwrap(), [Some(301), None]);
+        let due = ready(store.due(at(400), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &over, None, at(401))).unwrap();
+        assert_eq!(
+            ready(store.claims_of(item)).unwrap(),
+            [Some(301), Some(401)]
+        );
     }
 }

@@ -496,7 +496,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
   const inbox = `<div id="inbox">${section("waiting", "Waiting for you", waits) || empty("No visible items waiting for you.")}</div>`;
   const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("stuck", "Stuck", halted)}${pending || merge || halted ? "" : empty("No visible pull requests.")}</div>`;
-  const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">A claim stays open even if the session stops.</p></div>`;
+  const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
   return whole(
     seen.headline,
     nonce,
