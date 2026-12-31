@@ -170,18 +170,24 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("Ship colors embedded code without marking words in the surrounding text as keywords", async (t) => {
     const world = await visit(t, [], { script: "" });
     const { run, until } = world.tab;
-    const files = ["jsx", "tsx", "php"].map((ext) => ({
+    const files = ["jsx", "tsx"].map((ext) => ({
       filename: "view." + ext, status: "added", additions: 1, deletions: 0,
-      patch: "@@ -0,0 +1 @@\n+" + (ext === "php"
-        ? '<p class="intro">for if</p><?php echo $name; ?>'
-        : "const greeting = <p>this is for you</p>;"),
+      patch: "@@ -0,0 +1 @@\n+const greeting = <p>this is for you</p>;",
     }));
+    // A later hunk starts inside PHP. The opening tag is outside the patch.
+    files.push({
+      filename: "view.php", status: "modified", additions: 2, deletions: 1,
+      patch: '@@ -0,0 +1 @@\n+<p class="intro">for if</p><?php echo $name; ?>' +
+        '\n@@ -24 +25 @@\n-echo "old"; ?><p>for</p><?php echo $a;\n+return "new"; ?><p>if</p><?php echo $b;',
+    });
     world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: files.length, files });
     await run('location.pathname = "/ship/example/widget/7"');
     await until('document.querySelectorAll(".diff details").length === 3');
     await run('document.querySelectorAll(".diff details").forEach(file => file.open = true)');
     await until('[...document.querySelectorAll(".diff details")].every(file => file.querySelector(".token"))');
-    assert.deepEqual(await run('[...document.querySelectorAll(".diff .keyword")].map(t => t.textContent)'), ["const", "const", "echo"]);
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .keyword")].map(t => t.textContent)'),
+      ["const", "const", "echo", "echo", "echo", "return", "echo"]);
+    assert.deepEqual(await run('[...document.querySelectorAll(".diff .string")].map(t => t.textContent)'), ['"old"', '"new"']);
     assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 

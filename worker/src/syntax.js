@@ -23,8 +23,12 @@ function grammar(path) {
 // for parsing, and takes its colors from the new side when displayed.
 function color(lines, indexes, syntax, old, ranges) {
   if (!syntax || !indexes.length) return;
-  const code = indexes.map((i) => lines[i].slice(1)).join("\n");
-  let row = 0;
+  let code = indexes.map((i) => lines[i].slice(1)).join("\n");
+  // A closing tag first suggests the hunk starts inside PHP. Give Prism
+  // the missing opener on a line of its own and skip that synthetic row.
+  const insidePhp = syntax === "php" && code.match(/<\?|\?>/)?.[0] === "?>";
+  if (insidePhp) code = "<?php\n" + code;
+  let row = insidePhp ? -1 : 0;
   let column = 1; // leave the diff marker alone
   function visit(tokens, type) {
     if (Array.isArray(tokens)) {
@@ -37,7 +41,7 @@ function color(lines, indexes, syntax, old, ranges) {
           column = 1;
         }
         const index = indexes[row];
-        if (part && type && (!old || lines[index].startsWith("-"))) {
+        if (index !== undefined && part && type && (!old || lines[index].startsWith("-"))) {
           ranges.push([index, column, column + part.length, type]);
         }
         column += part.length;
