@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
+/// Reading a long pull request takes the Worker that long.
+const LONGEST_REQUEST: Duration = Duration::from_secs(60);
+
 #[derive(Debug)]
 pub struct Client {
     agent: ureq::Agent,
@@ -28,8 +31,7 @@ impl Client {
             bail!("the address of the Worker has to start with https://");
         }
         let mut settings = ureq::Agent::config_builder()
-            // Reading a long pull request takes the Worker that long.
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(LONGEST_REQUEST))
             // A redirect leads to a login page or to another server.
             .max_redirects(0)
             .max_redirects_will_error(false)
@@ -65,7 +67,20 @@ impl Client {
     }
 
     pub fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
+        self.post_within(path, body, LONGEST_REQUEST)
+    }
+
+    /// The same for someone who has only that much time.
+    pub fn post_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        time: Duration,
+    ) -> Result<T> {
         let request = self.agent.post(format!("{}/{path}", self.url));
+        let request = request.config();
+        let request = request.timeout_global(Some(time.min(LONGEST_REQUEST)));
+        let request = request.build();
         let request = request.header("authorization", &self.authorization);
         read(request.send(serde_json::to_string(body)?), self.proxied)
     }

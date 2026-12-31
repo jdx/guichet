@@ -56,7 +56,10 @@ impl Store {
         let time = |at: Option<i64>| at.map(Timestamp::from_millisecond).transpose();
         Ok(Known {
             // One from another version of guichet may be unreadable. Then it is read again.
-            copy: row.copy.and_then(|copy| serde_json::from_str(&copy).ok()),
+            // So is one without the repository's number, because it lacks the checks' apps too.
+            copy: (row.copy)
+                .and_then(|copy| serde_json::from_str(&copy).ok())
+                .filter(|copy: &PullCopy| copy.repo_id != 0),
             error: row.error.filter(|_| row.busy_until > now.as_second()),
             rung: Rung {
                 pull: time(row.pull)?,
@@ -209,7 +212,7 @@ mod tests {
 
     fn copy(second: i64, title: &str) -> PullCopy {
         serde_json::from_value(json!({
-            "read_at": at(second), "repo": REPO, "number": 7, "title": title, "url": "",
+            "read_at": at(second), "repo": REPO, "repo_id": 1, "number": 7, "title": title, "url": "",
             "state": "OPEN", "draft": false, "mergeable": "MERGEABLE", "merge_state": "CLEAN",
             "review": null, "branch": "topic", "onto": "main", "head": "abc", "head_at": at(0),
             "updated_at": at(0), "checks": [], "threads": [], "reviews": [], "comments": [],
@@ -220,6 +223,18 @@ mod tests {
     fn known(store: &Store, second: i64) -> (Option<String>, Option<String>) {
         let known = ready(store.copy("Example/Widget", 7, at(second))).unwrap();
         (known.copy.map(|copy| copy.title), known.error)
+    }
+
+    #[test]
+    fn a_copy_without_the_repositorys_number_is_read_again() {
+        let store = Store::in_memory().unwrap();
+        let mut old = copy(100, "old");
+        old.repo_id = 0;
+        ready(store.save_copy(REPO, 7, &old, None)).unwrap();
+        assert_eq!(known(&store, 100), (None, None));
+        assert!(ready(store.begin_read(REPO, 7, at(101), at(160))).unwrap());
+        ready(store.save_copy(REPO, 7, &copy(101, "new"), Some(at(160)))).unwrap();
+        assert_eq!(known(&store, 102).0.as_deref(), Some("new"));
     }
 
     #[test]

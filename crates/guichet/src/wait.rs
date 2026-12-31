@@ -1,0 +1,434 @@
+//! Waiting for a pull request. This only asks guichet's Worker, which reads it on GitHub when
+//! something may have changed.
+
+use guichet_core::PullCopy;
+use jdx_err::{Result, bail};
+use std::time::Duration;
+
+const PAUSE: Duration = Duration::from_secs(15);
+/// Someone else's read ends soon.
+pub const BUSY_PAUSE: Duration = Duration::from_secs(2);
+/// GitHub can take this long to show a push.
+const PUSH_SHOWS: Duration = Duration::from_secs(120);
+/// Failures for longer than this don't pass by themselves.
+const LONGEST_FAILURE: Duration = Duration::from_secs(600);
+
+/// An answer from guichet.
+pub enum Asked {
+    Read {
+        pull: Box<PullCopy>,
+        /// `None` if the Worker doesn't say.
+        waiting_for: Option<Vec<String>>,
+    },
+    /// The newest commit is another one, in words.
+    OtherCommit(String),
+    /// guichet is still reading it for someone else.
+    Busy,
+}
+
+pub trait World {
+    /// Ask guichet, and take at most that long. With `latest`, only for what it has read just
+    /// now.
+    fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked>;
+    fn pause(&mut self, time: Duration);
+    /// How long this has been waiting.
+    fn waited(&self) -> Duration;
+    fn say(&mut self, text: String);
+}
+
+/// The last state, and what it was still waiting for if the time ran out.
+pub struct Ended {
+    pub pull: Box<PullCopy>,
+    pub waiting_for: Option<Vec<String>>,
+}
+
+/// Wait until nothing is going on anymore, or with `any` for the next change.
+pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ended> {
+    let mut last: Option<(Box<PullCopy>, Vec<String>)> = None;
+    // With `any`, what every state is compared with.
+    let mut first: Option<Box<PullCopy>> = None;
+    let mut latest = false;
+    let mut other_commit = None;
+    let mut failing_since = None;
+    loop {
+        let left = timeout.saturating_sub(world.waited());
+        if left.is_zero() {
+            let Some((pull, waiting_for)) = last else {
+                let why = other_commit.as_deref();
+                let why = why.unwrap_or("guichet couldn't read the pull request");
+                bail!("the time is over, and {why}");
+            };
+            if failing_since.is_some() {
+                world.say("guichet couldn't read it again, so this may be old".into());
+            }
+            return Ok(Ended {
+                pull,
+                waiting_for: Some(waiting_for),
+            });
+        }
+        match world.ask(latest, left) {
+            Ok(Asked::Read {
+                waiting_for: None, ..
+            }) => bail!("your Worker is too old for `guichet wait`. Deploy the newest one first"),
+            Ok(Asked::Read {
+                pull,
+                waiting_for: Some(mut waiting_for),
+            }) => {
+                failing_since = None;
+                let done = match any {
+                    true => first.as_ref().is_some_and(|first| first.differs(&pull)),
+                    false => waiting_for.is_empty(),
+                };
+                if done && (any || latest) {
+                    return Ok(Ended {
+                        pull,
+                        waiting_for: None,
+                    });
+                }
+                if done {
+                    // That may be from a copy. Someone will act on it, so look again.
+                    latest = true;
+                    last = Some((pull, vec!["a last look at GitHub".into()]));
+                    continue;
+                }
+                latest = false;
+                if any {
+                    waiting_for = vec!["a change".into()];
+                    let first = first.get_or_insert_with(|| pull.clone());
+                    // GitHub has found that out only now.
+                    if first.mergeable == "UNKNOWN" {
+                        first.mergeable.clone_from(&pull.mergeable);
+                        first.merge_state.clone_from(&pull.merge_state);
+                    }
+                }
+                if last
+                    .as_ref()
+                    .is_none_or(|(_, before)| *before != waiting_for)
+                {
+                    world.say(format!("Waiting for {}", list(&waiting_for)));
+                }
+                last = Some((pull, waiting_for));
+            }
+            Ok(Asked::Busy) => {
+                let left = timeout.saturating_sub(world.waited());
+                world.pause(left.min(BUSY_PAUSE));
+                continue;
+            }
+            Ok(Asked::OtherCommit(why)) => {
+                latest = false;
+                if last.is_some() || world.waited() >= PUSH_SHOWS {
+                    bail!("{why}");
+                }
+                failing_since = None;
+                other_commit = Some(why);
+            }
+            Err(err) => {
+                latest = false;
+                if world.waited() >= timeout {
+                    // It had no more time, so that says nothing about guichet.
+                    continue;
+                }
+                let is_first = failing_since.is_none();
+                let since = *failing_since.get_or_insert(world.waited());
+                if last.is_none() && other_commit.is_none()
+                    || world.waited() - since >= LONGEST_FAILURE
+                {
+                    return Err(err);
+                }
+                if is_first {
+                    world.say(format!("Trying again: {err:#}"));
+                }
+            }
+        }
+        let left = timeout.saturating_sub(world.waited());
+        world.pause(left.min(PAUSE));
+    }
+}
+
+/// The first few of them.
+pub fn list(names: &[String]) -> String {
+    const MOST: usize = 5;
+    let mut text = names[..names.len().min(MOST)].join("; ");
+    if names.len() > MOST {
+        text += &format!("; and {} more", names.len() - MOST);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jdx_err::err;
+    use serde_json::json;
+    use std::cell::Cell;
+
+    /// What guichet answers from a second on.
+    type Answer = (u64, fn() -> Result<Asked>);
+
+    /// The answers, and how long this has waited.
+    struct Fake {
+        answers: Vec<Answer>,
+        waited: u64,
+        /// How long an answer takes.
+        takes: u64,
+        /// A real clock never shows the same time twice.
+        looks: Cell<u64>,
+        asked: Vec<(u64, bool)>,
+        said: Vec<String>,
+    }
+
+    impl World for Fake {
+        fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked> {
+            self.asked.push((self.waited, latest));
+            let time = time.as_secs_f64().round() as u64;
+            self.waited += self.takes.min(time);
+            if self.takes > time {
+                bail!("no time");
+            }
+            let mut answers = self.answers.iter().rev();
+            let (_, answer) = answers.find(|(from, _)| *from <= self.waited).unwrap();
+            answer()
+        }
+
+        fn pause(&mut self, time: Duration) {
+            self.waited += time.as_secs_f64().round() as u64;
+        }
+
+        fn waited(&self) -> Duration {
+            self.looks.set(self.looks.get() + 1);
+            Duration::from_secs(self.waited) + Duration::from_nanos(self.looks.get())
+        }
+
+        fn say(&mut self, text: String) {
+            self.said.push(text);
+        }
+    }
+
+    fn read(title: &str, waiting_for: &[&str]) -> Result<Asked> {
+        let pull = serde_json::from_value(json!({
+            "read_at": "2027-01-15T06:00:00Z", "repo": "example/widget", "number": 7,
+            "title": title, "url": "", "state": "OPEN", "draft": false,
+            "mergeable": "MERGEABLE", "merge_state": "CLEAN", "review": null, "branch": "topic",
+            "onto": "main", "head": "abc", "head_at": "2027-01-15T06:00:00Z",
+            "updated_at": "2027-01-15T06:00:00Z", "checks": [], "threads": [], "reviews": [],
+            "comments": [],
+        }));
+        Ok(Asked::Read {
+            pull: pull.unwrap(),
+            waiting_for: Some(waiting_for.iter().map(ToString::to_string).collect()),
+        })
+    }
+
+    fn run(any: bool, timeout: u64, answers: Vec<Answer>) -> (Fake, Result<Ended>) {
+        run_slow(any, timeout, 0, answers)
+    }
+
+    fn run_slow(
+        any: bool,
+        timeout: u64,
+        takes: u64,
+        answers: Vec<Answer>,
+    ) -> (Fake, Result<Ended>) {
+        let mut fake = Fake {
+            answers,
+            waited: 0,
+            takes,
+            looks: Cell::new(0),
+            asked: Vec::new(),
+            said: Vec::new(),
+        };
+        let ended = wait(&mut fake, any, Duration::from_secs(timeout));
+        (fake, ended)
+    }
+
+    #[test]
+    fn it_takes_no_longer_than_it_may() {
+        let last_look = Some(vec!["a last look at GitHub".to_string()]);
+        // There is no time for the last look, or not enough.
+        for timeout in [6, 11] {
+            let (fake, ended) = run_slow(false, timeout, 6, vec![(0, || read("a", &[]))]);
+            assert_eq!(ended.unwrap().waiting_for, last_look);
+            assert_eq!(fake.waited, timeout);
+        }
+        let (fake, ended) = run_slow(false, 13, 6, vec![(0, || read("a", &[]))]);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.waited, 12);
+        // The last read is cut off, and the state from before is still good.
+        let (fake, ended) = run_slow(false, 25, 6, vec![(0, || read("a", &["test"]))]);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert_eq!((fake.waited, fake.asked.len()), (25, 2));
+        let (_, ended) = run_slow(false, 5, 6, vec![(0, || read("a", &[]))]);
+        assert!(ended.is_err());
+    }
+
+    #[test]
+    fn someone_elses_read_is_no_failure() {
+        let busy = || Ok(Asked::Busy);
+        let (fake, ended) = run(false, 60, vec![(0, || read("a", &["test"])), (45, busy)]);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert_eq!(fake.waited, 60);
+        let (fake, ended) = run(false, 60, vec![(0, busy), (4, || read("a", &[]))]);
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 4);
+        let (_, ended) = run(false, 60, vec![(0, busy)]);
+        assert!(ended.is_err());
+    }
+
+    #[test]
+    fn an_old_worker_doesnt_say_that_all_is_finished() {
+        let old = || {
+            let Asked::Read { pull, .. } = read("a", &[])? else {
+                unreachable!()
+            };
+            Ok(Asked::Read {
+                pull,
+                waiting_for: None,
+            })
+        };
+        let (_, ended) = run(false, 600, vec![(0, old)]);
+        let error = ended.err().unwrap().to_string();
+        assert!(error.contains("too old"), "{error}");
+    }
+
+    #[test]
+    fn the_last_look_can_fail_and_is_tried_again() {
+        let (fake, ended) = run_slow(
+            false,
+            600,
+            1,
+            vec![
+                (0, || read("a", &[])),
+                (2, || Err(err!("down"))),
+                (10, || read("b", &[])),
+            ],
+        );
+        assert_eq!(ended.unwrap().pull.title, "b");
+        assert_eq!(fake.said, ["Trying again: down"]);
+        let asked = [(0, false), (1, true), (17, false), (18, true)];
+        assert_eq!(fake.asked, asked);
+    }
+
+    #[test]
+    fn it_looks_again_before_it_says_that_all_is_finished() {
+        let (fake, ended) = run(
+            false,
+            600,
+            vec![(0, || read("a", &["test"])), (30, || read("b", &[]))],
+        );
+        let ended = ended.unwrap();
+        assert_eq!((&*ended.pull.title, ended.waiting_for), ("b", None));
+        let asked = [(0, false), (15, false), (30, false), (30, true)];
+        assert_eq!(fake.asked, asked);
+        assert_eq!(fake.said, ["Waiting for test"]);
+    }
+
+    #[test]
+    fn the_time_runs_out() {
+        let (fake, ended) = run(false, 40, vec![(0, || read("a", &["test"]))]);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert_eq!(fake.waited, 40);
+        // Reads that fail or are someone else's don't hide what is known.
+        let down = || Err(err!("down"));
+        let busy = || Ok(Asked::Busy);
+        let answers: Vec<Answer> = vec![(0, || read("a", &["test"])), (15, down), (30, busy)];
+        let (fake, ended) = run(false, 40, answers);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert!(fake.said.last().unwrap().contains("may be old"));
+        // Not even if they have failed for so long that it would give up.
+        let answers = || -> Vec<Answer> { vec![(0, || read("a", &["test"])), (15, down)] };
+        let (fake, ended) = run_slow(false, 625, 1, answers());
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 625);
+        assert!(run_slow(false, 626, 1, answers()).1.is_err());
+    }
+
+    #[test]
+    fn any_change_is_one_since_the_beginning() {
+        let (fake, ended) = run(
+            true,
+            600,
+            vec![(0, || read("a", &[])), (45, || read("b", &["test"]))],
+        );
+        assert_eq!(ended.unwrap().pull.title, "b");
+        assert_eq!(fake.waited, 45);
+        let (_, ended) = run(true, 60, vec![(0, || read("a", &[]))]);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["a change".into()]));
+    }
+
+    fn merge(mergeable: &str, state: &str, read_at: &str) -> Result<Asked> {
+        let Asked::Read { mut pull, .. } = read("a", &[])? else {
+            unreachable!()
+        };
+        pull.mergeable = mergeable.into();
+        pull.merge_state = state.into();
+        pull.read_at = read_at.parse().unwrap();
+        Ok(Asked::Read {
+            pull,
+            waiting_for: Some(Vec::new()),
+        })
+    }
+
+    #[test]
+    fn what_github_finds_out_later_is_where_any_begins() {
+        let unknown = || merge("UNKNOWN", "UNKNOWN", "2027-01-15T06:00:00Z");
+        let blocked = || merge("MERGEABLE", "BLOCKED", "2027-01-15T06:01:00Z");
+        let clean = || merge("MERGEABLE", "CLEAN", "2027-01-15T06:02:00Z");
+        let (fake, ended) = run(true, 600, vec![(0, unknown), (30, blocked), (60, clean)]);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.waited, 60);
+        // At the end of the time, it shows the last state and not the first one.
+        let (_, ended) = run(true, 60, vec![(0, unknown), (30, blocked)]);
+        let ended = ended.unwrap();
+        assert!(ended.waiting_for.is_some());
+        assert_eq!(ended.pull.merge_state, "BLOCKED");
+        let conflict = || merge("CONFLICTING", "DIRTY", "2027-01-15T06:01:00Z");
+        let (fake, ended) = run(true, 600, vec![(0, unknown), (30, conflict)]);
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 30);
+    }
+
+    #[test]
+    fn a_push_can_take_a_while_to_show() {
+        let other = || Ok(Asked::OtherCommit("another one".into()));
+        let (fake, ended) = run(false, 600, vec![(0, other), (60, || read("a", &[]))]);
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 60);
+        let (fake, ended) = run(false, 600, vec![(0, other)]);
+        assert_eq!(ended.err().unwrap().to_string(), "another one");
+        assert_eq!(fake.waited, 120);
+        let error = |answers| run(false, 60, answers).1.err().unwrap().to_string();
+        assert!(error(vec![(0, other)]).contains("another one"));
+        // Once the commit was there, it isn't about that anymore, also if reads fail later.
+        let down = || Err(err!("down"));
+        let answers: Vec<Answer> = vec![(0, other), (15, || read("a", &["test"])), (30, down)];
+        let ended = run(false, 60, answers).1.unwrap();
+        assert_eq!(ended.waiting_for, Some(vec!["test".into()]));
+        // Someone has pushed again.
+        let (fake, ended) = run(false, 600, vec![(0, || read("a", &["test"])), (30, other)]);
+        assert!(ended.is_err());
+        assert_eq!(fake.waited, 30);
+    }
+
+    #[test]
+    fn a_failure_can_pass() {
+        let down = || Err(err!("down"));
+        let (fake, ended) = run(
+            false,
+            6000,
+            vec![
+                (0, || read("a", &["test"])),
+                (15, down),
+                (300, || read("a", &[])),
+            ],
+        );
+        assert!(ended.is_ok());
+        assert_eq!(fake.said, ["Waiting for test", "Trying again: down"]);
+        let (fake, ended) = run(false, 6000, vec![(0, || read("a", &["test"])), (15, down)]);
+        assert!(ended.is_err());
+        assert_eq!(fake.waited, 615);
+        // The first one is about the request or the setup.
+        let (fake, ended) = run(false, 6000, vec![(0, down)]);
+        assert!(ended.is_err());
+        assert_eq!(fake.waited, 0);
+    }
+}

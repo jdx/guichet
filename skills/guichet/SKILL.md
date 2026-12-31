@@ -1,6 +1,6 @@
 ---
 name: guichet
-description: Claim a GitHub issue, pull request or discussion before working on it, read a pull request's checks, reviews and comments, and see who is waiting for the user on GitHub. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need the state, checks, findings or comments of a pull request, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
+description: Claim a GitHub issue, pull request or discussion before working on it, read a pull request's checks, reviews and comments, wait until they are finished, and see who is waiting for the user on GitHub. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
 ---
 
 # guichet
@@ -60,7 +60,22 @@ All agents share what guichet read, so this doesn't use up the user's hourly lim
 - **If it fails,** you know nothing about the pull request. It only reads public repositories, so use
   `gh pr view` with the user's login for a private one.
 
-Don't run it in a loop to wait for something. That only uses up the limit that all agents share.
+Don't run it in a loop to wait for something. Use `guichet wait` instead.
+
+### Wait for checks and reviews
+
+```bash
+guichet wait example/widget#7 --commit 1a2b3c4   # until checks and review bots are finished
+guichet wait example/widget#7 --any              # until something changes
+```
+
+It takes minutes, so run it in the background. Then it shows what `guichet pr` shows, and takes
+`--brief`, `--since` and `--resolved` too.
+
+- **Exit code 0 means finished, not good.** Read which checks failed and what the reviews say.
+- **With 1, the time ran out or guichet couldn't read it.** The message says what it was waiting
+  for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
+- **After every push, start a new one** with the new commit.
 
 ## What needs the user
 

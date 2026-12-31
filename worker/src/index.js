@@ -29,9 +29,7 @@ export default {
   async scheduled(_controller, env) {
     // What went wrong with the check is in the database. This marks the run in
     // Cloudflare too.
-    const { MACHINES, REVIEWERS, APPROVAL_CHECK } = env;
-    const settings = JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
-    if (!(await check(new Host(env), settings))) throw new Error("the check failed; see the status page");
+    if (!(await check(new Host(env), settings(env)))) throw new Error("the check failed; see the status page");
   },
 
   async fetch(request, env, ctx) {
@@ -63,7 +61,7 @@ export default {
         return answer(200, inbox(await lists(env), request.cf?.timezone, env));
       }
       if (API.includes(route) && (await hasToken(request, env))) {
-        return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text())));
+        return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env))));
       }
       if (route === "POST /events" && env.WEBHOOK_SECRET) {
         const event = await signed(request, env.WEBHOOK_SECRET);
@@ -78,6 +76,11 @@ export default {
     return answer(401, { error: "unauthorized" });
   },
 };
+
+/** The settings that the code in Rust needs. */
+function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK }) {
+  return JSON.stringify({ MACHINES, REVIEWERS, APPROVAL_CHECK });
+}
 
 /** What the page and `guichet inbox` are made of. */
 async function lists(env) {

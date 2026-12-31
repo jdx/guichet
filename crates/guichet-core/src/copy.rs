@@ -36,6 +36,9 @@ pub struct PullCopy {
     /// When guichet began to read it. Everything in here is from then or later.
     pub read_at: Timestamp,
     pub repo: String,
+    /// GitHub's number for the repository. A copy from an older guichet has none.
+    #[serde(default)]
+    pub repo_id: i64,
     pub number: u64,
     pub title: String,
     pub url: String,
@@ -67,6 +70,9 @@ pub struct Check {
     pub ended: bool,
     pub required: bool,
     pub url: Option<String>,
+    /// The GitHub App that reports it.
+    #[serde(default)]
+    pub app: Option<String>,
 }
 
 impl Check {
@@ -137,7 +143,7 @@ pub struct Comment {
 }
 
 /// Someone wants to read a pull request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRequest {
     pub link: String,
     /// Only if this is its newest commit. The beginning of its name is enough.
@@ -146,6 +152,12 @@ pub struct ReadRequest {
     /// Not from a copy that is older than a minute.
     #[serde(default)]
     pub fresh: bool,
+    /// Asked again and again until nothing is going on anymore. The answer says what is.
+    #[serde(default)]
+    pub wait: bool,
+    /// Not from a copy that is older than some seconds.
+    #[serde(default)]
+    pub latest: bool,
 }
 
 /// The answer to a [`ReadRequest`].
@@ -154,12 +166,13 @@ pub struct ReadRequest {
 pub enum ReadAnswer {
     Read {
         pull: Box<PullCopy>,
+        /// What isn't finished yet, for a request that waits. A Worker that doesn't know such
+        /// requests leaves it out, which doesn't mean that all is finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_for: Option<Vec<String>>,
     },
     /// Its newest commit is another one than the one asked for.
-    OtherCommit {
-        newest: String,
-        read_at: Timestamp,
-    },
+    OtherCommit { newest: String, read_at: Timestamp },
     /// Someone else has just asked, and guichet is still reading.
     Busy,
     /// guichet only reads what is public.
@@ -192,6 +205,46 @@ impl PullCopy {
         self.is_open() && self.checks.iter().any(|check| !check.ended)
     }
 
+    /// What isn't finished yet. `reviewers` are the apps that usually review there, and
+    /// `ignored` is a check that waits for the user.
+    pub fn waiting_for(&self, reviewers: &[String], ignored: &str, now: Timestamp) -> Vec<String> {
+        if !self.is_open() {
+            return Vec::new();
+        }
+        let mut waiting: Vec<String> = (self.checks.iter())
+            .filter(|check| !check.ended && check.name != ignored)
+            .map(|check| check.name.clone())
+            .collect();
+        // Nobody reviews a draft without being asked.
+        for reviewer in reviewers.iter().filter(|_| !self.draft) {
+            let is_from = |app: &String| app.eq_ignore_ascii_case(reviewer);
+            if !(self.checks.iter()).any(|check| check.app.as_ref().is_some_and(is_from)) {
+                waiting.push(format!("a review by {reviewer}"));
+            }
+        }
+        if self.is_commit_new() || now < self.head_at + COMMIT_SETTLES {
+            waiting.push("checks that start late, because the commit is new".into());
+        }
+        waiting
+    }
+
+    /// Whether something is different in the other one, which is newer. While GitHub is still
+    /// working out whether it can be merged, that is no change, but a conflict that it finds is.
+    pub fn differs(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        other.read_at = self.read_at;
+        other.updated_at = self.updated_at;
+        if self.head == other.head {
+            other.head_at = self.head_at;
+        }
+        let found_out = self.mergeable == "UNKNOWN" && other.mergeable != "CONFLICTING";
+        if other.mergeable == "UNKNOWN" || found_out {
+            other.mergeable.clone_from(&self.mergeable);
+            other.merge_state.clone_from(&self.merge_state);
+        }
+        *self != other
+    }
+
     /// Whether this copy answers the request. If not, guichet has to read again.
     ///
     /// Events come in bursts, so a copy that is only some seconds old answers in any case.
@@ -201,7 +254,9 @@ impl PullCopy {
         if age < READ_PAUSE {
             return true;
         }
-        if (rung.pull).is_some_and(|rung_at| rung_at + CHANGE_SETTLES > self.read_at) {
+        if request.latest
+            || (rung.pull).is_some_and(|rung_at| rung_at + CHANGE_SETTLES > self.read_at)
+        {
             return false;
         }
         let commit = request.commit.as_deref();
@@ -210,6 +265,12 @@ impl PullCopy {
             false => LASTS,
         };
         let sends = (rung.repo).is_some_and(|at| now.duration_since(at) <= EVENTS_LAST);
+        if request.wait {
+            // Before the end, there is another read anyway.
+            let lasts = if sends { LASTS } else { LASTS_IF_FRESH };
+            let settled = self.is_commit_new() && now >= self.head_at + COMMIT_SETTLES;
+            return age <= lasts && !settled && commit.is_none_or(|commit| self.is_at(commit));
+        }
         // There is no event for whether it can be merged.
         let is_settled = !self.is_commit_new() && !(self.is_open() && self.mergeable == "UNKNOWN");
         (self.is_unfinished() || sends && is_settled)
@@ -334,6 +395,7 @@ mod tests {
             ended,
             required: false,
             url: None,
+            app: None,
         }
     }
 
@@ -341,6 +403,7 @@ mod tests {
         PullCopy {
             read_at: at(READ),
             repo: "example/widget".into(),
+            repo_id: 1,
             number: 7,
             title: "Example".into(),
             url: "https://github.com/example/widget/pull/7".into(),
@@ -370,6 +433,7 @@ mod tests {
                 link: String::new(),
                 commit,
                 fresh,
+                ..ReadRequest::default()
             };
             let rung = Rung {
                 pull: None,
@@ -405,12 +469,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn whoever_waits_hears_what_is_going_on() {
+        let from = |app: &str, mut check: Check| {
+            check.app = Some(app.into());
+            check
+        };
+        let mut pull = copy(vec![
+            check("IN_PROGRESS", false),
+            from("Reviewer", check("NEUTRAL", true)),
+        ]);
+        let reviewers = ["reviewer".into(), "other".into()];
+        let waiting =
+            |pull: &PullCopy, ignored, age| pull.waiting_for(&reviewers, ignored, at(READ + age));
+        let review = "a review by other";
+        assert_eq!(waiting(&pull, "", 0), ["test", review]);
+        assert_eq!(waiting(&pull, "test", 0), [review]);
+        pull.draft = true;
+        assert_eq!(waiting(&pull, "", 0), ["test"]);
+        pull.head_at = at(READ);
+        assert_eq!(waiting(&pull, "test", 0).len(), 1);
+        assert_eq!(
+            waiting(&pull, "test", 1000).len(),
+            1,
+            "it was read too early"
+        );
+        pull.state = "MERGED".into();
+        assert_eq!(waiting(&pull, "", 0), [""; 0]);
+    }
+
+    #[test]
+    fn a_wait_doesnt_read_all_the_time() {
+        let mut pull = copy(vec![check("SUCCESS", true)]);
+        let request = ReadRequest {
+            wait: true,
+            ..ReadRequest::default()
+        };
+        let lasts = |pull: &PullCopy, request: &ReadRequest, repo| {
+            let rung = Rung { pull: None, repo };
+            let answers = |age: &i64| pull.answers(request, rung, at(READ + age));
+            (0..1000).take_while(answers).count()
+        };
+        assert_eq!(lasts(&pull, &request, None), 61);
+        assert_eq!(lasts(&pull, &request, Some(at(READ))), 301);
+        // Once the commit isn't new anymore, it takes another read to know that.
+        pull.head_at = at(READ - 200);
+        assert_eq!(lasts(&pull, &request, Some(at(READ))), 100);
+        let latest = ReadRequest {
+            latest: true,
+            ..request
+        };
+        assert_eq!(lasts(&pull, &latest, Some(at(READ))), 10);
+    }
+
+    #[test]
+    fn a_change_is_more_than_another_read() {
+        let one = copy(vec![check("SUCCESS", true)]);
+        let mut other = one.clone();
+        other.read_at = at(READ + 60);
+        other.updated_at = at(READ + 30);
+        other.mergeable = "UNKNOWN".into();
+        other.merge_state = "UNKNOWN".into();
+        assert!(!one.differs(&other));
+        other.checks[0].state = "FAILURE".into();
+        assert!(one.differs(&other));
+        let mut other = one.clone();
+        other.merge_state = "DIRTY".into();
+        assert!(one.differs(&other));
+        let mut unknown = one.clone();
+        unknown.mergeable = "UNKNOWN".into();
+        unknown.merge_state = "UNKNOWN".into();
+        assert!(!unknown.differs(&one));
+        other.mergeable = "CONFLICTING".into();
+        assert!(unknown.differs(&other));
+    }
+
     /// For how many seconds the copy answers such a request.
     fn lasts(copy: &PullCopy, commit: Option<&str>, fresh: bool) -> i64 {
         let request = ReadRequest {
             link: String::new(),
             commit: commit.map(Into::into),
             fresh,
+            ..ReadRequest::default()
         };
         let answers = |age: &i64| copy.answers(&request, Rung::default(), at(READ + age));
         (0..1000).take_while(answers).count() as i64
@@ -421,11 +561,7 @@ mod tests {
         let running = copy(vec![check("SUCCESS", true), check("IN_PROGRESS", false)]);
         assert_eq!(lasts(&running, None, false), 301);
         assert_eq!(lasts(&running, None, true), 61);
-        let request = ReadRequest {
-            link: String::new(),
-            commit: None,
-            fresh: false,
-        };
+        let request = ReadRequest::default();
         assert!(!running.answers(&request, Rung::default(), at(READ - 301)));
         // Something has changed since, or so shortly before that GitHub may not have shown it.
         for (pull, age, answers) in [
