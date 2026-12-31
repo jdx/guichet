@@ -16,12 +16,13 @@ if ((newest > GITHUB_RUN_NUMBER)); then
   exit
 fi
 
-# A run that has been confirmed isn't waiting anymore. It finishes, and this one comes after it.
+# A run that has been confirmed isn't waiting anymore. If it has begun to deploy, it finishes,
+# and this one comes after it.
 waiting=$(gh api "$runs&status=waiting&per_page=100" \
   --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER) | .id")
 for id in $waiting; do
   echo "Run $id still waits. This one replaces it."
-  # It may have gone on or ended just now. Then the deploy job keeps the order.
+  # It may have gone on or ended just now. The deploy job checks again.
   gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" --silent ||
     echo "::warning::Run $id couldn't be cancelled."
 done
