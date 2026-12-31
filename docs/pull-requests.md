@@ -44,7 +44,7 @@ once more, unless it has done that in the last 10 seconds.
 without a review, such as at its limit. So read what it shows.
 
 It exits with 1 if the time runs out, which is after 30 minutes or what you give with `--timeout`. It
-shows the state then too, and says what it was still waiting for. With `--commit`, it also ends if
+shows the last state then too, says what it was still waiting for, and whether later reads failed. With `--commit`, it also ends if
 there is a newer commit.
 
 Nobody has to ask GitHub for this. The command asks your Worker every 15 seconds. That reads

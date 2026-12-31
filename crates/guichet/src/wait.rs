@@ -53,19 +53,18 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
     loop {
         let left = timeout.saturating_sub(world.waited());
         if left.is_zero() {
-            // An older state could pass for the one at the end.
-            return match (last, failing_since) {
-                (Some((pull, waiting_for)), None) => Ok(Ended {
-                    pull,
-                    waiting_for: Some(waiting_for),
-                }),
-                _ => bail!(
-                    "the time is over, and {}",
-                    other_commit
-                        .as_deref()
-                        .unwrap_or("guichet couldn't read the pull request")
-                ),
+            let Some((pull, waiting_for)) = last else {
+                let why = other_commit.as_deref();
+                let why = why.unwrap_or("guichet couldn't read the pull request");
+                bail!("the time is over, and {why}");
             };
+            if failing_since.is_some() {
+                world.say("guichet couldn't read it again, so this may be old".into());
+            }
+            return Ok(Ended {
+                pull,
+                waiting_for: Some(waiting_for),
+            });
         }
         match world.ask(latest, left) {
             Ok(Asked::Read {
@@ -76,7 +75,6 @@ pub fn wait(world: &mut impl World, any: bool, timeout: Duration) -> Result<Ende
                 waiting_for: Some(mut waiting_for),
             }) => {
                 failing_since = None;
-                other_commit = None;
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
                     false => waiting_for.is_empty(),
@@ -329,13 +327,13 @@ mod tests {
         let (fake, ended) = run(false, 40, vec![(0, || read("a", &["test"]))]);
         assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
         assert_eq!(fake.waited, 40);
-        // The last answer failed, so nothing is known about the end.
-        let (_, ended) = run(
-            false,
-            40,
-            vec![(0, || read("a", &["test"])), (30, || Err(err!("down")))],
-        );
-        assert!(ended.is_err());
+        // Reads that fail or are someone else's don't hide what is known.
+        let down = || Err(err!("down"));
+        let busy = || Ok(Asked::Busy);
+        let answers: Vec<Answer> = vec![(0, || read("a", &["test"])), (15, down), (30, busy)];
+        let (fake, ended) = run(false, 40, answers);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert!(fake.said.last().unwrap().contains("may be old"));
     }
 
     #[test]
@@ -394,10 +392,11 @@ mod tests {
         assert_eq!(fake.waited, 120);
         let error = |answers| run(false, 60, answers).1.err().unwrap().to_string();
         assert!(error(vec![(0, other)]).contains("another one"));
-        // Once the commit was there, it isn't about that anymore.
+        // Once the commit was there, it isn't about that anymore, also if reads fail later.
         let down = || Err(err!("down"));
         let answers: Vec<Answer> = vec![(0, other), (15, || read("a", &["test"])), (30, down)];
-        assert!(error(answers).contains("couldn't read"));
+        let ended = run(false, 60, answers).1.unwrap();
+        assert_eq!(ended.waiting_for, Some(vec!["test".into()]));
         // Someone has pushed again.
         let (fake, ended) = run(false, 600, vec![(0, || read("a", &["test"])), (30, other)]);
         assert!(ended.is_err());
