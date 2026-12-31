@@ -283,6 +283,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`${tap(2)}; document.querySelector("#w3 a.title").focus()`);
     await until(`document.querySelectorAll("#done li").length === 2`);
     assert.equal(await run(focused), "w3");
+    // The title of the row that they tapped goes away with it.
+    await run(`document.querySelector("#w3 button").click(); document.querySelector("#w3 a.title").focus()`);
+    await until(`document.querySelectorAll("#done li").length === 3`);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "done");
   });
 
   test("after a tap, the focus isn't lost behind a closed line", async (t) => {
