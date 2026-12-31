@@ -26,8 +26,8 @@ example: |
 
   Sure: yes
 features:
-  - title: It only reads
-    details: A Cloudflare Worker of your own checks your notifications every minute. It never marks, comments or changes anything on GitHub.
+  - title: Read-only by default
+    details: A Cloudflare Worker of your own checks your notifications every minute. Only the signed-in owner can merge from Ship, if enabled.
   - title: It says when it isn't sure
     details: If it was stopped, or GitHub was down, it tells you what may be missing.
   - title: Agents claim work

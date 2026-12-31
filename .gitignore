@@ -8,5 +8,3 @@
 node_modules
 /docs/.vitepress/cache/
 /docs/.vitepress/dist/
-/merge/.dev.vars*
-/merge/.env*

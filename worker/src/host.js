@@ -55,7 +55,7 @@ export class Host {
     await this.#app.token();
   }
 
-  /** Read `path` from GitHub, with the app's login or the user's. guichet never changes
+  /** Read `path` from GitHub, with the app's login or the user's. This host never changes
    * anything there, so the user's token is never sent with anything but a GET. `known` is an `ETag` or
    * a `Last-Modified` from before. */
   async get(path, known, asApp) {

@@ -112,7 +112,7 @@ Ship only shows public pull requests. Each section groups GitHub stacks from
 bottom to top. **Stack #12 · 2/3** means the middle pull request in a stack
 of three. A member that still needs CI keeps its place in the CI section.
 
-With the [merge Worker](#merge-from-ship) installed, open a diff to **Merge**
+With [merging enabled](#merge-from-ship), open a diff to **Merge**
 or **Auto-merge**. Select a commit in the stack to read its own diff and
 report. Either action covers the **whole open stack**, even when you start at
 the bottom. The confirmation names each pull request and commit. Check all
@@ -229,34 +229,35 @@ asks what waits. It can't approve or refuse anything there.
 
 ## Merge from Ship
 
-The optional `guichet-merge` Worker runs on the same hostname with its own
-GitHub App. The notification Worker and the CLI still have no GitHub write
-credentials for merging. Anyone who controls the dashboard code, the Access
-account or the signed-in browser can act as you. Protect deploy access to
-**both** Workers. Use an owner-only Access policy on the entire hostname.
+Ship uses the [existing GitHub App](start.md#a-limit-of-its-own) and the
+same Worker. Merging is off by default. To enable it:
 
-1. Create a separate GitHub App without webhooks. Give it **Contents** and
-   **Pull requests** read and write. Install it only on the repositories
-   you want to merge in. Keep it off bypass lists. Record the App ID,
-   installation ID and numeric repository IDs. Generate a private key.
-2. From `merge/` in a trusted checkout, run
-   `mise x node@24 npm:wrangler@4.177.0 -- wrangler deploy`. Leave
-   workers.dev and preview URLs disabled. This is a separate manual deploy.
-3. In the new Worker's settings add the following secrets. Use a dedicated
-   key. Keep it out of the checkout and out of the notification Worker.
+1. In the app's **Permissions & events**, set **Contents** and **Pull requests**
+   to **Read and write** and approve the permission update on the installation.
+   Keep the app off bypass lists. In each repository allow squash merging and,
+   if wanted, auto-merge.
+2. Protect the dashboard with [Cloudflare Access](#open-it-for-yourself).
+   Set the Worker secret `MERGE` to JSON with the exact origin (no trailing
+   slash), Access email and lowercase repository names with numeric GitHub
+   IDs. Find the IDs with `gh api repos/example/widget --jq .id`.
 
-   | Name | Example or meaning |
-   | --- | --- |
-   | `ORIGIN` | `https://desk.example.org` without a trailing slash |
-   | `OWNER` | The exact email address you use with Cloudflare Access |
-   | `APP_ID` | Numeric GitHub App ID |
-   | `INSTALLATION_ID` | Numeric ID of its installation |
-   | `APP_KEY` | PKCS#8 private key, base64 DER or PEM |
-   | `REPOSITORIES` | Lowercase names with numeric IDs, such as `{"example/widget":12345}` |
+   ```json
+   {
+     "origin": "https://desk.example.org",
+     "owner": "owner@example.org",
+     "repositories": { "example/widget": 12345 }
+   }
+   ```
 
-4. In **Domains & Routes** add a **Route** such as
-   `desk.example.org/merge/*` on the dashboard hostname. Open a test PR
-   there and check the confirmation. A missing route leaves Ship read-only.
+3. Open a test PR in Ship. Check the commits shown before confirming.
+   Remove `MERGE` to turn the controls off. Existing auto-merge requests
+   on GitHub stay active.
+
+Notification checks, the CLI and merge previews use read-only tokens.
+On confirmation, Ship requests a fresh token for one allowed repository.
+The app's private key can request write access across its installations,
+even outside this list. Protect Worker deployments and the signed-in browser.
+Limit the app's installation to repositories where that access is acceptable.
 
 **Merge** requests a squash into the default branch, one commit per PR. It
 never bypasses branch rules. A pending request or a queue entry is distinct

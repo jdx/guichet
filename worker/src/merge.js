@@ -1,6 +1,7 @@
-// A separate Worker on the dashboard's /merge/* route. No CLI or service
-// token can authorize a merge. No credential is shared with the dashboard.
-import { loginAsApp } from "../worker/src/login.js";
+// Owner-only Ship actions. The CLI, scheduled checks and the notification
+// token never enter this path. Keep the only GitHub writes here.
+import { App } from "./app.js";
+import { GITHUB } from "./host.js";
 
 const query = `query Ship($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
@@ -47,22 +48,9 @@ async function github(token, path, method, body) {
   });
 }
 
-// An installation token for this repository only, used for one request.
-async function installation(env, id) {
-  if (!/^[1-9]\d*$/.test(env.INSTALLATION_ID)) throw new Error();
-  const jwt = await loginAsApp(env.APP_ID, env.APP_KEY);
-  const response = await github(jwt, "app/installations/" + env.INSTALLATION_ID + "/access_tokens", "POST", {
-    repository_ids: [id], permissions: { contents: "write", pull_requests: "write" },
-  });
-  if (!response.ok) throw new Error();
-  const { token } = await response.json();
-  if (!token) throw new Error();
-  return token;
-}
-
 // The list is GitHub's, never a chain inferred from branch names. Verify
 // every edge before targeting the top, even when viewing the bottom.
-function scope(repo, request) {
+function scope(repo, request, planning) {
   const selected = repo.pullRequest;
   if (!selected || selected.state !== "OPEN") return problem(409, "This pull request is no longer open.");
   if (selected.id !== request.id || selected.headRefOid !== request.head || selected.baseRefOid !== request.base) return changed();
@@ -87,7 +75,9 @@ function scope(repo, request) {
     branch, revision, stack: stack?.number,
     members: members.map((p) => ({ number: p.number, head: p.headRefOid })),
     automatic: Boolean(top.covered || top.autoMergeRequest),
-    canEnable: repo.autoMergeAllowed && (stack ? top.canStack : top.canEnable),
+    // The metadata-only token used to draw the buttons cannot enable a
+    // merge. Check the actual app permissions on confirmation.
+    canEnable: repo.autoMergeAllowed && (planning || (stack ? top.canStack : top.canEnable)),
   };
   if (!repo.squashMergeAllowed) plan.blocked = "This repository doesn't allow squash merges.";
   for (const [i, p] of members.entries()) {
@@ -129,35 +119,39 @@ async function merge(send, repo, top) {
 
 // Only these fixed operations are available. Never accept a URL, query,
 // merge method, bypass option or target PR from a confirmation.
-export async function handle(request, env, ctx, login = installation, call = github) {
+export async function handle(request, setting, ctx, app, call = github) {
   const url = new URL(request.url);
   const action = url.pathname;
   if (request.method !== "POST" || !["/merge/plan", "/merge/now", "/merge/auto"].includes(action)) return problem(404, "Unknown action.");
-  if (!env.OWNER || url.origin !== env.ORIGIN || url.protocol !== "https:" ||
-      request.headers.get("origin") !== env.ORIGIN || request.headers.get("sec-fetch-site") !== "same-origin" ||
+  if (!setting) return problem(404, "Merging isn't configured on this site.");
+  const { origin, owner: email, repositories } = JSON.parse(setting);
+  if (!email || url.origin !== origin || url.protocol !== "https:" ||
+      request.headers.get("origin") !== origin || request.headers.get("sec-fetch-site") !== "same-origin" ||
       request.headers.get("content-type") !== "application/json" ||
-      (await ctx.access?.getIdentity())?.email !== env.OWNER) return problem(403, "Owner sign-in required.");
+      (await ctx.access?.getIdentity())?.email !== email) return problem(403, "Owner sign-in required.");
   if (Number(request.headers.get("content-length") ?? Infinity) > 65536) return problem(413, "Request too large.");
   const input = await request.json();
+  const planning = action === "/merge/plan";
+  if (!planning && !input.revision) return changed();
   const match = /^([a-z\d-]+)\/([\w.-]+)#([1-9]\d*)$/i.exec(input.pull);
   if (!match || [".", ".."].includes(match[2])) return changed();
   const [, owner, name, number] = match;
   const repo = (owner + "/" + name).toLowerCase();
-  const id = JSON.parse(env.REPOSITORIES)[repo];
+  const id = repositories?.[repo];
   if (!Number.isSafeInteger(id) || id <= 0) return problem(403, "Merging isn't configured for this repository.");
-  const token = await login(env, id);
+  const token = planning ? await app.token() : await app.mergeToken(repo, id);
   const send = (...args) => call(token, ...args);
   const response = await send("graphql", "POST", { query, variables: { owner, name, number: Number(number) } });
   if (!response.ok) throw new Error();
   const { data, errors } = await response.json();
   const repository = data?.repository;
   if (errors?.length || repository?.databaseId !== id || repository.nameWithOwner.toLowerCase() !== repo || repository.isPrivate !== false) {
-    return problem(403, "Couldn't verify this public repository with the merge app.");
+    return problem(403, "Couldn't verify this public repository with the GitHub App.");
   }
-  const result = scope(repository, input);
+  const result = scope(repository, input, planning);
   if (result instanceof Response) return result;
   const { plan, top } = result;
-  if (action === "/merge/plan") return reply(200, plan);
+  if (planning) return reply(200, plan);
   if (input.revision !== plan.revision) return changed();
   if (plan.blocked) return problem(409, plan.blocked);
   if (action === "/merge/now") return merge(send, repo, top);
@@ -173,12 +167,10 @@ export async function handle(request, env, ctx, login = installation, call = git
   return reply(200, { message: "Auto-merge enabled." });
 }
 
-export default {
-  async fetch(request, env, ctx) {
-    try {
-      return await handle(request, env, ctx);
-    } catch {
-      return problem(502, "Couldn't confirm the result with GitHub. Reload before trying again.");
-    }
-  },
-};
+export async function shipMerge(request, env, ctx) {
+  try {
+    return await handle(request, env.MERGE, ctx, App.from(env, GITHUB));
+  } catch {
+    return problem(502, "Couldn't confirm the result with GitHub. Check the app permissions and reload.");
+  }
+}

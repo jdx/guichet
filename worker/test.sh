@@ -77,7 +77,7 @@ JSON
 } >"$dir/feed.jsonc"
 start "$dir/feed.jsonc" $((port + 5)) "$GUICHET_TEST_FEED_PORT" "$dir/feed" \
   --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
-node --test merge/test.mjs worker/setup.test.mjs worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
+node --test worker/merge.test.mjs worker/setup.test.mjs worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))" "$dir/log-$((port + 5))"
   exit 1
 }

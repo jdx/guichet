@@ -19,6 +19,7 @@ import { activity } from "./activity.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
+import { shipMerge } from "./merge.js";
 import { shipPage } from "./ship.js";
 import DIFF from "./diff.js";
 import LIVE from "./live.js";
@@ -63,8 +64,7 @@ export default {
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
       }
-      // A route on this hostname can send /merge/* to the separate merge Worker.
-      if (route === "POST /merge/plan" && (await isSignedIn(ctx))) return answer(404, { error: "Merging isn't configured on this site." });
+      if (pathname.startsWith("/merge/") && (await isSignedIn(ctx))) return shipMerge(request, env, ctx);
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
       if (ship && (await isSignedIn(ctx))) {
         return shipPage(ship[1], ship[2], async (name) =>

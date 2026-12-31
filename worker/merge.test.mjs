@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handle } from "./index.js";
+import { generateKeyPairSync } from "node:crypto";
+import { App } from "./src/app.js";
+import { handle } from "./src/merge.js";
 
 const origin = "https://desk.example";
 const owner = "owner@example.org";
@@ -19,9 +21,9 @@ function desk(stacked = false) {
   };
   const nodes = [1, 2, 3].map((position) => ({ position, pullRequest: member(position) }));
   if (stacked) selected.stack = { number: 29, size: 3, baseRefName: "main", entries: { totalCount: 3, nodes } };
-  const state = { repo, nodes, writes: [], logins: 0, outcome: "merged" };
+  const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, outcome: "merged" };
   const call = async (token, path, method, body) => {
-    assert.equal(token, "fake");
+    assert.ok(token === "write" || (token === "read" && body.query?.startsWith("query")));
     if (body.query?.startsWith("query")) return Response.json({ data: { repository: repo } });
     state.writes.push({ path, method, body });
     if (method === "PUT") return Response.json({ status: state.outcome });
@@ -34,12 +36,17 @@ function desk(stacked = false) {
     const request = new Request(origin + "/merge/" + action, { method: "POST", body, headers: {
       origin, "sec-fetch-site": "same-origin", "content-type": "application/json", "content-length": String(body.length), ...headers,
     } });
-    const env = { ORIGIN: origin, OWNER: owner, REPOSITORIES: '{"example/widget":4}' };
+    const setting = JSON.stringify({ origin, owner, repositories: { "example/widget": 4 } });
     const ctx = { access: { getIdentity: async () => ({ email }) } };
-    return handle(request, env, ctx, async (_, id) => {
-      assert.equal(id, 4);
-      state.logins++;
-      return "fake";
+    return handle(request, setting, ctx, {
+      async token() { state.logins++; return "read"; },
+      async mergeToken(repo, id) {
+        assert.equal(repo, "example/widget");
+        assert.equal(id, 4);
+        state.logins++;
+        state.writeTokens++;
+        return "write";
+      },
     }, call);
   };
   state.plan = async () => (await state.ask("plan")).json();
@@ -53,7 +60,7 @@ test("only the signed-in owner on this origin and a configured repo can ask", as
     await world.ask("auto", {}, { "sec-fetch-site": "cross-site" }),
     await world.ask("auto", {}, { origin: "https://other.example" }),
     await world.ask("auto", {}, { "content-type": "text/plain" }),
-    await world.ask("auto", { pull: "example/other#1" }),
+    await world.ask("auto", { pull: "example/other#1", revision: "test" }),
   ]) assert.equal(result.status, 403);
   assert.equal(world.logins, 0);
   world.repo.databaseId++;
@@ -67,9 +74,11 @@ for (const stacked of [false, true]) {
     const world = desk(stacked);
     const plan = await world.plan();
     assert.equal(plan.members.length, target);
+    assert.equal(world.writeTokens, 0);
     assert.deepEqual(world.writes, []);
     const result = await world.ask("now", { revision: plan.revision, bypass_rules: true, number: 19 });
     assert.equal((await result.json()).message, "Merged.");
+    assert.equal(world.writeTokens, 1);
     assert.deepEqual(world.writes, [{
       path: "repos/example/widget/pulls/" + target + "/merge-async", method: "PUT",
       body: { sha: "commit" + target, merge_method: "squash", merge_action: "direct_merge", bypass_rules: false },
@@ -103,7 +112,7 @@ test("the top PR's permission and existing auto-merge request are checked again"
   const plan = await world.plan();
   const top = world.nodes.at(-1).pullRequest;
   top.canStack = false;
-  assert.equal((await world.plan()).canEnable, false);
+  assert.equal((await world.plan()).canEnable, true, "the preview uses the read token");
   assert.equal((await world.ask("auto", plan)).status, 409);
   top.canStack = true;
   top.covered = { mergeMethod: "SQUASH" };
@@ -141,4 +150,25 @@ test("pending, queued and failed requests never report a merge", async () => {
     assert.equal(result.status, { pending: 202, enqueued: 200, failed: 409 }[outcome]);
     assert.notEqual((await result.json()).message, "Merged.");
   }
+});
+
+test("the same app uses an uncached write token scoped to one repository", async (t) => {
+  Uint8Array.fromBase64 ??= (s) => new Uint8Array(Buffer.from(s, "base64"));
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+  const app = new App("test", key, "https://api.example");
+  const tokens = [];
+  t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+    const path = new URL(url).pathname;
+    if (path === "/app/installations") return Response.json([{ id: 5 }]);
+    if (path === "/repos/example/widget/installation") return Response.json({ id: 9 });
+    assert.equal(method, "POST");
+    tokens.push([path, JSON.parse(body)]);
+    return Response.json({ token: "fake-" + tokens.length, expires_at: new Date(Date.now() + 3600000).toISOString() });
+  });
+  assert.equal(await app.token(), "fake-1");
+  assert.equal(await app.mergeToken("example/widget", 4), "fake-2");
+  assert.equal(await app.mergeToken("example/widget", 4), "fake-3");
+  assert.equal(await app.token(), "fake-1");
+  const write = ["/app/installations/9/access_tokens", { repository_ids: [4], permissions: { contents: "write", pull_requests: "write" } }];
+  assert.deepEqual(tokens, [["/app/installations/5/access_tokens", { permissions: { metadata: "read" } }], write, write]);
 });
