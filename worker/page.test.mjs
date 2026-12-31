@@ -374,9 +374,9 @@ test("an error never looks like an empty list", () => {
 });
 
 test("repository activity keeps filters through pagination and labels incomplete coverage", async () => {
-  const params = new URLSearchParams({ owner: "example", search: '"><script>', since: "2026-01-01", state: "unanswered", repo: "ignored" });
+  const params = new URLSearchParams({ owner: "example", search: '"><script>', since: "2026-01-01", state: "unanswered", repo: "ignored", repository: "!example/widget", author: "pat", label: '"><script>', assignee: "!bot", bot: "only" });
   const response = await activity(params, "UTC", async (filters) => {
-    assert.deepEqual(filters, { kind: "all", owner: "example", search: '"><script>', since: "2026-01-01T00:00:00Z", unanswered: true, open: false, after: undefined });
+    assert.deepEqual(filters, { repository: "!example/widget", author: "pat", label: '"><script>', assignee: "!bot", bot: "only", kind: "all", owner: "example", search: '"><script>', since: "2026-01-01T00:00:00Z", unanswered: true, open: false, after: undefined });
     return { coverage: { included: 3, repositories: 4, stale: 1 }, checked: "2026-01-04T08:00:00Z", next: "1767398400000.42.discussion.example/widget.js",
       entries: [{ repo: "example/widget", kind: "discussion", number: 42, title: "<img src=x>", closed: false,
         updated: "2026-01-03T00:00:00Z", comments: 0 }] };
@@ -400,6 +400,7 @@ test("repository activity keeps filters through pagination and labels incomplete
   assert.equal(query.get("kind"), "all");
   assert.equal(query.get("state"), "unanswered");
   assert.equal(query.has("repo"), false);
+  for (const field of ["repository", "author", "label", "assignee", "bot"]) assert.equal(query.get(field), params.get(field));
   const second = await activity(query, "UTC", ({ after }) => {
     assert.equal(after, query.get("after"));
     return { coverage: { included: 3, repositories: 4, stale: 1 }, entries: [] };
@@ -417,7 +418,7 @@ test("activity errors differ from an empty result and empty pages can have more 
 });
 
 test("invalid activity filters return a client error before querying D1", async () => {
-  for (const filters of [{ kind: "missing" }, { state: "missing" }, { owner: "@example" }, { search: "é".repeat(257) },
+  for (const filters of [{ repository: "no-owner" }, { bot: "some" }, { author: "!" }, { kind: "missing" }, { state: "missing" }, { owner: "@example" }, { search: "é".repeat(257) },
     { since: "2026-02-31" }, { since: "2026-13-01" }, { after: "missing" },
     { after: "999999999999999999999.1.issue.example/widget" }]) {
     const response = await activity(new URLSearchParams(filters), "UTC", () => assert.fail("unexpected read"));

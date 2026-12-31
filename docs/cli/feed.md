@@ -9,6 +9,11 @@ List public issues and discussions by last update, including ones you never hear
 - **`[REPO]`** — A public repository such as example/widget. Omit for all indexed repositories
 
 ## Flags
+- **`--repository <REPOSITORY>`** — Filter cached results by owner/repository. Prefix with ! to exclude
+- **`--author <AUTHOR>`** — Filter by author login. Prefix with ! to exclude
+- **`--assignee <ASSIGNEE>`** — Filter by assignee login. Prefix with ! to exclude
+- **`--label <LABEL>`** — Filter by exact label name. Prefix with ! to exclude
+- **`--bot <BOT>`** — Filter by bot authorship: only, exclude or all
 - **`--view <NAME>`** — Apply unanswered, discussions, failures or a named filter from views.toml across repositories
 - **`--kind <KIND>`** — Activity type across repositories: all, issue, discussion, pull_request or workflow
 - **`--owner <OWNER>`** — Only repositories belonging to this account

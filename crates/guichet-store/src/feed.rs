@@ -176,6 +176,7 @@ impl Store {
                     e.closed,
                     &e.title,
                     e.comments,
+                    &e.metadata,
                 )
             })
             .collect();
@@ -192,13 +193,15 @@ impl Store {
         let distinct = numbers.as_ref().map(|ids| ids.len());
         let membership = numbers.as_ref().map(serde_json::to_string).transpose()?;
         self.db.batch(&[
-            sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,comments,seen)
-                  SELECT ?1,?2,value->>0,value->>1,value->>2,value->>3,value->>4,?4 FROM json_each(?3)
+            sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,comments,seen,metadata,metadata_at)
+                  SELECT ?1,?2,value->>0,value->>1,value->>2,value->>3,value->>4,?4,value->>5,value->>1 FROM json_each(?3)
                   WHERE EXISTS(SELECT 1 FROM feeds WHERE repo=?1 AND kind=?2 AND attempted=?5)
                   ON CONFLICT(repo,kind,number) DO UPDATE SET updated=excluded.updated,
+                  metadata=excluded.metadata,metadata_at=excluded.metadata_at,
                   closed=excluded.closed,title=excluded.title,comments=excluded.comments,seen=coalesce(excluded.seen,seen)
                   WHERE (excluded.seen IS NOT NULL AND seen IS NOT excluded.seen) OR updated<>excluded.updated
-                     OR closed<>excluded.closed OR title<>excluded.title OR comments IS NOT excluded.comments",
+                     OR closed<>excluded.closed OR title<>excluded.title OR comments IS NOT excluded.comments
+                     OR metadata IS NOT excluded.metadata OR metadata_at IS NOT excluded.metadata_at",
                   scan.repo, scan.kind, serde_json::to_string(&rows)?, seen, scan.attempted),
             sql!("UPDATE feeds SET checked=?3,
                     started=iif(?5 IS NULL,NULL,?4),cursor=?5,total=?6,
@@ -235,12 +238,15 @@ impl Store {
     pub async fn activity_pull(&self, id: u64, entry: &Entry) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "INSERT INTO activity_pulls(repo,number,updated,closed,title,comments)
-             SELECT repo,?3,?4,?5,?6,?7 FROM feed_repositories WHERE repo=?1 AND github_id=?2
+                "INSERT INTO activity_pulls(repo,number,updated,closed,title,comments,metadata,metadata_at)
+             SELECT repo,?3,?4,?5,?6,?7,?8,?4 FROM feed_repositories WHERE repo=?1 AND github_id=?2
              ON CONFLICT(repo,number) DO UPDATE SET updated=excluded.updated,
                closed=CASE WHEN excluded.updated>activity_pulls.updated THEN excluded.closed
                            WHEN closed=excluded.closed AND title=excluded.title THEN closed END,
                title=excluded.title,
+               metadata=CASE WHEN excluded.updated>activity_pulls.updated OR metadata_at IS NOT activity_pulls.updated
+                             OR metadata=excluded.metadata THEN excluded.metadata END,
+               metadata_at=excluded.metadata_at,
                comments=CASE WHEN excluded.updated>activity_pulls.updated OR comments=excluded.comments
                              THEN excluded.comments END
              WHERE excluded.updated>=activity_pulls.updated",
@@ -250,7 +256,8 @@ impl Store {
                 entry.updated.as_millisecond(),
                 entry.closed,
                 entry.title,
-                entry.comments
+                entry.comments,
+                entry.metadata.as_ref().map(serde_json::to_string).transpose()?
             )])
             .await?;
         Ok(())
@@ -343,7 +350,8 @@ impl Store {
         // examined row, so an empty page can still lead to more results.
         macro_rules! window {
             ($scope:literal $(,$value:expr)?) => {
-                sql!(concat!("SELECT repo,kind,number,updated,closed,title,comments FROM feed_entries WHERE ",
+                sql!(concat!("SELECT repo,kind,number,updated,closed,title,comments,
+                    CASE WHEN metadata_at=updated THEN metadata END AS metadata FROM feed_entries WHERE ",
                     $scope, " (updated,repo,number,kind)<(?1,?2,?3,?4) AND updated>=?5
                     ORDER BY updated DESC,repo DESC,number DESC,kind DESC LIMIT 501"),
                     before.0,before.1,before.2,before.3,
@@ -369,6 +377,7 @@ impl Store {
             macro_rules! pulls {
                 ($scope:literal $(,$owner:expr)?) => {
                     sql!(concat!("SELECT p.repo,'pull_request' AS kind,p.number,p.updated,p.closed,p.title,c.reviewed,
+                            CASE WHEN p.metadata_at=p.updated THEN p.metadata END AS metadata,
                             CASE WHEN c.updated>=p.updated OR (c.reviewed=1 AND p.comments=0)
                                  THEN NULL ELSE p.comments END AS comments
                          FROM activity_pulls p LEFT JOIN activity_comments c USING(repo,number)
@@ -468,6 +477,7 @@ impl Store {
             }
             scanning |= state.scanning != 0;
         }
+        let mut missing_metadata = 0;
         let mut entries = Vec::new();
         let mut next = None;
         let search = request.search.as_ref().map(|q| q.to_lowercase());
@@ -481,6 +491,7 @@ impl Store {
             title: String,
             comments: Option<u64>,
             reviewed: Option<i64>,
+            metadata: Option<String>,
         }
         impl Item {
             fn key(&self) -> (i64, &str, u64, &str) {
@@ -505,13 +516,27 @@ impl Store {
                     .as_ref()
                     .is_none_or(|q| item.title.to_lowercase().contains(q))
             {
+                let metadata = item
+                    .metadata
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?;
+                let matched = request.filters.matches(&item.repo, metadata.as_ref());
+                if matched.is_none() && (!request.unanswered || item.comments == Some(0)) {
+                    missing_metadata += 1;
+                }
                 // A written review is enough to rule out an unanswered PR,
                 // even when the exact number of comments is unknown.
-                if request.unanswered && item.comments.is_none() && item.reviewed != Some(1) {
+                if matched != Some(false)
+                    && request.unanswered
+                    && item.comments.is_none()
+                    && item.reviewed != Some(1)
+                {
                     scanning = true;
                 }
-                if !request.unanswered || item.comments == Some(0) {
+                if matched == Some(true) && (!request.unanswered || item.comments == Some(0)) {
                     entries.push(Entry {
+                        metadata,
                         repo: item.repo.clone(),
                         kind: item.kind,
                         number: item.number,
@@ -536,6 +561,7 @@ impl Store {
             }
         }
         Ok(Feed {
+            missing_metadata: Some(missing_metadata),
             kind: request.kind.clone(),
             checked: checked.map(Timestamp::from_millisecond).transpose()?,
             reconciled: reconciled
@@ -766,6 +792,7 @@ mod tests {
         ready(store.activity_pull(
             2,
             &Entry {
+                metadata: None,
                 repo: "example/b.rs".into(),
                 number: 152,
                 updated: now,
@@ -830,6 +857,7 @@ mod tests {
             ready(store.activity_pull(
                 id,
                 &Entry {
+                    metadata: None,
                     repo: repo.into(),
                     number: 1,
                     kind: EntryKind::PullRequest,

@@ -181,6 +181,23 @@ means open with zero comments. Comments by the author and bots count too.
 Summaries without a comment count are skipped with an incomplete result
 until the Worker refreshes them.
 
+Use `--repository` to filter cached activity without requesting a refresh.
+Combine it with exact names for author, label or assignee. Comparisons ignore
+ASCII case. Prefix a name with `!` to exclude it. Use `--bot only` or
+`--bot exclude` to select or hide bot authors, or `--bot all` to clear a preset.
+
+```sh
+guichet feed --kind all --repository example/widget --assignee sam --label '!triaged'
+guichet feed --kind issue --author alex --bot exclude
+```
+
+A missing value can't match an inclusion or exclusion. Check
+`missing_metadata` for the number skipped on each page. Workflows only
+support the repository filter among these fields. Discussions lack assignees.
+Older entries need a refresh or a new pull request event. The app requests
+up to 20 labels and 20 assignees per issue and 20 labels per discussion.
+A truncated list counts as unknown.
+
 For common filters, try `guichet feed --view unanswered` for open issues with
 no comments, `--view discussions` for discussions updated in the last 168 hours,
 or `--view failures` for failed workflows on main. Omit the repository.
@@ -193,11 +210,13 @@ run `guichet feed --view installs` with this file.
 kind = "issue"
 owner = "example"
 search = "install"
+label = "!triaged"
+bot = "exclude"
 since = "48h"
 open = true
 ```
 
-The built-in names are reserved. Explicit kind, owner, search and time options
+The built-in names are reserved. Explicit string options
 override saved values. The `open` and `unanswered` flags add restrictions.
 The [browser](page.md#repository-activity) keeps its own saved filters.
 
