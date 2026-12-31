@@ -76,6 +76,27 @@ const MIGRATIONS: [&str; 25] = [
     include_str!("activity.sql"),
 ];
 
+// Created lazily, so the first Worker with this check can deploy without
+// advancing the schema. Every subsequent migration must opt in separately.
+const COMPATIBILITY: &str = "CREATE TABLE IF NOT EXISTS schema_compatibility (
+    version INTEGER PRIMARY KEY, oldest INTEGER NOT NULL
+) STRICT";
+
+fn compatibility(migration: &str, version: i64) -> Statement {
+    let oldest = migration
+        .lines()
+        .next()
+        .and_then(|s| s.strip_prefix("-- Compatible with schema "))
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|v| (25..version).contains(v))
+        .unwrap_or(version);
+    sql!(
+        "INSERT INTO schema_compatibility(version,oldest) VALUES (?1,?2)",
+        version,
+        oldest
+    )
+}
+
 /// The statements of a migration, without what is only comments.
 fn statements(migration: &'static str) -> Vec<Statement> {
     let is_code = |line: &str| !line.trim().is_empty() && !line.starts_with("--");
@@ -183,9 +204,18 @@ impl Store {
                 break;
             }
             let Some(migration) = MIGRATIONS.get(found as usize) else {
+                if found > MIGRATIONS.len() as i64
+                    && store.compatible(MIGRATIONS.len() as i64).await?
+                {
+                    break;
+                }
                 bail!("the database has version {found}, which this guichet can't read");
             };
             let mut statements = statements(migration);
+            if found >= 25 {
+                statements.push(sql!(COMPATIBILITY));
+                statements.push(compatibility(migration, found + 1));
+            }
             statements.push(sql!("INSERT INTO schema VALUES (?1)", found + 1));
             let done = store.db.batch(&statements).await;
             // It also fails if another guichet was faster.
@@ -194,6 +224,26 @@ impl Store {
             }
         }
         Ok(store)
+    }
+
+    // Re-read the high-water mark in this transaction in case another
+    // migration committed after version(). Gaps or a single incompatible
+    // migration make the entire upgrade unsafe for this Worker.
+    async fn compatible(&self, supported: i64) -> Result<bool> {
+        let rows = self
+            .db
+            .batch(&[
+                sql!(COMPATIBILITY),
+                sql!(
+                    "SELECT 1 FROM (SELECT max(version) AS latest FROM schema)
+                WHERE latest>?1 AND latest-?1=(
+                    SELECT count(*) FROM schema_compatibility
+                    WHERE version>?1 AND version<=latest AND oldest BETWEEN 25 AND ?1)",
+                    supported
+                ),
+            ])
+            .await?;
+        Ok(!rows[1].is_empty())
     }
 
     async fn version(&self) -> Result<i64> {
@@ -684,6 +734,51 @@ mod tests {
         ready(store.db.batch(&[sql!("UPDATE schema SET version = 99")])).unwrap();
         let error = ready(Store::open(store.db)).err().unwrap().to_string();
         assert!(error.contains("version 99"), "{error}");
+    }
+
+    #[test]
+    fn rolling_deploy_requires_an_explicit_unbroken_compatibility_chain() {
+        let store = Store::in_memory().unwrap();
+        let current = MIGRATIONS.len() as i64;
+        let next = current + 1;
+        let later = next + 1;
+        ready(store.db.batch(&[
+            sql!(COMPATIBILITY),
+            sql!("INSERT INTO schema VALUES (?1)", next),
+            compatibility(
+                "-- Compatible with schema 25\nCREATE TABLE example(x);",
+                next,
+            ),
+        ]))
+        .unwrap();
+        let store = ready(Store::open(store.db)).unwrap();
+        ready(
+            store
+                .db
+                .batch(&[sql!("INSERT INTO schema VALUES (?1)", later)]),
+        )
+        .unwrap();
+        assert!(!ready(store.compatible(current)).unwrap());
+        ready(
+            store
+                .db
+                .batch(&[compatibility("DROP TABLE example;", later)]),
+        )
+        .unwrap();
+        assert!(!ready(store.compatible(current)).unwrap());
+        ready(store.db.batch(&[sql!(
+            "UPDATE schema_compatibility SET oldest=?1 WHERE version=?2",
+            current,
+            later
+        )]))
+        .unwrap();
+        assert!(ready(store.compatible(current)).unwrap());
+        ready(store.db.batch(&[sql!(
+            "UPDATE schema_compatibility SET oldest=?1 WHERE version=?1",
+            next
+        )]))
+        .unwrap();
+        assert!(!ready(store.compatible(current)).unwrap());
     }
 
     #[test]

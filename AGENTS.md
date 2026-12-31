@@ -36,7 +36,10 @@ how notifications are read or stored, and
   and write few, because D1 counts them.
 - **Never change a released migration.** Add a new one to `MIGRATIONS`. A merge
   that changes the Worker goes live at once, so it has to work with the database
-  version before it.
+  version before it. When older Workers can safely read and write after the
+  migration, start its SQL file with `-- Compatible with schema 25` (or the
+  oldest safe version, if later). Without this line older Workers refuse the
+  upgrade. Deploy compatibility support before the first marked migration.
 - **Don't use `since` or `before`** on the notification list. They filter by a
   time that isn't in the response and leave entries out.
 - **`skills/guichet` tells agents how to use the commands.** Change it in the same pull
