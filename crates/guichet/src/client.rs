@@ -88,13 +88,20 @@ fn read<T: DeserializeOwned>(
     answer: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     proxied: bool,
 ) -> Result<T> {
-    let mut res = answer.wrap_err("could not reach the Worker")?;
+    let (unreachable, broken) = match proxied {
+        true => (
+            "got no answer through the proxy",
+            "the answer through the proxy broke off",
+        ),
+        false => (
+            "could not reach the Worker",
+            "the Worker's answer broke off",
+        ),
+    };
+    let mut res = answer.wrap_err(unreachable)?;
     let status = res.status().as_u16();
     let is_text = res.body().mime_type() == Some("text/plain");
-    let body = res
-        .body_mut()
-        .read_to_string()
-        .wrap_err("the Worker's answer broke off")?;
+    let body = res.body_mut().read_to_string().wrap_err(broken)?;
     match status {
         200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
         401 => bail!("the Worker refused the token"),
@@ -175,6 +182,23 @@ mod tests {
         ] {
             assert!(request.contains(&format!("\r\n{header}\r\n")), "{request}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_proxy_isnt_blamed_on_the_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("relay.sock");
+        // The file stays when nothing listens anymore.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        let client = Client::new(&Config {
+            url: "https://guichet.example/".into(),
+            token: "not-a-secret".into(),
+            socket: Some(socket),
+        });
+        let answer = client.unwrap().get::<serde_json::Value>("status");
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("no answer through the proxy"), "{error}");
     }
 
     #[cfg(unix)]
