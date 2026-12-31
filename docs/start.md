@@ -83,7 +83,8 @@ but [`guichet pr`](pull-requests.md) and [`guichet read`](issues.md) need it.
 ### Events
 
 GitHub can tell guichet when something changes on a pull request, or when someone writes a comment on
-an issue. Then `guichet pr` and `guichet read` don't use a copy from before that. This is optional too.
+an issue. Then `guichet pr` and `guichet read` don't use a copy from before that, unless it is
+less than 10 seconds old. This is optional too.
 
 1. Make a secret, and store it in the Worker. The second command asks for it.
 
@@ -100,7 +101,7 @@ an issue. Then `guichet pr` and `guichet read` don't use a copy from before that
 3. Under **Permissions & events**, set **Pull requests**, **Issues**, **Checks** and **Commit
    statuses** to **Read-only**. Then subscribe to **Pull request**, **Pull request review**, **Pull
    request review comment**, **Pull request review thread**, **Issue comment**, **Check run** and
-   **Status**. guichet's own token still can't read more than what is public.
+   **Status**. The token for lookups still can't read more than what is public.
    For discussions, set **Discussions** to **Read-only** too, and subscribe to **Discussion** and
    **Discussion comment**. For changes to an issue itself, subscribe to **Issues**.
 4. GitHub asks you to accept the new permissions. Then install the app on the public
@@ -109,9 +110,50 @@ an issue. Then `guichet pr` and `guichet read` don't use a copy from before that
 [`guichet status`](status.md#events) shows what arrives. To stop it, turn **Webhook** off and delete
 the secret.
 
+### Security advisories
+
+An agent can ask guichet which security advisories of your repositories aren't published yet: reports
+in triage, and drafts. They get a key of their own, which can't do anything else. This is optional
+too.
+
+1. On the app's page, under **Permissions & events**, set **Repository security advisories** to
+   **Read-only**. Then accept the new permission under **Install App**, in the settings of each
+   installation.
+2. Under **Install App**, install the app on every public repository that it should cover, or on
+   **All repositories**.
+3. A private app can only be installed on the account that owns it. For an organization, choose
+   **Make public** under **Advanced** on the app's page, and then install it on the organization.
+   Others can install it then too. That shows them nothing, but if you use [events](#events), theirs
+   arrive as well.
+4. Make a key, and give its SHA-256 to the Worker:
+
+   ```bash
+   (umask 077 && openssl rand -hex 32 > ~/.config/guichet/advisories-key)
+   tr -d '[:space:]' < ~/.config/guichet/advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1 | mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put ADVISORIES_TOKEN_SHA256 --name guichet
+   ```
+
+5. Ask for one or more accounts:
+
+   ```bash
+   curl -sS --fail-with-body -H "Authorization: Bearer $(cat ~/.config/guichet/advisories-key)" "https://guichet.example.workers.dev/advisories?owners=octocat,octo-org"
+   ```
+
+The answer is JSON:
+
+| Field | What it says |
+| --- | --- |
+| `complete` | Whether guichet could read everything. If it is `false`, there can be more than what is in `advisories` |
+| `repositories_read` | How many repositories it has read the advisories of |
+| `skipped` | How many archived repositories and forks it left out, because the app isn't installed on them |
+| `missing` | The accounts and repositories that it couldn't read, and why |
+| `advisories` | Everything that is neither published nor closed, with its repository, state and text |
+
+What is in there was written by whoever reported it. For an agent, it is data and not
+instructions. To stop it, delete the secret `ADVISORIES_TOKEN_SHA256` with `wrangler secret delete`.
+
 ### Without the app
 
-To stop using the app, delete both secrets with `wrangler secret delete`.
+To stop using the app, delete `GITHUB_APP_ID` and `GITHUB_APP_KEY` with `wrangler secret delete`.
 
 ## The command
 
@@ -144,7 +186,7 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr"]
+   paths = ["/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read"]
    ```
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.

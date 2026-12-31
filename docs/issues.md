@@ -35,8 +35,8 @@ Discussion example/widget#7, read 2 minutes ago (2026-01-31T12:00:00Z)
 ```
 
 A copy is used for 5 minutes, or 1 minute with `--fresh`. It ends early if
-[GitHub sends an event](start.md#events) about it. Nothing makes guichet read the same one twice within
-10 seconds. A comment from the last minutes can be missing, so use `--fresh` right before you answer
+[GitHub sends an event](start.md#events) about it, but not in its first 10 seconds. Nothing makes guichet
+read the same one twice within that time. A comment from the last minutes can be missing, so use `--fresh` right before you answer
 there.
 
 ## All of it, or an error

@@ -375,7 +375,7 @@ pub(crate) fn visible_text(text: &str) -> String {
 
 /// Where a line begins a comment in HTML that has no end. GitHub hides everything from there on,
 /// but not in code.
-fn open_comment(text: &str) -> Option<usize> {
+pub(crate) fn open_comment(text: &str) -> Option<usize> {
     let mut at = 0;
     let mut in_block = false;
     for line in text.split_inclusive('\n') {

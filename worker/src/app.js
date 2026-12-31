@@ -1,6 +1,7 @@
 // The login of guichet's own GitHub App. Lookups use it, because it has a request limit of
 // its own. This is the only place that uses the app's key. Its only POST asks for a
-// token.
+// token. All of guichet shares one that can read what is public. `advisories.js` gets others, which
+// can read security advisories too.
 
 const TIMEOUT = 20_000;
 /** A token isn't used in its last minutes, so that it doesn't end during a run. */
@@ -8,6 +9,9 @@ const SPARE = 5 * 60_000;
 
 // One token for all requests while Cloudflare keeps the Worker in memory. It is never saved.
 let known;
+
+const UNREADABLE = "GitHub's answer has an unexpected form";
+const NO_ADVISORIES = "the app can't read security advisories here. It needs the permission, and the account has to accept it";
 
 const base64 = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const encode = (value) => base64(new TextEncoder().encode(JSON.stringify(value)));
@@ -42,22 +46,42 @@ export class App {
 
   async #renew() {
     const login = await this.#login();
-    const installed = await this.#ask("app/installations?per_page=2", login);
-    if (!Array.isArray(installed) || installed.length !== 1) {
-      throw new Error("the app has to be installed on exactly one account");
-    }
-    const [{ id, suspended_at }] = installed;
-    if (suspended_at) throw new Error("the app's installation is suspended");
-    if (!Number.isSafeInteger(id)) throw new Error("GitHub's answer has an unexpected form");
+    const installed = await this.#ask("app/installations?per_page=100", login);
+    if (!Array.isArray(installed) || !installed.every(({ id }) => Number.isSafeInteger(id))) throw new Error(UNREADABLE);
+    if (!installed.length) throw new Error("the app has to be installed on an account");
+    // Each of them can read everything that is public. The oldest is always the same one, so the
+    // others don't change whose limit guichet uses.
+    const [oldest] = installed.filter(({ suspended_at }) => !suspended_at).sort((a, b) => a.id - b.id);
+    if (!oldest) throw new Error("the app's installation is suspended");
     // Even if the app gets more permissions, the token can't do more than this.
     const body = JSON.stringify({ permissions: { metadata: "read" } });
-    const { token, expires_at } = await this.#ask(`app/installations/${id}/access_tokens`, login, body);
+    const { token, expires_at } = await this.#ask(`app/installations/${oldest.id}/access_tokens`, login, body);
     const until = Date.parse(expires_at) - SPARE;
     if (typeof token !== "string" || !token || !(until > Date.now())) {
-      throw new Error("GitHub's answer has an unexpected form");
+      throw new Error(UNREADABLE);
     }
     known = { id: this.#id, key: this.#key, token, until };
     return token;
+  }
+
+  /** A token that can read the security advisories of the account's repositories, also those that
+   * aren't published. `isEverything` is whether the app is installed on all of them. Nothing else in
+   * guichet gets this token, and it isn't kept. */
+  async advisoryLogin(account) {
+    const login = await this.#login();
+    let installed;
+    for (const kind of ["users", "orgs"]) {
+      installed ??= await this.#ask(`${kind}/${account}/installation`, login, undefined, { 404: null });
+    }
+    if (!installed) throw new Error("the app isn't installed on this account");
+    if (installed.suspended_at) throw new Error("the app's installation is suspended");
+    if (!Number.isSafeInteger(installed.id)) throw new Error(UNREADABLE);
+    const body = JSON.stringify({ permissions: { metadata: "read", repository_advisories: "read" } });
+    const answer = await this.#ask(`app/installations/${installed.id}/access_tokens`, login, body, { 422: null });
+    // Without the permission, GitHub would list only what is published, as if there were nothing else.
+    if (!["read", "write"].includes(answer?.permissions?.repository_advisories)) throw new Error(NO_ADVISORIES);
+    if (typeof answer.token !== "string" || !answer.token) throw new Error(UNREADABLE);
+    return { token: answer.token, isEverything: installed.repository_selection === "all" };
   }
 
   /** Proves for some minutes that this is the app. */
@@ -80,7 +104,8 @@ export class App {
     return `${text}.${base64(new Uint8Array(signature))}`;
   }
 
-  async #ask(path, login, body) {
+  /** `expected` has what to return for a status that isn't an error here. */
+  async #ask(path, login, body, expected = {}) {
     let response;
     try {
       response = await fetch(`${this.#github}/${path}`, {
@@ -93,6 +118,7 @@ export class App {
     } catch {
       throw new Error("GitHub can't be reached");
     }
+    if (Object.hasOwn(expected, response.status)) return expected[response.status];
     if (response.status === 401) {
       throw new Error("GitHub doesn't accept the app's key. GITHUB_APP_ID and GITHUB_APP_KEY have to be from the same app");
     }

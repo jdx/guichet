@@ -590,6 +590,30 @@ mod tests {
     }
 
     #[test]
+    fn an_event_about_its_name_of_today_counts() {
+        let store = Store::in_memory().unwrap();
+        let moved = json!({ "isPrivate": false, "nameWithOwner": "Example/gadget" });
+        let fake = Fake::new([issue(json!({ "number": 9, "repository": moved }))]);
+        let ring = |number, second| {
+            let event = json!({ "issue": { "number": number },
+                "repository": { "id": 1, "full_name": "Example/gadget", "private": false } });
+            let event = event.to_string();
+            let taken = crate::event::take(&store, "issues", &event, time(second));
+            ready(taken).unwrap();
+        };
+        let read_again = |second| {
+            let before = fake.count();
+            read(ask(&fake, &store, second, "example/widget#7"));
+            fake.count() > before
+        };
+        assert!(read_again(0));
+        ring(7, 20);
+        assert!(!read_again(30), "that is another one there");
+        ring(9, 30);
+        assert!(read_again(40));
+    }
+
+    #[test]
     fn a_pull_request_keeps_its_copy() {
         let store = Store::in_memory().unwrap();
         let fake = Fake::new([example::reply(example::pull("abcdef0123456789"))]);

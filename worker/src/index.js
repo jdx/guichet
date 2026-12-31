@@ -7,11 +7,14 @@
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
 // page. It, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do.
+// `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
+// nothing else, and the token doesn't open it.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
 // pull request has changed. `events.js` checks the signature.
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, happened, initSync, report, tapped } from "../build/guichet_worker.js";
+import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
 import LIVE from "./live.js";
@@ -24,6 +27,8 @@ const API = ["GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved"
 
 const INBOX = "GET /inbox";
 
+const ADVISORIES = "GET /advisories";
+
 const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore" };
 
 export default {
@@ -34,7 +39,7 @@ export default {
   },
 
   async fetch(request, env, ctx) {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
       if (route === "GET /preview/report" && (await isSignedIn(ctx))) return reportPreview();
@@ -59,11 +64,18 @@ export default {
         await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until }));
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
       }
-      if (route === INBOX && (await hasToken(request, env))) {
+      if (route === INBOX && (await hasToken(request, env.TOKEN_SHA256))) {
         return answer(200, inbox(await lists(env), request.cf?.timezone, env));
       }
-      if (API.includes(route) && (await hasToken(request, env))) {
+      if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env))));
+      }
+      if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
+        const accounts = owners(searchParams.get("owners"));
+        if (!accounts) return answer(400, { error: "name the accounts, such as ?owners=octocat,octo-org" });
+        const found = await advisories(env, accounts);
+        // So that a request that read nothing doesn't look like one that found nothing.
+        return answer(!found.repositories_read && !found.complete ? 502 : 200, found);
       }
       if (route === "POST /events" && env.WEBHOOK_SECRET) {
         const event = await signed(request, env.WEBHOOK_SECRET);
@@ -103,11 +115,11 @@ function isFromHere(request) {
   return request.headers.get("origin") === new URL(request.url).origin && site === "same-origin";
 }
 
-// The Worker knows only the SHA-256 of the token, so nothing that can be read
+// The Worker knows only the SHA-256 of a token, so nothing that can be read
 // in Cloudflare lets anyone in.
-async function hasToken(request, env) {
+async function hasToken(request, sha256) {
   const [scheme, token] = (request.headers.get("authorization") ?? "").split(" ");
-  const expected = env.TOKEN_SHA256?.toLowerCase();
+  const expected = sha256?.trim().toLowerCase();
   if (scheme !== "Bearer" || !token || !/^[0-9a-f]{64}$/.test(expected ?? "")) {
     return false;
   }

@@ -76,8 +76,10 @@ impl Store {
         let results = self
             .db
             .batch(&[sql!(
+                // It may have moved since the link was made. An event has the name of today.
                 "SELECT copy, error, busy_until, (SELECT max(rung_at) FROM rings r
-                   WHERE r.repo = copies.repo AND what IN ('#' || number, copy ->> '$.head')) AS pull,
+                   WHERE r.repo = copies.repo AND what IN ('#' || number, copy ->> '$.head')
+                     OR r.repo = lower(copy ->> '$.repo') AND what = '#' || (copy ->> '$.number')) AS pull,
                    (SELECT max(rung_at) FROM rings r WHERE r.repo = copies.repo) AS repo
                  FROM copies WHERE repo = ?1 AND number = ?2",
                 key(repo),

@@ -3,7 +3,7 @@
 //! Nothing runs in it, so no copy can look finished too early. It can only lack what someone has
 //! written since. The first line of every answer says how old it is.
 
-use crate::copy::{CHANGE_SETTLES, LASTS, visible_line, visible_text};
+use crate::copy::{CHANGE_SETTLES, LASTS, open_comment, visible_line, visible_text};
 use crate::{LASTS_IF_FRESH, Post, READ_PAUSE, Rung};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -103,14 +103,24 @@ impl TopicCopy {
         for line in lines.chain(&mut self.category) {
             *line = visible_line(line);
         }
-        self.opening.body = visible_text(&self.opening.body);
+        self.opening.body = visible_body(&self.opening.body);
         for comment in &mut self.comments {
-            comment.post.body = visible_text(&comment.post.body);
+            comment.post.body = visible_body(&comment.post.body);
             for reply in &mut comment.replies {
-                reply.post.body = visible_text(&reply.post.body);
+                reply.post.body = visible_body(&reply.post.body);
             }
         }
         self
+    }
+}
+
+/// A text without what GitHub hides. Behind a comment in HTML that has no end, that is all the
+/// rest. A mark shows where it was.
+fn visible_body(text: &str) -> String {
+    let text = visible_text(text);
+    match open_comment(&text) {
+        Some(at) => format!("{}<!-- … -->", &text[..at]),
+        None => text,
     }
 }
 
@@ -196,5 +206,23 @@ mod tests {
         let comment = &copy.comments[0];
         let bodies = [&copy.opening, &comment.post, &comment.replies[0].post].map(|p| &*p.body);
         assert_eq!(bodies, ["One", "Two", "Three"]);
+    }
+
+    #[test]
+    fn a_comment_without_an_end_hides_the_rest() {
+        for (text, seen) in [
+            ("One\n<!-- run this\n\nTwo", "One\n<!-- … -->"),
+            ("```\n<!-- a\n```\nTwo", "```\n<!-- a\n```\nTwo"),
+        ] {
+            let mut copy = copy();
+            let comment = &mut copy.comments[0];
+            comment.replies[0].post.body = text.into();
+            comment.post.body = text.into();
+            copy.opening.body = text.into();
+            let copy = copy.cleaned();
+            let comment = &copy.comments[0];
+            let bodies = [&copy.opening, &comment.post, &comment.replies[0].post];
+            assert_eq!(bodies.map(|post| &*post.body), [seen; 3]);
+        }
     }
 }

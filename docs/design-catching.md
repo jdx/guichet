@@ -220,7 +220,7 @@ installation token without any permissions:
 | [Whole pull requests](design-work-items.md#a-copy-for-everyone), with GraphQL | The app's. GraphQL has a limit of its own too |
 | The search for the user's pull requests | The app's. Searches have a limit of their own, also with the user's login |
 
-- **It can only read what is public,** also where it isn't installed. guichet asks for a token
+- **Its token can only read what is public,** also where it isn't installed. guichet asks for a token
   that can read metadata and nothing else, even if the app may do more. So it sees as much as
   the token for notifications, which can't read private repositories either.
 - **Its token isn't saved.** It lasts for an hour. The Worker gets one from the app's key when it
@@ -239,7 +239,7 @@ installation token without any permissions:
   says since when, and why. It never uses the user's limit instead. Catching goes on, because it
   doesn't need the app.
 
-`worker/src/app.js` is the only code that uses the app's key, and asks for the token with a `POST`.
+`worker/src/app.js` is the only code that uses the app's key, and asks for a token with a `POST`.
 GraphQL takes only `POST` too. `worker/src/host.js` sends it nothing but queries, and only with the
 app's token, which couldn't change anything anyway. Without an app, everything else
 is read with the user's token, and `guichet pr` and `guichet read` say that they need one.
@@ -257,6 +257,24 @@ name and number and the time, for about an hour, to know which
 request, such as one from a fork, so for checks guichet keeps the commit too. Catching
 doesn't use events, because GitHub sends none for notifications and doesn't repeat one that failed.
 
+### Security advisories
+
+[Advisories that aren't published](start.md#security-advisories) are the one thing that guichet
+reads with more rights. `worker/src/advisories.js` does that for `GET /advisories`, apart from
+everything else:
+
+- **It has a token of its own,** which can read metadata and security advisories, and ends within an
+  hour. The app gets one for each account of each request and doesn't keep it. Lookups still use the
+  one that can only read what is public.
+- **It has a key of its own.** The key opens nothing else, so an agent that runs without anyone there
+  doesn't need the token, which shows everything. The token doesn't open advisories either.
+  Without a key, the address is closed.
+- **Nothing is saved or logged.** The Worker reads the advisories on GitHub for each request, and
+  passes them on. It leaves out who reported them.
+- **An empty list means that there is nothing.** Without the permission, GitHub lists only published
+  advisories and no error. So guichet checks that the token has it. What it can't read is
+  in the answer, with the reason. If it could read nothing at all, the answer is an error.
+
 ## Access to the database
 
 The database is bound to the Worker, and there is no other way in. The `guichet`
@@ -269,6 +287,8 @@ command asks the Worker, which has one address for each command.
 - guichet refuses a token file that other users can read, an address without
   HTTPS, and redirects.
 - The Worker logs nothing about requests.
+
+The key for [security advisories](#security-advisories) opens only those, and not the database.
 
 The token shows the status, who works on what, and [what is on the page](page.md), with
 titles, names and the beginning of comments. That includes titles and names from private repositories. For the independent check, it shows
