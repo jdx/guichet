@@ -60,12 +60,12 @@ test("the page never claims more than it knows", () => {
 });
 
 test("the headline leads to each list and leaves out what is empty", () => {
-  assert.equal(headline(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 5 ready to merge and 1 stuck");
-  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#deployments", "#waiting", "#ready", "#stuck"]);
-  for (const id of ["deployments", "waiting", "ready", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
+  assert.equal(headline(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
+  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#deployments", "#waiting", "#ready", "#ci", "#stuck"]);
+  for (const id of ["deployments", "waiting", "ready", "ci", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
   const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
   assert.equal(headline(page), "1 stuck");
-  assert.doesNotMatch(page, /<h2 id="(waiting|ready)">/);
+  assert.doesNotMatch(page, /<h2 id="(waiting|ready|ci)">/);
 });
 
 test("a deployment has the link to where it is approved", () => {
@@ -231,10 +231,10 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
 
 test("releases aren't listed, but counted", () => {
   const release = (number) => pull(number, { release: true, why: ["made up"] });
-  const only = html(row({ pulls: pulls({ ready: [release(1), release(2)], stuck: [release(3)], rest: [release(4)] }) }));
+  const only = html(row({ pulls: pulls({ ready: [release(1), release(2)], ci: [release(5)], stuck: [release(3)], rest: [release(4)] }) }));
   assert.equal(headline(only), "Nothing needs you");
   assert.doesNotMatch(only, /pull\/\d|not ready yet|class="button main all"/);
-  assert.match(text(only), /4 release pull requests of yours aren't listed/);
+  assert.match(text(only), /5 release pull requests of yours aren't listed/);
 
   const mixed = html(row({ pulls: pulls({ ready: [release(1), pull(5), pull(6)] }) }));
   assert.equal(headline(mixed), "2 ready to merge");
@@ -298,6 +298,11 @@ test("what isn't ready says why", () => {
   const page = html(STATES.normal);
   assert.match(text(part(page, "pr-example/lathe#409")), /failed: test \(windows-latest\), and nobody has worked on it for 5 h\|/);
   assert.match(text(page), /2 other pull requests of yours, not ready yet.*#2240 · reviewer is still reviewing/);
+  assert.match(text(part(page, "pr-example/lathe#422")), /example\/lathe#422 · 2 checks still running/);
+  // What needs more than CI isn't there.
+  const [ci] = /<section id="s-ci">.*?<\/section>/.exec(page);
+  assert.deepEqual(ci.match(/id="pr-[^"]+/g), ['id="pr-example/lathe#422', 'id="pr-example/lathe#423']);
+  assert.equal(headline(html(row({ pulls: pulls({ ci: [pull(1, { why: ["1 check still running"] })] }) }))), "1 with only CI left");
   assert.match(page, /href="https:\/\/approve.example\/">Everything on the approval page/);
   assert.deepEqual([undefined, "", " 12 ", "0"].map((s) => stuckHours(s).hours), [4, 4, 12, 0]);
   for (const wrong of ["soon", "-1", "1e9", "0.5"]) {
@@ -328,14 +333,20 @@ test("the page shows how it knows that nothing is missing", () => {
   assert.match(text(html(row({ error: "<oh>" }))), /The latest check failed: &#60;oh&#62;/);
 });
 
+test("`guichet inbox --json` says the state of each pull request", () => {
+  const { ready, ci, stuck, rest } = view(STATES.normal, NOW, "America/Chicago", SETTINGS);
+  const states = (list) => list.rows.map(({ state }) => state);
+  assert.deepEqual([ready, ci, stuck, rest].map(states), [Array(5).fill("ready"), ["settled", "settled"], ["settled"], ["settling", "settled"]]);
+});
+
 test("`guichet inbox` gets the same lists as the page", () => {
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
   for (const [name, state] of Object.entries(STATES)) {
     const page = html(state);
     const seen = view(state, NOW, "America/Chicago", SETTINGS);
     assert.equal(seen.headline, unescape(headline(page)), name);
-    const { deployments, waiting, ready, stuck, unseen, rest, work, done, ignored } = seen;
-    const rows = [...deployments.rows, ...waiting.rows, ...ready.rows, ...stuck.rows, ...[done, unseen, rest, work, ignored].flatMap((fold) => fold?.rows ?? [])];
+    const { deployments, waiting, ready, ci, stuck, unseen, rest, work, done, ignored } = seen;
+    const rows = [...deployments.rows, ...waiting.rows, ...ready.rows, ...ci.rows, ...stuck.rows, ...[done, unseen, rest, work, ignored].flatMap((fold) => fold?.rows ?? [])];
     // Each title in the order of the page, with what is said about it.
     const said = unescape(text(page));
     let from = 0;
@@ -347,7 +358,7 @@ test("`guichet inbox` gets the same lists as the page", () => {
       }
     }
     const listed = page.match(/class="row( wait)?" id="/g)?.length ?? 0;
-    assert.equal(listed, deployments.rows.length + waiting.rows.length + ready.rows.length + stuck.rows.length, name);
+    assert.equal(listed, deployments.rows.length + waiting.rows.length + ready.rows.length + ci.rows.length + stuck.rows.length, name);
   }
 });
 
@@ -359,7 +370,7 @@ test("text from outside stays text", () => {
     error: bad,
     last_check: NOW - 9999,
     waiting: waiting([item(1, thing), item(2, { ...thing, done: true })], { unseen: [thing], security: [{ repo: bad, url: bad, count: 1, newest: at(NOW) }] }),
-    pulls: pulls({ ready: [pull(1, { ...thing, onto: bad })], stuck: [pull(2, { ...thing, why: [bad] })], rest: [pull(3, { ...thing, why: [bad] })] }),
+    pulls: pulls({ ready: [pull(1, { ...thing, onto: bad })], ci: [pull(4, { ...thing, why: [bad] })], stuck: [pull(2, { ...thing, why: [bad] })], rest: [pull(3, { ...thing, why: [bad] })] }),
     work: [{ ...thing, by: { agent: bad, session: bad }, since: at(NOW) }],
   });
   for (const page of [html(evil, { APPROVALS: bad, STUCK_HOURS: bad }), renderError(bad, NOW, "America/Chicago", "n")]) {

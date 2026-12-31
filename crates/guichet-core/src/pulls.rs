@@ -52,6 +52,8 @@ pub enum Blocker {
     /// A person had the last word, or asked for changes.
     Person(String),
     ChecksRunning(usize),
+    /// Checks are running, and this one, which GitHub requires, hasn't begun.
+    CheckMissing(String),
     ChecksFailed(Vec<String>),
     Conflict,
     /// GitHub doesn't allow merging it, for this reason.
@@ -68,10 +70,17 @@ impl Blocker {
             | Self::Threads(_)
             | Self::Findings(_)
             | Self::Person(_) => PullState::Settling,
-            Self::ChecksRunning(_) | Self::ChecksFailed(_) | Self::Conflict | Self::Blocked(_) => {
-                PullState::Settled
-            }
+            Self::ChecksRunning(_)
+            | Self::CheckMissing(_)
+            | Self::ChecksFailed(_)
+            | Self::Conflict
+            | Self::Blocked(_) => PullState::Settled,
         }
+    }
+
+    /// It goes away by itself if CI passes.
+    fn is_ci(&self) -> bool {
+        matches!(self, Self::ChecksRunning(_) | Self::CheckMissing(_))
     }
 
     /// It stays like this until someone does something.
@@ -96,6 +105,7 @@ impl fmt::Display for Blocker {
             Self::Findings(who) => write!(f, "needs a look: {who} wrote findings without a thread"),
             Self::Person(who) => write!(f, "{who} is waiting for an answer"),
             Self::ChecksRunning(n) => write!(f, "{n} check{} still running", s(n)),
+            Self::CheckMissing(name) => write!(f, "the required check {name} hasn't begun"),
             Self::ChecksFailed(names) => {
                 write!(f, "failed: {}", names[..names.len().min(3)].join(", "))?;
                 match names.len() {
@@ -212,7 +222,8 @@ pub fn judge(facts: Option<&Facts>, around: &Around, now: Timestamp) -> (PullSta
     });
     blockers.extend(silent.cloned().map(Blocker::Silent));
     blockers.extend(facts.checks.iter().cloned());
-    let longest = match blockers.is_empty() {
+    // With only CI left, it can have failed since.
+    let longest = match blockers.iter().all(Blocker::is_ci) {
         true => LONGEST_WITHOUT_LOOK,
         false => LONGEST_IF_UNREADY,
     };
@@ -228,6 +239,11 @@ pub fn judge(facts: Option<&Facts>, around: &Around, now: Timestamp) -> (PullSta
     blockers.sort_by_key(|blocker| rank(blocker.state()));
     let state = blockers.first().map_or(PullState::Ready, Blocker::state);
     (state, blockers)
+}
+
+/// Checks are still running, and nothing else keeps it from being ready.
+pub fn is_only_ci(blockers: &[Blocker]) -> bool {
+    !blockers.is_empty() && blockers.iter().all(Blocker::is_ci)
 }
 
 /// It needs work, nobody does it, and nothing has changed for `after`.
@@ -354,6 +370,36 @@ mod tests {
         ] {
             assert_eq!(state(|f, _| f.checks.push(blocker.clone())), Settled);
         }
+    }
+
+    #[test]
+    fn only_ci_is_left_if_nothing_else_is() {
+        let left = |change: &dyn Fn(&mut Facts)| {
+            let mut facts = good();
+            facts.checks.push(Blocker::ChecksRunning(2));
+            change(&mut facts);
+            let (state, blockers) = judge(Some(&facts), &Around::default(), at(NOW));
+            (state == PullState::Settled, is_only_ci(&blockers))
+        };
+        assert_eq!(left(&|_| {}), (true, true));
+        assert_eq!(
+            left(&|f| f.checks.push(Blocker::CheckMissing("all".into()))),
+            (true, true)
+        );
+        for blocker in [
+            Blocker::ChecksFailed(vec!["test".into()]),
+            Blocker::Conflict,
+            Blocker::Blocked("it has to be updated first".into()),
+        ] {
+            assert_eq!(left(&|f| f.checks.push(blocker.clone())), (true, false));
+        }
+        for blocker in [Blocker::Threads(1), Blocker::Reviewing("bot".into())] {
+            assert_eq!(left(&|f| f.checks.push(blocker.clone())), (false, false));
+        }
+        assert_eq!(left(&|f| f.finished = false), (false, false));
+        // They can have failed since.
+        assert_eq!(left(&|f| f.looked_at = at(NOW - 2701)), (false, false));
+        assert!(!is_only_ci(&[]));
     }
 
     #[test]

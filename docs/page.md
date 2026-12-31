@@ -5,7 +5,7 @@ description: The page that shows who is waiting for you, which pull requests are
 # The page
 
 The Worker shows a page for whoever signs in: who is waiting for you, which of your pull
-requests are ready to merge or stuck, what is being worked on and whether
+requests are ready to merge, wait only for CI or are stuck, what is being worked on and whether
 [anything can be missing](status.md).
 
 The headline says how much there is, and each part of it leads to its list. A long list
@@ -103,6 +103,16 @@ private repositories is behind a line of its own, for the same reason.
 
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 guichet doesn't merge anything, and can't see private repositories.
+
+**Only CI is left** has those whose reviews and findings are settled, and that become ready by
+themselves once the checks that are left pass: those that are still running, and required ones
+that haven't begun. The exception is if [guichet can't see](design-work-items.md#ci-and-merging)
+that a review is required. One with a failed check, a conflict or a rule
+in the way isn't in this list. It is stuck, or behind the line with those that aren't ready.
+
+In `guichet inbox --json`, each pull request has a `state`: `working`, `settling`, `settled` or
+`ready`. [Work items](design-work-items.md#the-users-pull-requests) says what they mean. `settled` alone doesn't
+mean that only CI is left: those are in the list `ci`.
 
 Pull requests with the label `release` aren't listed, whatever their state, because you release
 when you choose. How many there are is at the end of the page, under "How guichet checks that

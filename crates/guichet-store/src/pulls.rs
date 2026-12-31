@@ -3,7 +3,7 @@
 use crate::database::sql;
 use crate::{Store, deploys, one, parse};
 use guichet_core::{
-    Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_stuck, judge,
+    Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_only_ci, is_stuck, judge,
 };
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
@@ -51,6 +51,8 @@ pub struct DuePull {
 #[derive(Debug, Serialize)]
 pub struct Pulls {
     pub ready: Vec<Pull>,
+    /// Only checks that are still running are left.
+    pub ci: Vec<Pull>,
     pub stuck: Vec<Pull>,
     /// All the others.
     pub rest: Vec<Pull>,
@@ -90,9 +92,10 @@ pub struct Lower {
 }
 
 /// Which list a pull request belongs to.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum List {
     Ready,
+    Ci,
     Stuck,
     Rest,
 }
@@ -106,24 +109,34 @@ struct Placed {
     pull: Pull,
 }
 
+/// Which list one belongs to because of what is below it, and why. `None` if that is ready.
+type Unready = Option<(List, String)>;
+
 /// Say what each pull request is on top of. One that is on top of something that isn't
 /// known to be ready isn't ready either, because approving or merging it takes the other one
-/// along. Drafts and those of others are never in `pulls`.
+/// along. If only CI is left there, only CI is left here too. Drafts and those of others are
+/// never in `pulls`.
 fn stack(pulls: &mut [Placed]) {
-    let stacks: Vec<(Vec<Lower>, Option<String>)> = {
+    let stacks: Vec<(Vec<Lower>, Unready)> = {
         let known: HashMap<(&str, u64), &Placed> = pulls
             .iter()
             .map(|p| ((p.repo.as_str(), p.number), p))
             .collect();
+        // The first reason stays, but anything else counts for more than CI.
+        let add = |unready: &mut Unready, list, why| {
+            let is_worse = |(before, _): &(List, String)| *before == List::Ci && list != List::Ci;
+            if unready.as_ref().is_none_or(is_worse) {
+                *unready = Some((list, why));
+            }
+        };
         let stack = |upper: &Placed| {
             let mut below: Vec<Lower> = Vec::new();
-            let mut unready = None;
+            let mut unready: Unready = None;
             let mut next = VecDeque::from([upper]);
             while let Some(at) = next.pop_front() {
                 let Some(numbers) = &at.below else {
-                    unready.get_or_insert(
-                        "guichet doesn't know everything that it is on top of".into(),
-                    );
+                    let why = "guichet doesn't know everything that it is on top of";
+                    add(&mut unready, List::Rest, why.into());
                     continue;
                 };
                 for number in numbers {
@@ -131,9 +144,16 @@ fn stack(pulls: &mut [Placed]) {
                         continue;
                     }
                     let lower = known.get(&(at.repo.as_str(), *number));
-                    if lower.is_none_or(|lower| lower.list != List::Ready) {
-                        let why = format!("it is on top of #{number}, which isn't ready");
-                        unready.get_or_insert(why);
+                    match lower.map(|lower| lower.list) {
+                        Some(List::Ready) => {}
+                        Some(List::Ci) => {
+                            let why = format!("it is on top of #{number}, where only CI is left");
+                            add(&mut unready, List::Ci, why);
+                        }
+                        _ => {
+                            let why = format!("it is on top of #{number}, which isn't ready");
+                            add(&mut unready, List::Rest, why);
+                        }
                     }
                     let item = Item {
                         id: 0,
@@ -155,8 +175,9 @@ fn stack(pulls: &mut [Placed]) {
     };
     for (placed, (below, unready)) in pulls.iter_mut().zip(stacks) {
         placed.pull.below = below;
-        if let Some(why) = unready.filter(|_| placed.list == List::Ready) {
-            placed.list = List::Rest;
+        if let Some((list, why)) = unready.filter(|_| matches!(placed.list, List::Ready | List::Ci))
+        {
+            placed.list = list;
             placed.pull.state = PullState::Settled;
             placed.pull.why.push(why);
         }
@@ -431,6 +452,7 @@ impl Store {
         let is_recent = |at| now.duration_since(at) <= LONGEST_WITHOUT_SEARCH;
         let mut pulls = Pulls {
             ready: Vec::new(),
+            ci: Vec::new(),
             stuck: Vec::new(),
             rest: Vec::new(),
             searched,
@@ -458,6 +480,7 @@ impl Store {
             let (state, blockers) = judge(facts.as_ref(), &around, now);
             let list = match state {
                 PullState::Ready => List::Ready,
+                PullState::Settled if is_only_ci(&blockers) => List::Ci,
                 _ if is_stuck(&blockers, claimed, updated, stuck_after, now) => List::Stuck,
                 _ => List::Rest,
             };
@@ -493,6 +516,7 @@ impl Store {
         for Placed { list, pull, .. } in placed {
             match list {
                 List::Ready => pulls.ready.push(pull),
+                List::Ci => pulls.ci.push(pull),
                 List::Stuck => pulls.stuck.push(pull),
                 List::Rest => pulls.rest.push(pull),
             }
@@ -578,7 +602,8 @@ mod tests {
         let all = pulls(4);
         assert_eq!(names(&all.ready), ["example/widget#1"]);
         assert_eq!(names(&all.stuck), ["example/widget#2"]);
-        assert_eq!(names(&all.rest), ["example/widget#3"]);
+        assert_eq!(names(&all.ci), ["example/widget#3"]);
+        assert!(all.rest.is_empty());
         assert_eq!(all.stuck[0].why, ["it has a conflict"]);
         assert_eq!(all.ready[0].title, "Example 1");
         assert_eq!((all.partial, all.behind), (false, 0));
@@ -599,7 +624,7 @@ mod tests {
         let item = ready(store.item(&subject, at(NOW))).unwrap();
         ready(store.start(item.id, &who, false, at(NOW))).unwrap();
         assert!(pulls(4).stuck.is_empty());
-        assert_eq!(pulls(4).rest.len(), 2);
+        assert_eq!(names(&pulls(4).rest), ["example/widget#2"]);
         ready(store.stop(item.id, Some(&who), at(NOW))).unwrap();
         assert_eq!(pulls(4).stuck.len(), 1);
     }
@@ -639,9 +664,30 @@ mod tests {
             }
         });
         assert_eq!(names(&some.ready), ["example/widget#1"]);
-        assert_eq!(names(&some.rest), ["example/widget#2", "example/widget#3"]);
-        assert_eq!(some.rest[1].why, ["it is on top of #2, which isn't ready"]);
-        assert_eq!(some.rest[1].state, PullState::Settled);
+        assert_eq!(names(&some.ci), ["example/widget#2", "example/widget#3"]);
+        let ci = "it is on top of #2, where only CI is left";
+        assert_eq!(some.ci[1].why, [ci]);
+        assert_eq!(some.ci[1].state, PullState::Settled);
+
+        // Only CI is left in the upper two, but something else is in the way below.
+        for blocker in [Blocker::Conflict, Blocker::Threads(1)] {
+            let some = lists(&|f, n| {
+                f.checks.push(match n {
+                    1 => blocker.clone(),
+                    _ => Blocker::ChecksRunning(1),
+                });
+            });
+            assert!(some.ready.is_empty() && some.ci.is_empty());
+            for pull in some.rest.iter().filter(|pull| !pull.below.is_empty()) {
+                assert_eq!(
+                    pull.why,
+                    [
+                        "1 check still running",
+                        "it is on top of #1, which isn't ready"
+                    ]
+                );
+            }
+        }
 
         // A draft, or one of someone else, which guichet doesn't have. Two can also have the
         // same branch.

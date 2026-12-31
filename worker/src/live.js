@@ -205,7 +205,7 @@ function workspace(bookmarked = false) {
   document.documentElement.classList.add("enhanced");
   // Old bookmarks can name a list even while it is empty.
   const fragment = fragmentId();
-  const shipping = /^(ship|rest|(?:more-|s-)?(?:ready|stuck)|pr-.+)$/.test(fragment);
+  const shipping = /^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment);
   const claims = /^(agents|work|claim-.+)$/.test(fragment);
   const view = shipping ? "ship" : claims ? "agents" : "inbox";
   for (const tab of root().querySelectorAll("nav a")) {

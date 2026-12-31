@@ -170,9 +170,16 @@ up. GitHub's own times tell how old a commit is at least, so an older pull reque
 have to wait. Before it calls one ready, it asks GitHub once more if anything has changed.
 
 One that needs work is **stuck** if nobody has claimed it and nothing has changed for 4
-hours, or as many as the `STUCK_HOURS` setting says. The page lists the ready and
-the stuck ones, and the others behind a line, with the reasons why they aren't ready. A pull
+hours, or as many as the `STUCK_HOURS` setting says. A pull
 request needs work if CI has failed or it has a conflict or open findings.
+
+**Only CI is left** if one is settled and checks that are still running are the only reason. A failed check,
+a conflict or a rule on GitHub is another reason, so it isn't in this list then. One on top of
+others is in it if each of them is ready or in it too. After 45 minutes without a look, it leaves the list, because
+a check can have failed since.
+
+The page lists the ready ones, those with only CI left and the stuck ones, and the others behind a
+line, with the reasons why they aren't ready. `guichet inbox --json` has the state of each.
 
 One with the label `release` is in none of these lists. The page only counts them. guichet knows
 the label after its first look, so a new one can be behind the line for some minutes.
@@ -194,17 +201,23 @@ stay. guichet leaves out a cancelled check if a newer run of the same workflow, 
 event and commit, has a check with that name. The newer one then counts, whatever it says.
 If it isn't known which workflow a check is from, it counts.
 
-If GitHub says that merging is blocked, guichet reads the rules of the branch. That is fine
+If GitHub says that merging is blocked, and at most checks that are running seem to be left, guichet
+reads the rules of the branch. That is fine
 if they require the check named `owner-approval`, which [the approval program](approvals/README.md)
 adds, and nothing else in them could be the reason. A rule that guichet doesn't know could
 be. The list is for what waits for this approval. Where the user may not push, nothing is
 ready, because they can't merge.
 
+While checks are running, these can be the reason too. A required check that isn't there yet
+counts as CI then, because GitHub only shows some jobs once others have ended. When none is
+running anymore, it is a reason of its own.
+
 The older branch protection isn't part of these rules. GitHub shows every token which checks
 it requires, so guichet compares them. It shows the rest only to an administrator's token,
-which guichet doesn't have. So if the older protection requires a review next to
-`owner-approval`, guichet can't see that, and a pull request may be listed as ready too
-early. Require reviews with a ruleset there.
+which guichet doesn't have. With [an app](design-catching.md#the-app-for-lookups), GitHub says if a
+review is still required, whatever requires it. Without one, guichet can't see a review that the older
+protection requires next to `owner-approval` or to a check that is still running. Then a pull request may
+be listed as ready, or with only CI left, too early. Require reviews with a ruleset there.
 
 ### Review bots
 
@@ -264,7 +277,8 @@ both cases, a third of it stays free. The Worker spreads the rest over the
 hour, up to about 100 requests a minute. If there is a lot to do at once, it may use
 twice its even share, and gets less later.
 
-With an app, a look takes about five requests, one of them for GraphQL, which has an hourly limit
+With an app, a look takes about five requests, and up to three more to see if only CI or nothing is
+left. One is for GraphQL, which has an hourly limit
 of its own. Looks leave a third of that too, for those who [ask](pull-requests.md). Without an app,
 it is about seven requests, and three if nothing was written since the last look. A
 list of more than 300 checks or comments counts as unreadable then, so that one pull request can't

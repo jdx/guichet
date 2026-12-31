@@ -16,6 +16,8 @@ struct Inbox {
     deployments: Option<List>,
     waiting: Waiting,
     ready: Ready,
+    /// An older Worker doesn't have it, and counts these in `rest`.
+    ci: Option<List>,
     stuck: List,
     unseen: Option<Fold>,
     done: Option<Fold>,
@@ -198,6 +200,15 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         out.line(2, &format!("{}: {}", approve.label, approve.url));
     }
 
+    if let Some(ci) = inbox.ci.as_ref().filter(|ci| !ci.rows.is_empty()) {
+        out.heading("Only CI is left");
+        out.list(ci, all, |out, row| {
+            out.line(2, &row.title);
+            out.line(4, row.meta());
+            out.line(4, &row.url);
+        });
+    }
+
     if !inbox.stuck.rows.is_empty() {
         out.heading("Stuck");
     }
@@ -353,6 +364,24 @@ mod tests {
             assert!(all.contains(shown), "{all}");
         }
         assert!(!all.contains("--all") && !all.contains("1 more"), "{all}");
+    }
+
+    #[test]
+    fn what_only_waits_for_ci_has_its_own_list() {
+        assert!(!text(answer(), true).unwrap().contains("Only CI is left"));
+        let mut answer = answer();
+        answer["ci"] = json!({"count": 1, "more": null, "rows": [
+            {"title": "Example 5", "name": "example/widget#5", "state": "settled",
+             "url": "https://github.com/example/widget/pull/5",
+             "why": ["2 checks still running"], "meta": "example/widget#5 · 2 checks still running"}]});
+        let shown = text(answer, false).unwrap();
+        assert!(
+            shown.contains(
+                "\nOnly CI is left\n  Example 5\n    example/widget#5 · 2 checks still running\n    \
+                 https://github.com/example/widget/pull/5\n"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]
