@@ -314,9 +314,11 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`!document.getElementById("w1")`);
     assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");
 
-    const other = await visit(t, many(1));
+    // Also with both lines there.
+    const other = await visit(t, [...many(1), item(2, { done: true })]);
     await other.tab.run(`document.querySelector('#w1 [action="/ignore"] button').click()`);
     await other.tab.until(`!document.getElementById("w1")`);
+    assert.equal(await other.tab.run(`!!document.getElementById("done")`), true);
     assert.equal(await other.tab.run(`document.activeElement.textContent`), "1 ignored");
   });
 
