@@ -5,6 +5,7 @@ mod deploys;
 pub mod feed;
 mod needs;
 mod pulls;
+pub mod reviews;
 mod runs;
 mod topic;
 mod work;

@@ -3,7 +3,8 @@
 //! in here. When it isn't clear, something counts: a needless look is better than a missed finding.
 
 use crate::look::People;
-use crate::pulls::{SAME_REVIEW, announced, has_findings, hidden_lines, marked};
+use crate::pulls::SAME_REVIEW;
+use guichet_core::reviews::{announced, has_findings, hidden_lines, in_thread};
 use guichet_core::{Check, Need, NeedKind, Post, PullCopy};
 
 /// What GitHub says about it.
@@ -97,7 +98,7 @@ fn lacks_threads(review: &Post, pull: &PullCopy) -> bool {
         of(thread, review) && announces.filter(|review| of(thread, review)).count() == 1
     };
     let threads = pull.threads.iter().filter_map(|t| t.posts.first());
-    let own = threads.filter(is_own).map(|first| marked(&first.body));
+    let own = threads.filter(is_own).map(|first| in_thread(&first.body));
     count > 0 && own.sum::<usize>() != count
 }
 
@@ -298,7 +299,8 @@ mod tests {
     #[test]
     fn a_review_that_repeats_its_threads_counts_only_if_one_is_missing() {
         let with = |announced: usize, marks: usize, by: &str, at: &str| {
-            let body = "<!-- cr-comment:v1:0a -->\n".repeat(marks);
+            let body = "<!-- cr-indicator-types:potential_issue -->\n<!-- cr-comment:v1:0a -->\n"
+                .repeat(marks);
             let first = with(post(by, &body), json!({ "at": at }));
             let review = post("bot", &crate::pulls::tests::repeating(announced));
             who(json!({
@@ -330,6 +332,7 @@ mod tests {
         for quote in [
             "`<review_comment_addressed>` is a mark",
             "```\n<!-- <review_comment_addressed> -->\n```",
+            "~~~\n```\n~~~~ a\n<!-- <review_comment_addressed> -->\n~~~",
         ] {
             assert_eq!(thread(false, json!([post("bot", quote)])), found("bot"));
         }

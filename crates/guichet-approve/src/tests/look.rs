@@ -146,6 +146,22 @@ fn a_later_look_notices_what_is_new() {
     review["body"] = "A layout that nobody knows.".into();
     setup.talk("reviews", json!([review]));
     waits("findings without a thread");
+    // One that only repeats what has a thread.
+    review["body"] = include_str!("../../../guichet-core/src/reviews/review.md").into();
+    setup.talk("reviews", json!([review]));
+    waits("findings without a thread");
+    let mut remark = comment(3, "Bot", "coderabbitai");
+    remark["body"] =
+        "A bug.\n<!-- cr-indicator-types:potential_issue -->\n<!-- cr-comment:v1:0a -->".into();
+    remark["originalCommit"] = json!({ "oid": commit('a') });
+    remark["pullRequestReview"] = json!({ "url": review["url"] });
+    let thread = json!({
+        "id": "T", "isResolved": true, "resolvedBy": { "login": "coderabbitai[bot]" },
+        "comments": { "totalCount": 1, "nodes": [remark] },
+    });
+    setup.talk("threads", json!([thread]));
+    assert_eq!(setup.verdict(&first), Verdict::Mark);
+    undo("threads");
     undo("reviews");
 
     let mut remark = comment(3, "Bot", "coderabbitai");
