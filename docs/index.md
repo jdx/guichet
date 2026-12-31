@@ -27,7 +27,7 @@ example: |
   Sure: yes
 features:
   - title: Read-only by default
-    details: A Cloudflare Worker of your own checks your notifications every minute. Only the signed-in owner can merge from Ship, if enabled.
+    details: A Cloudflare Worker of your own checks your notifications every minute. With a writable GitHub App, you can merge from the signed-in dashboard.
   - title: It says when it isn't sure
     details: If it was stopped, or GitHub was down, it tells you what may be missing.
   - title: Agents claim work

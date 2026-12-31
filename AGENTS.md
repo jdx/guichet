@@ -20,8 +20,9 @@ how notifications are read or stored, and
 - **Lookups use the app, never the user's own limit instead.** Only what GitHub tells nobody
   else is read with the user's token. If the app can't log in, the page says so.
 - **Only `worker/src/merge.js` may merge or enable auto-merge from Ship.**
-  Require the configured owner's sign-in and origin. Recheck the entire stack
-  before targeting the top. Scope the app write token to one allowed repository,
+  Require a human Cloudflare Access sign-in and a same-origin HTTPS request.
+  Check the app installation and the entire stack before targeting the top.
+  Scope each write token to the public repository ID verified with GitHub,
   never cache it and never bypass rules.
 - **`crates/guichet-approve` stays separate.** It is a separate program with its
   own GitHub App, and marks commits as approved. Nothing else may depend on it. Read
