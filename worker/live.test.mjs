@@ -36,7 +36,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], ignored: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -53,11 +53,15 @@ async function visit(t, items, size) {
       const { loads } = world;
       await new Promise((done) => setTimeout(done, world.slow));
       world.meanwhile = world.loads - loads;
+      if (request.url === "/ignore") {
+        world.ignored = world.items.filter((item) => item.id === id);
+        world.items = world.items.filter((item) => item.id !== id);
+      }
       world.items = world.items.map((item) => (item.id === id ? { ...item, done: request.url === "/nothing-to-do" } : item));
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ waiting: waiting(world.items), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -301,7 +305,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.getElementById("more-waiting").open`), false);
   });
 
-  test("after the last row, the focus is on the line with Undo", async (t) => {
+  test("after the last row, the focus is on the line where the tap can be taken back", async (t) => {
     const world = await visit(t, many(1));
     const { run, until } = world.tab;
     world.ready = [pull(1)];
@@ -309,6 +313,11 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
     await until(`!document.getElementById("w1")`);
     assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");
+
+    const other = await visit(t, many(1));
+    await other.tab.run(`document.querySelector('#w1 [action="/ignore"] button').click()`);
+    await other.tab.until(`!document.getElementById("w1")`);
+    assert.equal(await other.tab.run(`document.activeElement.textContent`), "1 ignored");
   });
 
   test("no update gets in the way of a slow tap", async (t) => {
