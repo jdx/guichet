@@ -195,8 +195,9 @@ A missing value can't match an inclusion or exclusion. Check
 `missing_metadata` for the number skipped on each page. Workflows only
 support the repository filter among these fields. Discussions lack assignees.
 After an upgrade, scheduled scans revisit lists missing metadata. Spare
-capacity fills in older pull requests one per tick, only when the public
-repository and exact update still match the webhook. The app requests
+capacity refreshes older pull requests one per tick. If a comment has advanced
+the timestamp, the Worker saves the new summary and leaves the comment count
+unknown. A newer webhook always wins a race with this refresh. The app requests
 up to 20 labels and 20 assignees per issue and 20 labels per discussion.
 A truncated list counts as unknown.
 

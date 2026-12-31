@@ -329,7 +329,8 @@ impl From<Fields> for Metadata {
 }
 
 // Unlike issues, cached pull requests are not reconciled with a full list.
-// Only enrich the exact public revision that was delivered by the webhook.
+// Comments can advance updatedAt without another pull request delivery.
+// Save one consistent snapshot if the original row is still current.
 async fn repair(
     github: &impl GitHub,
     store: &Store,
@@ -339,7 +340,7 @@ async fn repair(
     let (owner, name) = job.repo.split_once('/').wrap_err("invalid repository")?;
     let query = "query($owner:String!,$name:String!,$number:Int!){
         repository(owner:$owner,name:$name){isPrivate databaseId nameWithOwner
-        pullRequest(number:$number){number updatedAt author{login __typename}
+        pullRequest(number:$number){number title closed updatedAt author{login __typename}
         labels(first:20){totalCount nodes{name}} assignees(first:20){totalCount nodes{name:login}}}}}";
     let response = budget
         .query(
@@ -357,11 +358,14 @@ async fn repair(
             .as_str()
             .is_some_and(|n| n.eq_ignore_ascii_case(&job.repo))
         && pull["number"] == job.number
-        && serde_json::from_value::<Timestamp>(pull["updatedAt"].clone())
-            .is_ok_and(|t| t.as_millisecond() == job.updated)
+        && let Some(title) = pull["title"].as_str()
+        && let Some(closed) = pull["closed"].as_bool()
     {
         let fields: Fields = serde_json::from_value(pull.clone())?;
-        store.repair_pull(&job, &fields.into()).await?;
+        let updated = serde_json::from_value(pull["updatedAt"].clone())?;
+        store
+            .repair_pull(&job, updated, &visible_line(title), closed, &fields.into())
+            .await?;
     }
     Ok(())
 }

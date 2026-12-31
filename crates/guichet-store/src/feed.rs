@@ -354,18 +354,25 @@ impl Store {
     pub async fn repair_pull(
         &self,
         job: &PullRepair,
+        updated: Timestamp,
+        title: &str,
+        closed: bool,
         data: &guichet_core::feed::Metadata,
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE activity_pulls SET metadata=?5, metadata_at=updated
-             WHERE repo=?1 AND number=?2 AND updated=?3 AND metadata_at IS NULL
+                "UPDATE activity_pulls SET metadata=?5, metadata_at=?6, updated=?6,
+               title=?7, closed=?8, comments=CASE WHEN updated=?6 THEN comments END
+             WHERE repo=?1 AND number=?2 AND updated=?3 AND metadata_at IS NULL AND ?6>=updated
              AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?4)",
                 job.repo,
                 job.number,
                 job.updated,
                 job.id,
-                serde_json::to_string(data)?
+                serde_json::to_string(data)?,
+                updated.as_millisecond(),
+                title,
+                closed
             )])
             .await?;
         Ok(())
@@ -735,7 +742,7 @@ mod tests {
             sql!("INSERT INTO feed_entries(repo,kind,number,updated,closed,title,metadata,metadata_at) VALUES
                     ('example/a','issue',1,?1,0,'First',NULL,NULL),
                     ('example/a','discussion',2,?1,0,'Second','{}',?1)",at),
-            sql!("INSERT INTO activity_pulls(repo,number,updated,closed,title) VALUES('example/a',3,?1,0,'Third')",at),
+            sql!("INSERT INTO activity_pulls(repo,number,updated,closed,title,comments) VALUES('example/a',3,?1,0,'Third',0)",at),
         ]);
         ready(db.batch(&batch)).unwrap();
         let store = ready(Store::open(Box::new(db))).unwrap();
@@ -759,10 +766,24 @@ mod tests {
                 .is_empty()
         };
         job.id = 8;
-        ready(store.repair_pull(&job, &data)).unwrap();
+        ready(store.repair_pull(&job, now, "Third", false, &data)).unwrap();
         assert!(!repaired());
         job.id = 7;
-        ready(store.repair_pull(&job, &data)).unwrap();
+        let later = now + jiff::SignedDuration::from_secs(20);
+        ready(store.repair_pull(
+            &job,
+            now - jiff::SignedDuration::from_secs(1),
+            "Old",
+            false,
+            &data,
+        ))
+        .unwrap();
+        assert!(!repaired());
+        ready(store.repair_pull(&job, later, "Revised", true, &data)).unwrap();
+        ready(store.repair_pull(&job, later, "Delayed", false, &data)).unwrap();
+        assert_eq!(ready(store.db.batch(&[sql!(
+            "SELECT 1 FROM activity_pulls WHERE updated=?1 AND title='Revised' AND closed AND comments IS NULL",later.as_millisecond()
+        )])).unwrap()[0].len(),1);
         assert!(repaired());
     }
 
