@@ -164,13 +164,23 @@ impl Store {
                   WHERE (excluded.seen IS NOT NULL AND seen IS NOT excluded.seen) OR updated<>excluded.updated
                      OR closed<>excluded.closed OR title<>excluded.title OR comments IS NOT excluded.comments",
                   scan.repo, scan.kind, serde_json::to_string(&rows)?, started, scan.attempted),
-            sql!("UPDATE feeds SET checked=?3,dirty=iif(dirty>?3-10000,dirty,NULL),
+            sql!("UPDATE feeds SET checked=?3,
                     started=iif(?5 IS NULL,NULL,?4),cursor=?5,total=?6,
                     failed=CASE WHEN ?7 THEN
                       (SELECT count(*) FROM feed_entries WHERE repo=?1 AND kind=?2 AND seen=?4)<>?6
                       ELSE 0 END
                   WHERE repo=?1 AND kind=?2 AND attempted=?3",
                   scan.repo, scan.kind, scan.attempted, started, cursor, total, finished),
+            // A positive dirty time comes from a webhook. Zero is a reader or
+            // the other list seeded alongside a wake. Count only a check that
+            // can retire the wake, using database time at save, not scan start.
+            sql!("UPDATE feed_catalog SET delivered=f.dirty,
+                    refreshed=CAST(round(unixepoch('subsec')*1000) AS INTEGER)
+                  FROM feeds f WHERE f.repo=?1 AND f.kind=?2 AND f.attempted=?3
+                  AND NOT f.failed AND f.dirty>0 AND f.dirty<=?3-10000",
+                  scan.repo, scan.kind, scan.attempted),
+            sql!("UPDATE feeds SET dirty=NULL WHERE repo=?1 AND kind=?2 AND attempted=?3
+                  AND NOT failed AND dirty<=?3-10000",scan.repo, scan.kind, scan.attempted),
             sql!("UPDATE feeds SET total=NULL WHERE repo=?1 AND kind=?2 AND attempted=?3 AND failed",
                   scan.repo, scan.kind, scan.attempted),
             sql!("UPDATE feeds SET reconciled=?3 WHERE repo=?1 AND kind=?2 AND attempted=?3 AND ?4 AND NOT failed",

@@ -243,6 +243,8 @@ impl Store {
             last_checked: Option<i64>,
             last_reconciled: Option<i64>,
             last_event_hour: Option<i64>,
+            delivered: Option<i64>,
+            refreshed: Option<i64>,
         }
         // Keep the unit a repository even if both lists have pending wakes and
         // a scan in progress. Unseeded repositories lack rows in feeds.
@@ -264,6 +266,8 @@ impl Store {
                min(oldest) AS oldest_scan_started, max(latest) AS last_checked,
                max(reconciled) FILTER (WHERE complete=2) AS last_reconciled,
                (SELECT checked FROM feed_catalog) AS catalog_checked,
+               (SELECT delivered FROM feed_catalog) AS delivered,
+               (SELECT refreshed FROM feed_catalog) AS refreshed,
                (SELECT failed_since FROM app_login) AS login_failed_since,
                (SELECT max(hour)*3600 FROM events WHERE name IN
                  ('issues','issue_comment','discussion','discussion_comment')) AS last_event_hour
@@ -293,6 +297,16 @@ impl Store {
                 .last_event_hour
                 .map(Timestamp::from_second)
                 .transpose()?,
+            webhook_refresh: match (row.delivered, row.refreshed) {
+                (Some(delivered), Some(refreshed)) if refreshed >= delivered => {
+                    Some(guichet_core::WebhookRefresh {
+                        delivered: Timestamp::from_millisecond(delivered)?,
+                        refreshed: Timestamp::from_millisecond(refreshed)?,
+                        latency_ms: refreshed - delivered,
+                    })
+                }
+                _ => None,
+            },
             queue_bound,
         })
     }
@@ -303,6 +317,54 @@ mod tests {
     use super::*;
     use crate::{Ring, ready};
     use jiff::SignedDuration;
+
+    #[test]
+    fn only_a_successful_check_after_the_settling_delay_records_latency() {
+        let store = Store::in_memory().unwrap();
+        let at = |s: i64| Timestamp::from_second(s + 100).unwrap();
+        let repo = "example/widget";
+        ready(store.catalog(&[(repo.into(), 1)], at(1))).unwrap();
+        let read = || {
+            ready(store.feed_status(at(200), false))
+                .unwrap()
+                .webhook_refresh
+        };
+        let scan = |s| {
+            ready(store.due_feeds(at(s), true))
+                .unwrap()
+                .into_iter()
+                .find(|scan| scan.kind == guichet_core::TopicKind::Issue)
+                .unwrap()
+        };
+        for time in [5, 10] {
+            ready(store.event(
+                "issues",
+                Some(&[Ring {
+                    repo: repo.into(),
+                    numbers: vec![1],
+                    pull_request: false,
+                    commit: None,
+                }]),
+                at(time),
+            ))
+            .unwrap();
+        }
+        ready(store.save_feed(&scan(15), &[], 0, Some(115000), None)).unwrap();
+        assert!(read().is_none());
+        let failed = scan(30);
+        ready(store.save_feed(&failed, &[], 1, Some(130000), None)).unwrap();
+        assert!(read().is_none());
+        let retry = scan(90);
+        ready(store.save_feed(&failed, &[], 0, Some(130000), None)).unwrap();
+        assert!(read().is_none());
+        ready(store.save_feed(&retry, &[], 0, Some(190000), None)).unwrap();
+        let sample = read().unwrap();
+        assert_eq!(sample.delivered, at(10));
+        assert_eq!(
+            sample.latency_ms,
+            sample.refreshed.as_millisecond() - at(10).as_millisecond()
+        );
+    }
 
     #[test]
     fn feed_progress_counts_each_repository_once() {
