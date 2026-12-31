@@ -39,7 +39,7 @@ stops, an end, so the history stays.
 - **Finished work ends a claim.** That is [a rule](#when-work-is-finished) about what is on GitHub.
 - **Age alone doesn't end a claim.** guichet can't see whether a session still runs. It shows how old
   the claim is, and `--take` hands the item over.
-- **Starting again begins a new claim.** If a session runs `guichet start` for what it already has, there
+- **Starting again begins a new claim.** If a session that guichet can tell apart runs `guichet start` for what it already has, there
   is more to do. So guichet ends its claim and begins another one in the same moment. What was
   finished before then doesn't end the new one.
 - **Otherwise, only its own session ends a claim,** unless `--force` is used. So a session that
@@ -58,7 +58,8 @@ that has happened for a day.
   to issues and discussions make no difference.
 - **An older answer counts too** if it is still the last word, and a pull request linked in it was merged or
   closed after the claim began. Then the claim was there to finish that pull request.
-- **What guichet can't tell keeps the claim:** if GitHub doesn't show it a linked pull request, if the
+- **What guichet can't tell keeps the claim:** if GitHub doesn't answer about a linked pull request or doesn't
+  show it, if it doesn't show what is linked in another repository, which could be one, if the
   answers have more than 10 links, or if there are so many comments that it hasn't read all since the
   claim began.
 - **A claim on a pull request** only ends this way when the pull request is closed.

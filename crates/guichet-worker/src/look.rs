@@ -229,7 +229,7 @@ async fn look(
     let place = thing.html_url.as_deref().and_then(Link::parse);
     let repo = place.map_or_else(|| at.repo.clone(), |place| place.repo);
     let (all, comments) = (comments.all, comments.words);
-    state.over = over::is_over(github, at, &repo, people, &comments, all, now).await?;
+    state.over = over::is_over(github, at, &repo, people, &comments, all, now).await;
     words.extend(comments);
     let mut all = all;
     if at.kind == "PullRequest" {
@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn a_claim_stays_while_its_work_can_go_on() {
         type Set = fn(&Claimed);
-        let cases: [(&str, Set); 10] = [
+        let cases: [(&str, Set); 13] = [
             ("nobody wrote", |_| {}),
             ("only others wrote", |it| it.write("someone", 2000, "+1")),
             ("the answer is older than the claim", |it| {
@@ -724,6 +724,20 @@ mod tests {
             ("GitHub doesn't show the pull request", |it| {
                 it.write("me", 2000, PULL)
             }),
+            ("a pull request in another repository can't be seen", |it| {
+                it.write("me", 2000, "example/other#8")
+            }),
+            ("GitHub doesn't answer about the pull request", |it| {
+                it.write("me", 2000, "GH-8");
+                it.world.answer("issues/8", "broken".into());
+            }),
+            (
+                "GitHub's answer about the pull request is unreadable",
+                |it| {
+                    it.write("me", 2000, "GH-8");
+                    it.world.answer("issues/8", "[".into());
+                },
+            ),
             ("someone wrote only now", |it| {
                 it.write("me", 2000, "Done");
                 it.write("someone", 9 * DAY, "Thanks");

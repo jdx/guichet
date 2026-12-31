@@ -25,7 +25,8 @@ about 30 minutes.
 A claim also ends by itself a day after its work is finished: you, or an agent with your account, have answered there,
 and every pull request linked in the answer is merged or closed. The day begins again when someone
 writes. [Work items](design-work-items.md#when-work-is-finished) has the details. If there is
-more to do after an answer, run `guichet start` again, so that the claim stays.
+more to do after an answer, run `guichet start` again, so that the claim stays. With `--agent NAME`, run
+`stop --force` for your own claim first.
 
 ## If the other work has stopped
 

@@ -8,7 +8,6 @@ use crate::work::follow;
 use guichet_core::Link;
 use guichet_github::GitHub;
 use guichet_store::Due;
-use jdx_err::{Result, WrapErr};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -43,17 +42,17 @@ pub(crate) async fn is_over(
     comments: &[Word],
     all: bool,
     now: Timestamp,
-) -> Result<bool> {
+) -> bool {
     let (true, Some(since)) = (may_be(at, now), at.claimed_at()) else {
-        return Ok(false);
+        return false;
     };
     let Some(last) = comments.iter().max_by_key(|word| word.at) else {
-        return Ok(false);
+        return false;
     };
     // One that is missing could link a pull request that is still open.
     let knows_all = all || comments.iter().any(|word| word.at < since);
     if !is_quiet(last.at, now) || !knows_all {
-        return Ok(false);
+        return false;
     }
     let mut answers: Vec<&Word> = comments
         .iter()
@@ -64,7 +63,7 @@ pub(crate) async fn is_over(
     let answered_before = answers.is_empty();
     if answered_before {
         if !people.is_me(last) {
-            return Ok(false);
+            return false;
         }
         answers.push(last);
     }
@@ -78,17 +77,17 @@ pub(crate) async fn is_over(
         }
     }
     if links.len() > MOST_LINKS {
-        return Ok(false);
+        return false;
     }
     let mut finished_since = false;
     for link in &links {
-        match look(github, link).await? {
+        match look(github, link).await {
             Pull::Closed(closed) if is_quiet(closed, now) => finished_since |= closed >= since,
-            Pull::Closed(_) | Pull::Open | Pull::Unknown => return Ok(false),
+            Pull::Closed(_) | Pull::Open | Pull::Unknown => return false,
             Pull::Other => {}
         }
     }
-    Ok(!answered_before || finished_since)
+    !answered_before || finished_since
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,40 +95,90 @@ struct Mention {
     /// In lower case.
     repo: String,
     number: u64,
-    /// The link says that it is a pull request.
-    pull: bool,
+    /// If GitHub doesn't show it, it could still be an open pull request. A bare `#7` in the
+    /// thread's own repository can't, because guichet can read that.
+    can_hide: bool,
 }
 
-/// The issues and pull requests that a comment in `repo` links, in any way that GitHub does.
+/// The issues and pull requests that a comment in `repo` links, in any way that GitHub does:
+/// `#7`, `GH-7`, `owner/repository#7` or an address. It rather finds too many.
 fn mentions(text: &str, repo: &str) -> Vec<Mention> {
-    let is_between = |c: char| c.is_whitespace() || "()[]{}<>\"'`,;*|\\".contains(c);
-    let words = text.split(is_between).filter_map(|word| {
-        let word = word.trim_start_matches(|c: char| c != '#' && !c.is_ascii_alphanumeric());
-        let word = word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-        let link = match word.strip_prefix('#') {
-            Some(number) => Link::parse(&format!("{repo}#{number}")),
-            None => Link::parse(word),
-        }?;
-        (!link.discussion).then(|| Mention {
-            repo: link.repo.to_lowercase(),
-            number: link.number,
-            pull: word.contains("/pull/"),
-        })
-    });
-    words.collect()
+    let mut found = Vec::new();
+    let mut rest = 0;
+    while let Some(start) = text[rest..].find(|c: char| c.is_ascii_digit()) {
+        let start = rest + start;
+        let digits = text[start..].bytes().take_while(u8::is_ascii_digit).count();
+        rest = start + digits;
+        if text[rest..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let Some((place, can_hide)) = place(&text[..start]) else {
+            continue;
+        };
+        let name = place.unwrap_or(repo);
+        if let Some(link) = Link::parse(&format!("{name}#{}", &text[start..rest])) {
+            found.push(Mention {
+                can_hide: can_hide || !name.eq_ignore_ascii_case(repo),
+                repo: link.repo.to_lowercase(),
+                number: link.number,
+            });
+        }
+    }
+    found
+}
+
+/// What the text before a number says about it: the repository, if it names one, and whether
+/// it says that this is a pull request. `None` if the number isn't a link.
+fn place(before: &str) -> Option<(Option<&str>, bool)> {
+    let last_word = |text: &'_ str| -> usize {
+        let is_between = |c: char| !c.is_ascii_alphanumeric() && !"-_./".contains(c);
+        let start = text.char_indices().rfind(|(_, c)| is_between(*c));
+        let word = start.map_or(0, |(at, c)| at + c.len_utf8());
+        // Such as `_` for italics, or the slashes of an address.
+        let inner = text[word..].find(|c: char| c.is_ascii_alphanumeric());
+        inner.map_or(text.len(), |inner| word + inner)
+    };
+    for (kind, is_pull) in [("/pull/", true), ("/issues/", false)] {
+        if let Some(address) = before.strip_suffix(kind) {
+            let address = &address[last_word(address)..];
+            let (host, name) = address.split_once('/')?;
+            let is_github = ["github.com", "www.github.com"]
+                .iter()
+                .any(|known| host.eq_ignore_ascii_case(known));
+            return is_github.then_some((Some(name), is_pull));
+        }
+    }
+    if let Some(name) = before.strip_suffix('#') {
+        // `&#39;` is a character.
+        if name.ends_with('&') {
+            return None;
+        }
+        let name = &name[last_word(name)..];
+        return match name.split('/').count() {
+            1 => Some((None, false)),
+            2 => Some((Some(name), false)),
+            _ => None,
+        };
+    }
+    let short = before
+        .len()
+        .checked_sub(3)
+        .and_then(|at| before.get(at..))?;
+    short.eq_ignore_ascii_case("gh-").then_some((None, false))
 }
 
 enum Pull {
     Open,
     /// Merged or not, at this time.
     Closed(Timestamp),
-    /// GitHub doesn't show it to guichet.
+    /// GitHub doesn't show it to guichet, or doesn't answer.
     Unknown,
     /// Not a pull request.
     Other,
 }
 
-async fn look(github: &impl GitHub, link: &Mention) -> Result<Pull> {
+/// This never fails, because what the look has found in the thread has to be saved anyway.
+async fn look(github: &impl GitHub, link: &Mention) -> Pull {
     #[derive(Deserialize)]
     struct Found {
         closed_at: Option<Timestamp>,
@@ -137,21 +186,22 @@ async fn look(github: &impl GitHub, link: &Mention) -> Result<Pull> {
     }
     // This tells what kind it is too.
     let path = format!("repos/{}/issues/{}", link.repo, link.number);
-    let res = follow(github, &path, None).await?;
-    Ok(match res.status {
-        200 => {
-            let found: Found =
-                serde_json::from_str(&res.body).wrap_err("GitHub's answer is unreadable")?;
-            match (found.pull_request, found.closed_at) {
+    let Ok(res) = follow(github, &path, None).await else {
+        return Pull::Unknown;
+    };
+    match res.status {
+        200 => match serde_json::from_str::<Found>(&res.body) {
+            Ok(found) => match (found.pull_request, found.closed_at) {
                 (None, _) => Pull::Other,
                 (Some(_), Some(closed)) => Pull::Closed(closed),
                 (Some(_), None) => Pull::Open,
-            }
-        }
+            },
+            Err(_) => Pull::Unknown,
+        },
         // `#7` can be a discussion, or no link at all.
-        404 | 410 if !link.pull => Pull::Other,
+        404 | 410 if !link.can_hide => Pull::Other,
         _ => Pull::Unknown,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -160,25 +210,42 @@ mod tests {
 
     #[test]
     fn finds_the_links_in_a_comment() {
-        let text = "See https://github.com/example/widget/pull/8, \
-            [this](https://github.com/Example/Other/pull/9/files#r1) and **#10**.\n\
-            _https://github.com/example/widget/pull/11_ (example/other#12) <https://github.com/example/widget/issues/13>\n\
-            Not https://github.com/example/widget/discussions/14, #fff, # 15 or C#.";
-        let found: Vec<_> = mentions(text, "example/widget")
-            .into_iter()
-            .map(|m| (m.repo, m.number, m.pull))
-            .collect();
-        let link = |name: &str, number, pull| (format!("example/{name}"), number, pull);
-        assert_eq!(
-            found,
-            [
-                link("widget", 8, true),
-                link("other", 9, true),
-                link("widget", 10, false),
-                link("widget", 11, true),
-                link("other", 12, false),
-                link("widget", 13, false),
-            ]
-        );
+        let own = |number, can_hide| Some(("example/widget", number, can_hide));
+        for (text, expected) in [
+            ("https://github.com/example/widget/pull/8, ", own(8, true)),
+            (
+                "[x](https://www.github.com/Example/Widget/pull/8/files#r1)",
+                own(8, true),
+            ),
+            ("_https://github.com/example/widget/pull/8_", own(8, true)),
+            (
+                "See:https://github.com/example/widget/pull/8#issuecomment-9",
+                own(8, true),
+            ),
+            ("https://github.com/example/widget/issues/8", own(8, false)),
+            ("**#8**.", own(8, false)),
+            ("fixed:#8", own(8, false)),
+            ("Fixed in GH-8", own(8, false)),
+            ("gh-8", own(8, false)),
+            ("example/widget#8", own(8, false)),
+            ("(_example/other#8_)", Some(("example/other", 8, true))),
+            ("é#8é", own(8, false)),
+            ("https://github.com/example/widget/discussions/8", None),
+            ("https://example.com/example/widget/pull/8", None),
+            ("https://example.com/a/b/c#8", None),
+            ("&#39;", None),
+            ("#8ff and # 8, 8 or v1.8", None),
+            ("#99999999999999999999999", None),
+        ] {
+            let found: Vec<_> = mentions(text, "example/widget")
+                .into_iter()
+                .map(|m| (m.repo, m.number, m.can_hide))
+                .collect();
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(repo, number, hide)| (repo.to_string(), number, hide))
+                .collect();
+            assert_eq!(found, expected, "{text}");
+        }
     }
 }

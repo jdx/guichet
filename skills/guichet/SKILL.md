@@ -37,8 +37,8 @@ claim too, within about 30 minutes.
 
 If you don't run `stop`, a claim on an issue or discussion ends by itself a day after the user's
 account has answered there and every pull request linked in the answer is merged or closed. So if
-you go on after an answer, run `start` again before you do. It says `is already yours`, and the
-claim stays.
+you go on after an answer, run `start` again before you do. In Claude Code and Codex, it says
+`is already yours`, and the claim stays. With `--agent NAME`, end your own claim first, as above.
 
 `guichet list` shows everything that is claimed, and by whom.
 
