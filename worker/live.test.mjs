@@ -115,6 +115,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector("#detail button").disabled'), true);
   });
 
+  test("Enter follows the selected match and a filtered dismissal keeps Undo", async (t) => {
+    const { tab: { run, until } } = await visit(t, many(2));
+    await run(`document.querySelector("#w2 .inspect").click();
+      const search = document.getElementById("filter");
+      search.focus();
+      search.value = "widget";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+    assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
+    await run('document.querySelector("#w2 button").click()');
+    await until('document.querySelector("#w2.gone button")?.checkVisibility()');
+    assert.equal(await run('document.querySelector("#w2 button").textContent'), "Undo");
+  });
+
   test("an update keeps what is open and where the user is", async (t) => {
     const world = await visit(t, many(20));
     const { run, until } = world.tab;

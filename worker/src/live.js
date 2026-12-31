@@ -199,7 +199,7 @@ function workspace() {
       if (fold.matches("details") && (!secondary || query)) fold.open = true;
     }
     for (const row of group.querySelectorAll(".row, li")) {
-      row.hidden = !!query && !row.textContent.toLowerCase().includes(query);
+      row.hidden = !!query && !`${row.textContent} ${row.dataset.search ?? ""}`.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
       const button = row.querySelector(".inspect");
@@ -246,7 +246,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.target === filter) {
-    if (event.key === "Enter") choices[0]?.parentElement.querySelector("a").focus();
+    if (event.key === "Enter") get("lists").querySelector(".selected a")?.focus();
     return;
   }
   if (event.key === "/") {
