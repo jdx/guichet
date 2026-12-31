@@ -35,6 +35,31 @@ Sure: yes
 
 [The page](page.md) shows this without a command, except for the number of work items.
 
+## Repository feeds
+
+With a GitHub App, `guichet status` also shows how far the Worker has read through
+the issues and discussions of the public repositories in its saved catalog.
+`guichet status --json` puts these numbers and timestamps under `feeds`.
+
+- **Backfilled** counts repositories where both lists have had a complete scan.
+- **Pending** counts each repository once if it still needs a first scan, has a
+  refresh waiting or underway, had a failure, or has a list due for its 12-hour
+  check. A backfilled repository can be pending again. The failed count is part
+  of this total. **Oldest scan** dates the oldest unfinished scan that has started.
+- **Catalog** shows the last successful repository discovery. It's overdue after
+  20 minutes or if it hasn't succeeded yet. An ongoing App login failure is shown
+  separately.
+- **Last check** dates the latest successful page read. **Last full** shows the
+  most recent point through which both lists of any one repository were scanned.
+  Other repositories can be further behind.
+- **Last event** gives the UTC hour of the latest recorded issue, discussion or
+  related comment event. This includes comments on pull requests.
+- **Queue** says whether the Worker has a producer binding. It can't tell whether
+  a consumer is running or messages are being delivered. Scheduled checks also
+  pick up pending refreshes.
+
+`Sure` and the exit code still refer only to personal notifications.
+
 ## Events
 
 If [GitHub sends events](start.md#events), `guichet status` counts those of the last 24 hours, up
@@ -47,7 +72,8 @@ Events          1280 in the last 24 hours
   pull_request                79
 ```
 
-They only say that a pull request has changed. No notification depends on them, so they don't count
+Events can trigger refreshes of pull requests, issues and discussions.
+No notification depends on them, so they don't count
 for `Sure`. An unreadable event is one that guichet didn't understand. GitHub shows it as failed on
 the app's page, under **Advanced**.
 
