@@ -29,18 +29,18 @@ impl Store {
         Ok(())
     }
 
-    pub async fn workflow_failures(&self, now: Timestamp) -> Result<Vec<Row>> {
-        let mut rows = self
-            .db
-            .batch(&[sql!(
-                "SELECT repo,name,run,attempt,updated FROM workflow_results
-             WHERE failed=1 AND updated>=?1
-             AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?2 AND dirty IS NULL)
-             ORDER BY updated DESC,run DESC",
-                now.as_second() - 7 * 86400,
-                now.as_millisecond() - 86400000
-            )])
-            .await?;
-        Ok(rows.remove(0))
+    /// None when recent failures cannot safely be shown until the next catalog refresh.
+    pub async fn workflow_failures(&self, now: Timestamp) -> Result<Option<Vec<Row>>> {
+        let since = now.as_second() - 7 * 86400;
+        let fresh = now.as_millisecond() - 86_400_000;
+        let mut rows=self.db.batch(&[
+            sql!("SELECT 1 FROM feed_catalog WHERE (checked IS NULL OR checked<?2 OR dirty IS NOT NULL)
+                  AND EXISTS(SELECT 1 FROM workflow_results WHERE failed=1 AND updated>=?1)",since,fresh),
+            sql!("SELECT repo,name,run,attempt,updated FROM workflow_results
+                  WHERE failed=1 AND updated>=?1
+                  AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?2 AND dirty IS NULL)
+                  ORDER BY updated DESC,run DESC",since,fresh)
+        ]).await?;
+        Ok(if rows[0].is_empty() { rows.pop() } else { None })
     }
 }

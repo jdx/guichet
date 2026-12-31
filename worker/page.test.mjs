@@ -15,6 +15,12 @@ const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => 
 const part = (page, id) => page.slice(page.indexOf(`id="${id}"`)).split(/<div class="row|<\/section>/)[0];
 const text = (page) => page.replace(/<[^>]+>/g, "|").replaceAll("&#39;", "'");
 
+test("checking repository access cannot look like an empty inbox", () => {
+  const page = html(row({ failures: null }));
+  assert.match(page, /Failed workflows are hidden/);
+  assert.doesNotMatch(headline(page), /Nothing needs you/);
+});
+
 test("a fresh report without doubts is sure", () => {
   assert.deepEqual([doubts(row(), NOW), holes(row(), NOW)], [[], []]);
   const page = html(row());

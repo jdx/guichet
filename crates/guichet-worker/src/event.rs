@@ -377,7 +377,7 @@ mod tests {
               "updated_at":now}});
         let send =
             |body: &Value| ready(take(&store, "workflow_run", &body.to_string(), now)).unwrap();
-        let failures = || ready(store.workflow_failures(now)).unwrap();
+        let failures = || ready(store.workflow_failures(now)).unwrap().unwrap();
         send(&body);
         ready(store.catalog(&[("example/widget".into(), 1)], now)).unwrap();
         assert!(failures().is_empty());
@@ -409,6 +409,8 @@ mod tests {
         body["workflow_run"]["conclusion"] = json!("timed_out");
         send(&body);
         assert_eq!(failures().len(), 1);
+        ready(take(&store, "installation_repositories", "{}", now)).unwrap();
+        assert!(ready(store.workflow_failures(now)).unwrap().is_none());
         ready(store.catalog(
             &[("example/widget".into(), 2)],
             Timestamp::from_second(1).unwrap(),
