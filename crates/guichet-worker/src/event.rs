@@ -39,6 +39,20 @@ struct Pull {
     updated_at: Option<Timestamp>,
     comments: Option<u64>,
     review_comments: Option<u64>,
+    user: Option<User>,
+    labels: Option<Vec<Label>>,
+    assignees: Option<Vec<User>>,
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
+    r#type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +253,22 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
             Some((
                 repo.id,
                 guichet_core::feed::Entry {
+                    metadata: Some(guichet_core::feed::Metadata {
+                        author: pull.user.as_ref().map(|u| u.login.clone()),
+                        bot: pull
+                            .user
+                            .as_ref()
+                            .and_then(|u| u.r#type.as_ref())
+                            .map(|t| t == "Bot"),
+                        labels: pull
+                            .labels
+                            .as_ref()
+                            .map(|ls| ls.iter().map(|l| l.name.clone()).collect()),
+                        assignees: pull
+                            .assignees
+                            .as_ref()
+                            .map(|us| us.iter().map(|u| u.login.clone()).collect()),
+                    }),
                     repo: repo.full_name.to_ascii_lowercase(),
                     number: pull.number,
                     title: guichet_core::visible_line(pull.title.as_ref()?),

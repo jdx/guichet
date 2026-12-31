@@ -1,7 +1,7 @@
 //! The app reads summaries for selected repositories. Webhooks only wake the reader.
 use guichet_core::{
     Link, TopicKind,
-    feed::{Entry, Feed, FeedRequest},
+    feed::{Entry, Feed, FeedRequest, Metadata},
     visible_line,
 };
 use guichet_github::GitHub;
@@ -12,6 +12,24 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub async fn answer(store: &Store, mut request: FeedRequest, now: Timestamp) -> Result<Feed> {
+    let f = &request.filters;
+    if request.repo.is_some() && f.repository.is_some() {
+        bail!("choose a repository argument or a repository filter");
+    }
+    if let Some(repo) = &f.repository {
+        let repo = repo.strip_prefix('!').unwrap_or(repo).to_ascii_lowercase();
+        if Link::parse(&format!("{repo}#1")).is_none_or(|link| link.repo != repo) {
+            bail!("use owner/repository or !owner/repository");
+        }
+    }
+    for filter in [&f.author, &f.label, &f.assignee].into_iter().flatten() {
+        if filter.trim_start_matches('!').trim().is_empty() || filter.len() > 512 {
+            bail!("a filter needs a name and must fit in 512 bytes");
+        }
+    }
+    if !matches!(f.bot.as_deref(), None | Some("all" | "only" | "exclude")) {
+        bail!("use bot all, only or exclude");
+    }
     if let Some(kind) = &request.kind
         && (request.repo.is_some()
             || !matches!(
@@ -71,6 +89,37 @@ struct Node {
     title: String,
     closed: bool,
     comments: Comments,
+    author: Option<Author>,
+    labels: Option<Names>,
+    assignees: Option<Names>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: String,
+    #[serde(rename = "__typename")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct Names {
+    nodes: Vec<Option<Name>>,
+    #[serde(rename = "totalCount")]
+    count: usize,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+}
+
+impl Names {
+    fn complete(self) -> Option<Vec<String>> {
+        if self.nodes.len() != self.count {
+            return None;
+        }
+        self.nodes.into_iter().map(|n| n.map(|n| n.name)).collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,10 +141,14 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
         TopicKind::Issue => ("issues", "hasIssuesEnabled"),
         TopicKind::Discussion => ("discussions", "hasDiscussionsEnabled"),
     };
+    let mut fields = "number updatedAt title closed comments(first:1){totalCount} author{login __typename} labels(first:20){totalCount nodes{name}}".to_string();
+    if matches!(scan.kind, TopicKind::Issue) {
+        fields.push_str(" assignees(first:20){totalCount nodes{name:login}}");
+    }
     // While paging through older items, refresh the front too.
     let latest = if scan.cursor.is_some() {
         format!(
-            "latest:{field}(first:100,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{number updatedAt title closed comments(first:1){{totalCount}}}}}}"
+            "latest:{field}(first:100,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{fields}}}}}"
         )
     } else {
         String::new()
@@ -104,7 +157,7 @@ async fn read(github: &impl GitHub, scan: &Scan) -> Result<Read> {
         "query($owner:String!,$name:String!,$after:String){{
         repository(owner:$owner,name:$name){{isPrivate nameWithOwner enabled:{enabled}
         page:{field}(first:100,after:$after,orderBy:{{field:UPDATED_AT,direction:DESC}}){{
-        totalCount pageInfo{{hasNextPage endCursor}} nodes{{number updatedAt title closed comments(first:1){{totalCount}}}}}}
+        totalCount pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}
         {latest}}}}}"
     );
     let body = json!({"query":query,"variables":{"owner":owner,"name":name,"after":scan.cursor}});
@@ -204,6 +257,12 @@ async fn update(github: &impl GitHub, store: &Store, scan: &Scan) -> Result<()> 
         .into_iter()
         .chain(latest)
         .map(|node| Entry {
+            metadata: Some(Metadata {
+                bot: node.author.as_ref().map(|a| a.kind == "Bot"),
+                author: node.author.map(|a| a.login),
+                labels: node.labels.and_then(Names::complete),
+                assignees: node.assignees.and_then(Names::complete),
+            }),
             repo: scan.repo.clone(),
             comments: Some(node.comments.count),
             kind: scan.kind.into(),

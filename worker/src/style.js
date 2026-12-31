@@ -156,6 +156,9 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
 .filters { margin-bottom: 1rem; align-items: end; }
 .filters label { display: grid; gap: .25rem; font-weight: 550; font-size: .82rem; }
 .filters input { font-weight: 400; width: 100%; }
+.more-filters { flex: 1 0 100%; min-width: 0; }
+.more-filters summary { cursor: pointer; font-weight: 550; font-size: .85rem; }
+.more-filters > div { display: flex; flex-wrap: wrap; gap: .6rem; }
 .filters label:first-child { flex: 1 1 15rem; }
 .filters select { font: inherit; background: var(--page); color: var(--ink); padding: .45rem; border: 1px solid var(--line); border-radius: 6px; }
 .views, #saved-views, #save-view { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }

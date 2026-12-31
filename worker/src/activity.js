@@ -45,13 +45,37 @@ export async function activity(params, timeZone, read) {
     `<option value="${value}"${kind === value ? " selected" : ""}>${label}</option>`).join("");
   const options = [...STATES].map(([value, label]) =>
     `<option value="${value}"${state === value ? " selected" : ""}>${label}</option>`).join("");
+  const fields = [["repository", "Repository", "owner/repo"], ["author", "Author", "Login"],
+    ["label", "Label", "Exact name"], ["assignee", "Assignee", "Login"]];
+  const extra = {};
+  const bot = params.get("bot") || "all";
+  if (bot !== "all") extra.bot = bot;
+  const inputs = fields.map(([key, label, hint]) => {
+    const value = params.get(key)?.trim() ?? "";
+    if (value) extra[key] = value;
+    return `<label>${label}<input name="${key}" placeholder="${hint}" value="${escape(value)}" maxlength="512"></label>`;
+  }).join("");
   const form = `<form class="filters" action="/activity">
     <label>Title<input type="search" name="search" value="${escape(search ?? "")}" placeholder="Search activity"></label>
     <label>Owner<input name="owner" pattern="\\s*[A-Za-z0-9\\-]*\\s*" value="${escape(owner ?? "")}" placeholder="All owners"></label>
     <label>Updated since (UTC)<input name="since" type="date" value="${escape(since ?? "")}"></label>
     <label>Kind<select name="kind">${kinds}</select></label>
     <label>State<select name="state">${options}</select></label>
+    <details class="more-filters"${Object.keys(extra).length ? " open" : ""}>
+      <summary>More filters</summary>
+      <p class="note">Prefix a name with ! to exclude it. Only entries with known filter data can match.</p>
+      <div>${inputs}<label>Bot authors<select name="bot">
+        <option value="all">All authors</option>
+        <option value="only"${bot === "only" ? " selected" : ""}>Only bots</option>
+        <option value="exclude"${bot === "exclude" ? " selected" : ""}>Exclude bots</option>
+      </select></label></div>
+    </details>
     <button class="main">Apply</button></form>`;
+  if (!["only", "exclude", "all"].includes(bot)
+      || Object.values(extra).some(v => !v.replace(/^!+/, "").trim() || new TextEncoder().encode(v).length > 512)
+      || (extra.repository && !/^!?[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(extra.repository))) {
+    return send(400, '<p class="doubt">Check the repository (owner/repo), filter names and bot setting. Each filter needs 1 to 512 bytes.</p>');
+  }
   if (!KINDS.has(kind) || !STATES.has(state) || (since && !validDate(since))) {
     return send(400, '<p class="doubt">Check the kind, state and start date.</p>');
   }
@@ -66,7 +90,7 @@ export async function activity(params, timeZone, read) {
   }
   let feed;
   try {
-    feed = await read({ kind, owner, search, since: since && `${since}T00:00:00Z`, after,
+    feed = await read({ ...extra, kind, owner, search, since: since && `${since}T00:00:00Z`, after,
       open: state === "open", unanswered: state === "unanswered" });
   } catch (error) {
     return send(503, `<p class="doubt">Unable to load activity. ${escape(error?.message ?? error)}</p>`);
@@ -76,6 +100,7 @@ export async function activity(params, timeZone, read) {
   const checked = feed.checked ? ` · Oldest check ${date.format(new Date(feed.checked))}` : "";
   const coverage = `<p class="note">${included} of ${repositories} repositories included${checked}</p>`;
   const warning = [
+    feed.missing_metadata ? `Skipped ${feed.missing_metadata} entries on this page with missing filter data.` : "",
     feed.scanning || included < repositories ? "Coverage is incomplete. Some activity may be missing." : "",
     freshness && included < repositories
       ? `Excluded ${freshness.failed} with failed checks, ${freshness.expired} older than 24 hours, ${freshness.unchecked} awaiting initial checks.` : "",
@@ -95,7 +120,7 @@ export async function activity(params, timeZone, read) {
       <span class="meta"><span class="kind${closed ? " closed" : ""}">${label}</span> · ${escape(repo)}#${number}${count}</span>
       <time class="meta" datetime="${escape(updated)}">${date.format(new Date(updated))}</time></li>`;
   });
-  const more = new URLSearchParams({ kind, state });
+  const more = new URLSearchParams({ kind, state, ...extra });
   if (owner) more.set("owner", owner);
   if (search) more.set("search", search);
   if (since) more.set("since", since);

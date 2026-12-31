@@ -931,6 +931,21 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
+    /// Filter cached results by owner/repository. Prefix with ! to exclude
+    #[usage(long)]
+    repository: Option<String>,
+    /// Filter by author login. Prefix with ! to exclude
+    #[usage(long)]
+    author: Option<String>,
+    /// Filter by assignee login. Prefix with ! to exclude
+    #[usage(long)]
+    assignee: Option<String>,
+    /// Filter by exact label name. Prefix with ! to exclude
+    #[usage(long)]
+    label: Option<String>,
+    /// Filter by bot authorship: only, exclude or all
+    #[usage(long)]
+    bot: Option<String>,
     /// Apply unanswered, discussions, failures or a named filter from views.toml across repositories
     #[usage(long, value_name = "NAME")]
     view: Option<String>,
@@ -970,6 +985,12 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         }
         let view = crate::config::FeedView::load(name)?;
         args.kind = args.kind.or(view.kind);
+        args.repository = args.repository.or(view.repository);
+        args.author = args.author.or(view.author);
+        args.assignee = args.assignee.or(view.assignee);
+        args.label = args.label.or(view.label);
+        args.bot = args.bot.or(view.bot);
+
         args.owner = args.owner.or(view.owner);
         args.search = args.search.or(view.search);
         args.since = args.since.or(view.since);
@@ -985,6 +1006,13 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         _ => since(args.since)?,
     };
     let request = FeedRequest {
+        filters: guichet_core::feed::Filters {
+            repository: args.repository,
+            author: args.author,
+            assignee: args.assignee,
+            label: args.label,
+            bot: args.bot,
+        },
         kind: args.kind,
         repo: args.repo,
         owner: args.owner,
@@ -995,12 +1023,19 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         after: args.after,
     };
     let feed: Feed = client()?.post("feed", &request)?;
-    if request.kind != feed.kind {
+    if request.kind != feed.kind
+        || (request.filters != Default::default() && feed.missing_metadata.is_none())
+    {
         bail!("the Worker does not support this activity filter");
     }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&feed)?);
         return Ok(());
+    }
+    if let Some(n) = feed.missing_metadata
+        && n > 0
+    {
+        println!("Skipped {n} entries on this page with missing filter data.");
     }
     if matches!(
         feed.kind.as_deref(),

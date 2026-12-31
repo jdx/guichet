@@ -27,7 +27,12 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     assert.equal(authorization, "Bearer feed-app");
     const { query } = await new Response(request).json();
     const issue = query.includes("page:issues(");
-    const nodes = [{ number: issue ? 1 : 2, title, comments: { totalCount: 0 }, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
+    assert.match(query, /author\{login __typename\}/);
+    assert.equal(query.includes("assignees("), issue);
+    const nodes = [{ author: { login: issue ? "Alex" : "robot", __typename: issue ? "User" : "Bot" },
+      labels: { totalCount: 1, nodes: [{ name: issue ? "Good First Issue" : "tips" }] },
+      assignees: issue ? { totalCount: 1, nodes: [{ name: "Sam" }] } : undefined,
+      number: issue ? 1 : 2, title, comments: { totalCount: 0 }, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
     const page = { totalCount: 1, nodes, pageInfo: { hasNextPage: false } };
     return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } },
       { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4031", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) }];
@@ -151,17 +156,18 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     const body = JSON.stringify({ action: review ? "submitted" : "opened", review,
       repository: { id, full_name: "example/widget", private: hidden },
       ...(name === "issue_comment" ? { issue: { number: 7, pull_request: {}, updated_at: new Date(sent - age) } } :
-        { pull_request: { number: 7, state, updated_at: new Date(sent - age), title, comments: 0, review_comments: 0 } }) });
+        { pull_request: { number: 7, state, updated_at: new Date(sent - age), title, user: { login: "robot", type: "Bot" }, labels: [{ name: "fix" }], assignees: [], comments: 0, review_comments: 0 } }) });
     const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
     const response = await fetch(`${url}/events`, {
       method: "POST", body, headers: { "x-github-event": name, "x-hub-signature-256": `sha256=${signature}` },
     });
     assert.equal(response.status, 204);
   };
-  const timeline = async (filters) => (await (await fetch(`${url}/feed`, {
+  const result = async (filters) => (await (await fetch(`${url}/feed`, {
     method: "POST", headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` },
     body: JSON.stringify({ kind: "all", ...filters }),
-  })).json()).entries;
+  })).json());
+  const timeline = async filters => (await result(filters)).entries;
   await pull("First comment", 90000, 1000, false, "open", "issue_comment");
   await pull("Delayed opening", 95000);
   assert.deepEqual(await timeline({ kind: "pull_request", unanswered: true }), []);
@@ -172,6 +178,14 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.deepEqual((await timeline()).map(e => e.kind), ["workflow", "pull_request", "discussion", "issue"]);
   assert.deepEqual((await timeline({ kind: "pull_request", open: true, search: "BUILD" })).map(e => e.title), ["Fix <build>"]);
   assert.deepEqual(await timeline({ owner: "elsewhere" }), []);
+  assert.deepEqual((await timeline({ repository: "Example/Widget", author: "alex", label: "good first issue", assignee: "sam", bot: "exclude" })).map(e => e.kind), ["issue"]);
+  assert.deepEqual(await timeline({ repository: "!example/widget" }), []);
+  assert.deepEqual((await timeline({ bot: "only", label: "!fix" })).map(e => e.kind), ["discussion"]);
+  assert.deepEqual((await timeline({ bot: "only", assignee: "!Sam" })).map(e => e.kind), ["pull_request"]);
+  assert.deepEqual((await timeline({ author: "!robot" })).map(e => e.kind), ["issue"]);
+  assert.equal((await result({ bot: "exclude" })).missing_metadata, 1);
+  assert.equal((await result({ assignee: "!Sam" })).missing_metadata, 2);
+  assert.match(await (await fetch(`${url}/activity?bot=exclude`)).text(), /Skipped 1 entries/);
   const activity = await (await fetch(`${url}/activity`)).text();
   assert.match(activity, /example\/widget\/pull\/7/);
   assert.match(activity, /example\/widget\/actions\/runs\/987/);

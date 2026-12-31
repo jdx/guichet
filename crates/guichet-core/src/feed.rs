@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeedRequest {
+    #[serde(flatten)]
+    pub filters: Filters,
     pub repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -19,6 +21,9 @@ pub struct FeedRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Feed {
+    /// Absent on Workers predating metadata filters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_metadata: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     pub checked: Option<Timestamp>,
@@ -53,6 +58,8 @@ pub struct Freshness {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Metadata>,
     pub repo: String,
     pub kind: EntryKind,
     pub number: u64,
@@ -88,6 +95,76 @@ impl EntryKind {
             Self::Discussion => "discussion",
             Self::PullRequest => "pull_request",
             Self::Workflow => "workflow",
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Filters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+}
+
+/// Missing fields are unknown, including lists that didn't fit on one page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Metadata {
+    pub author: Option<String>,
+    pub bot: Option<bool>,
+    pub labels: Option<Vec<String>>,
+    pub assignees: Option<Vec<String>>,
+}
+
+impl Filters {
+    /// A known mismatch wins over missing data from a different filter.
+    pub fn matches(&self, repo: &str, metadata: Option<&Metadata>) -> Option<bool> {
+        let test = |filter: Option<&str>, values: Option<&[String]>| {
+            let Some(filter) = filter else {
+                return Some(true);
+            };
+            let value = filter.strip_prefix('!').unwrap_or(filter);
+            Some(values?.iter().any(|v| v.eq_ignore_ascii_case(value)) != filter.starts_with('!'))
+        };
+        let author = metadata
+            .and_then(|m| m.author.as_ref())
+            .map(std::slice::from_ref);
+        let results = [
+            self.repository.as_deref().map_or(Some(true), |f| {
+                Some(
+                    repo.eq_ignore_ascii_case(f.strip_prefix('!').unwrap_or(f))
+                        != f.starts_with('!'),
+                )
+            }),
+            test(self.author.as_deref(), author),
+            test(
+                self.label.as_deref(),
+                metadata.and_then(|m| m.labels.as_deref()),
+            ),
+            test(
+                self.assignee.as_deref(),
+                metadata.and_then(|m| m.assignees.as_deref()),
+            ),
+            match self.bot.as_deref() {
+                None | Some("all") => Some(true),
+                filter => metadata
+                    .and_then(|m| m.bot)
+                    .map(|bot| bot == (filter == Some("only"))),
+            },
+        ];
+        if results.contains(&Some(false)) {
+            Some(false)
+        } else if results.contains(&None) {
+            None
+        } else {
+            Some(true)
         }
     }
 }

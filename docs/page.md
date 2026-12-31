@@ -299,6 +299,11 @@ a notification. It shows how many repositories are included and warns about
 incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
+Open **More filters** to select a repository, author, label, assignee or
+bot authorship. For example, use `!example/widget` to hide one repository.
+Saved views remember these choices. The page counts entries skipped because
+a [requested field](start.md#repository-feeds) is unknown.
+
 Use the shortcuts for unanswered issues, discussions updated today or in the
 previous six UTC days, and failed workflows. To save a combination, set the
 filters, enter a name and choose **Save view**. The link always opens the

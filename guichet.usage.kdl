@@ -22,6 +22,21 @@ It comes back when someone writes there again. Agents: only do this when the use
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
 cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
+    flag --repository help="Filter cached results by owner/repository. Prefix with ! to exclude" {
+        arg <REPOSITORY>
+    }
+    flag --author help="Filter by author login. Prefix with ! to exclude" {
+        arg <AUTHOR>
+    }
+    flag --assignee help="Filter by assignee login. Prefix with ! to exclude" {
+        arg <ASSIGNEE>
+    }
+    flag --label help="Filter by exact label name. Prefix with ! to exclude" {
+        arg <LABEL>
+    }
+    flag --bot help="Filter by bot authorship: only, exclude or all" {
+        arg <BOT>
+    }
     flag --view help="Apply unanswered, discussions, failures or a named filter from views.toml across repositories" {
         arg <NAME>
     }

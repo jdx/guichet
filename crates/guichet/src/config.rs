@@ -87,6 +87,11 @@ fn is_token(text: &str) -> bool {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FeedView {
+    pub repository: Option<String>,
+    pub author: Option<String>,
+    pub assignee: Option<String>,
+    pub label: Option<String>,
+    pub bot: Option<String>,
     pub kind: Option<String>,
     pub owner: Option<String>,
     pub search: Option<String>,

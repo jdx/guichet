@@ -130,7 +130,7 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 describe("in a browser", { concurrency: true, skip }, () => {
   test("saved views reopen the latest page with just the filters", async (t) => {
     const { origin } = await visit(t, []);
-    const tab = await browser.tab(origin + "/activity?owner=example&kind=discussion&after=1.1.issue.example/widget");
+    const tab = await browser.tab(origin + "/activity?owner=example&kind=discussion&label=%21help&bot=exclude&after=1.1.issue.example/widget");
     await tab.until('!document.querySelector("#save-view").hidden');
     await tab.run('document.querySelector("[name=owner]").value = " example "');
     assert.ok(await tab.run('document.querySelector(".filters").checkValidity()'));
@@ -142,7 +142,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { run, until } = await browser.tab(origin + "/activity", { width: 375, height: 810 });
     await until('!!document.querySelector("#saved-views a")');
     assert.equal(await run('document.querySelector("#saved-views a").textContent'), "<img> & friends");
-    assert.equal(await run('document.querySelector("#saved-views a").search'), "?owner=example&kind=discussion");
+    assert.equal(await run('document.querySelector("#saved-views a").search'), "?owner=example&kind=discussion&label=%21help&bot=exclude");
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
     await run('document.querySelector("#saved-views button").click()');
     await tab.until('!document.querySelector("#saved-views a")');
