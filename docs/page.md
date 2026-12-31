@@ -195,4 +195,4 @@ incomplete scans and older data.
 Search by title, limit the results to an owner, or choose a start date in UTC.
 **Open without comments** counts comments by anyone, including bots and the
 author. Select a title to read the conversation on GitHub. **Older activity**
-keeps the filters. Reload the page to see newer activity.
+keeps the filters. Select **Apply** to see the latest matches again.

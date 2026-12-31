@@ -4,6 +4,18 @@ import { escape, respond, whole } from "./page.js";
 
 const STATES = new Map([["all", "All states"], ["open", "Open"], ["unanswered", "Open without comments"]]);
 
+function validDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+// The aggregate cursor includes the repository, which may itself contain dots.
+function validCursor(value) {
+  const match = /^(-?\d+)\.(\d+)\.(issue|discussion)\.[a-z0-9-]+\/[a-z0-9_.-]+$/i.exec(value);
+  return match && Number.isSafeInteger(Number(match[1])) && Number.isSafeInteger(Number(match[2]));
+}
+
 export async function activity(params, timeZone, read) {
   const nonce = crypto.randomUUID();
   const title = "Repository activity";
@@ -23,8 +35,17 @@ export async function activity(params, timeZone, read) {
     <label>Updated since (UTC)<input name="since" type="date" value="${escape(since ?? "")}"></label>
     <label>State<select name="state">${options}</select></label>
     <button class="main">Apply</button></form>`;
-  if (!STATES.has(state) || (since && !/^\d{4}-\d{2}-\d{2}$/.test(since))) {
+  if (!STATES.has(state) || (since && !validDate(since))) {
     return send(400, '<p class="doubt">Check the state and start date.</p>');
+  }
+  if (owner && !/^[a-z0-9-]+$/i.test(owner)) {
+    return send(400, '<p class="doubt">Enter a GitHub owner without an @ or repository name.</p>');
+  }
+  if (search && new TextEncoder().encode(search).length > 512) {
+    return send(400, '<p class="doubt">Shorten the title search to 512 bytes or less.</p>');
+  }
+  if (after && !validCursor(after)) {
+    return send(400, '<p class="doubt">Invalid page link. Select Apply to return to the latest activity.</p>');
   }
   let feed;
   try {
