@@ -148,7 +148,7 @@ Don't run it in a loop to wait for something. Use `guichet wait` instead.
 ### Wait for checks and reviews
 
 ```bash
-guichet wait example/widget#7 --commit 1a2b3c4   # until checks and review bots are finished
+guichet wait example/widget#7 --commit 1a2b3c4   # until checks and review bots are finished, or bots found something
 guichet wait example/widget#7 --commit 1a2b3c4 --fail-fast   # the same, or until a check fails
 guichet wait example/widget#7 --any              # until something changes
 ```
@@ -156,14 +156,21 @@ guichet wait example/widget#7 --any              # until something changes
 It takes minutes, so run it in the background. Then it shows what `guichet pr` shows, and takes
 `--brief`, `--since` and `--resolved` too.
 
+- **It ends early if the review bots are finished and have left new findings, while checks still run.** The
+  exit code is 0, and it prints `Not finished yet: …` and `It ended early for these findings.` The pull
+  request isn't finished then. Look at all open findings, fix those that are right, push once, and start a
+  new one with the new commit. If a bot is named under `Not finished yet`, it took too long, and its
+  findings can still come.
+- **If you don't push after that,** such as because no finding is right, answer them if you may write there, and start it again
+  with the `--since` and `--shown` that it printed. Otherwise the same findings can end it at once.
 - **To act on a failed check while others still run, use `--fail-fast`.** It ends at the first one, with
   exit code 0, and `Not finished yet:` names what still runs. Reviews can be missing then. After you have
   fixed it and pushed, start a new one. If you don't push, start it again without `--fail-fast`, because
   the same failure would end it at once.
 - **Without `--fail-fast`, it prints `A check failed: …` at once, with the link if there is one, and goes on.** If it runs in the
   background, you only see that when you read its output.
-- **Exit code 0 means finished, not good.** With `--fail-fast`, it can also mean that a check failed while
-  others still run. Read which checks failed, what isn't finished yet and what the reviews say.
+- **Exit code 0 means finished or ended early, not good.** It is only finished if there is no `Not finished
+  yet:`. Read which checks failed, what isn't finished yet and what the reviews say.
 - **With 1, the time ran out or guichet couldn't read it.** The message says what it was waiting
   for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
 - **A check that only holds pull requests**, such as until a release is out, never finishes by work.
@@ -244,7 +251,7 @@ This only updates guichet. It doesn't post anything to GitHub or approve the pul
 
 ### Watch it until it is merged
 
-Once the pull request is finished and you have handled everything, keep watching it in the background:
+Once the pull request is finished, without `Not finished yet:`, and you have handled everything, keep watching it in the background:
 
 ```bash
 guichet wait example/widget#7 --until-needed --since TIME
