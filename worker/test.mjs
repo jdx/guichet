@@ -152,7 +152,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(await page(), /<a href="#waiting">1 waiting for you</);
   github.requests = [];
   assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
-  assert.match(await page(), /<h1 id="headline">1 ready to merge|<h1 id="headline"><a href="#ready">.*Taken off the list: Example 80/);
+  assert.match(await page(), /<h1 id="headline"><a href="#ready">.*1 just taken off the list<.*Example 80/);
   assert.deepEqual(await tap("/undo", { item: id }), [303, "/"]);
   assert.match(await page(), /<a href="#waiting">1 waiting for you</);
   // The same from an agent session.
@@ -167,7 +167,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   const [code, off] = await done("--seen", new Date(until * 1000).toISOString());
   assert.equal(code, 0);
   assert.match(off, /^Taken off the list\. The last word there: someone, /);
-  assert.match(await page(), /Taken off the list: Example 80/);
+  assert.match(await page(), /1 just taken off the list<.*Example 80/);
   assert.deepEqual(await done(), [0, "Nobody waits for you there.\n"]);
   assert.equal((await done("--undo"))[0], 0);
   assert.match(await page(), /<a href="#waiting">1 waiting for you</);
@@ -175,7 +175,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   // Whoever writes, what is ignored doesn't come back.
   const listed = /<a href="#waiting">1 waiting for you</;
   assert.deepEqual(await tap("/ignore", { item: id }), [303, "/"]);
-  assert.match(await page(), /Ignored: Example 80.*1 ignored</);
+  assert.match(await page(), /1 ignored<.*Example 80/);
   assert.doesNotMatch(await page(), listed);
   assert.deepEqual(await tap("/unignore", { item: id }), [303, "/"]);
   assert.match(await page(), listed);
@@ -492,8 +492,9 @@ test("the buttons work in a browser", { skip: !url || noBrowser }, async (t) => 
   const press = `document.querySelector(".row button").click()`;
   await until(`document.querySelector(".row button")?.textContent === "Done"`);
   await run(press);
-  await until(`document.querySelector(".row button")?.textContent === "Undo"`);
-  await run(press);
+  const undo = `document.querySelector("#done button")`;
+  await until(`!!${undo}`);
+  await run(`${undo}.click()`);
   await until(`document.querySelector(".row button")?.textContent === "Done"`);
   assert.equal(await run("window.same"), true, "the page wasn't loaded again");
 });

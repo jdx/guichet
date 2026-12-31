@@ -67,8 +67,6 @@ summary { cursor: pointer; }
 .wait button { color: var(--soft); font-weight: 400; font-size: .925rem; }
 .reports .title { grid-area: 2 / 1 / 3 / 3; }
 .day form { margin-top: .3rem; }
-.gone { padding: .8rem 0; color: var(--soft); }
-.gone button { color: var(--act); font-weight: 600; font-size: 1rem; }
 .all { width: 100%; margin-top: 1rem; }
 
 @media (min-width: 60rem) {

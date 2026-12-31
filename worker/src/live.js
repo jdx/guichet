@@ -176,6 +176,21 @@ async function tap(form, path, body, mine, sent) {
   calm(sent).then(() => answered(form, next, mine));
 }
 
+/**
+ * Where the focus can go after a tap: the row itself, or the nearest one with a button if it is
+ * gone. After the last one, it is the line where the tap can be taken back. After Undo, it is
+ * the line that the button was behind, or the next one if that is gone. It is never another
+ * Undo, because pressing the key again would take back something else.
+ */
+function near(form) {
+  const rows = [...root().querySelectorAll(".row")];
+  const at = rows.indexOf(form.closest(".row"));
+  const folds = [...root().querySelectorAll("#rest-of-it .fold")].map(({ id }) => id);
+  if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
+  const taken = form.getAttribute("action") === "/ignore" ? "ignored" : "done";
+  return [...[...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id), taken, ...folds];
+}
+
 /** Show the answer to a tap. Without `next`, there was none. */
 function answered(form, next, mine) {
   const button = form.querySelector("button");
@@ -186,11 +201,17 @@ function answered(form, next, mine) {
       button.textContent = "Didn't work. Try again";
       if (mine === started) outdated();
     } else if (mine === started) {
-      const row = form.closest("[id]")?.id;
-      // The button lost the focus when it was disabled. Now the user may have it elsewhere.
-      const isLost = [document.body, button].includes(document.activeElement);
+      const ids = near(form);
       show(next);
-      if (isLost) document.getElementById(row)?.querySelector("button")?.focus({ preventScroll: true });
+      // The button lost the focus when it was disabled, and what is gone lost it now. But the
+      // user may have it elsewhere.
+      const isLost = [document.body, button].includes(document.activeElement);
+      for (const id of isLost ? ids : []) {
+        const control = document.getElementById(id)?.querySelector("summary, button");
+        control?.focus({ preventScroll: true });
+        // What is behind a closed line can't have it.
+        if (control && document.activeElement === control) break;
+      }
       wait += next.at - Date.now();
     }
   } finally {

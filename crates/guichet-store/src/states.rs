@@ -143,8 +143,6 @@ pub struct WaitingItem {
     /// The user has just said that there is nothing to do. It is only listed so that
     /// they can take that back.
     pub done: bool,
-    /// The user has just ignored it. It is only listed for the same reason.
-    pub ignored: bool,
     pub name: String,
     pub url: String,
     /// Written by anyone, so only for the user's eyes.
@@ -162,7 +160,7 @@ pub struct WaitingItem {
 /// them. After that, the user sees it too.
 const UNSEEN: SignedDuration = SignedDuration::from_hours(4);
 
-/// For so long, something without anything to do stays on the page.
+/// For so long, the page offers Undo for something without anything to do.
 const UNDO: SignedDuration = SignedDuration::from_mins(10);
 
 /// Nothing tells guichet that the user has closed something, so it looks again at what is
@@ -450,7 +448,6 @@ impl Store {
             answered: Option<i64>,
             mine: Option<i64>,
             done: i64,
-            ignored: i64,
         }
         #[derive(Deserialize)]
         struct IgnoredRow {
@@ -488,7 +485,7 @@ impl Store {
                 sql!(
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        st.word_by, max(st.word_at) AS word_at, st.closed, st.answered,
-                       st.mine, NOT st.waiting AS done, here.ignored_at IS NOT NULL AS ignored,
+                       st.mine, NOT st.waiting AS done,
                        c.agent, c.session, c.started_at,
                        (SELECT a.payload ->> '$.subject.title'
                         FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
@@ -505,7 +502,7 @@ impl Store {
                      -- What is done stays for Undo, also if someone starts to work on it.
                      WHERE (NOT st.waiting OR c.id IS NULL
                        OR (st.word_at > c.started_at AND c.started_at <= ?2))
-                       AND (here.ignored_at IS NULL OR here.ignored_at > ?1)
+                       AND here.ignored_at IS NULL
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
@@ -581,7 +578,6 @@ impl Store {
             Ok(WaitingItem {
                 id: row.id,
                 done: row.done != 0,
-                ignored: row.ignored != 0,
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
@@ -849,12 +845,9 @@ mod tests {
             let of = |i: IgnoredItem| (i.name, i.title, i.since);
             ignored.into_iter().map(of).collect::<Vec<_>>()
         };
-        let listed = |now| {
-            let items = ready(store.waiting(at(now))).unwrap().items;
-            items.into_iter().map(|i| i.ignored).collect::<Vec<_>>()
-        };
+        let listed = |now| ready(store.waiting(at(now))).unwrap().items.len();
         assert!(written(100));
-        assert_eq!((listed(100), ignored()), (vec![false], vec![]));
+        assert_eq!((listed(100), ignored()), (1, vec![]));
         let id = ready(store.waiting(at(100))).unwrap().items[0].id;
         for second in [200, 300] {
             ready(store.ignore(id, at(second))).unwrap();
@@ -865,16 +858,14 @@ mod tests {
             at(200),
         );
         assert_eq!(ignored(), [widget]);
-        // For Undo.
-        assert_eq!(listed(799), [true]);
-        assert!(listed(800).is_empty());
+        assert_eq!(listed(300), 0);
         // Nobody has to look again without a notification.
         assert!(!written(900));
-        assert!(listed(900).is_empty());
+        assert_eq!(listed(900), 0);
         assert!(ready(store.due(at(99999), 1)).unwrap().is_empty());
 
         ready(store.unignore(id, at(1000))).unwrap();
-        assert_eq!((listed(1000), ignored()), (vec![false], vec![]));
+        assert_eq!((listed(1000), ignored()), (1, vec![]));
         assert_eq!(ready(store.due(at(1000), 1)).unwrap().len(), 1);
         // Without anything to take back, there is no reason to look.
         assert!(written(1100));

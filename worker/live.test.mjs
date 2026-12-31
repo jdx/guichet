@@ -36,7 +36,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], ignored: [] };
   const answer = async (request, body) => {
     if (request.url === "/live.js") {
       return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -53,11 +53,15 @@ async function visit(t, items, size) {
       const { loads } = world;
       await new Promise((done) => setTimeout(done, world.slow));
       world.meanwhile = world.loads - loads;
+      if (request.url === "/ignore") {
+        world.ignored = world.items.filter((item) => item.id === id);
+        world.items = world.items.filter((item) => item.id !== id);
+      }
       world.items = world.items.map((item) => (item.id === id ? { ...item, done: request.url === "/nothing-to-do" } : item));
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ waiting: waiting(world.items), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -187,14 +191,22 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { run, until } = world.tab;
     const press = (id) => run(`document.querySelector("#w${id} button").click()`);
     await Promise.all([press(2), press(3)]);
-    await until(`document.querySelectorAll(".gone").length === 2`);
-    assert.match(await run(`document.getElementById("w2").textContent`), /^Taken off the list: Example 2Undo$/);
-    assert.equal(await run(`document.activeElement.closest(".row").id`), "w3");
+    await until(`document.querySelectorAll("#done li").length === 2`);
+    assert.equal(await run(`document.getElementById("w2") ?? document.getElementById("w3")`), null);
+    assert.equal(await run(`document.activeElement.closest(".row").id`), "w4", "the focus is on the nearest row");
     assert.equal(await run(`document.querySelector("h1").textContent`), "8 waiting for you");
-    await press(2);
-    await until(`document.querySelectorAll(".gone").length === 1`);
+    const undo = `document.querySelector("#done").open = true; document.querySelector("#done button").focus(); document.querySelector("#done button").click()`;
+    await run(undo);
+    await until(`document.querySelectorAll("#done li").length === 1 && !!document.getElementById("w2")`);
+    const focused = `document.activeElement.closest("[id]").id + document.activeElement.textContent`;
+    assert.match(await run(focused), /^done1 just/, "the focus isn't on another Undo");
     assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
     assert.equal(await run("window.same"), true);
+
+    // The line is gone after the last one, so the focus goes to the next line.
+    await run(undo);
+    await until(`!document.getElementById("done") && !!document.getElementById("w3")`);
+    assert.match(await run(focused), /^proof/);
 
     // The page still updates itself after several taps.
     world.items = [...world.items, item(50)];
@@ -202,8 +214,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
 
     // The same without the script. The browser has to say where the form is from.
     await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
-    await until(`!window.same && document.querySelectorAll(".gone").length === 2`);
-    assert.deepEqual(world.origins, Array(4).fill(world.origin));
+    await until(`!window.same && document.querySelectorAll("#done li").length === 1`);
+    assert.deepEqual(world.origins, Array(5).fill(world.origin));
   });
 
   test("a tap is about what the user saw, also if others are still on their way", async (t) => {
@@ -213,7 +225,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`for (const id of [1, 2, 3]) document.querySelector("#w" + id + " button").click()`);
     // Someone writes before the answers to the first ones arrive.
     world.items = world.items.map((it) => (it.id === 3 ? { ...it, since: at(NOW - 60) } : it));
-    await until(`document.querySelectorAll(".gone").length === 3`);
+    await until(`document.querySelectorAll("#done li").length === 3`);
     assert.deepEqual(world.sent, [1, 2, 3].map((id) => [id, NOW - 3600]));
   });
 
@@ -236,7 +248,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("the answer to a tap waits while the user touches something else", async (t) => {
     const world = await visit(t, many(4));
     const { run, until } = world.tab;
-    const gone = `document.querySelectorAll(".gone").length`;
+    const gone = `document.querySelectorAll("#done li").length`;
     const { loads } = world;
     world.slow = 200;
     await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click(); ${TOUCH}`);
@@ -270,11 +282,44 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await eventually(() => world.loads > loads, "the answer is there");
     await sleep(100);
     await run("clearInterval(touching)");
-    await until(`document.querySelectorAll(".gone").length === 1`);
-    assert.equal(await run(focused), "w1");
+    await until(`document.querySelectorAll("#done li").length === 1`);
+    assert.equal(await run(focused), "w2");
     await run(`${tap(2)}; document.querySelector("#w3 a.title").focus()`);
-    await until(`document.querySelectorAll(".gone").length === 2`);
+    await until(`document.querySelectorAll("#done li").length === 2`);
     assert.equal(await run(focused), "w3");
+    // The title of the row that they tapped goes away with it.
+    await run(`document.querySelector("#w3 button").click(); document.querySelector("#w3 a.title").focus()`);
+    await until(`document.querySelectorAll("#done li").length === 3`);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "done");
+  });
+
+  test("after a tap, the focus isn't lost behind a closed line", async (t) => {
+    const world = await visit(t, many(10));
+    const { run, until } = world.tab;
+    world.slow = 200;
+    await run(`document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()`);
+    // It takes the place of the next row, which is behind the line now.
+    world.items = [item(100), ...world.items];
+    await until(`!!document.querySelector("#more-waiting #w7") && !!document.getElementById("w100")`);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w5");
+    assert.equal(await run(`document.getElementById("more-waiting").open`), false);
+  });
+
+  test("after the last row, the focus is on the line where the tap can be taken back", async (t) => {
+    const world = await visit(t, many(1));
+    const { run, until } = world.tab;
+    world.ready = [pull(1)];
+    await until(`!!document.querySelector("#right .row")`);
+    await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
+    await until(`!document.getElementById("w1")`);
+    assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");
+
+    // Also with both lines there.
+    const other = await visit(t, [...many(1), item(2, { done: true })]);
+    await other.tab.run(`document.querySelector('#w1 [action="/ignore"] button').click()`);
+    await other.tab.until(`!document.getElementById("w1")`);
+    assert.equal(await other.tab.run(`!!document.getElementById("done")`), true);
+    assert.equal(await other.tab.run(`document.activeElement.textContent`), "1 ignored");
   });
 
   test("no update gets in the way of a slow tap", async (t) => {
@@ -283,7 +328,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Longer than the time between two updates.
     world.slow = 1500;
     await run(`document.querySelector("#w1 button").click()`);
-    await until(`document.querySelectorAll(".gone").length === 1`);
+    await until(`document.querySelectorAll("#done li").length === 1`);
     assert.equal(world.meanwhile, 0, "it would show the list from before the tap");
     // Afterwards, it goes on.
     world.items = many(3);

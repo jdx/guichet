@@ -16,6 +16,7 @@ struct Inbox {
     ready: Ready,
     stuck: List,
     unseen: Option<Fold>,
+    done: Option<Fold>,
     ignored: Option<Fold>,
     rest: Option<Fold>,
     work: Option<Fold>,
@@ -63,11 +64,6 @@ struct Row {
     /// Why it is there. What isn't ready has a list of reasons, which `meta` has too.
     why: Option<Value>,
     meta: Option<String>,
-    /// Taken off the list, but it can still be undone.
-    #[serde(default)]
-    done: bool,
-    #[serde(default)]
-    ignored: bool,
     next: Option<Button>,
 }
 
@@ -158,15 +154,9 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         out.line(4, &reports.meta);
     }
     out.list(&waiting.list, all, |out, row| {
-        if row.ignored {
-            out.line(2, &format!("Ignored: {}", row.title));
-        } else if row.done {
-            out.line(2, &format!("Taken off the list: {}", row.title));
-        } else {
-            out.line(2, &format!("{}: {}", row.why(), row.title));
-            out.line(4, row.meta());
-            out.line(4, &row.url);
-        }
+        out.line(2, &format!("{}: {}", row.why(), row.title));
+        out.line(4, row.meta());
+        out.line(4, &row.url);
     });
 
     if !inbox.ready.list.rows.is_empty() {
@@ -195,10 +185,14 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     });
 
     out.blank();
-    for fold in [&inbox.unseen, &inbox.rest, &inbox.work, &inbox.ignored]
-        .into_iter()
-        .flatten()
-    {
+    let folds = [
+        &inbox.done,
+        &inbox.unseen,
+        &inbox.rest,
+        &inbox.work,
+        &inbox.ignored,
+    ];
+    for fold in folds.into_iter().flatten() {
         out.line(0, &fold.text);
         if !all && !fold.open {
             out.is_folded = true;
@@ -305,7 +299,7 @@ mod tests {
 
     fn answer() -> Value {
         let row = |n: u64| {
-            json!({"id": n, "done": false, "why": "Never answered", "title": format!("Example {n}"),
+            json!({"id": n, "why": "Never answered", "title": format!("Example {n}"),
                    "name": format!("example/widget#{n}"), "meta": format!("example/widget#{n} · someone, 1 h ago"),
                    "url": format!("https://github.com/example/widget/issues/{n}")})
         };
@@ -316,6 +310,7 @@ mod tests {
             "ready": {"count": 0, "rows": [], "more": null, "approve": null},
             "stuck": {"count": 0, "rows": [], "more": null},
             "unseen": null, "rest": null, "work": null,
+            "done": {"text": "1 just taken off the list", "note": "Each is here for 10 minutes.", "rows": [row(3)]},
             "proof": {"overdue": false, "facts": [{"text": "All are saved", "bad": false}]},
         })
     }
@@ -326,11 +321,12 @@ mod tests {
         assert!(short.contains("Never answered: Example 1\n"), "{short}");
         assert!(short.contains("  1 more\n"), "{short}");
         assert!(short.contains("Use --all"), "{short}");
-        for hidden in ["Example 2", "All are saved"] {
+        assert!(short.contains("\n1 just taken off the list\n"), "{short}");
+        for hidden in ["Example 2", "Example 3", "All are saved"] {
             assert!(!short.contains(hidden), "{short}");
         }
         let all = text(answer(), true).unwrap();
-        for shown in ["Example 1", "Example 2", "All are saved"] {
+        for shown in ["Example 1", "Example 2", "Example 3", "All are saved"] {
             assert!(all.contains(shown), "{all}");
         }
         assert!(!all.contains("--all") && !all.contains("1 more"), "{all}");

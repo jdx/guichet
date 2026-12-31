@@ -93,11 +93,13 @@ test("a reply on something that is claimed says who has it", () => {
   assert.doesNotMatch(part(html(row({ waiting: waiting([item(8)]) })), "w8"), /claimed/);
 });
 
-test("what has nothing to do can be taken back and isn't counted", () => {
+test("what is done leaves the list, and can be taken back", () => {
   const items = [item(1, { done: true }), ...Array.from({ length: 9 }, (_, i) => item(i + 2, { age: i * 86400 }))];
   const page = html(row({ waiting: waiting(items) }));
   assert.equal(headline(page), "9 waiting for you");
-  assert.match(part(page, "w1"), /Taken off the list: Example 1<.*action="\/undo".*Undo</);
+  assert.doesNotMatch(page, /id="w1"/);
+  const undo = page.slice(page.indexOf('id="done"'), page.indexOf('id="work"'));
+  assert.match(undo, /<summary>1 just taken off the list<.*issues\/1">Example 1<.*action="\/undo".*value="1".*Undo</);
   const [shown, more] = page.split('id="more-waiting"');
   assert.equal(shown.match(/class="row wait"/g).length, 6);
   assert.match(more, /<summary>3 more, the oldest from 8 days ago</);
@@ -107,20 +109,17 @@ test("what has nothing to do can be taken back and isn't counted", () => {
   const last = html(row({ waiting: waiting([item(1, { done: true })]) }));
   assert.equal(headline(last), "Nothing needs you");
   assert.match(last, /Undo</);
+  assert.doesNotMatch(last, /Waiting for you/);
+  assert.doesNotMatch(html(row()), /id="done"/);
 });
 
 test("what is ignored isn't counted, and is behind a line at the end", () => {
-  const page = html(row({ waiting: waiting([item(1, { ignored: true }), item(2)], { ignored: STATES.normal.waiting.ignored }) }));
+  const page = html(row({ waiting: waiting([item(2)], { ignored: STATES.normal.waiting.ignored }) }));
   assert.equal(headline(page), "1 waiting for you");
-  assert.match(part(page, "w1"), /Ignored: Example 1<.*action="\/unignore".*Undo</);
   assert.match(part(page, "w2"), /action="\/ignore"><input type="hidden" name="item" value="2"><button aria-label="Ignore: Example 2">/);
   const fold = page.slice(page.indexOf('id="ignored"'), page.indexOf('id="proof"'));
   assert.match(fold, /<summary>1 ignored<.*issues\/70">Yet another &#60;idea&#62;<.*ignored 3 days ago.*action="\/unignore".*value="70".*Stop ignoring</);
   assert.doesNotMatch(html(row()), /id="ignored"/);
-
-  const items = Array.from({ length: 9 }, (_, i) => item(i + 1, { age: i * 86400 }));
-  items.push(item(10, { ignored: true, age: 20 * 86400 }));
-  assert.match(html(row({ waiting: waiting(items) })), /<summary>3 more, the oldest from 8 days ago</);
 });
 
 test("what guichet can't see is said, and has no button", () => {
@@ -277,19 +276,19 @@ test("`guichet inbox` gets the same lists as the page", () => {
     const page = html(state);
     const seen = view(state, NOW, "America/Chicago", SETTINGS);
     assert.equal(seen.headline, unescape(headline(page)), name);
-    const { waiting, ready, stuck, unseen, rest, work } = seen;
-    const rows = [...waiting.rows, ...ready.rows, ...stuck.rows, ...[unseen, rest, work].flatMap((fold) => fold?.rows ?? [])];
+    const { waiting, ready, stuck, unseen, rest, work, done, ignored } = seen;
+    const rows = [...waiting.rows, ...ready.rows, ...stuck.rows, ...[done, unseen, rest, work, ignored].flatMap((fold) => fold?.rows ?? [])];
     // Each title in the order of the page, with what is said about it.
     const said = unescape(text(page));
     let from = 0;
-    for (const { title, meta, why, done } of rows) {
-      for (const part of done ? [title] : [title, meta ?? why]) {
+    for (const { title, meta, why } of rows) {
+      for (const part of [title, meta ?? why]) {
         from = said.indexOf(part, from);
         assert.ok(from >= 0, `${name}: ${part}`);
         from += part.length;
       }
     }
-    const listed = page.match(/class="row( wait| gone)?" id="/g)?.length ?? 0;
+    const listed = page.match(/class="row( wait)?" id="/g)?.length ?? 0;
     assert.equal(listed, waiting.rows.length + ready.rows.length + stuck.rows.length, name);
   }
 });

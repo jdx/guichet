@@ -80,8 +80,8 @@ the user. No AI is involved:
   covers only what the page showed, and the command the latest that guichet knows about.
   With `--seen`, the command does nothing if guichet knows of something later than that time.
   If someone has written since, the item stays, or is back as soon as guichet has seen that
-  on GitHub. The page offers Undo for 10 minutes, the command without a limit. This only
-  changes guichet's own database.
+  on GitHub. The page offers Undo for 10 minutes, behind a line below the lists, and the command without
+  a limit. This only changes guichet's own database.
 - **"Ignore" takes it off the list for good.** New notifications are saved and looked at as
   before, but nothing brings it back until the user stops ignoring it. The page has the
   number of ignored items and lists them behind it, so they aren't dropped silently. It

@@ -40,7 +40,6 @@ export function item(id, change = {}) {
   return {
     id,
     done: false,
-    ignored: false,
     name: `${repo}#${number}`,
     url: `https://github.com/${repo}/${path}/${number}`,
     title: `Example ${number}`,
@@ -112,7 +111,7 @@ const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list
 export const STATES = {
   normal: row({ waiting: waiting(WAITING, { security: SECURITY, unseen: UNSEEN, ignored: IGNORED }), pulls: pulls({ ready: READY, stuck: STUCK, rest: REST }), work: WORK }),
   busy: row({
-    waiting: waiting([{ ...WAITING[0], id: 99, done: true }, { ...WAITING[1], id: 98, ignored: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
+    waiting: waiting([{ ...WAITING[0], id: 99, done: true }, ...more(WAITING, 38, (i) => ({ id: 100 + i, since: at(NOW - (i + 1) * DAY) }))]),
     pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),
     work: WORK,
   }),
