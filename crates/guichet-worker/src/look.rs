@@ -6,7 +6,7 @@
 use crate::budget::{Lookups, MOST_REQUESTS};
 use crate::over;
 use crate::work::follow;
-use guichet_core::beginning;
+use guichet_core::{Link, beginning};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
 use jdx_err::{Result, WrapErr, bail};
@@ -90,6 +90,9 @@ struct Thing {
     /// GitHub doesn't have this for discussions.
     #[serde(default)]
     closed_at: Option<Timestamp>,
+    /// Where it is now.
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 /// A comment or a review.
@@ -223,9 +226,12 @@ async fn look(
     let Some(comments) = newest(github, people, &format!("{path}/comments"), last).await? else {
         return Ok(Look::Hidden);
     };
-    state.over = over::is_over(github, at, people, &comments.words, comments.all, now).await?;
-    words.extend(comments.words);
-    let mut all = comments.all;
+    let place = thing.html_url.as_deref().and_then(Link::parse);
+    let repo = place.map_or_else(|| at.repo.clone(), |place| place.repo);
+    let (all, comments) = (comments.all, comments.words);
+    state.over = over::is_over(github, at, &repo, people, &comments, all, now).await?;
+    words.extend(comments);
+    let mut all = all;
     if at.kind == "PullRequest" {
         // GitHub lists each comment on the code as a review too, also replies.
         let path = format!("repos/{}/pulls/{}/reviews", at.repo, at.number);
@@ -311,7 +317,7 @@ pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guichet_core::{Kind, Link, Start, Subject, Worker};
+    use guichet_core::{Kind, Start, Subject, Worker};
     use guichet_store::ready;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -740,6 +746,23 @@ mod tests {
             set(&it);
             assert!(it.is_held(2 * DAY), "{name}");
             assert!(it.is_held(9 * DAY + HOUR), "{name}");
+        }
+    }
+
+    #[test]
+    fn links_in_a_moved_thread_are_about_its_new_repository() {
+        for (closed, held) in [(None, true), (Some(3000), false)] {
+            let it = Claimed::new();
+            it.write("me", 2000, "#8 adds this.");
+            it.pull(8, Some(3000));
+            let mut pages = it.world.fake.pages.borrow_mut();
+            let thing = pages.get_mut("repos/example/widget/discussions/7").unwrap();
+            let url = r#"{"html_url":"https://github.com/example/new/discussions/2","#;
+            *thing = thing.replacen('{', url, 1);
+            let pull = serde_json::json!({ "pull_request": {}, "closed_at": closed.map(time) });
+            pages.insert("repos/example/new/issues/8".into(), pull.to_string());
+            drop(pages);
+            assert_eq!(it.is_held(2 * DAY), held, "{closed:?}");
         }
     }
 

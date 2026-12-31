@@ -34,9 +34,11 @@ fn is_quiet(since: Timestamp, now: Timestamp) -> bool {
 /// nothing of that happened in the last [`QUIET`].
 ///
 /// `comments` are what people wrote below the opening post, and `all` says that none is missing.
+/// `repo` is where it is now. If it was moved, `at` can still have the old place.
 pub(crate) async fn is_over(
     github: &impl GitHub,
     at: &Due,
+    repo: &str,
     people: &People<'_>,
     comments: &[Word],
     all: bool,
@@ -69,10 +71,9 @@ pub(crate) async fn is_over(
     let mut links: Vec<Mention> = Vec::new();
     for mention in answers
         .iter()
-        .flat_map(|word| mentions(word.text.as_deref().unwrap_or_default(), &at.repo))
+        .flat_map(|word| mentions(word.text.as_deref().unwrap_or_default(), repo))
     {
-        let is_itself = mention.number == at.number && mention.repo == at.repo.to_lowercase();
-        if !is_itself && !links.contains(&mention) {
+        if !links.contains(&mention) {
             links.push(mention);
         }
     }
