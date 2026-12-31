@@ -181,7 +181,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector("#activity-results").dispatchEvent(new PointerEvent("pointerdown", {pointerId: 3, pointerType: "touch"}))');
     world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
     await until('window.fetchedResult === "Arrived"');
+    await run('window.dispatchEvent(new Event("blur"))');
     assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
+    assert.ok(await run('document.querySelector("#activity-show").hidden'));
     await run('document.querySelector("#activity-toggle").focus(); document.dispatchEvent(new PointerEvent("pointerup", {pointerId: 3}))');
     await until('!document.querySelector("#activity-show").hidden');
     assert.ok(await run('!!document.querySelector("#activity-results .empty")'));

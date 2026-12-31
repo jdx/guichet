@@ -31,10 +31,11 @@ if (rows && toggle) {
   }
   document.addEventListener("pointerup", released, true);
   document.addEventListener("pointercancel", released, true);
-  window.addEventListener("blur", () => {
-    pressed.clear();
-    if (deferred && !paused && !document.hidden) render();
-  });
+  // Losing window focus doesn't end a press. If the button was released
+  // outside the window, the next move back without buttons confirms it.
+  document.addEventListener("pointermove", e => {
+    if (e.buttons === 0 && pressed.has(e.pointerId)) released(e);
+  }, true);
 
   function schedule(ms) {
     clearTimeout(timer);
