@@ -100,6 +100,7 @@ mod tests {
             pull: serde_json::from_value(pull).unwrap(),
             waiting_for: None,
             failed: None,
+            findings: None,
             needs: None,
         };
         let site = Fake::default();

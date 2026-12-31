@@ -93,6 +93,13 @@ pub(crate) fn written(pull: &PullCopy, people: &People<'_>) -> Vec<Need> {
     needs
 }
 
+/// What bots wrote that may still be an open finding. Nobody has to know the user's name for that.
+pub(crate) fn findings(pull: &PullCopy, machines: &str) -> Vec<Need> {
+    let mut needs = written(pull, &People::new("", machines));
+    needs.retain(|need| need.what == NeedKind::Findings);
+    needs
+}
+
 /// CodeRabbit announced another number of findings than its threads have, so one may be only in
 /// the review. A thread that could be of two reviews is of none.
 fn lacks_threads(review: &Post, pull: &PullCopy) -> bool {
@@ -335,6 +342,17 @@ mod tests {
         // It doesn't agree.
         let posts = json!([finding(), me, post("bot", "Still wrong")]);
         assert_eq!(thread(false, posts), found("bot"));
+        let pull = pull(
+            json!({ "threads": [{ "id": "T", "resolved": false, "outdated": false,
+            "path": "a.rs", "line": 1, "posts": [post("robot", "Wrong")] },
+            { "id": "U", "resolved": false, "outdated": false, "path": "a.rs", "line": 1,
+            "posts": [finding(), me] }] }),
+        );
+        let names: Vec<_> = findings(&pull, "robot")
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["robot"], "it needs no name of the user");
         let withdrawn = post("bot", "Right.\n<!-- <review_comment_withdrawn> -->");
         assert_eq!(thread(false, json!([finding(), me, withdrawn])), []);
         for quote in [

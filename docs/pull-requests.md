@@ -86,11 +86,12 @@ The report is the agent's account. It doesn't approve a change or affect readine
 
 ## Waiting for it
 
-`guichet wait` waits until nothing is going on anymore, and then shows the pull request:
+`guichet wait` waits until nothing is going on anymore, or until the review bots are finished and have
+[found something](#findings-while-checks-still-run). Then it shows the pull request:
 
 ```bash
 guichet wait example/widget#7 --commit 1a2b3c4   # after a push
-guichet wait example/widget#7 --fail-fast        # until then, or until a check fails
+guichet wait example/widget#7 --fail-fast        # the same, or until a check fails
 guichet wait example/widget#7 --any              # until something changes
 ```
 
@@ -119,7 +120,7 @@ has one, and goes on waiting. With `--fail-fast`, it ends then, also if the chec
 doesn't count, and neither does one that was cancelled because it runs again. `--fail-fast` can't be used
 with `--any` or `--until-needed`.
 
-**Finished doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
+**Ended doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
 without a review, such as at its limit. So read what it shows.
 
 It exits with 1 if the time runs out, which is after 30 minutes or what you give with `--timeout`. It
@@ -133,7 +134,43 @@ a while, the command tries again for 10 minutes.
 
 Your Worker has to be at least as new as the command. With one that is too old, the command says so
 and fails. If only the failed checks are missing in its answer, `--fail-fast` fails, and without it the
-command doesn't name them early.
+command doesn't name them early. If the findings are missing, the command doesn't end early for them.
+
+### Findings while checks still run
+
+A finding that is right needs a push, and that starts all checks again. So the command doesn't wait for
+the checks if both of these are true:
+
+- **Each review bot is finished with the newest commit.** These are the bots that it waits for anyway, so you
+  get all findings at once. The commit has to be 5 minutes old too.
+- **There is a new finding that may still be open.** What counts as a finding is the same as for
+  [`--until-needed`](#watching-it-until-it-needs-something): an open review thread in which a bot wrote
+  last, or a review or a comment by a bot with findings.
+
+It exits with 0, and says that the pull request isn't finished:
+
+```
+reviewer may have written findings  https://github.com/example/widget/pull/7#discussion_r1
+Not finished yet: test
+It ended early for these findings. After a push, start it again with the new commit. To wait for the rest without a push, start it again with --since 2026-01-31T12:00:00Z
+```
+
+**A bot that is slow, paused or at its limit doesn't hold findings back for long.** About 15 minutes after the
+first new finding was written, the command ends without it, and names it under `Not finished yet`. Until there is a
+finding, the command waits for the bot as usual.
+
+**No finding ends it again and again:**
+
+- Without `--since`, only findings since the first check of the newest commit began are new. With `--since`,
+  those since then are.
+- If you have answered in a thread, it doesn't count, even if it isn't resolved. If the bot answers after
+  that, it is new.
+- If you don't push, for example because a finding is wrong, use the `--since` that the command prints. It
+  can print `--shown` too, for findings that are so new that `--since` alone would count them again.
+  Without these, the same findings end it at once. With `--since`, it also shows only the texts since then.
+
+At the start, the command says how many findings it doesn't end early for. They may still be open, so look
+at them if you haven't. `--any` doesn't end for findings, unless they are the next change.
 
 ### A missing link
 

@@ -22,7 +22,7 @@ pub use copy::{
 };
 pub use deploys::{Approval, DeployedPull, Deployment, Deployments, PullAnswer};
 pub use links::Links;
-pub use needs::{Need, NeedKind};
+pub use needs::{Findings, Need, NeedKind};
 pub use pulls::{
     Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Stack, Talk,
     is_only_ci, is_stuck, judge,

@@ -5,7 +5,7 @@
 //! finished is only used again if GitHub would have said that something changed, and none for more
 //! than a few minutes.
 
-use crate::{COMMIT_SETTLES, Links, Need};
+use crate::{COMMIT_SETTLES, Findings, Links, Need};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -196,6 +196,9 @@ pub enum ReadAnswer {
         /// which doesn't mean that none has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<Vec<Need>>,
+        /// What review bots have found, for a request that waits. Left out by an older Worker too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        findings: Option<Findings>,
         /// What it may need from someone, for a request that asks for it. Left out by an older
         /// Worker too, which doesn't mean that it needs nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +233,13 @@ impl PullCopy {
         self.is_open() && self.read_at < self.head_at + COMMIT_SETTLES
     }
 
+    /// What was written before this was about an older commit. `head_at` can be much later, if
+    /// nobody read the pull request right after the push.
+    pub fn commit_began(&self) -> Timestamp {
+        let checks = self.checks.iter().filter_map(|check| check.started_at);
+        checks.fold(self.head_at, Timestamp::min)
+    }
+
     /// Something is still going on, and nobody would take it for finished.
     pub fn is_unfinished(&self) -> bool {
         self.is_open() && self.checks.iter().any(|check| !check.ended)
@@ -241,10 +251,27 @@ impl PullCopy {
         if !self.is_open() {
             return Vec::new();
         }
-        let mut waiting: Vec<String> = (self.checks.iter())
-            .filter(|check| !check.ended && check.name != ignored)
-            .map(|check| check.name.clone())
-            .collect();
+        let checks = self.checks.iter();
+        let checks = checks.filter(|check| !check.ended && check.name != ignored);
+        let checks = checks.map(|check| check.name.clone());
+        checks.chain(self.may_start(reviewers, now)).collect()
+    }
+
+    /// The part of [`Self::waiting_for`] that can still bring findings of `reviewers`.
+    pub fn reviewing(&self, reviewers: &[String], now: Timestamp) -> Vec<String> {
+        if !self.is_open() {
+            return Vec::new();
+        }
+        let is_reviewer = |app: &String| reviewers.iter().any(|r| r.eq_ignore_ascii_case(app));
+        let checks = self.checks.iter().filter(|check| !check.ended);
+        let checks = checks.filter(|check| check.app.as_ref().is_some_and(is_reviewer));
+        let checks = checks.map(|check| check.name.clone());
+        checks.chain(self.may_start(reviewers, now)).collect()
+    }
+
+    /// What has no check yet.
+    fn may_start(&self, reviewers: &[String], now: Timestamp) -> Vec<String> {
+        let mut waiting = Vec::new();
         // Nobody reviews a draft without being asked.
         for reviewer in reviewers.iter().filter(|_| !self.draft) {
             let is_from = |app: &String| app.eq_ignore_ascii_case(reviewer);
@@ -637,6 +664,38 @@ mod tests {
         );
         pull.state = "MERGED".into();
         assert_eq!(waiting(&pull, "", 0), [""; 0]);
+    }
+
+    #[test]
+    fn a_review_is_over_before_the_other_checks() {
+        let bot = |state, ended| Check {
+            name: "Review".into(),
+            app: Some("Reviewer".into()),
+            ..check(state, ended)
+        };
+        let reviewers = ["reviewer".to_string(), "other".into()];
+        let running = check("IN_PROGRESS", false);
+        let mut pull = copy(vec![running.clone(), bot("IN_PROGRESS", false)]);
+        let reviewing =
+            |pull: &PullCopy, known: usize| pull.reviewing(&reviewers[..known], at(READ));
+        assert_eq!(reviewing(&pull, 2), ["Review", "a review by other"]);
+        assert_eq!(reviewing(&pull, 0), [""; 0]);
+        pull.checks = vec![running, bot("NEUTRAL", true)];
+        assert_eq!(reviewing(&pull, 1), [""; 0]);
+        pull.head_at = at(READ);
+        assert_eq!(reviewing(&pull, 1).len(), 1, "a bot may start late");
+        pull.state = "MERGED".into();
+        assert_eq!(reviewing(&pull, 2), [""; 0]);
+    }
+
+    #[test]
+    fn a_commit_is_as_old_as_its_first_check() {
+        let mut pull = copy(vec![check("SUCCESS", true), check("SUCCESS", true)]);
+        pull.head_at = at(500);
+        assert_eq!(pull.commit_began(), at(500));
+        pull.checks[0].started_at = Some(at(300));
+        pull.checks[1].started_at = Some(at(400));
+        assert_eq!(pull.commit_began(), at(300));
     }
 
     #[test]

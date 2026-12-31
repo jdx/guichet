@@ -306,6 +306,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
       if (node.__typename === "CheckRun") node.checkSuite = { app: { slug: app }, workflowRun: null };
       else node.state = ended ? "SUCCESS" : "PENDING";
     }
+    now.reviewThreads.nodes[0].isResolved = true;
     github.pages["/graphql"] = { data: { repository: { databaseId: 77, isPrivate: false, nameWithOwner: "example/widget", pullRequest: now } } };
     db.exec("DELETE FROM copies");
   };
@@ -335,6 +336,18 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.match(fast.stderr, /^A check failed: lint .*\nNot finished yet: test; a review by reviewer\n$/);
   assert.match(fast.stdout, /1 running, 1 failed/);
   assert.equal((await wait("--timeout", "4s", "--fail-fast", "--except", "lint")).code, 1);
+  // The review bot is finished and has found something, and a check still runs.
+  lint.checkSuite.app.slug = "reviewer";
+  github.pages["/graphql"].data.repository.pullRequest.reviewThreads.nodes[0].isResolved = false;
+  db.exec("DELETE FROM copies");
+  const found = await wait();
+  assert.equal(found.code, 0, found.stderr);
+  assert.match(found.stderr, /reviewer may have written findings {2}https:\S+7#1\nNot finished yet: test\nIt ended early for these findings\./);
+  const again = found.stderr.match(/start it again with (--since \S+)\n$/)?.[1].split(" ");
+  assert.ok(again, found.stderr);
+  const rest = await wait("--timeout", "4s", ...again);
+  assert.equal(rest.code, 1, rest.stderr);
+  assert.match(rest.stderr, /^Findings from before --since that may still be open: 1\. .*Still waiting for test\n$/s);
   state(true, "ci");
   assert.match((await wait("--timeout", "4s")).stderr, /Still waiting for a review by reviewer\n$/);
   state(true, "reviewer");

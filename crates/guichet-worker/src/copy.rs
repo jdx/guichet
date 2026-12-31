@@ -9,8 +9,8 @@ use crate::look::People;
 use crate::needs;
 use crate::pulls::Settings;
 use guichet_core::{
-    Author, Check, Comment, Link, Links, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
-    Review, Rung, Thread, is_commit,
+    Author, Check, Comment, Findings, Link, Links, Post, PullCopy, READ_PAUSE, ReadAnswer,
+    ReadRequest, Review, Rung, Thread, is_commit,
 };
 use guichet_github::GitHub;
 use guichet_store::{Known, Shared, Store};
@@ -824,6 +824,7 @@ pub async fn answer(
         pull,
         waiting_for,
         failed,
+        findings,
         needs,
     } = &mut answer
     {
@@ -838,16 +839,19 @@ pub async fn answer(
             };
             written = Some(needs::written(pull, &People::new(&me, settings.machines)));
         }
+        let open = (request.wait).then(|| needs::findings(pull, settings.machines));
         **pull = pull.clone().cleaned();
         *needs = written.map(|written| {
             let state = needs::state(pull, settings.approval_check);
             state.into_iter().chain(written).collect()
         });
-        if request.wait {
+        if let Some(open) = open {
             let now = clock();
             let reviewers = store.reviewers(pull.repo_id, now).await?;
             *waiting_for = Some(pull.waiting_for(&reviewers, settings.approval_check, now));
             *failed = Some(needs::failed(pull, settings.approval_check));
+            let reviewing = pull.reviewing(&reviewers, now);
+            *findings = Some(Findings { open, reviewing });
         }
     }
     Ok(answer)
@@ -934,6 +938,7 @@ fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
             pull: Box::new(copy),
             waiting_for: None,
             failed: None,
+            findings: None,
             needs: None,
         },
     }
@@ -1613,6 +1618,41 @@ mod tests {
     }
 
     #[test]
+    fn whoever_waits_hears_what_bots_have_found() {
+        let store = Store::in_memory().unwrap();
+        ready(store.saw_reviewer(1, "reviewer", time(0))).unwrap();
+        let mut review = check("IN_PROGRESS", None);
+        review["name"] = "Review".into();
+        review["checkSuite"] = json!({ "app": { "slug": "reviewer" }, "workflowRun": null });
+        // Only the hidden mark says that the first one has no findings.
+        let reviews = ["<!-- BUGBOT_REVIEW -->\nNo issues", "A bug"].map(|body| {
+            let mut review = post("cursor", "Bot", body);
+            review["state"] = "COMMENTED".into();
+            review
+        });
+        let fake = Fake::new([reply(with(json!({
+            "commits": checks(HEAD, json!([check("IN_PROGRESS", None), review])),
+            "reviews": page(json!(reviews)),
+        })))]);
+        let ask = |wait| {
+            let request = ReadRequest {
+                link: "example/widget#7".into(),
+                wait,
+                ..ReadRequest::default()
+            };
+            match ready(answer(&fake, &store, &request, &SETTINGS, || time(7200))).unwrap() {
+                ReadAnswer::Read { findings, .. } => findings,
+                other => panic!("{other:?}"),
+            }
+        };
+        let findings = ask(true).unwrap();
+        let names: Vec<_> = findings.open.iter().map(|need| &*need.name).collect();
+        assert_eq!(names, ["cursor"]);
+        assert_eq!(findings.reviewing, ["Review"]);
+        assert_eq!(ask(false), None);
+    }
+
+    #[test]
     fn whoever_watches_hears_what_it_needs() {
         let store = Store::in_memory().unwrap();
         let mut failed = check("COMPLETED", Some("FAILURE"));
@@ -1643,6 +1683,7 @@ mod tests {
                     pull,
                     waiting_for: None,
                     failed: None,
+                    findings: None,
                     needs,
                 } => (pull.reviews[0].post.body.clone(), needs),
                 other => panic!("{other:?}"),

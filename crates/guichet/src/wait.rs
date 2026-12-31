@@ -1,9 +1,10 @@
 //! Waiting for a pull request. This only asks guichet's Worker, which reads it on GitHub when
 //! something may have changed.
 
-use crate::watch::reason;
-use guichet_core::{Need, PullCopy};
+use crate::watch::{Again, Start, reason};
+use guichet_core::{Findings, Need, PullCopy};
 use jdx_err::{Result, bail};
+use jiff::{SignedDuration, Timestamp};
 use std::time::Duration;
 
 pub const PAUSE: Duration = Duration::from_secs(15);
@@ -13,6 +14,9 @@ pub const BUSY_PAUSE: Duration = Duration::from_secs(2);
 pub const PUSH_SHOWS: Duration = Duration::from_secs(120);
 /// Failures for longer than this don't pass by themselves.
 const LONGEST_FAILURE: Duration = Duration::from_secs(600);
+/// So long after the first new finding, it ends without the bots that are still missing. Usually,
+/// the last one is finished within 10 minutes after the first one.
+const LONGEST_REVIEW: SignedDuration = SignedDuration::from_mins(15);
 
 /// An answer from guichet.
 pub enum Asked {
@@ -22,6 +26,8 @@ pub enum Asked {
         waiting_for: Option<Vec<String>>,
         /// The same for the checks that have failed.
         failed: Option<Vec<Need>>,
+        /// The same for what review bots have found.
+        findings: Option<Findings>,
         /// What it may need, for [`crate::watch`].
         needs: Option<Vec<Need>>,
     },
@@ -47,12 +53,14 @@ pub trait World {
 pub struct Ended {
     pub pull: Box<PullCopy>,
     pub waiting_for: Option<Vec<String>>,
+    /// When the first finding was written that it ended for.
+    pub oldest: Option<Timestamp>,
 }
 
 /// When the waiting ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Until {
-    /// Nothing is going on anymore.
+    /// Nothing is going on anymore, or the review bots are finished and have found something.
     Finished,
     /// The same, or a check has failed.
     Failure,
@@ -60,11 +68,13 @@ pub enum Until {
     Change,
 }
 
-/// Wait for that. The checks in `except` don't count.
+/// Wait for that. The checks in `except` don't count. `start` says which findings were known. If it
+/// has no time, those from before the newest commit were.
 pub fn wait(
     world: &mut impl World,
     until: Until,
     except: &[String],
+    start: &Start,
     timeout: Duration,
 ) -> Result<Ended> {
     let any = until == Until::Change;
@@ -90,6 +100,7 @@ pub fn wait(
             return Ok(Ended {
                 pull,
                 waiting_for: Some(waiting_for),
+                oldest: None,
             });
         }
         match world.ask(latest, left) {
@@ -100,6 +111,7 @@ pub fn wait(
                 pull,
                 waiting_for: Some(mut waiting_for),
                 failed,
+                findings,
                 ..
             }) => {
                 if failed.is_none() && until == Until::Failure {
@@ -109,18 +121,42 @@ pub fn wait(
                 waiting_for.retain(|name| !except.contains(name));
                 let mut failed = failed.unwrap_or_default();
                 failed.retain(|check| !except.contains(&check.name));
-                let ends_early = until == Until::Failure && !failed.is_empty();
+                let Findings {
+                    open,
+                    mut reviewing,
+                } = findings.unwrap_or_default();
+                reviewing.retain(|name| !except.contains(name));
+                let since = start.since.unwrap_or_else(|| pull.commit_began());
+                let (old, new): (Vec<&Need>, Vec<&Need>) =
+                    open.iter().partition(|need| start.knows(need, since));
+                let oldest = new.iter().filter_map(|need| need.at).min();
+                let is_late = oldest.is_some_and(|at| pull.read_at >= at + LONGEST_REVIEW);
+                let is_reviewed = !new.is_empty() && (reviewing.is_empty() || is_late);
+                let ends_early = is_reviewed || until == Until::Failure && !failed.is_empty();
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
                     false => waiting_for.is_empty() || ends_early,
                 };
                 if done && (any || latest) {
+                    let ends_early = !any && !waiting_for.is_empty();
                     // What is shown next looks finished otherwise.
-                    if !any && !waiting_for.is_empty() {
-                        say_failed(world, &failed, &[]);
+                    if ends_early {
+                        say_failed(world, &failed, &known);
+                        if is_reviewed {
+                            new.iter()
+                                .for_each(|need| world.say(reason(need).to_string()));
+                        }
                         world.say(format!("Not finished yet: {}", list(&waiting_for)));
                     }
+                    if ends_early && is_reviewed {
+                        let again = Again::new(&open, &[], &pull);
+                        world.say(format!(
+                            "It ended early for these findings. After a push, start it again with the \
+                             new commit. To wait for the rest without a push, start it again with {again}"
+                        ));
+                    }
                     return Ok(Ended {
+                        oldest: oldest.filter(|_| ends_early && is_reviewed),
                         pull,
                         waiting_for: None,
                     });
@@ -144,6 +180,17 @@ pub fn wait(
                     // The first copy was from a guichet that didn't ask.
                     first.auto_merge = first.auto_merge.or(pull.auto_merge);
                 } else {
+                    if last.is_none() && !old.is_empty() {
+                        let before = match start.since {
+                            Some(_) => "--since",
+                            None => "the newest commit",
+                        };
+                        world.say(format!(
+                            "Findings from before {before} that may still be open: {}. This doesn't \
+                             end early for them",
+                            old.len()
+                        ));
+                    }
                     say_failed(world, &failed, &known);
                     known = failed;
                 }
@@ -270,6 +317,7 @@ mod tests {
             pull: pull.unwrap(),
             waiting_for: Some(waiting_for.iter().map(ToString::to_string).collect()),
             failed: Some(Vec::new()),
+            findings: Some(Findings::default()),
             needs: None,
         })
     }
@@ -301,6 +349,16 @@ mod tests {
         takes: u64,
         answers: Vec<Answer>,
     ) -> (Fake, Result<Ended>) {
+        run_from(&Start::default(), until, timeout, takes, answers)
+    }
+
+    fn run_from(
+        start: &Start,
+        until: Until,
+        timeout: u64,
+        takes: u64,
+        answers: Vec<Answer>,
+    ) -> (Fake, Result<Ended>) {
         let mut fake = Fake {
             answers,
             waited: 0,
@@ -310,7 +368,13 @@ mod tests {
             said: Vec::new(),
         };
         let except = ["gate".to_string()];
-        let ended = wait(&mut fake, until, &except, Duration::from_secs(timeout));
+        let ended = wait(
+            &mut fake,
+            until,
+            &except,
+            start,
+            Duration::from_secs(timeout),
+        );
         (fake, ended)
     }
 
@@ -375,6 +439,175 @@ mod tests {
         let (fake, ended) = run_until(Until::Failure, 600, answers);
         assert_eq!(ended.unwrap().waiting_for, None);
         assert_eq!(fake.said, ["Waiting for test"]);
+    }
+
+    /// The newest commit is from 06:00. It is read at a minute after that, while the checks in
+    /// `waiting_for` run, and those in `reviewing` can bring findings. Bots have written some, each
+    /// at a second.
+    fn reviewed(
+        minute: i64,
+        waiting_for: &[&str],
+        reviewing: &[&str],
+        found: &[(&str, i64)],
+    ) -> Result<Asked> {
+        let mut asked = read("a", waiting_for)?;
+        if let Asked::Read { pull, findings, .. } = &mut asked {
+            let begin = pull.head_at;
+            pull.read_at = begin + SignedDuration::from_mins(minute);
+            let need = |(name, second): &(&str, i64)| Need {
+                what: guichet_core::NeedKind::Findings,
+                name: name.to_string(),
+                url: Some(format!("https://example.com/{name}")),
+                at: Some(begin + SignedDuration::from_secs(*second)),
+            };
+            *findings = Some(Findings {
+                open: found.iter().map(need).collect(),
+                reviewing: reviewing.iter().map(ToString::to_string).collect(),
+            });
+        }
+        Ok(asked)
+    }
+
+    #[test]
+    fn it_ends_when_all_bots_are_finished_and_one_found_something() {
+        let answers = || -> Vec<Answer> {
+            vec![
+                (0, || {
+                    reviewed(1, &["test", "bot", "slow"], &["bot", "slow"], &[])
+                }),
+                // The other bot can still find something.
+                (60, || {
+                    reviewed(4, &["test", "slow"], &["slow"], &[("bot", 180)])
+                }),
+                (120, || {
+                    reviewed(9, &["test"], &[], &[("bot", 180), ("slow", 500)])
+                }),
+            ]
+        };
+        for until in [Until::Finished, Until::Failure] {
+            let (fake, ended) = run_until(until, 600, answers());
+            let ended = ended.unwrap();
+            assert_eq!((fake.waited, ended.waiting_for), (120, None));
+            let begin = ended.pull.head_at;
+            assert_eq!(ended.oldest, Some(begin + SignedDuration::from_secs(180)));
+            // It looks at GitHub once more, as at the end.
+            assert_eq!(fake.asked.last(), Some(&(120, true)));
+            assert_eq!(
+                fake.said[2..],
+                [
+                    "bot may have written findings  https://example.com/bot",
+                    "slow may have written findings  https://example.com/slow",
+                    "Not finished yet: test",
+                    "It ended early for these findings. After a push, start it again with the new \
+                     commit. To wait for the rest without a push, start it again with --since \
+                     2027-01-15T06:09:00Z",
+                ]
+            );
+        }
+        let (fake, ended) = run_until(Until::Change, 30, answers());
+        assert!(ended.unwrap().waiting_for.is_some());
+        assert_eq!(fake.said, ["Waiting for a change"]);
+    }
+
+    #[test]
+    fn without_findings_it_waits_for_the_checks() {
+        let answers: Vec<Answer> = vec![(0, || reviewed(9, &["test"], &[], &[]))];
+        let (fake, ended) = run(false, 60, answers);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert_eq!(fake.said, ["Waiting for test"]);
+        // An older Worker says nothing about them.
+        let old = || {
+            let mut asked = reviewed(9, &["test"], &[], &[("bot", 180)])?;
+            if let Asked::Read { findings, .. } = &mut asked {
+                *findings = None;
+            }
+            Ok(asked)
+        };
+        assert!(
+            run(false, 60, vec![(0, old)])
+                .1
+                .unwrap()
+                .waiting_for
+                .is_some()
+        );
+        // Once all is finished, nothing about an early end is said.
+        let answers: Vec<Answer> = vec![(0, || reviewed(9, &[], &[], &[("bot", 180)]))];
+        let (fake, ended) = run(false, 60, answers);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.said, [""; 0]);
+        // They were closed at the last look.
+        let answers: Vec<Answer> = vec![
+            (0, || reviewed(9, &["test"], &[], &[("bot", 180)])),
+            (2, || reviewed(9, &["test"], &[], &[])),
+        ];
+        let (_, ended) = run_slow(false, 60, 1, answers);
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+    }
+
+    #[test]
+    fn a_bot_that_never_ends_doesnt_hold_findings_back() {
+        let missing = "a review by slow";
+        let answers = || -> Vec<Answer> {
+            vec![
+                (0, || {
+                    reviewed(
+                        17,
+                        &["a review by slow"],
+                        &["a review by slow"],
+                        &[("bot", 180)],
+                    )
+                }),
+                (60, || {
+                    reviewed(
+                        18,
+                        &["a review by slow"],
+                        &["a review by slow"],
+                        &[("bot", 180)],
+                    )
+                }),
+            ]
+        };
+        let (fake, ended) = run(false, 600, answers());
+        assert_eq!((fake.waited, ended.unwrap().waiting_for), (60, None));
+        let not_finished = format!("Not finished yet: {missing}");
+        assert!(fake.said.contains(&not_finished), "{:?}", fake.said);
+        // One that is left out holds nothing back.
+        let answers: Vec<Answer> = vec![(0, || {
+            reviewed(5, &["test", "gate"], &["gate"], &[("bot", 180)])
+        })];
+        assert_eq!(run(false, 600, answers).0.waited, 0);
+    }
+
+    #[test]
+    fn findings_that_were_known_dont_end_it_early() {
+        // They are from before the newest commit.
+        let old = || reviewed(9, &["test"], &[], &[("bot", -60), ("bot", -90)]);
+        let (fake, ended) = run(false, 60, vec![(0, old)]);
+        assert!(ended.unwrap().waiting_for.is_some());
+        let before = "Findings from before the newest commit that may still be open: 2. This \
+            doesn't end early for them";
+        assert_eq!(fake.said, [before, "Waiting for test"]);
+        // Without a push, it is started again with what it printed, and the bot was just finished.
+        let found = || reviewed(9, &["test"], &[], &[("bot", 180), ("late", 535)]);
+        let (fake, _) = run(false, 60, vec![(0, found)]);
+        let (_, again) = fake.said.last().unwrap().split_once("--since ").unwrap();
+        let (since, shown) = again.split_once(" --shown ").unwrap();
+        let start = Start::new(Some(since.parse().unwrap()), Some(shown));
+        let run = |answers| run_from(&start, Until::Finished, 60, 0, answers);
+        let (fake, ended) = run(vec![(0, found)]);
+        assert!(ended.unwrap().waiting_for.is_some());
+        assert!(fake.said[0].starts_with("Findings from before --since that"));
+        // The bot answers in one of the threads.
+        let answers: Vec<Answer> = vec![
+            (0, found),
+            (30, || {
+                reviewed(10, &["test"], &[], &[("bot", 570), ("late", 535)])
+            }),
+        ];
+        let (fake, ended) = run(answers);
+        assert_eq!((fake.waited, ended.unwrap().waiting_for), (30, None));
+        let named = |name: &str| fake.said.iter().any(|said| said.starts_with(name));
+        assert!(named("bot may") && !named("late may"), "{:?}", fake.said);
     }
 
     #[test]
@@ -455,6 +688,7 @@ mod tests {
                 pull,
                 waiting_for: None,
                 failed: None,
+                findings: None,
                 needs: None,
             })
         };
@@ -555,6 +789,7 @@ mod tests {
             pull,
             waiting_for: Some(Vec::new()),
             failed: Some(Vec::new()),
+            findings: Some(Findings::default()),
             needs: None,
         })
     }

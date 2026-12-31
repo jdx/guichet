@@ -53,6 +53,11 @@ impl Start {
             shown: ids.map(Into::into).collect(),
         }
     }
+
+    /// Whether this was known, if everything before `since` was.
+    pub fn knows(&self, need: &Need, since: Timestamp) -> bool {
+        is_older(need, since) || self.shown.contains(&id(need))
+    }
 }
 
 /// How to start it again, so that nothing is missed or repeated.
@@ -64,7 +69,7 @@ pub struct Again {
 
 impl Again {
     /// `open` are IDs that GitHub says nothing about at the moment.
-    fn new(known: &[Need], open: &[String], pull: &PullCopy) -> Self {
+    pub fn new(known: &[Need], open: &[String], pull: &PullCopy) -> Self {
         let since = pull.read_at;
         let is_new = |need: &&Need| !is_older(need, since);
         Self {
@@ -172,7 +177,7 @@ pub fn watch(
                         let is_open = || seen.open.contains(&id(need));
                         seen.known.contains(need) || need.what == NeedKind::Conflict && is_open()
                     }
-                    (None, Some(since)) => is_older(need, since) || start.shown.contains(&id(need)),
+                    (None, Some(since)) => start.knows(need, since),
                     (None, None) => true,
                 };
                 let new: Vec<_> = needs.iter().filter(|need| !is_known(need)).collect();
@@ -385,6 +390,7 @@ mod tests {
                 pull: pull(state, mergeable),
                 waiting_for: None,
                 failed: None,
+                findings: None,
                 needs: Some(needs.clone()),
             })
         };
@@ -628,6 +634,7 @@ mod tests {
                 pull: pull("OPEN", "MERGEABLE"),
                 waiting_for: None,
                 failed: None,
+                findings: None,
                 needs: None,
             })
         };
