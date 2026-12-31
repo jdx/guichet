@@ -285,6 +285,16 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(focused), "w3");
   });
 
+  test("after the last row, the focus is on the line with Undo", async (t) => {
+    const world = await visit(t, many(1));
+    const { run, until } = world.tab;
+    world.ready = [pull(1)];
+    await until(`!!document.querySelector("#right .row")`);
+    await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
+    await until(`!document.getElementById("w1")`);
+    assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");
+  });
+
   test("no update gets in the way of a slow tap", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;

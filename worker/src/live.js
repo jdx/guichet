@@ -177,18 +177,17 @@ async function tap(form, path, body, mine, sent) {
 }
 
 /**
- * Where the focus can go after a tap: the row itself, or the nearest one if it is gone. After
+ * Where the focus can go after a tap: the row itself, or the nearest one with a button if it is
+ * gone. After the last one, it is the first line below the lists, which has Undo. After
  * Undo, it is the line that the button was behind, or the next one if that is gone. It is never
  * another Undo, because pressing the key again would take back something else.
  */
 function near(form) {
   const rows = [...root().querySelectorAll(".row")];
   const at = rows.indexOf(form.closest(".row"));
-  if (at < 0) {
-    const folds = [...root().querySelectorAll(".fold")];
-    return folds.slice(folds.indexOf(form.closest(".fold"))).map(({ id }) => id);
-  }
-  return [...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id);
+  const folds = [...root().querySelectorAll("#rest-of-it .fold")].map(({ id }) => id);
+  if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
+  return [...[...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id), "done", ...folds];
 }
 
 /** Show the answer to a tap. Without `next`, there was none. */
