@@ -931,6 +931,9 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
+    /// Apply unanswered, discussions, failures or a named filter from views.toml across repositories
+    #[usage(long, value_name = "NAME")]
+    view: Option<String>,
     /// Activity type across repositories: all, issue, discussion, pull_request or workflow
     #[usage(long)]
     kind: Option<String>,
@@ -959,8 +962,20 @@ struct ShowFeed {
     json: bool,
 }
 
-fn show_feed(args: ShowFeed) -> Result<()> {
+fn show_feed(mut args: ShowFeed) -> Result<()> {
     use guichet_core::feed::{Feed, FeedRequest};
+    if let Some(name) = &args.view {
+        if args.repo.is_some() {
+            bail!("omit the repository when using --view");
+        }
+        let view = crate::config::FeedView::load(name)?;
+        args.kind = args.kind.or(view.kind);
+        args.owner = args.owner.or(view.owner);
+        args.search = args.search.or(view.search);
+        args.since = args.since.or(view.since);
+        args.open |= view.open;
+        args.unanswered |= view.unanswered;
+    }
     let since = match args
         .since
         .as_deref()

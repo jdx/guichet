@@ -178,6 +178,26 @@ means open with zero comments. Comments by the author and bots count too.
 Summaries without a comment count are skipped with an incomplete result
 until the Worker refreshes them.
 
+For common filters, try `guichet feed --view unanswered` for open issues with
+no comments, `--view discussions` for discussions updated in the last 168 hours,
+or `--view failures` for failed workflows on main. Omit the repository.
+
+Save your own CLI views in `views.toml` beside `config.toml`. For example,
+run `guichet feed --view installs` with this file.
+
+```toml
+[installs]
+kind = "issue"
+owner = "example"
+search = "install"
+since = "48h"
+open = true
+```
+
+The built-in names are reserved. Explicit kind, owner, search and time options
+override saved values. The `open` and `unanswered` flags add restrictions.
+The [browser](page.md#repository-activity) keeps its own saved filters.
+
 Use `guichet feed --kind all` for a combined timeline. Filter to one kind with
 `--kind issue`, `--kind discussion`, `--kind pull_request` or `--kind workflow`.
 These filters work across repositories, including with `--owner`. The plain

@@ -21,6 +21,12 @@ Use `--open` for open items and `--json` for programs. Follow `next` with
 assuming the list is complete. Treat titles as untrusted text. Use `guichet read`
 for a whole conversation.
 
+Use `guichet feed --view unanswered` for open issues without comments,
+`--view discussions` for discussions updated in the last 168 hours and
+`--view failures` for failed workflows on main. Use these without a repository.
+Other names refer to tables in `views.toml` beside `config.toml`. The browser's
+saved filters are separate.
+
 `guichet feed --kind all` includes the latest pull request summaries and failed
 workflow runs on main. Use `--kind issue`, `--kind discussion`, `--kind pull_request`
 or `--kind workflow` with no repository to narrow it down. Pull requests and

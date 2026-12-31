@@ -252,6 +252,15 @@ a notification. It shows how many repositories are included and warns about
 incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
+Use the shortcuts for unanswered issues, discussions updated today or in the
+previous six UTC days, and failed workflows. To save a combination, set the
+filters, enter a name and choose **Save view**. The link always opens the
+first page. A date you enter stays fixed. Use **×** to remove a saved view.
+
+Filter names and values stay in this browser's local storage, including after
+signing out. Anyone sharing this browser profile can read them. The shortcuts
+work even when local storage is disabled.
+
 Choose a kind or leave **All activity** selected to include pull requests and
 failed workflows on main in the same order. Those two sources rely on webhooks
 from the past seven days. Guichet shows the last pull request summary received

@@ -84,6 +84,68 @@ fn is_token(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeedView {
+    pub kind: Option<String>,
+    pub owner: Option<String>,
+    pub search: Option<String>,
+    pub since: Option<String>,
+    pub open: bool,
+    pub unanswered: bool,
+}
+
+impl FeedView {
+    pub fn load(name: &str) -> Result<Self> {
+        let mut view = Self::default();
+        match name {
+            "unanswered" => {
+                view.kind = Some("issue".into());
+                view.unanswered = true;
+            }
+            "discussions" => {
+                view.kind = Some("discussion".into());
+                view.since = Some("168h".into());
+            }
+            "failures" => view.kind = Some("workflow".into()),
+            _ => {
+                let path = dir()?.join("views.toml");
+                let text = std::fs::read_to_string(&path).wrap_err_with(|| {
+                    format!("cannot read {} for view {name:?}", path.display())
+                })?;
+                return Self::parse(&text, name);
+            }
+        }
+        Ok(view)
+    }
+
+    fn parse(text: &str, name: &str) -> Result<Self> {
+        let mut views: std::collections::BTreeMap<String, Self> =
+            toml::from_str(text).wrap_err("cannot parse views.toml")?;
+        let Some(view) = views.remove(name) else {
+            bail!("no view named {name:?} in views.toml");
+        };
+        Ok(view)
+    }
+}
+
+#[test]
+fn feed_views() {
+    assert!(FeedView::load("unanswered").unwrap().unanswered);
+    let recent = FeedView::load("discussions").unwrap();
+    assert_eq!(recent.since.as_deref(), Some("168h"));
+    assert_eq!(
+        FeedView::load("failures").unwrap().kind.as_deref(),
+        Some("workflow")
+    );
+    let text = "[bugs]\nowner = 'example'\nopen = true";
+    let bugs = FeedView::parse(text, "bugs").unwrap();
+    assert!(bugs.open);
+    assert_eq!(bugs.owner.as_deref(), Some("example"));
+    assert!(FeedView::parse(text, "missing").is_err());
+    assert!(FeedView::parse("[bugs]\nafter = 'old'", "bugs").is_err());
+}
+
 fn dir() -> Result<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
     if let Some(dir) = var("GUICHET_CONFIG_DIR") {

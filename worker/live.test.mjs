@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
+import { activity } from "./src/activity.js";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { shipPage } from "./src/ship.js";
@@ -49,11 +50,15 @@ async function visit(t, items, size) {
         pull: { title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
     }
-    if (["/live.js", "/diff.js"].includes(request.url)) {
+    if (["/live.js", "/diff.js", "/saved-views.js"].includes(request.url)) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/ship-status") {
       return Response.json({ head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
+    }
+    if (request.url.startsWith("/activity")) {
+      return activity(new URL(request.url, "https://example.org").searchParams, "UTC",
+        () => ({ coverage: { repositories: 1, included: 1, stale: 0 }, entries: [] }));
     }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
     world.asked++;
@@ -112,6 +117,24 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("saved views reopen the latest page with just the filters", async (t) => {
+    const { origin } = await visit(t, []);
+    const tab = await browser.tab(origin + "/activity?owner=example&kind=discussion&after=1.1.issue.example/widget");
+    await tab.until('!document.querySelector("#save-view").hidden');
+    const save = `document.querySelector("#view-name").value = "<img> & friends";
+      document.querySelector("#save-view button").click()`;
+    await tab.run(save);
+    await tab.run(save);
+    assert.match(await tab.run('document.querySelector("#view-feedback").textContent'), /already saved/);
+    const { run, until } = await browser.tab(origin + "/activity", { width: 375, height: 810 });
+    await until('!!document.querySelector("#saved-views a")');
+    assert.equal(await run('document.querySelector("#saved-views a").textContent'), "<img> & friends");
+    assert.equal(await run('document.querySelector("#saved-views a").search'), "?owner=example&kind=discussion");
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+    await run('document.querySelector("#saved-views button").click()');
+    await tab.until('!document.querySelector("#saved-views a")');
+  });
+
   test("Ship loads a text diff on demand and never joins different revisions", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;

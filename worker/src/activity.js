@@ -21,9 +21,20 @@ function validCursor(value) {
 export async function activity(params, timeZone, read) {
   const nonce = crypto.randomUUID();
   const title = "Repository activity";
+  const week = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const views = `<div class="views" aria-label="Activity views" role="group">
+    <a class="button" href="/activity?kind=issue&amp;state=unanswered">Unanswered issues</a>
+    <a class="button" href="/activity?kind=discussion&amp;since=${week}">Discussions · 7 days</a>
+    <a class="button" href="/activity?kind=workflow">Failed workflows</a>
+    <span id="saved-views"></span></div>
+    <form id="save-view" hidden><label for="view-name">Save filters in this browser</label>
+      <input id="view-name" placeholder="View name" maxlength="60" required>
+      <button>Save view</button></form>
+    <p id="view-feedback" class="note" role="status"></p>
+    <script type="module" src="/saved-views.js"></script>`;
   const send = (status, body) => respond(status, nonce, whole(title, nonce,
     `<header class="top"><b>guichet</b><nav aria-label="Work"><a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity" aria-current="page">Activity</a></nav></header>`
-    + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${body}</div>`, false));
+    + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${views}${body}</div>`, false));
   const search = params.get("search")?.trim() || undefined;
   const owner = params.get("owner")?.trim() || undefined;
   const since = params.get("since") || undefined;
@@ -36,7 +47,7 @@ export async function activity(params, timeZone, read) {
     `<option value="${value}"${state === value ? " selected" : ""}>${label}</option>`).join("");
   const form = `<form class="filters" action="/activity">
     <label>Title<input type="search" name="search" value="${escape(search ?? "")}" placeholder="Search activity"></label>
-    <label>Owner<input name="owner" value="${escape(owner ?? "")}" placeholder="All owners"></label>
+    <label>Owner<input name="owner" pattern="[A-Za-z0-9\\-]+" value="${escape(owner ?? "")}" placeholder="All owners"></label>
     <label>Updated since (UTC)<input name="since" type="date" value="${escape(since ?? "")}"></label>
     <label>Kind<select name="kind">${kinds}</select></label>
     <label>State<select name="state">${options}</select></label>
