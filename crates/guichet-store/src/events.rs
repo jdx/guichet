@@ -8,6 +8,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 const KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// No copy answers for as long as this.
+const RUNG: SignedDuration = SignedDuration::from_hours(1);
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 /// Public pull requests that something has changed on.
@@ -27,17 +29,14 @@ impl Store {
     /// Count an event, and remember what it is about. `None` is one that guichet
     /// didn't understand.
     pub async fn event(&self, name: &str, rings: Option<&[Ring]>, now: Timestamp) -> Result<()> {
-        let mut statements = vec![
-            sql!(
-                "INSERT INTO events (hour, name, arrived, unreadable) VALUES (?1, ?2, 1, ?3)
+        let mut statements = vec![sql!(
+            "INSERT INTO events (hour, name, arrived, unreadable) VALUES (?1, ?2, 1, ?3)
                  ON CONFLICT (hour, name) DO UPDATE SET arrived = arrived + 1,
                    unreadable = unreadable + excluded.unreadable",
-                hour(now),
-                name,
-                i64::from(rings.is_none()),
-            ),
-            sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
-        ];
+            hour(now),
+            name,
+            i64::from(rings.is_none()),
+        )];
         for ring in rings.unwrap_or_default() {
             let numbers = ring.numbers.iter().map(|number| format!("#{number}"));
             let what = numbers.chain(ring.commit.clone()).collect::<Vec<_>>();
@@ -52,6 +51,20 @@ impl Store {
             ));
         }
         self.db.batch(&statements).await?;
+        Ok(())
+    }
+
+    /// Delete what is too old to matter.
+    pub async fn forget_events(&self, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[
+                sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
+                sql!(
+                    "DELETE FROM rings WHERE rung_at < ?1",
+                    (now - RUNG).as_millisecond(),
+                ),
+            ])
+            .await?;
         Ok(())
     }
 
@@ -179,7 +192,9 @@ mod tests {
         assert_eq!(rung(7), Some(201));
 
         // They don't stay forever.
-        save(8, 2 * 60 * 60, "def");
-        assert_eq!((rung(7), rung(8)), (None, None));
+        ready(store.forget_events(at(201 + 60 * 60))).unwrap();
+        assert_eq!((rung(7), rung(8)), (Some(201), None));
+        ready(store.forget_events(at(202 + 60 * 60))).unwrap();
+        assert_eq!(rung(7), None);
     }
 }

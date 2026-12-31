@@ -208,6 +208,13 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     assert.equal(await send(name, event), 204);
     assert.deepEqual([(await guichet()).code, asked().length], [0, reads], name);
   }
+  // Every check deletes the old ones.
+  const rings = () => db.prepare("SELECT count(*) AS n FROM rings").get().n;
+  await check("id = 1");
+  assert.equal(rings(), 1);
+  db.exec("UPDATE rings SET rung_at = rung_at - 3700000");
+  await check("id = 1");
+  assert.equal(rings(), 0);
   // Without GitHub's signature, nothing happens. The Worker without the secret takes no events.
   const unsigned = await fetch(`${url}/events`, { method: "POST", headers: { "x-github-event": "ping" }, body: "{}" });
   assert.equal(unsigned.status, 401);

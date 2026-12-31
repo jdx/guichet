@@ -11,8 +11,6 @@ use serde::Deserialize;
 const FORGOTTEN: SignedDuration = SignedDuration::from_hours(48);
 /// Without a copy, only the time of the last read is there. Every read from before has ended.
 const OVER: SignedDuration = SignedDuration::from_mins(5);
-/// No copy answers for as long as this.
-const RUNG: SignedDuration = SignedDuration::from_hours(1);
 /// D1 takes at most 2 MB for a row.
 const LONGEST: usize = 1_900_000;
 
@@ -128,10 +126,6 @@ impl Store {
                        CASE WHEN copy IS NULL THEN ?2 ELSE ?1 END",
                     (copy.read_at - FORGOTTEN).as_second(),
                     (copy.read_at - OVER).as_second(),
-                ),
-                sql!(
-                    "DELETE FROM rings WHERE rung_at < ?1",
-                    (copy.read_at - RUNG).as_millisecond(),
                 ),
             ])
             .await?;

@@ -150,6 +150,7 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         let app = Login::app(&host);
         // `None` if another check is running, or GitHub asked for a pause.
         let report = catch::run(Login::user(&host), &store, clock).await?;
+        store.forget_events(clock()).await?;
         let failed = |report: &catch::Report| matches!(report.outcome, Outcome::Failed(_));
         let caught = report.as_ref().is_some_and(|report| !failed(report));
         let went_well = report.is_none_or(|report| !failed(&report) && report.warning.is_none());
