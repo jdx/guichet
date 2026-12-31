@@ -457,3 +457,16 @@ test("invalid activity filters return a client error before querying D1", async 
     assert.equal(response.status, 400);
   }
 });
+
+test("quiet activity keeps the oldest check visible and warns about overdue or excluded data", async () => {
+  const render = async (repositories, overdue) => (await activity(new URLSearchParams(), "UTC", () => ({
+    coverage: { included: 2, repositories, stale: 2, freshness: { overdue, failed: repositories - 2, expired: 0, unchecked: 0 } },
+    checked: "2026-01-04T08:00:00Z", entries: [],
+  }))).text();
+  const quiet = await render(2, 0);
+  assert.match(quiet, /Oldest check/);
+  assert.doesNotMatch(quiet, /class="doubt"|older than 15 minutes/);
+  const late = await render(3, 2);
+  assert.match(late, /Excluded 1 with failed checks/);
+  assert.match(late, /older than 12 hours and 15 minutes/);
+});

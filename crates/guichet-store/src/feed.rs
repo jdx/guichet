@@ -2,7 +2,7 @@
 use crate::{Store, database::sql, one, parse};
 use guichet_core::{
     TopicKind,
-    feed::{Coverage, Entry, Feed, FeedRequest},
+    feed::{Coverage, Entry, Feed, FeedRequest, Freshness},
 };
 use jdx_err::{Result, bail};
 use jiff::Timestamp;
@@ -278,27 +278,40 @@ impl Store {
         }
         let mut included = std::collections::HashSet::new();
         let mut stale = 0;
+        let mut freshness = Freshness::default();
         let mut checked = None;
         let mut reconciled = None;
         let mut scanning = false;
         let mut incomplete = false;
+        let limit = if repo.is_some() { 900_000 } else { 86_400_000 };
         for row in states {
             let state: State = parse(row)?;
-            if repo.is_some() && state.failed != 0 {
-                bail!(
-                    "the repository check failed or is overdue. Check the Worker and its GitHub App"
-                );
+            if state.failed != 0 {
+                if repo.is_some() {
+                    bail!(
+                        "the repository check failed or is overdue. Check the Worker and its GitHub App"
+                    );
+                }
+                freshness.failed += 1;
+                scanning = true;
+                continue;
             }
-            let limit = if repo.is_some() { 900_000 } else { 86_400_000 };
-            let Some(time) = state
-                .checked
-                .filter(|time| state.failed == 0 && at - time <= limit)
-            else {
+            let Some(time) = state.checked else {
+                freshness.unchecked += 1;
                 scanning = true;
                 continue;
             };
+            let age = at - time;
+            if age > limit {
+                freshness.expired += 1;
+                scanning = true;
+                continue;
+            }
+            // Allow 15 minutes for cron to reach the older list after it
+            // becomes eligible for the 12-hour refresh.
+            freshness.overdue += usize::from(age > 43_200_000 + 900_000);
             included.insert(state.repo);
-            stale += usize::from(at - time > 900_000);
+            stale += usize::from(age > 900_000);
             checked = Some(time.min(checked.unwrap_or(time)));
             if let Some(scan) = state.reconciled {
                 reconciled = Some(scan.min(reconciled.unwrap_or(scan)));
@@ -375,6 +388,7 @@ impl Store {
                 repositories: states.len(),
                 included: included.len(),
                 stale,
+                freshness: Some(freshness),
             }),
         })
     }
@@ -419,6 +433,16 @@ mod tests {
             (coverage.repositories, coverage.included, coverage.stale),
             (4, 1, 1)
         );
+        let health = coverage.freshness.unwrap();
+        assert_eq!(
+            (
+                health.overdue,
+                health.failed,
+                health.expired,
+                health.unchecked
+            ),
+            (0, 1, 1, 1)
+        );
         assert_eq!(feed.entries.len(), 2);
         assert!(feed.entries.iter().all(|e| e.repo == "example/a"));
         assert!(feed.scanning);
@@ -429,6 +453,37 @@ mod tests {
         assert!(ready(store.due_feeds(now, true)).unwrap().is_empty());
         let later = Timestamp::from_millisecond(now.as_millisecond() + 1200001).unwrap();
         assert!(ready(store.feed(&request, later)).is_err());
+    }
+
+    #[test]
+    fn quiet_lists_warn_only_after_the_scheduled_refresh_and_expire_after_a_day() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        ready(store.catalog(&[("example/a".into(), 1)], now)).unwrap();
+        ready(store.db.batch(&[sql!(
+            "INSERT INTO feeds(repo,kind,checked,reconciled) VALUES
+            ('example/a','issue',?1,?1),('example/a','discussion',?1,?1)",
+            now.as_millisecond()
+        )]))
+        .unwrap();
+        for (age, included, overdue) in [
+            (43_200_000, 1, 0),
+            (44_100_000, 1, 0),
+            (44_100_001, 1, 1),
+            (86_400_000, 1, 1),
+            (86_400_001, 0, 0),
+        ] {
+            ready(store.db.batch(&[sql!(
+                "UPDATE feeds SET checked=?1 WHERE kind='discussion'",
+                now.as_millisecond() - age
+            )]))
+            .unwrap();
+            let feed = ready(store.feed(&FeedRequest::default(), now)).unwrap();
+            let coverage = feed.coverage.unwrap();
+            assert_eq!(coverage.included, included);
+            assert_eq!(coverage.freshness.unwrap().overdue, overdue);
+            assert_eq!(feed.scanning, included == 0);
+        }
     }
 
     #[test]

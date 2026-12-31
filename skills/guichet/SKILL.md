@@ -24,7 +24,11 @@ for a whole conversation.
 Omit the repository or use `--owner example` to read cached summaries across
 repositories without queuing refreshes. Check `coverage.included` against
 `coverage.repositories`. Failed checks and checks older than a day exclude the
-repository. `coverage.stale` counts included repositories older than 15 minutes.
+repository. Check `coverage.freshness.overdue` for included repositories with
+checks older than 12 hours and 15 minutes. The same object counts excluded repositories under
+`failed`, `unchecked` and `expired`. Older Workers only report `coverage.stale`,
+a count of included repositories with checks older than 15 minutes. Quiet
+repositories normally go up to 12 hours between checks.
 Filter with `--since 2h` or a fixed timestamp, `--search TEXT` for a literal
 title substring ignoring case, and `--unanswered` for open items with zero
 comments. Follow `next` even on an empty page and keep all filters the same.

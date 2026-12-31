@@ -54,13 +54,16 @@ export async function activity(params, timeZone, read) {
   } catch (error) {
     return send(503, `<p class="doubt">Unable to load activity. ${escape(error?.message ?? error)}</p>`);
   }
-  const { included, repositories, stale } = feed.coverage;
+  const { included, repositories, stale, freshness } = feed.coverage;
   const date = new Intl.DateTimeFormat("en", { timeZone, dateStyle: "medium", timeStyle: "short" });
   const checked = feed.checked ? ` · Oldest check ${date.format(new Date(feed.checked))}` : "";
   const coverage = `<p class="note">${included} of ${repositories} repositories included${checked}</p>`;
   const warning = [
     feed.scanning || included < repositories ? "Coverage is incomplete. Some activity may be missing." : "",
-    stale ? `Checks older than 15 minutes for ${stale} of the included repositories.` : "",
+    freshness && included < repositories
+      ? `Excluded ${freshness.failed} with failed checks, ${freshness.expired} older than 24 hours, ${freshness.unchecked} awaiting initial checks.` : "",
+    freshness?.overdue ? `Overdue checks (older than 12 hours and 15 minutes) for ${freshness.overdue} of the included repositories.` : "",
+    !freshness && stale ? `Checks older than 15 minutes for ${stale} of the included repositories.` : "",
   ].filter(Boolean).join(" ");
   const rows = feed.entries.map((entry) => {
     const { repo, title, number, closed, updated, comments } = entry;
