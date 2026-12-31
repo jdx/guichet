@@ -307,9 +307,9 @@ impl Store {
                 scanning = true;
                 continue;
             }
-            // Cron picks up quiet lists at 12 hours. The older of the two
-            // lists determines when this repository is due.
-            freshness.overdue += usize::from(age > 43_200_000);
+            // Allow 15 minutes for cron to reach the older list after it
+            // becomes eligible for the 12-hour refresh.
+            freshness.overdue += usize::from(age > 43_200_000 + 900_000);
             included.insert(state.repo);
             stale += usize::from(age > 900_000);
             checked = Some(time.min(checked.unwrap_or(time)));
@@ -468,7 +468,8 @@ mod tests {
         .unwrap();
         for (age, included, overdue) in [
             (43_200_000, 1, 0),
-            (43_200_001, 1, 1),
+            (44_100_000, 1, 0),
+            (44_100_001, 1, 1),
             (86_400_000, 1, 1),
             (86_400_001, 0, 0),
         ] {

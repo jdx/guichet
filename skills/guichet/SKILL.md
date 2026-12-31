@@ -25,7 +25,7 @@ Omit the repository or use `--owner example` to read cached summaries across
 repositories without queuing refreshes. Check `coverage.included` against
 `coverage.repositories`. Failed checks and checks older than a day exclude the
 repository. Check `coverage.freshness.overdue` for included repositories with
-checks older than 12 hours. The same object counts excluded repositories under
+checks older than 12 hours and 15 minutes. The same object counts excluded repositories under
 `failed`, `unchecked` and `expired`. Older Workers only report `coverage.stale`,
 a count of included repositories with checks older than 15 minutes. Quiet
 repositories normally go up to 12 hours between checks.

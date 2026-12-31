@@ -468,5 +468,5 @@ test("quiet activity keeps the oldest check visible and warns about overdue or e
   assert.doesNotMatch(quiet, /class="doubt"|older than 15 minutes/);
   const late = await render(3, 2);
   assert.match(late, /Excluded 1 with failed checks/);
-  assert.match(late, /older than 12 hours/);
+  assert.match(late, /older than 12 hours and 15 minutes/);
 });

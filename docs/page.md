@@ -210,7 +210,7 @@ Select **Repository activity** or open `/activity` after signing in. This page
 lists recently updated public issues and discussions from the GitHub App's
 [repository feeds](start.md#repository-feeds), even when they never sent you
 a notification. It shows how many repositories are included and warns about
-incomplete scans and checks older than the usual 12-hour refresh interval.
+incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
 Search by title, limit the results to an owner, or choose a start date in UTC.

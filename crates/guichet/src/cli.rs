@@ -868,7 +868,7 @@ fn show_feed(args: ShowFeed) -> Result<()> {
         if let Some(health) = &scope.freshness {
             if health.overdue > 0 {
                 println!(
-                    "Overdue checks (older than 12 hours) for {} of the included repositories",
+                    "Overdue checks (older than 12 hours and 15 minutes) for {} of the included repositories",
                     health.overdue
                 );
             }
