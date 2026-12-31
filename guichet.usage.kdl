@@ -107,6 +107,24 @@ guichet reads it on GitHub, and everyone who asks shares the copy. The first lin
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
+cmd report help="Show a public pull request's revision or save a local agent's change report in Ship" {
+    long_help #"""
+Show a public pull request's revision or save a local agent's change report in Ship
+
+Without flags, prints the head and base commit IDs as JSON. Supply all three flags to replace the report for that revision. Only send public information. See the pull request guide for the JSON fields.
+"""#
+    flag --file help="JSON file containing the report" {
+        arg <FILE>
+    }
+    flag --commit help="Full head commit of the reviewed change" {
+        arg <COMMIT>
+    }
+    flag --base help="Full base commit of the reviewed change" {
+        arg <BASE>
+    }
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <LINK> help="A pull request link or owner/repository#7"
+}
 cmd start help="Claim an issue, pull request or discussion before working on it" {
     long_help #"""
 Claim an issue, pull request or discussion before working on it

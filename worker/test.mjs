@@ -145,7 +145,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   ({ deployments, doubt } = await deployment());
   assert.deepEqual([doubt, deployments.count], [null, 0]);
   // It is old, so one look is enough.
-  const isReady = /1 ready to merge<.*quiet\/pull\/9">Quiet.*\+41 −9.*Merge on GitHub/;
+  const isReady = /1 ready to merge<.*quiet\/9">Quiet.*quiet\/pull\/9" target="_blank".*\+41 −9/;
   assert.match(html, isReady);
   // After a change, it takes a moment.
   const pull = github.pages["/repos/example/quiet/pulls/9"];
@@ -502,8 +502,8 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
   /** Title and address of each row on the page, in its order. */
   const onPage = (html) =>
-    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)</g)]
-      .map(([, link, title]) => `${unescape(title)} ${unescape(link)}`)
+    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)<\/a>(?:<a class="github" href="([^"]*)")?/g)]
+      .map(([, link, title, github]) => `${unescape(title)} ${unescape(github ?? link)}`)
       .filter((row) => !row.startsWith("Everything on the approval page"));
   /** The same of what the command printed. */
   const printed = (stdout) =>
@@ -529,12 +529,14 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const headers of [{}, { authorization }, { "cf-access-jwt-assertion": "x.y.z" }]) {
     assert.equal(await get(url, "/", headers), 401);
     assert.equal(await get(url, "/preview/report", headers), 401);
+    assert.equal(await get(url, "/ship/example/widget/7", headers), 401);
+    assert.equal(await get(url, "/diff.js", headers), 401);
     assert.equal(await get(url, "/activity", headers), 401);
   }
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/pr", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/hide", "/unhide"] : [])]) {
+      for (const path of ["/saved", "/compared", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/hide", "/unhide"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }

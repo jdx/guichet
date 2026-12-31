@@ -133,99 +133,6 @@ function rememberRemoved(page) {
   restoreText = next;
 }
 
-// Keep the snapshot outside #page so list refreshes can't swap the diff under the reader.
-function showDiff(pull, url) {
-  const dialog = document.createElement("dialog");
-  dialog.className = "diff";
-  dialog.setAttribute("aria-label", "Diff for " + pull);
-  const add = (parent, tag, text = "") => {
-    const element = document.createElement(tag);
-    element.textContent = text;
-    parent.append(element);
-    return element;
-  };
-  const bar = add(dialog, "header");
-  const heading = add(bar, "div");
-  add(heading, "strong", pull);
-  const revision = add(heading, "div");
-  revision.className = "meta";
-  add(bar, "a", "Files on GitHub ↗").href = url + "/files";
-  add(bar, "button", "Close").onclick = () => dialog.close();
-  const files = add(dialog, "div");
-  const status = add(dialog, "p");
-  status.setAttribute("role", "status");
-  const next = add(dialog, "button");
-  const controller = new AbortController();
-  dialog.onclose = () => {
-    controller.abort();
-    dialog.remove();
-  };
-  document.body.append(dialog);
-  dialog.showModal();
-
-  let snapshot;
-  let page = 1;
-  async function load() {
-    next.hidden = true;
-    status.textContent = "Loading changes…";
-    try {
-      const response = await fetch("/diff", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ pull, page }),
-        signal: controller.signal,
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
-      const { head, base, total } = data;
-      const key = JSON.stringify([head, base, total]);
-      if (snapshot && snapshot !== key) {
-        status.textContent = "The pull request changed. Reopen the diff to see the new revision.";
-        return;
-      }
-      snapshot = key;
-      revision.textContent = "Base " + base.slice(0, 8) + " · Head " + head.slice(0, 8);
-      revision.title = base + " → " + head;
-      for (const file of data.files) {
-        const fold = add(files, "details");
-        const path = file.previous_filename ? file.previous_filename + " → " + file.filename : file.filename;
-        const summary = add(fold, "summary", path);
-        add(summary, "span", " · " + file.status + "  +" + file.additions + " −" + file.deletions).className = "meta";
-        fold.open = files.childElementCount === 1;
-        if (!file.patch) {
-          add(fold, "p", "GitHub supplied no text patch for this file.");
-          continue;
-        }
-        const code = add(fold, "pre");
-        let plus = 0;
-        let minus = 0;
-        for (const line of file.patch.split("\n")) {
-          const span = add(code, "span", line + "\n");
-          if (line.startsWith("+")) {
-            span.className = "addition";
-            plus++;
-          } else if (line.startsWith("-")) {
-            span.className = "deletion";
-            minus++;
-          } else if (line.startsWith("@@")) span.className = "hunk";
-        }
-        if (plus !== file.additions || minus !== file.deletions) add(fold, "p", "The patch looks incomplete. Check Files on GitHub.");
-      }
-      page++;
-      status.textContent = total ? files.childElementCount + " of " + total + " files" : "No changed files.";
-      if (!data.more && files.childElementCount < total) status.textContent += " · GitHub limited the file list.";
-      next.textContent = "Load more files";
-      next.hidden = !data.more;
-    } catch (error) {
-      status.textContent = "Couldn't load changes. " + error.message;
-      next.textContent = "Try again";
-      next.hidden = false;
-    }
-  }
-  next.onclick = load;
-  load();
-}
-
 function describe(button) {
   const panel = get("detail");
   panel.hidden = !button;
@@ -257,15 +164,11 @@ function describe(button) {
     add("dd", date ? new Date(value).toLocaleString() : value, list);
   }
   if (excerpt) add("p", excerpt);
-  const open = add("a", "Open on GitHub ↗");
+  const ship = row.closest("#ship, #rest");
+  const open = add("a", ship ? "View diff and report" : "Open on GitHub ↗");
   open.href = link.href;
   open.className = "button main";
-  if (row.closest("#ship, #rest")) {
-    const diff = add("button", "View diff");
-    diff.className = "show-diff";
-    diff.onclick = () => showDiff(JSON.parse(button.dataset.fields).Pull, link.href);
-    return;
-  }
+  if (ship) return;
   const preview = add("div", "");
   preview.className = "preview";
   add("small", "Placeholder", preview);
@@ -367,12 +270,15 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("a, form, summary")) return;
   const button = event.target.closest(".row, li")?.querySelector(".inspect");
   if (!button) return;
+  if (button.closest("#ship, #rest")) {
+    button.parentElement.querySelector(".title").click();
+    return;
+  }
   select(button);
   if (matchMedia("(max-width: 800px)").matches) get("detail").scrollIntoView();
 });
 document.addEventListener("keydown", (event) => {
   const filter = get("filter");
-  if (document.querySelector("dialog[open]")) return;
   if (!filter || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   if (event.key === "Escape") {
     filter.value = "";

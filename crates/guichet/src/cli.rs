@@ -42,6 +42,7 @@ enum Commands {
     List(List),
     Pr(ShowPull),
     Read(ShowTopic),
+    Report(SendReport),
     Start(StartWork),
     Status(ShowStatus),
     Stop(StopWork),
@@ -149,6 +150,26 @@ struct ShowPull {
     /// Output everything in JSON format
     #[usage(long)]
     json: bool,
+}
+
+/// Show a public pull request's revision or save a local agent's change report in Ship
+///
+/// Without flags, prints the head and base commit IDs as JSON. Supply all three flags
+/// to replace the report for that revision. Only send public information.
+/// See the pull request guide for the JSON fields.
+#[derive(Debug, usage_rs::Args)]
+struct SendReport {
+    /// A pull request link or owner/repository#7
+    link: String,
+    /// JSON file containing the report
+    #[usage(long)]
+    file: Option<String>,
+    /// Full head commit of the reviewed change
+    #[usage(long)]
+    commit: Option<String>,
+    /// Full base commit of the reviewed change
+    #[usage(long)]
+    base: Option<String>,
 }
 
 /// Show an issue or a discussion in full: the opening post, and all comments and replies
@@ -275,6 +296,28 @@ pub fn run() -> Result<()> {
         Commands::List(_) => list(),
         Commands::Pr(args) => show_pull(args),
         Commands::Read(args) => show_topic(args),
+        Commands::Report(args) => {
+            let pull = link(args.link)?;
+            let (file, head, base) = match (args.file, args.commit, args.base) {
+                (None, None, None) => {
+                    let revision: serde_json::Value = client()?.post("report-revision", &pull)?;
+                    println!("{revision}");
+                    return Ok(());
+                }
+                (Some(file), Some(head), Some(base)) => (file, head, base),
+                _ => bail!("to save a report, supply --file, --commit and --base together"),
+            };
+            let bytes = std::fs::read(file).wrap_err("cannot read the report file")?;
+            let submission = guichet_core::Submission {
+                pull,
+                head,
+                base,
+                report: serde_json::from_slice(&bytes).wrap_err("invalid report JSON")?,
+            };
+            let () = client()?.post("report", &submission)?;
+            println!("Saved the change report in Ship.");
+            Ok(())
+        }
         Commands::Start(args) => start(args),
         Commands::Stop(args) => stop(args),
         Commands::Wait(args) => wait_for_pull(args),

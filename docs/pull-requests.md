@@ -29,6 +29,61 @@ GitHub doesn't merge it with a conflict or a failed check that it requires, and
 Only pull requests in public repositories can be read. guichet stores nothing that a private one says.
 Read it with your own login, such as with `gh pr view`.
 
+## Change reports
+
+After the checks and review findings are settled, the local agent can save a report for
+the person reviewing the change in Ship. Write a JSON file with plain text in each field.
+The `decision` and `walkthrough` fields are optional. Say what wasn't tested and distinguish observations from
+predictions.
+
+```json
+{
+  "overview": "Keep cached entries when the clock moves backwards.",
+  "decision": "Should a clock reset invalidate the cache?",
+  "behavior": "A timestamp in the future now gives an age of zero.",
+  "walkthrough": [
+    {
+      "file": "src/cache.rs",
+      "symbol": "age",
+      "side": "new",
+      "line": 42,
+      "why": "Clamping the age to zero prevents underflow. The expiry check will see a fresh entry until the clock catches up.",
+      "test": "clock_moves_backwards checks a five-minute rollback."
+    }
+  ],
+  "risks": "An entry can stay fresh longer than intended.",
+  "findings": "Added the missing boundary case requested in review.",
+  "tests": "Cache tests passed locally. No device tests ran.",
+  "rollout": "No migration. Revert the commit to restore the old behavior."
+}
+```
+
+The code tour follows the order of `walkthrough`. Lead the reader through the changes
+that explain the behavior. Each stop names the file and symbol, gives the reason and
+points to test evidence. Use GitHub's filename (the new path for a rename) and a
+one-based changed line number. Use `new` for added lines and `old` for removed lines.
+Ship inserts an excerpt from the matching patch when that file loads. Missing lines
+stay marked unavailable. An outdated report never borrows code from a newer revision.
+
+Get the exact commits before reviewing. The PR base can differ from the current tip of
+the target branch, including in a stack.
+
+```bash
+revision=$(guichet report example/widget#7)
+head=$(jq -er .head <<<"$revision")
+base=$(jq -er .base <<<"$revision")
+# Review this pair of commits and write the report before submitting it.
+guichet report example/widget#7 --commit "$head" --base "$base" --file report.json
+```
+
+GitHub must still show both commits. If either changed, review the new diff before submitting again.
+The Worker stores the latest submission per pull request in D1, up to 64 KiB including
+the revision and link. Use only information suitable for the public pull request. Anyone
+with the guichet CLI token can replace the report. It doesn't publish anything to GitHub.
+
+The page compares both commits on load and folds an outdated report behind a warning.
+The report is the agent's account. It doesn't approve a change or affect readiness.
+
 ## Waiting for it
 
 `guichet wait` waits until nothing is going on anymore, and then shows the pull request:

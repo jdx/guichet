@@ -57,10 +57,10 @@ button:hover:enabled, .button:hover { border-color: var(--act); }
 button:disabled { opacity: .65; cursor: default; }
 .main { background: var(--act); border-color: var(--act); color: var(--act-ink); }
 .all { margin-top: 1rem; }
-.row, .day li:has(.inspect) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: .6rem; }
+.row, .day li:has(.inspect), #hidden li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: .6rem; }
 .title, .day li:has(.inspect) a { font-weight: 550; grid-area: 1 / 1; }
-.row .meta, .day li:has(.inspect) .meta { grid-area: 2 / 1; }
-.does, .row .button, .row > form { grid-area: 1 / 2 / 3 / 3; gap: .2rem; }
+.row .meta, .day li:has(.inspect) .meta, #hidden .meta { grid-area: 2 / 1; }
+.does, .row .button, .row > form, #hidden li > form { grid-area: 1 / 2 / 3 / 3; gap: .2rem; }
 .does form + form button { background: transparent; border-color: transparent; color: var(--soft); }
 .kind { grid-area: 1 / 2; color: var(--act); font-size: .76rem; }
 .wait .does { grid-area: 1 / 3 / 3 / 4; }
@@ -84,18 +84,40 @@ h3 { margin: .65rem 0 1rem; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: .65rem 1rem; font-size: .84rem; margin-bottom: 1.4rem; }
 dt { color: var(--soft); }
 dd { margin: 0; }
-.show-diff { margin-left: .5rem; }
-body:has(.diff[open]) { overflow: hidden; }
-.diff { width: min(92vw, 80rem); max-height: 90dvh; padding: 0 1rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--page); color: var(--ink); }
-.diff::backdrop { background: #11182788; }
-.diff header { display: flex; align-items: center; gap: 1rem; padding: 1rem 0; position: sticky; top: 0; background: var(--page); }
-.diff header div { flex: 1; }
+.github { display: inline-flex; align-items: center; justify-content: center; width: 2.5rem; height: 2.5rem; color: var(--soft); border-radius: 6px; }
+.github:hover { color: var(--ink); background: var(--line); }
+:is(#ship, #rest, #hidden) .inspect { display: none; }
+:is(#ship, #rest, #hidden) .github { grid-area: 1 / -2 / 3 / -1; }
+:is(#ship, #rest, #hidden) :is(.row, li) { position: relative; }
+:is(#ship, #rest, #hidden) .title::after { content: ""; position: absolute; inset: 0; }
+:is(#ship, #rest, #hidden) :is(.github, .button, form) { position: relative; }
+.change { max-width: 78rem; margin: auto; }
+.change h1 { margin: 2rem 0 .75rem; font-size: clamp(1.35rem, 3vw, 2rem); }
+.change .links { gap: 1rem; margin-bottom: 1.6rem; }
+.change .links a { flex: none; }
+.change .plus { color: light-dark(#176536, #93e5a5); }
+.change article { margin-bottom: 2rem; }
+.change article section { max-width: 52rem; margin: 1.4rem auto; }
+.change article h3 { margin: 0 0 .4rem; font-size: 1.05rem; }
+.change section p { white-space: pre-wrap; line-height: 1.65; }
+.change .decision { border-left: 3px solid var(--act); background: var(--raised); padding: 1rem; }
+.tour ol { list-style: none; padding: 0; }
+.tour li { margin-top: 1rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 10px; }
+.tour small { color: var(--act); }
+.tour code { display: block; margin: 1rem 0 .4rem; font-size: .9rem; }
+.tour .note { margin-bottom: 0; }
+.excerpt { color: var(--soft); }
+.excerpt pre { color: var(--ink); margin-bottom: .6rem; }
+.focus-line { box-shadow: inset 3px 0 var(--act); }
+.diff h2 { display: flex; justify-content: space-between; gap: 1rem; }
+.diff h2 a { text-transform: none; letter-spacing: normal; }
+.diff summary { position: sticky; top: 0; background: var(--page); }
 .diff details { border-top: 1px solid var(--line); }
 .diff p { color: var(--soft); padding: .75rem 0; }
-.diff pre { margin: 0 0 1rem; overflow: auto; tab-size: 4; font: 13px/1.55 ui-monospace, monospace; background: var(--raised); }
-.diff pre span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
-.diff .addition { background: light-dark(#d9fbe3, #123c29); }
-.diff .deletion { background: light-dark(#ffe3e3, #50232b); }
+.change pre { margin: 0 0 1rem; overflow: auto; tab-size: 4; font: 13px/1.55 ui-monospace, monospace; background: var(--raised); }
+.change pre span { display: block; padding: 0 .75rem; width: max-content; min-width: 100%; }
+.change .addition { background: light-dark(#d9fbe3, #123c29); }
+.change .deletion { background: light-dark(#ffe3e3, #50232b); }
 .diff .hunk { color: var(--act); background: light-dark(#e8eaff, #282846); }
 .preview { margin-top: 1.4rem; padding-top: 1rem; border-top: 1px dashed var(--line); color: var(--soft); }
 .preview p { margin: .5rem 0; }
@@ -138,7 +160,7 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
   .bar { align-items: stretch; flex-direction: column; padding: 1rem 0; }
   h1 { font-size: 1.05rem; }
   .row { padding: .65rem .25rem .65rem .6rem; column-gap: .25rem; }
-  .wait .does, .row .button, .row > form { grid-area: 5 / 1 / 6 / -1; margin-top: .45rem; justify-self: start; }
+  .wait .does, .row .button, .row > form, #hidden li > form { grid-area: 5 / 1 / 6 / -1; margin-top: .45rem; justify-self: start; }
   .row button, .row .button { min-height: 2.4rem; }
   .enhanced .inspect { min-width: 2.5rem; }
   .enhanced footer { display: none; }
