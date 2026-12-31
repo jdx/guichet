@@ -1,0 +1,145 @@
+name: deploy-release-site
+
+# Deploys communique's release site to the Worker `release-site`, from the release that
+# .github/release-site.json names. Its address, settings and secrets are only in Cloudflare.
+# https://communique.jdx.dev/guide/release-site.html says how to set it up.
+
+# Only the job `deploy` has a concurrency group. A run that waits to be confirmed would
+# otherwise keep a newer one from starting, and `replace` could never cancel it.
+# arbitre ignore=concurrency-limits
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/release-site.json
+      - .github/workflows/deploy-release-site.yml
+
+permissions: {}
+
+jobs:
+  replace:
+    if: github.repository == 'jdx/guichet' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      newest: ${{ steps.replace.outputs.newest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: replace
+        run: .github/scripts/replace-waiting.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Other people's code runs here, so this job gets no secrets.
+  build:
+    needs: replace
+    if: needs.replace.outputs.newest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: guichet
+          persist-credentials: false
+      - name: Check that the commit is the one that was released
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r version commit < <(jq -er '"\(.version) \(.commit)"' guichet/.github/release-site.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
+          # Neither the tag nor the files of an immutable release can change.
+          immutable=$(gh api "repos/jdx/communique/releases/tags/v$version" --jq '.immutable and (.draft | not)')
+          tagged=$(gh api "repos/jdx/communique/git/ref/tags/v$version" --jq .object.sha)
+          if [[ "$immutable" != true || "$tagged" != "$commit" ]]; then
+            echo "::error::communique $version isn't an immutable release of commit $commit."
+            exit 1
+          fi
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+          echo "Release site of [communique $version](https://github.com/jdx/communique/tree/$commit/release-site)" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jdx/communique
+          ref: ${{ steps.pin.outputs.commit }}
+          path: communique
+          persist-credentials: false
+      - name: Stop if the stored data has to change
+        # The upload below can't do that, so such a version is first deployed by hand.
+        run: |
+          live=$(jq -er .migration guichet/.github/release-site.json)
+          sed 's|^ *//.*||' communique/release-site/wrangler.jsonc >"$RUNNER_TEMP/wrangler.json"
+          if ! jq -e --arg live "$live" '.name == "release-site" and .migrations[-1].tag == $live' "$RUNNER_TEMP/wrangler.json"; then
+            echo "::error::This version has another name or needs a migration. Deploy it by hand, then change .github/release-site.json."
+            exit 1
+          fi
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+          install: false
+          working_directory: communique
+      - working-directory: communique
+        run: mise run build-site
+      - name: Prepare the upload
+        working-directory: communique/release-site
+        run: mise x node@24 npm:wrangler@4.177.0 -- wrangler deploy --dry-run --keep-vars --outfile "$RUNNER_TEMP/worker.bin"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-site
+          path: ${{ runner.temp }}/worker.bin
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A deploy that has started finishes before the next one begins.
+    concurrency:
+      group: deploy-release-site
+      cancel-in-progress: false
+    # Only main can use this environment and its secrets.
+    environment: cloudflare-approvals
+    permissions:
+      actions: read
+    steps:
+      # No checkout, package manager or code of the repository on the runner with the token.
+      - name: Refuse to go back to an older version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deployed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-release-site.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].run_number // 0')
+          if ((deployed > GITHUB_RUN_NUMBER)); then
+            echo "::error::Run number $deployed has already deployed a newer version."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-site
+      - name: Update the Worker
+        env:
+          ACCOUNT: ${{ secrets.APPROVALS_ACCOUNT_ID }}
+          # It can edit this one Worker and nothing else.
+          TOKEN: ${{ secrets.APPROVALS_DEPLOY_TOKEN }}
+        run: |
+          set -o pipefail
+          [[ "$ACCOUNT" =~ ^[a-f0-9]{32}$ && -n "$TOKEN" ]]
+          url="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/release-site"
+          auth="Authorization: Bearer $TOKEN"
+          # The upload would create a Worker that doesn't exist, without its settings.
+          if ! curl -fsS -H "$auth" "$url/settings" | jq -e '.success == true' >/dev/null; then
+            echo "::error::The Worker release-site can't be read. Does it exist, and may the token edit it?"
+            exit 1
+          fi
+          boundary=$(head -n 1 worker.bin | tr -d '\r')
+          [[ "$boundary" =~ ^--[a-zA-Z0-9-]{1,70}$ ]]
+          curl -fsS -X PUT -H "$auth" -H "Content-Type: multipart/form-data; boundary=${boundary#--}" \
+            --data-binary @worker.bin "$url" | jq -e '.success == true'
