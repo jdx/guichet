@@ -439,14 +439,17 @@ mod tests {
         let save = |job: &Scan, ids: &[u64], total, cursor| {
             let entries = ids
                 .iter()
-                .map(|&number| Entry {
-                    repo: repo.into(),
-                    kind: TopicKind::Issue,
-                    number,
-                    title: "Example".into(),
-                    updated: now,
-                    closed: false,
-                    comments: Some(0),
+                .map(|&number| {
+                    serde_json::from_value::<Entry>(serde_json::json!({
+                        "repo": repo,
+                        "kind": "issue",
+                        "number": number,
+                        "title": "Example",
+                        "updated": now,
+                        "closed": false,
+                        "comments": 0,
+                    }))
+                    .unwrap()
                 })
                 .collect::<Vec<_>>();
             ready(store.save_feed(
