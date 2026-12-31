@@ -25,9 +25,10 @@ export class GitHub {
     this.list = [thread(id, 0, change), ...this.list.filter((t) => t.id !== String(id))];
   }
 
-  async listen(port) {
+  /** `forward.mjs` passes on what comes to its port. */
+  async listen(socket) {
     const server = createServer((request, response) => this.#answer(request, response));
-    await new Promise((done) => server.listen(port, "127.0.0.1", done));
+    await new Promise((done) => server.listen(socket, done));
     return server;
   }
 

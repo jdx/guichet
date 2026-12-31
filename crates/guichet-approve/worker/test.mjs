@@ -10,10 +10,22 @@ import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createServer } from "node:http";
+import { connect, createServer as createProxy } from "node:net";
+import { pipeline } from "node:stream";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
-const port = Number(process.env.APPROVAL_TEST_PORT || 8894);
+// Passkeys are for one address, so all tests have the same. This server keeps
+// its port, and passes everything on to the Worker of the test that runs.
+let worker;
+const front = createProxy({ noDelay: true }, (client) => {
+  const upstream = connect({ port: worker, host: "127.0.0.1", noDelay: true });
+  pipeline(client, upstream, client, () => {});
+});
+front.listen(Number(process.env.APPROVAL_TEST_PORT || 0), "localhost");
+await once(front, "listening");
+front.unref();
+const { port } = front.address();
 const origin = "http://localhost:" + port;
 const pr = (number) => "https://github.com/example/widget/pull/" + number;
 const hash = (data) => createHash("sha256").update(data).digest();
@@ -222,8 +234,18 @@ async function serve(t, settings = {}) {
     INTERNAL_KEY: text(randomBytes(32)), PASSKEY: passkey, GUICHET: "https://guichet.example.org/", ...settings,
   };
   writeFileSync(join(dir, ".dev.vars"), Object.entries(vars).map(([k,v]) => k+"='"+v+"'").join("\n"));
-  const child = spawn("wrangler", ["dev", "--local", "--port", String(port), "--inspector-port", String(port + 1000)], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
-  t.after(() => child.kill());
+  const child = spawn("wrangler", ["dev", "--local", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0"], {
+    cwd: dir,
+    // Wrangler lists the Workers that run here. Other runs have one with the same name.
+    env: { ...process.env, WRANGLER_REGISTRY_PATH: join(dir, "registry") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const stopped = once(child, "exit");
+  // Otherwise a connection that is still open leads the next test to this Worker.
+  t.after(() => {
+    child.kill();
+    return stopped;
+  });
   let log = "";
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { log += chunk; });
   async function request(path, body, from = origin, signal) {
@@ -231,7 +253,8 @@ async function serve(t, settings = {}) {
     return fetch(origin + path, body !== undefined ? { method: "POST", headers, body: JSON.stringify(body), signal } : {});
   }
   for (let i=0; i<60; i++) {
-    if (await request("/").catch(() => null)) break;
+    worker = Number(/Ready on http:\/\/127\.0\.0\.1:(\d+)/.exec(log)?.[1]);
+    if (worker && await request("/").catch(() => null)) break;
     if (child.exitCode !== null) break;
     await delay(300);
   }

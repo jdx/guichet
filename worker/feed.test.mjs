@@ -37,7 +37,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } },
       { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4031", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) }];
   };
-  const server = await github.listen(process.env.GUICHET_TEST_FEED_PORT);
+  const server = await github.listen(process.env.GUICHET_TEST_FEED_GITHUB);
   t.after(() => server.close());
   const status = async () => {
     const response = await fetch(`${url}/status`, { headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` } });

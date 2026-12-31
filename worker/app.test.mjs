@@ -57,7 +57,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
       return [201, { token: `app-token-${++app.tokens}`, expires_at }];
     })().catch((error) => [500, { error: String(error) }]);
   };
-  const server = await github.listen(process.env.GUICHET_TEST_APP_GITHUB_PORT);
+  const server = await github.listen(process.env.GUICHET_TEST_APP_GITHUB);
   t.after(() => server.close());
 
   // The first request makes the tables.
