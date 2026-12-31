@@ -182,9 +182,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
     await until('window.fetchedResult === "Arrived"');
     await run('window.dispatchEvent(new Event("blur"))');
+    await run(`for (const type of ["pointerdown", "pointerup", "pointermove"]) {
+      document.dispatchEvent(new PointerEvent(type, {pointerId: 3, pointerType: "mouse"}));
+    }`);
+    await run("new Promise(resolve => setTimeout(resolve, 500))");
     assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
     assert.ok(await run('document.querySelector("#activity-show").hidden'));
-    await run('document.querySelector("#activity-toggle").focus(); document.dispatchEvent(new PointerEvent("pointerup", {pointerId: 3}))');
+    await run('document.querySelector("#activity-toggle").focus(); document.dispatchEvent(new PointerEvent("pointerup", {pointerId: 3, pointerType: "touch"}))');
     await until('!document.querySelector("#activity-show").hidden');
     assert.ok(await run('!!document.querySelector("#activity-results .empty")'));
     await run('document.querySelector("#activity-show").click()');

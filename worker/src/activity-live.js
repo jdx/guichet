@@ -20,9 +20,10 @@ if (rows && toggle) {
 
   // Even a wrapping status message can move a link during a touch. Wait
   // through pointerup and the ensuing click before changing the layout.
-  document.addEventListener("pointerdown", e => pressed.add(e.pointerId), true);
+  const pointer = e => e.pointerType + ":" + e.pointerId;
+  document.addEventListener("pointerdown", e => pressed.add(pointer(e)), true);
   function released(e) {
-    pressed.delete(e.pointerId);
+    if (!pressed.delete(pointer(e))) return;
     clearTimeout(release);
     release = setTimeout(() => {
       release = undefined;
@@ -34,7 +35,7 @@ if (rows && toggle) {
   // Losing window focus doesn't end a press. If the button was released
   // outside the window, the next move back without buttons confirms it.
   document.addEventListener("pointermove", e => {
-    if (e.buttons === 0 && pressed.has(e.pointerId)) released(e);
+    if (e.pointerType !== "touch" && e.buttons === 0) released(e);
   }, true);
 
   function schedule(ms) {
