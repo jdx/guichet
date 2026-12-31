@@ -578,7 +578,8 @@ impl Store {
                        JOIN subjects s ON s.id = t.subject_id
                      WHERE a.check_id = ?1 AND a.saved_at = ?2
                        AND s.type IN ('Issue', 'PullRequest', 'Discussion')
-                     ON CONFLICT (subject_id) DO UPDATE SET notified = 1, due_at =
+                     -- An event may have come already. See `soon` in states.rs.
+                     ON CONFLICT (subject_id) DO UPDATE SET notified = notified | 1, due_at =
                        -- Always a new time, so that a look that is under way sees that
                        -- something changed.
                        iif(due_at BETWEEN excluded.due_at - 60 AND excluded.due_at,
