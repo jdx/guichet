@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A deploy can wait for days until someone confirms it. Only the newest one should: cancel the
-# older runs of this workflow that still wait. If a newer run exists, this one deploys nothing.
+# older runs of this workflow whose job `deploy` hasn't begun, whatever they wait for. If a
+# newer run exists, this one deploys nothing.
 #
 # Needs GH_TOKEN with `actions: write`, and what GitHub sets for each step.
 set -euo pipefail
@@ -16,12 +17,17 @@ if ((newest > GITHUB_RUN_NUMBER)); then
   exit
 fi
 
-# A run that has been confirmed isn't waiting anymore. If it has begun to deploy, it finishes,
-# and this one comes after it.
-waiting=$(gh api "$runs&status=waiting&per_page=100" \
-  --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER) | .id")
-for id in $waiting; do
-  echo "Run $id still waits. This one replaces it."
+older=$(gh api "$runs&per_page=100" \
+  --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER and .status != \"completed\") | .id")
+for id in $older; do
+  # What has begun to deploy finishes, and this run comes after it.
+  begun=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+    --jq 'any(.jobs[]; .name == "deploy" and (.status == "in_progress" or .status == "completed"))')
+  if [[ "$begun" == true ]]; then
+    echo "Run $id is already deploying."
+    continue
+  fi
+  echo "Run $id hasn't begun to deploy. This one replaces it."
   # It may have gone on or ended just now. The deploy job checks again.
   gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" --silent ||
     echo "::warning::Run $id couldn't be cancelled."
