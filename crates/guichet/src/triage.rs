@@ -154,7 +154,7 @@ fn check_session(by: &Worker, active: &[InProgress]) -> Result<()> {
     Ok(())
 }
 
-// Only an explicit Unknown is safe to skip. A transport error might mean
+// Skip only explicit refusals. A transport error might mean
 // a claim succeeded without its reply reaching us.
 fn select(
     entries: &[Entry],
@@ -171,11 +171,13 @@ fn select(
             take: false,
         };
         match start(&request)? {
-            Started::Taken { item, claim } => bail!(
-                "{item} is taken by {} since {}",
-                claim.by.agent,
-                claim.since
-            ),
+            Started::Taken { item, claim } => {
+                eprintln!(
+                    "Skipping {item}, taken by {} since {}",
+                    claim.by.agent, claim.since
+                );
+                offset += 1;
+            }
             Started::Unknown => {
                 eprintln!("Skipping unavailable item {}", request.link);
                 offset += 1;
@@ -326,7 +328,24 @@ mod tests {
         let selected = select(&feed.entries, &[], by.clone(), |request| {
             assert!(!request.take);
             calls += 1;
-            if calls < 3 {
+            if calls == 1 {
+                return Ok(Started::Taken {
+                    item: guichet_core::Item {
+                        id: 1,
+                        kind: "Issue".into(),
+                        repo: "example/app".into(),
+                        number: 1,
+                    },
+                    claim: guichet_core::Claim {
+                        by: Worker {
+                            agent: "other".into(),
+                            session: "another".into(),
+                        },
+                        since: jiff::Timestamp::UNIX_EPOCH,
+                    },
+                });
+            }
+            if calls == 2 {
                 return Ok(Started::Unknown);
             }
             Ok(Started::Started {
