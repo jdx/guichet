@@ -33,6 +33,12 @@ description = "Test the Worker with a local D1 database and a stand-in for GitHu
 tools = { node = "24", python = "3.14", "github:wasm-bindgen/wasm-bindgen" = "0.2.131", "npm:wrangler" = "4.177.0" }
 run = "worker/test.sh"
 
+[tasks.test-feed-scale]
+description = "Measure two days of feed sync for 1,000 repositories on local D1"
+depends = ["build-worker"]
+tools = { node = "24", "npm:wrangler" = "4.177.0" }
+run = "worker/scale/run.sh"
+
 [tasks.build-worker]
 description = "Compile the Rust code of the Worker"
 tools = { "github:wasm-bindgen/wasm-bindgen" = "0.2.131" }
