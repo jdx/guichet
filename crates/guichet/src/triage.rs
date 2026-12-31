@@ -133,14 +133,76 @@ fn candidate(entries: &[Entry], active: &[InProgress]) -> Option<(usize, String)
     })
 }
 
-/// The list avoids needless attempts. The ordinary start transaction decides
-/// ownership if two sessions select the same candidate.
-pub fn claim(client: &Client, by: Worker, feed: &Feed, mark: bool, json: bool) -> Result<()> {
+/// Prevent retries from taking more work even if a previous acknowledgment
+/// moved the session's item out of the unread view.
+pub fn available(client: &Client, by: &Worker) -> Result<Vec<InProgress>> {
+    let active = client.get::<Vec<InProgress>>("list")?;
+    check_session(by, &active)?;
+    Ok(active)
+}
+
+fn check_session(by: &Worker, active: &[InProgress]) -> Result<()> {
+    if by.session.is_empty() {
+        bail!("claiming from a view needs a recognized session");
+    }
+    if let Some(held) = active.iter().find(|a| a.claim.by == *by) {
+        bail!(
+            "this session already holds {}. Finish it before claiming another item",
+            held.item.url()
+        );
+    }
+    Ok(())
+}
+
+// Only an explicit Unknown is safe to skip. A transport error might mean
+// a claim succeeded without its reply reaching us.
+fn select(
+    entries: &[Entry],
+    active: &[InProgress],
+    by: Worker,
+    mut start: impl FnMut(&StartRequest) -> Result<Started>,
+) -> Result<Option<(usize, String)>> {
+    let mut offset = 0;
+    while let Some((index, link)) = candidate(&entries[offset..], active) {
+        offset += index;
+        let request = StartRequest {
+            link,
+            by: by.clone(),
+            take: false,
+        };
+        match start(&request)? {
+            Started::Taken { item, claim } => bail!(
+                "{item} is taken by {} since {}",
+                claim.by.agent,
+                claim.since
+            ),
+            Started::Unknown => {
+                eprintln!("Skipping unavailable item {}", request.link);
+                offset += 1;
+            }
+            Started::Started { item } | Started::AlreadyYours { item } => {
+                return Ok(Some((offset, item.url())));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub fn claim(
+    client: &Client,
+    by: Worker,
+    active: &[InProgress],
+    feed: &Feed,
+    mark: bool,
+    json: bool,
+) -> Result<()> {
     if feed.scanning || feed.missing_metadata.unwrap_or_default() > 0 {
         eprintln!("Some entries may be missing or awaiting refresh.");
     }
-    let active = client.get::<Vec<InProgress>>("list")?;
-    let Some((index, link)) = candidate(&feed.entries, &active) else {
+    let Some((index, url)) = select(&feed.entries, active, by, |request| {
+        client.post("start", request)
+    })?
+    else {
         if json {
             println!(
                 "{}",
@@ -155,24 +217,6 @@ pub fn claim(client: &Client, by: Worker, feed: &Feed, mark: bool, json: bool) -
         }
         return Ok(());
     };
-    let result: Started = client.post(
-        "start",
-        &StartRequest {
-            link,
-            by,
-            take: false,
-        },
-    )?;
-    let item = match result {
-        Started::Taken { item, claim } => bail!(
-            "{item} is taken by {} since {}",
-            claim.by.agent,
-            claim.since
-        ),
-        Started::Unknown => bail!("GitHub did not show the selected item"),
-        Started::Started { item } | Started::AlreadyYours { item } => item,
-    };
-    let url = item.url();
     if json {
         println!(
             "{}",
@@ -259,14 +303,54 @@ mod tests {
         feed.entries[2].receipt.as_mut().unwrap().read = true;
         feed.entries[3].kind = EntryKind::Workflow;
         feed.entries[4].kind = EntryKind::Discussion;
-        let active = serde_json::from_value(json!({
+        let active: InProgress = serde_json::from_value(json!({
             "item":{"id":7,"kind":"Issue","repo":"Example/App","number":1},
             "claim":{"since":"2026-01-01T00:00:00Z","by":{"agent":"test","session":"s"}}
         }))
         .unwrap();
+        assert!(check_session(&active.claim.by, std::slice::from_ref(&active)).is_err());
         assert_eq!(
             candidate(&feed.entries, &[active]),
             Some((4, "https://github.com/example/app/discussions/5".to_owned()))
         );
+    }
+
+    #[test]
+    fn unavailable_items_do_not_block_a_later_claim() {
+        let feed = page();
+        let by = Worker {
+            agent: "test".into(),
+            session: "session".into(),
+        };
+        let mut calls = 0;
+        let selected = select(&feed.entries, &[], by.clone(), |request| {
+            assert!(!request.take);
+            calls += 1;
+            if calls < 3 {
+                return Ok(Started::Unknown);
+            }
+            Ok(Started::Started {
+                item: guichet_core::Item {
+                    id: 3,
+                    kind: "Issue".into(),
+                    repo: "example/app".into(),
+                    number: 3,
+                },
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            selected,
+            Some((2, "https://github.com/example/app/issues/3".to_string()))
+        );
+        assert_eq!(calls, 3);
+        assert!(
+            select(&feed.entries, &[], by, |_| {
+                calls += 1;
+                bail!("no reply")
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 4);
     }
 }

@@ -1066,6 +1066,10 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
     {
         bail!("the Worker does not support this activity filter");
     }
+    let active = agent
+        .as_ref()
+        .map(|by| crate::triage::available(&api, by))
+        .transpose()?;
     if args.triage {
         let sorted = crate::triage::sort(&mut feed, rules, args.claim)?;
         let marks = sorted
@@ -1088,8 +1092,8 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
             sorted.unknown
         );
     }
-    if let Some(by) = agent {
-        return crate::triage::claim(&api, by, &feed, args.mark_read, args.json);
+    if let (Some(by), Some(active)) = (agent, active) {
+        return crate::triage::claim(&api, by, &active, &feed, args.mark_read, args.json);
     }
     if args.mark_read {
         let marks = feed

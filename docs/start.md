@@ -256,7 +256,9 @@ page becomes empty.
 
 In a recognized agent session, `guichet feed --view unanswered --claim --json`
 claims one available open unread item on the page using the same ownership
-check as `guichet start`. No titles or comments appear in claim output.
+check as `guichet start`. Finish any existing claim in this session first.
+Unavailable items are skipped. If a request fails, check `guichet list`
+before retrying. No titles or comments appear in claim output.
 When `claimed` is null, follow `next` if present. Workflows are skipped.
 Use `--triage` to run rules before selecting an item. Items with unknown
 conditions are ineligible for automatic selection.
