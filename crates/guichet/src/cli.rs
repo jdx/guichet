@@ -256,7 +256,7 @@ fn show_pull(args: ShowPull) -> Result<()> {
         fresh: args.fresh,
         ..ReadRequest::default()
     };
-    match ask(&client()?, &request, LONGEST_READ)? {
+    match ask(&client()?, &request, Duration::MAX)? {
         Asked::Read { pull, .. } => print_pull(&pull, &shown, args.json),
         Asked::OtherCommit(why) => bail!("{why}"),
     }
@@ -271,7 +271,7 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
     impl World for Real {
         fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked> {
             self.request.latest = latest;
-            ask(&self.client, &self.request, time.min(LONGEST_READ))
+            ask(&self.client, &self.request, time)
         }
 
         fn pause(&mut self, time: Duration) {
@@ -323,6 +323,7 @@ fn shown(brief: bool, resolved: bool, since: Option<String>) -> Result<pr::Shown
     })
 }
 
+/// `time` is all that there is, also for the read after someone else's.
 fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<Asked> {
     let started = Instant::now();
     loop {
@@ -331,7 +332,7 @@ fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<Asked> 
             ReadAnswer::Read { pull, waiting_for } => {
                 return Ok(Asked::Read { pull, waiting_for });
             }
-            ReadAnswer::Busy if started.elapsed() + BUSY_PAUSE < time => {
+            ReadAnswer::Busy if started.elapsed() + BUSY_PAUSE < time.min(LONGEST_READ) => {
                 std::thread::sleep(BUSY_PAUSE);
             }
             ReadAnswer::Busy => bail!("guichet is still reading it for someone else"),
