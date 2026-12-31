@@ -249,9 +249,19 @@ function readyView(pull, approvals, now) {
   return { title, name, url, state, updated, approved, auto_merge, meta: parts.join(" · "), next };
 }
 
+export function githubIcon(url, name) {
+  const label = "Open " + escape(name) + " on GitHub in a new tab";
+  return `<a class="github" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.4 3.3 1.2a11.6 11.6 0 0 1 5.9 0c2.2-1.6 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1.7.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg></a>`;
+}
+
+function shipLinks(name, title, url) {
+  return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${escape(title)}</a>` + githubIcon(url, name);
+}
+
 function readyRow({ title, name, url, meta, next, approved, updated }) {
+  const action = next.url === url ? "" : `<a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a>`;
   const details = inspect(title, "Ready to merge", { Pull: name, Updated: updated, Approved: approved ? "Yes" : "No", Next: next.label });
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a>${details}</div>`;
+  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url)}<span class="meta">${escape(meta)}</span>${action}${details}</div>`;
 }
 
 /** One that isn't ready, or that GitHub merges by itself, with all the reasons. */
@@ -270,7 +280,7 @@ function restText(rest) {
 }
 
 function ciRow({ name, url, title, why, meta, updated }) {
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
+  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url)}<span class="meta">${escape(meta)}</span>${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
 }
 
 function stuckView({ name, url, title, state, why, updated, auto_merge }, now) {
@@ -278,7 +288,7 @@ function stuckView({ name, url, title, state, why, updated, auto_merge }, now) {
 }
 
 function stuckRow({ name, url, title, why, updated }) {
-  return `<div class="row" id="${pullId(name)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${form("/hide", "Hide", "pull", name, title)}${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
+  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url)}<span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${form("/hide", "Hide", "pull", name, title)}${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
 }
 
 const pullId = (name) => `pr-${escape(name)}`;
@@ -535,8 +545,10 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const links = (rows) =>
     rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
   let unknown = "";
+  const pullLinks = ({ name, title, url, meta }) => shipLinks(name, title, url) + `<span class="meta">${escape(meta)}</span>`;
   const undoable = (id, { text, note, rows }, path, label, field = "item", key = "id") => {
-    const items = links(rows).map((link, i) => link + form(path, label, field, rows[i][key], rows[i].title));
+    const titles = field === "pull" ? rows.map(pullLinks) : links(rows);
+    const items = titles.map((link, i) => link + form(path, label, field, rows[i][key], rows[i].title));
     return fold(id, text, `<p class="note">${note}</p>${list(items)}`);
   };
   const removed = done ? undoable("done", done, "/undo", "Undo") : "";
@@ -545,9 +557,9 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   let pending = "";
   if (unseen) unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`);
   if (rest) {
-    const rows = links(rest.rows).map((link, i) => {
-      const { name, title, why, updated, merges_itself } = rest.rows[i];
-      return link + inspect(title, merges_itself ? "Merges by itself" : "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
+    const rows = rest.rows.map((row) => {
+      const { name, title, why, updated, merges_itself } = row;
+      return pullLinks(row) + inspect(title, merges_itself ? "Merges by itself" : "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
     });
     if (rest.approvals) rows.push(`<a href="${escape(rest.approvals)}">Everything on the approval page</a>`);
     pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));

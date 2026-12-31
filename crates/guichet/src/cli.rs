@@ -42,6 +42,7 @@ enum Commands {
     List(List),
     Pr(ShowPull),
     Read(ShowTopic),
+    Report(SendReport),
     Start(StartWork),
     Status(ShowStatus),
     Stop(StopWork),
@@ -149,6 +150,25 @@ struct ShowPull {
     /// Output everything in JSON format
     #[usage(long)]
     json: bool,
+}
+
+/// Save a local agent's change report for a public pull request in Ship
+///
+/// Replaces the previous report. Only send public information. The full head and base
+/// commit IDs must still match GitHub. See the pull request guide for the JSON fields.
+#[derive(Debug, usage_rs::Args)]
+struct SendReport {
+    /// A pull request link or owner/repository#7
+    link: String,
+    /// JSON file containing the report
+    #[usage(long)]
+    file: String,
+    /// Full head commit of the reviewed change
+    #[usage(long)]
+    commit: String,
+    /// Full base commit of the reviewed change
+    #[usage(long)]
+    base: String,
 }
 
 /// Show an issue or a discussion in full: the opening post, and all comments and replies
@@ -275,6 +295,18 @@ pub fn run() -> Result<()> {
         Commands::List(_) => list(),
         Commands::Pr(args) => show_pull(args),
         Commands::Read(args) => show_topic(args),
+        Commands::Report(args) => {
+            let bytes = std::fs::read(&args.file).wrap_err("cannot read the report file")?;
+            let submission = guichet_core::Submission {
+                pull: link(args.link)?,
+                head: args.commit,
+                base: args.base,
+                report: serde_json::from_slice(&bytes).wrap_err("invalid report JSON")?,
+            };
+            let () = client()?.post("report", &submission)?;
+            println!("Saved the change report in Ship.");
+            Ok(())
+        }
         Commands::Start(args) => start(args),
         Commands::Stop(args) => stop(args),
         Commands::Wait(args) => wait_for_pull(args),

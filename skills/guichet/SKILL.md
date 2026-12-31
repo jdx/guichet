@@ -152,6 +152,23 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   and haven't yet. If the pull request is about something else, leave it as it is. `--until-needed`
   doesn't say this.
 
+### Leave a change report in Ship
+
+When you finish work on a public pull request and have settled checks and findings, use
+`guichet report` if the installed command supports it. Write a JSON file outside the checkout
+with plain text fields `overview`, `behavior`, `risks`, `findings`, `tests`, `rollout`, and an optional
+`decision` for the user. Explain tradeoffs, fixes and declined findings, what actually ran,
+what remains untested and how to recover. Keep the submission under 64 KiB. Include only
+public information. Leave out credentials, private context and session transcripts.
+
+```bash
+guichet report example/widget#7 --commit "$(git rev-parse HEAD)" --base "$(git rev-parse origin/main)" --file /path/to/report.json
+```
+
+Use the full head and target branch commits you reviewed. Adjust the base for a stack.
+If the Worker rejects a changed revision, review it again before replacing the report.
+This only updates guichet. It doesn't post anything to GitHub or approve the pull request.
+
 ### Watch it until it is merged
 
 Once the pull request is finished and you have handled everything, keep watching it in the background:

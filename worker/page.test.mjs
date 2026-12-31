@@ -201,7 +201,7 @@ test("what is hidden isn't stuck, but is counted and can be shown again", () => 
   assert.equal(headline(page), "Nothing needs you");
   assert.doesNotMatch(page, /action="\/hide"|No visible pull requests/);
   const fold = page.slice(page.indexOf('id="hidden"'), page.indexOf('id="proof"'));
-  assert.match(fold, /<summary>1 pull request of yours hidden<.*pull\/8">A &#60;lever&#62;<.*it has a conflict · hidden 2 h ago.*action="\/unhide".*value="example\/widget#8".*Show again</);
+  assert.match(fold, /<summary>1 pull request of yours hidden<.*ship\/example\/widget\/8">A &#60;lever&#62;<.*it has a conflict · hidden 2 h ago.*action="\/unhide".*value="example\/widget#8".*Show again</);
   // Once it is ready, it is where it belongs, and a release is only counted.
   assert.equal(headline(html(row({ pulls: pulls({ ready: [hidden] }) }))), "1 ready to merge");
   const release = html(row({ pulls: pulls({ hidden: [{ ...hidden, release: true }] }) }));
@@ -239,16 +239,16 @@ test("pull requests lead to the approval page, or to GitHub where there is none"
   assert.deepEqual(button(2), [confirm(1, 2), "Approve both"]);
   assert.deepEqual(button(3), [confirm(2, 1, 3), "Approve all 3"]);
   assert.deepEqual(button(4), [confirm(4), "Approve"]);
-  assert.deepEqual(button(5), ["https://github.com/example/widget/pull/5", "Merge on GitHub"]);
-  assert.deepEqual(button(6, "other"), ["https://github.com/example/other/pull/6", "Merge on GitHub"]);
+  assert.match(part(page, "pr-example/widget#5"), /class="github" href="https:\/\/github.com\/example\/widget\/pull\/5" target="_blank"/);
+  assert.match(part(page, "pr-example/other#6"), /href="\/ship\/example\/other\/6"/);
   assert.match(part(page, "pr-example/widget#2"), /#2 · \+41 −9 · on top of #1 · 1 h ago/);
   assert.match(part(page, "pr-example/other#6"), /#6 · goes into &#60;i&#62; · 1 h ago/);
   assert.ok(page.includes(`<a class="button main all" href="${confirm(1, 2, 3, 4)}">Look at these 4 and approve<`));
 
-  // Without the setting, everything leads to GitHub, and a wrong one is said.
+  // Without a valid setting, only Ship and GitHub links remain for pull requests.
   for (const none of [undefined, "", " ", "example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
     const page = html(row({ pulls: pulls({ ready }) }), { APPROVALS: none });
-    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/activity$|\/preview\/report$|\/$)/.test(link)), none);
+    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/ship\/[\w.-]+\/[\w.-]+\/\d+$|\/activity$|\/preview\/report$|\/$)/.test(link)), none);
     assert.equal(page.includes("APPROVALS doesn&#39;t start with an https address"), Boolean(none?.trim()));
   }
   const { has } = approvalPage(SETTINGS.APPROVALS);
@@ -290,8 +290,8 @@ test("the approval page on Cloudflare works the same, but needs a sign-in", () =
     assert.deepEqual(button(1), [confirm(1), "Approve"]);
     assert.deepEqual(button(2), [confirm(1, 2), "Approve both"]);
     assert.deepEqual(button(3), [confirm(3), "Approve"]);
-    assert.deepEqual(button(4), [github(4), "Merge on GitHub"]);
-    assert.deepEqual(button(6, "other"), [github(6, "other"), "Merge on GitHub"]);
+    assert.ok(part(page, "pr-example/widget#4").includes(`class="github" href="${github(4)}" target="_blank"`));
+    assert.ok(part(page, "pr-example/other#6").includes(`class="github" href="${github(6, "other")}" target="_blank"`));
     assert.deepEqual(button(200), ["https://approve.example/", "Approval page"]);
     const approvals = links(page).filter((link) => link.startsWith("https://approve.example"));
     assert.deepEqual(approvals, [confirm(1), confirm(1, 2), confirm(3), "https://approve.example/", confirm(1, 2, 3), "https://approve.example/"]);

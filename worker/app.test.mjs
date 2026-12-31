@@ -84,7 +84,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
 
   const path = "/repos/example/widget/pulls/7";
   const file = { filename: "example", additions: 1, deletions: 0, status: "added", patch: "+hello" };
-  github.pages[path] = { head: { sha: "abc" }, base: { sha: "def" }, changed_files: 1 };
+  github.pages[path] = { head: { sha: "abc" }, base: { sha: "def", repo: { private: false } }, changed_files: 1 };
   const contents = "https://api.github.com/repos/example/widget/contents/example?ref=";
   github.pages[path + "/files"] = [{ ...file, contents_url: contents + "abc" }];
   const diff = (origin) => fetch(url + "/diff", {
@@ -179,6 +179,31 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   await writeFile(join(dir, "token"), process.env.GUICHET_TEST_TOKEN, { mode: 0o600 });
   const program = join(process.env.CARGO_TARGET_DIR || "target", "debug/guichet");
   const env = { ...process.env, GUICHET_CONFIG_DIR: dir };
+  const reportFile = join(dir, "report.json");
+  const report = { overview: "<script>alert(1)</script>", behavior: "Returns zero", tests: "Passed", findings: "None", risks: "Clock skew", rollout: "Revert" };
+  await writeFile(reportFile, JSON.stringify(report));
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  github.pages[path] = { node_id: "PR_7", title: "Clock", head: { sha: head }, base: { sha: base, repo: { private: false } }, changed_files: 1, additions: 1, deletions: 0 };
+  const ship = async () => (await fetch(url + "/ship/example/widget/7")).text();
+  assert.match(await ship(), /No agent report yet/);
+  const submit = () => new Promise((done) => {
+    execFile(program, ["report", "example/widget#7", "--commit", head, "--base", base, "--file", reportFile], { env },
+      (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));
+  });
+  const sent = await submit();
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(await ship(), /&#60;script&#62;alert/);
+  github.pages[path].base.repo.private = true;
+  assert.doesNotMatch(await ship(), /&#60;script&#62;alert/);
+  assert.equal((await submit()).code, 1);
+  github.pages[path].base.repo.private = false;
+  github.pages[path].base.sha = "c".repeat(40);
+  assert.match(await ship(), /Outdated report/);
+  assert.equal((await submit()).code, 1);
+  github.pages[path].node_id = "PR_other";
+  assert.match(await ship(), /No agent report yet/);
+  assert.equal((await fetch(url + "/report", { method: "POST", body: "{}" })).status, 401);
   const guichet = (...args) =>
     new Promise((done) => {
       execFile(program, ["pr", "https://github.com/Example/widget/pull/7", ...args], { env }, (error, stdout, stderr) =>
@@ -202,6 +227,8 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     assert.doesNotMatch(stdout, /only for bots/);
   }
   assert.deepEqual(asked(), ["POST /graphql Bearer app-token-4"]);
+  const counts = await fetch(url + "/ship-status", { method: "POST", headers: { origin: url }, body: JSON.stringify("example/widget#7") });
+  assert.partialDeepStrictEqual(await counts.json(), { head: "abcdef0123456789", total: 2, failed: 0, running: 1, open: 1 });
   const brief = await guichet("--brief");
   assert.doesNotMatch(brief.stdout, /A bug/);
   assert.deepEqual(JSON.parse((await guichet("--json")).stdout).threads[0].posts[0].body, "A bug.");

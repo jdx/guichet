@@ -101,6 +101,12 @@ private repositories is behind a line of its own, for the same reason.
 
 ## Your pull requests
 
+On **Ship**, select a row to open its [agent report](pull-requests.md#change-reports)
+and diff. The check and open thread counts come from the same copy as `guichet pr`
+and show when guichet read it. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
+a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub can omit
+patches, for example for binary files. Use **Files on GitHub** to check those changes.
+
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 guichet doesn't merge anything, and can't see private repositories.
 
@@ -225,8 +231,7 @@ https://machine.example.ts.net example/widget example/gadget
 
 **Approve** then leads from each pull request that is ready to its approval. If it is on top
 of others that aren't approved, they go along: "Approve both". The large button leads to all of
-them, at most 50 at once. In other repositories, and once it is approved, **Merge on GitHub**
-leads to the pull request. guichet itself can't approve or merge anything.
+them, at most 50 at once. Use the GitHub icon to open the pull request for merging. guichet itself can't approve or merge anything.
 
 The [approval page on Cloudflare](approvals/cloudflare.md) works the same way. Say with the
 word `cloudflare` that it needs your sign-in instead of your private network:

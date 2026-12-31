@@ -1,5 +1,6 @@
 //! Types shared by the guichet crates.
 
+mod change;
 mod copy;
 mod deploys;
 pub mod feed;
@@ -14,6 +15,7 @@ mod work;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+pub use change::{ChangeReport, Submission};
 pub use copy::{
     Author, Check, Comment, LASTS_IF_FRESH, Post, PullCopy, READ_PAUSE, ReadAnswer, ReadRequest,
     Review, Rung, Thread, beginning, is_commit, is_hidden, visible_line,

@@ -19,13 +19,15 @@ import { activity } from "./activity.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
+import { shipPage } from "./ship.js";
+import DIFF from "./diff.js";
 import LIVE from "./live.js";
 import { reportPreview } from "./report-preview.js";
 import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["POST /feed", "GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["POST /report", "POST /feed", "GET /status", "GET /list", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 
@@ -61,9 +63,15 @@ export default {
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
       }
-      if (route === "POST /diff" && (await isSignedIn(ctx))) {
+      const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
+      if (ship && (await isSignedIn(ctx))) {
+        return shipPage(ship[1], ship[2], async (name) =>
+          JSON.parse(await api(new Host(env), "/ship", JSON.stringify(name), settings(env))),
+        );
+      }
+      if ((route === "POST /diff" || route === "POST /ship-status") && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
-        return answer(200, JSON.parse(await api(new Host(env), "/diff", await request.text(), settings(env))));
+        return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env))));
       }
       if (route === "GET /preview/report" && (await isSignedIn(ctx))) return reportPreview();
       if (route === "GET /" && (await isSignedIn(ctx))) {
@@ -73,9 +81,9 @@ export default {
           return errorPage(error?.message ?? error, request.cf?.timezone);
         }
       }
-      if (route === "GET /live.js" && (await isSignedIn(ctx))) {
+      if ((route === "GET /live.js" || route === "GET /diff.js") && (await isSignedIn(ctx))) {
         const headers = { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" };
-        return new Response(LIVE, { headers });
+        return new Response(pathname === "/live.js" ? LIVE : DIFF, { headers });
       }
       if (Object.hasOwn(TAPS, route) && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });

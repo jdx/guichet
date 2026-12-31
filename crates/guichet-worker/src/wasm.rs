@@ -328,6 +328,33 @@ pub async fn api(
         let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
+            "/ship-status" => {
+                let app = needed_app(&host)?;
+                let asked = guichet_core::ReadRequest {
+                    link: request(&body)?,
+                    fresh: true,
+                    ..Default::default()
+                };
+                let found = copy::answer(&app, &store, &asked, &settings_in(&env), clock).await?;
+                let guichet_core::ReadAnswer::Read { pull, .. } = found else {
+                    bail!("checks and reviews aren't available yet");
+                };
+                json(&serde_json::json!({
+                    "head": pull.head,
+                    "read": pull.read_at,
+                    "total": pull.checks.len(),
+                    "failed": pull.checks.iter().filter(|check| check.failed()).count(),
+                    "running": pull.checks.iter().filter(|check| !check.ended).count(),
+                    "open": pull.threads.iter().filter(|thread| !thread.resolved).count(),
+                }))
+            }
+            "/ship" => json(
+                &crate::diff::detail(&needed_app(&host)?, &store, &request::<String>(&body)?)
+                    .await?,
+            ),
+            "/report" => json(
+                &crate::diff::submit(&needed_app(&host)?, &store, request(&body)?, clock()).await?,
+            ),
             "/diff" => json(&crate::diff::answer(&needed_app(&host)?, request(&body)?).await?),
             "/feed" => {
                 needed_app(&host)?;

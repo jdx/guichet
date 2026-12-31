@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
+import { shipPage } from "./src/ship.js";
 import { errorPage, page } from "./src/page.js";
 
 const program = findBrowser();
@@ -38,8 +39,16 @@ after(() => browser?.close());
 async function visit(t, items, size) {
   const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], work: [], ignored: [] };
   const answer = async (request, body) => {
-    if (request.url === "/live.js") {
-      return new Response(await readFile(new URL("src/live.js", import.meta.url)), { headers: { "content-type": "text/javascript" } });
+    if (request.url === "/ship/example/widget/7") {
+      return shipPage("example/widget", 7, async () => ({
+        pull: { title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
+      }));
+    }
+    if (["/live.js", "/diff.js"].includes(request.url)) {
+      return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
+    }
+    if (request.url === "/ship-status") {
+      return Response.json({ head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
     }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
     world.asked++;
@@ -114,19 +123,24 @@ describe("in a browser", { concurrency: true, skip }, () => {
       });
     };
     await run('location.hash = "ship"');
-    await until('!!document.querySelector(".show-diff")');
+    await until('!!document.querySelector("#ship .github")');
+    assert.equal(await run('document.querySelector("#ship .github").target'), "_blank");
+    assert.equal(await run('document.querySelector("#ship .github").href'), "https://github.com/example/widget/pull/7");
     assert.deepEqual(requests, []);
-    await run('document.querySelector(".show-diff").click()');
+    await run('document.querySelector("#ship .row").click()');
     await until('!!document.querySelector(".diff .addition")');
+    await until('document.getElementById("checks")?.textContent.includes("2 failed · 0 pending · 3 open review threads")');
     assert.deepEqual(requests, [{ pull: "example/widget#7", page: 1 }]);
     assert.equal(await run('document.querySelector(".diff .addition").textContent.trim()'), "+<script>");
     assert.equal(await run('document.querySelector(".diff img, .diff script")'), null);
     assert.match(await run('document.querySelector(".diff").textContent'), /old → new.*no text patch/);
     await run('document.querySelector(".diff > button").click()');
-    await until('document.querySelector(".diff").textContent.includes("Reopen")');
+    await until('document.querySelector(".diff").textContent.includes("Reload")');
     assert.equal(await run('document.querySelectorAll(".diff details").length'), 2);
-    await run('document.querySelector(".diff header button").click()');
-    await until('!document.querySelector(".diff")');
+    assert.equal(await run("location.pathname"), "/ship/example/widget/7");
+    assert.equal(await run('document.querySelector("dialog")'), null);
+    await run('document.querySelector(".top a").click()');
+    await until('location.hash === "#ship" && !!document.querySelector("#ship .row")');
   });
 
   test("filtering and selection follow the subject through a refresh", async (t) => {
@@ -212,7 +226,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
       await until(`document.querySelector(".selected")?.id === "${decodeURIComponent(hash)}"`);
       assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example " + hash.at(-1));
     }
-    await run(`document.getElementById("pr-example/widget#9").querySelector(".inspect").click();
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
       const filterRows = value => {
         const field = document.getElementById("filter");
         field.value = value;

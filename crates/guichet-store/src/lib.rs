@@ -1,6 +1,7 @@
 //! The permanent record: what arrived, and when guichet looked.
 
 mod app;
+mod changes;
 mod copies;
 mod database;
 mod deploys;
@@ -23,6 +24,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
+pub use changes::SavedReport;
 pub use copies::{Known, Shared};
 pub use database::{Answer, Database, Row, Statement};
 #[cfg(feature = "sqlite")]
@@ -46,7 +48,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 22] = [
+const MIGRATIONS: [&str; 23] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -69,6 +71,7 @@ const MIGRATIONS: [&str; 22] = [
     include_str!("event_times.sql"),
     include_str!("workflows.sql"),
     include_str!("hidden.sql"),
+    include_str!("changes.sql"),
 ];
 
 /// The statements of a migration, without what is only comments.
