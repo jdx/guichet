@@ -61,7 +61,7 @@ async function visit(t, items, size) {
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
+    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -138,6 +138,15 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`document.querySelector("#done button").textContent.includes("Try again")`);
     await run('document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))');
     assert.equal(await run('document.querySelector("#done button").checkVisibility()'), true);
+  });
+
+  test("a bookmarked workflow selects that run in the inbox", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.failures = [1, 2].map((id) => ({ run: id, name: `Build ${id}`, repo: "example/widget", attempt: 1, updated: NOW }));
+    await until('document.querySelector("#detail h3")?.textContent === "Build 1"');
+    await run('location.hash = "failure-2"');
+    await until('document.querySelector("#detail h3")?.textContent === "Build 2"');
   });
 
   test("a bookmarked pull can arrive after the first load", async (t) => {
