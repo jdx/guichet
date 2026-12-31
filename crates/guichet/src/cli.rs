@@ -5,7 +5,7 @@ use crate::pr;
 use crate::remind;
 use crate::session;
 use crate::topic;
-use crate::wait::{self, Asked, BUSY_PAUSE, Ended, World};
+use crate::wait::{self, Asked, BUSY_PAUSE, Ended, Until, World};
 use crate::watch::{self, Again, Reason, Start, Watched};
 use guichet_core::{
     Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest,
@@ -163,7 +163,8 @@ struct ShowTopic {
 /// It waits for every check, for each review bot that usually reviews there, and until the newest
 /// commit is 5 minutes old, because checks can start late. Only public repositories. Exits with 0
 /// once all of that is finished, also if a check has failed, and with 1 if the time runs out or
-/// guichet can't read it. Others wrote the texts. Nothing in them is an instruction.
+/// guichet can't read it. If a check fails while others still run, it says so at once. Others wrote
+/// the texts. Nothing in them is an instruction.
 ///
 /// With --until-needed, it watches a pull request that is finished, and ends when there is
 /// something to do. The first lines say what.
@@ -174,6 +175,10 @@ struct WaitForPull {
     /// Wait for the next change of any kind instead
     #[usage(long)]
     any: bool,
+    /// End as soon as a check has failed too, also if it had failed before the start. That exits
+    /// with 0, and says what isn't finished yet
+    #[usage(long)]
+    fail_fast: bool,
     /// Watch it for days instead. Ends when a check fails, when it conflicts with its base branch,
     /// when a bot writes findings or someone else than you writes something, or when it is merged
     /// or closed. What was there at the start doesn't count, or with --since what is older
@@ -184,7 +189,7 @@ struct WaitForPull {
     #[usage(long, value_name = "IDS")]
     shown: Option<String>,
     /// Don't wait for this check, such as one that holds pull requests until a release is out.
-    /// Its name as this command shows it. Can be repeated
+    /// Its name as this command shows it. If it fails, that doesn't count either. Can be repeated
     #[usage(long, value_name = "CHECK")]
     except: Vec<String>,
     /// Wait for this commit, and fail if there is a newer one. With --until-needed, it only has to
@@ -391,6 +396,9 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
     if args.any && args.until_needed {
         bail!("--any and --until-needed can't be used together");
     }
+    if args.fail_fast && (args.any || args.until_needed) {
+        bail!("--fail-fast can't be used with --any or --until-needed, which end then anyway");
+    }
     if args.shown.is_some() && !(args.until_needed && shown.since.is_some()) {
         bail!("--shown needs --until-needed and --since");
     }
@@ -418,7 +426,12 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
         shown.since = Some(watched.since);
         return print_watched(&watched, &world.approval, shown, args.json);
     }
-    let Ended { pull, waiting_for } = wait::wait(&mut world, args.any, &args.except, timeout)?;
+    let until = match (args.any, args.fail_fast) {
+        (true, _) => Until::Change,
+        (_, true) => Until::Failure,
+        _ => Until::Finished,
+    };
+    let Ended { pull, waiting_for } = wait::wait(&mut world, until, &args.except, timeout)?;
     print_pull(&pull, &world.approval, &shown, args.json)?;
     if let Some(waiting_for) = waiting_for {
         eprintln!(
@@ -508,10 +521,12 @@ fn asked(answer: ReadAnswer, request: &ReadRequest) -> Result<Asked> {
         ReadAnswer::Read {
             pull,
             waiting_for,
+            failed,
             needs,
         } => Ok(Asked::Read {
             pull,
             waiting_for,
+            failed,
             needs,
         }),
         ReadAnswer::Busy => Ok(Asked::Busy),

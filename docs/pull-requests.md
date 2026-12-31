@@ -35,6 +35,7 @@ Read it with your own login, such as with `gh pr view`.
 
 ```bash
 guichet wait example/widget#7 --commit 1a2b3c4   # after a push
+guichet wait example/widget#7 --fail-fast        # until then, or until a check fails
 guichet wait example/widget#7 --any              # until something changes
 ```
 
@@ -57,6 +58,12 @@ guichet wait example/widget#7 --except release-window
 
 That works for a review bot too, such as with `--except "a review by reviewer"`.
 
+**If a check fails while others still run,** the command prints its name at once, with the link if it
+has one, and goes on waiting. With `--fail-fast`, it ends then, also if the check had failed before the start. It exits with
+0, shows the pull request, and says what isn't finished yet. A check that you leave out with `--except`
+doesn't count, and neither does one that was cancelled because it runs again. `--fail-fast` can't be used
+with `--any` or `--until-needed`.
+
 **Finished doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
 without a review, such as at its limit. So read what it shows.
 
@@ -70,7 +77,8 @@ every 5 minutes, or every minute if no events come from that repository. If your
 a while, the command tries again for 10 minutes.
 
 Your Worker has to be at least as new as the command. With one that is too old, the command says so
-and fails.
+and fails. If only the failed checks are missing in its answer, `--fail-fast` fails, and without it the
+command doesn't name them early.
 
 ## Watching it until it needs something
 

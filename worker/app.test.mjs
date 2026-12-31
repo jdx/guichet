@@ -257,6 +257,19 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.match(without.stderr, /Still waiting for test; a review by reviewer/);
   assert.doesNotMatch(without.stderr, /lint/);
   assert.match(over.stderr, /The time is over\. Still waiting for .*lint.*; a review by reviewer/);
+  // One has failed, and the other still runs.
+  const nodes = github.pages["/graphql"].data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes;
+  const lint = nodes.find((node) => node.name === "lint");
+  Object.assign(lint, { status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci.example/lint" });
+  db.exec("DELETE FROM copies");
+  const slow = await wait("--timeout", "4s");
+  assert.equal(slow.code, 1, slow.stderr);
+  assert.match(slow.stderr, /^A check failed: lint {2}https:\/\/ci\.example\/lint\nWaiting for test/);
+  const fast = await wait("--fail-fast");
+  assert.equal(fast.code, 0, fast.stderr);
+  assert.match(fast.stderr, /^A check failed: lint .*\nNot finished yet: test; a review by reviewer\n$/);
+  assert.match(fast.stdout, /1 running, 1 failed/);
+  assert.equal((await wait("--timeout", "4s", "--fail-fast", "--except", "lint")).code, 1);
   state(true, "ci");
   assert.match((await wait("--timeout", "4s")).stderr, /Still waiting for a review by reviewer\n$/);
   state(true, "reviewer");

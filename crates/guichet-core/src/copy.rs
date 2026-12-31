@@ -189,6 +189,10 @@ pub enum ReadAnswer {
         /// requests leaves it out, which doesn't mean that all is finished.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting_for: Option<Vec<String>>,
+        /// The checks that have failed, for a request that waits. Left out by an older Worker too,
+        /// which doesn't mean that none has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<Vec<Need>>,
         /// What it may need from someone, for a request that asks for it. Left out by an older
         /// Worker too, which doesn't mean that it needs nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]

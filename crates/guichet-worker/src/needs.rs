@@ -20,6 +20,14 @@ pub(crate) fn state(pull: &PullCopy, approval_check: &str) -> Vec<Need> {
         url: None,
         at: None,
     });
+    conflict
+        .into_iter()
+        .chain(failed(pull, approval_check))
+        .collect()
+}
+
+/// The checks that have failed.
+pub(crate) fn failed(pull: &PullCopy, approval_check: &str) -> Vec<Need> {
     // That one waits for the user.
     let checks = (pull.checks.iter())
         .filter(|check| check.failed() && check.name != approval_check)
@@ -30,7 +38,7 @@ pub(crate) fn state(pull: &PullCopy, approval_check: &str) -> Vec<Need> {
         url: check.url.clone(),
         at: check.ended_at,
     });
-    conflict.into_iter().chain(checks).collect()
+    checks.collect()
 }
 
 /// It was cancelled, and the same check was started again. An older run can end later than this one.

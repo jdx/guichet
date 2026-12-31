@@ -99,6 +99,7 @@ mod tests {
         let answer = ReadAnswer::Read {
             pull: serde_json::from_value(pull).unwrap(),
             waiting_for: None,
+            failed: None,
             needs: None,
         };
         let site = Fake::default();

@@ -1,6 +1,7 @@
 //! Waiting for a pull request. This only asks guichet's Worker, which reads it on GitHub when
 //! something may have changed.
 
+use crate::watch::reason;
 use guichet_core::{Need, PullCopy};
 use jdx_err::{Result, bail};
 use std::time::Duration;
@@ -19,7 +20,9 @@ pub enum Asked {
         pull: Box<PullCopy>,
         /// `None` if the Worker doesn't say.
         waiting_for: Option<Vec<String>>,
-        /// The same, for [`crate::watch`].
+        /// The same for the checks that have failed.
+        failed: Option<Vec<Need>>,
+        /// What it may need, for [`crate::watch`].
         needs: Option<Vec<Need>>,
     },
     /// The newest commit is another one, in words.
@@ -46,16 +49,30 @@ pub struct Ended {
     pub waiting_for: Option<Vec<String>>,
 }
 
-/// Wait until nothing is going on anymore apart from `except`, or with `any` for the next change.
+/// When the waiting ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// Nothing is going on anymore.
+    Finished,
+    /// The same, or a check has failed.
+    Failure,
+    /// The next change of any kind.
+    Change,
+}
+
+/// Wait for that. The checks in `except` don't count.
 pub fn wait(
     world: &mut impl World,
-    any: bool,
+    until: Until,
     except: &[String],
     timeout: Duration,
 ) -> Result<Ended> {
+    let any = until == Until::Change;
     let mut last: Option<(Box<PullCopy>, Vec<String>)> = None;
     // With `any`, what every state is compared with.
     let mut first: Option<Box<PullCopy>> = None;
+    // The failed checks in the last state.
+    let mut known: Vec<Need> = Vec::new();
     let mut latest = false;
     let mut other_commit = None;
     let mut failing_since = None;
@@ -82,15 +99,27 @@ pub fn wait(
             Ok(Asked::Read {
                 pull,
                 waiting_for: Some(mut waiting_for),
+                failed,
                 ..
             }) => {
+                if failed.is_none() && until == Until::Failure {
+                    bail!("your Worker is too old for `--fail-fast`. Deploy the newest one first");
+                }
                 failing_since = None;
                 waiting_for.retain(|name| !except.contains(name));
+                let mut failed = failed.unwrap_or_default();
+                failed.retain(|check| !except.contains(&check.name));
+                let ends_early = until == Until::Failure && !failed.is_empty();
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
-                    false => waiting_for.is_empty(),
+                    false => waiting_for.is_empty() || ends_early,
                 };
                 if done && (any || latest) {
+                    // What is shown next looks finished otherwise.
+                    if !any && !waiting_for.is_empty() {
+                        say_failed(world, &failed, &[]);
+                        world.say(format!("Not finished yet: {}", list(&waiting_for)));
+                    }
                     return Ok(Ended {
                         pull,
                         waiting_for: None,
@@ -99,7 +128,8 @@ pub fn wait(
                 if done {
                     // That may be from a copy. Someone will act on it, so look again.
                     latest = true;
-                    last = Some((pull, vec!["a last look at GitHub".into()]));
+                    waiting_for.push("a last look at GitHub".into());
+                    last = Some((pull, waiting_for));
                     continue;
                 }
                 latest = false;
@@ -113,6 +143,9 @@ pub fn wait(
                     }
                     // The first copy was from a guichet that didn't ask.
                     first.auto_merge = first.auto_merge.or(pull.auto_merge);
+                } else {
+                    say_failed(world, &failed, &known);
+                    known = failed;
                 }
                 if last
                     .as_ref()
@@ -155,6 +188,13 @@ pub fn wait(
         }
         let left = timeout.saturating_sub(world.waited());
         world.pause(left.min(PAUSE));
+    }
+}
+
+/// Name those that aren't known. One that ran again and failed again is another one.
+fn say_failed(world: &mut impl World, failed: &[Need], known: &[Need]) {
+    for check in failed.iter().filter(|check| !known.contains(check)) {
+        world.say(reason(check).to_string());
     }
 }
 
@@ -229,6 +269,7 @@ mod tests {
         Ok(Asked::Read {
             pull: pull.unwrap(),
             waiting_for: Some(waiting_for.iter().map(ToString::to_string).collect()),
+            failed: Some(Vec::new()),
             needs: None,
         })
     }
@@ -237,8 +278,25 @@ mod tests {
         run_slow(any, timeout, 0, answers)
     }
 
+    fn run_until(until: Until, timeout: u64, answers: Vec<Answer>) -> (Fake, Result<Ended>) {
+        run_all(until, timeout, 0, answers)
+    }
+
     fn run_slow(
         any: bool,
+        timeout: u64,
+        takes: u64,
+        answers: Vec<Answer>,
+    ) -> (Fake, Result<Ended>) {
+        let until = match any {
+            true => Until::Change,
+            false => Until::Finished,
+        };
+        run_all(until, timeout, takes, answers)
+    }
+
+    fn run_all(
+        until: Until,
         timeout: u64,
         takes: u64,
         answers: Vec<Answer>,
@@ -252,8 +310,106 @@ mod tests {
             said: Vec::new(),
         };
         let except = ["gate".to_string()];
-        let ended = wait(&mut fake, any, &except, Duration::from_secs(timeout));
+        let ended = wait(&mut fake, until, &except, Duration::from_secs(timeout));
         (fake, ended)
+    }
+
+    /// Some checks have failed, each at a second.
+    fn failing(waiting_for: &[&str], failed: &[(&str, i64)]) -> Result<Asked> {
+        let mut asked = read("a", waiting_for)?;
+        if let Asked::Read { failed: checks, .. } = &mut asked {
+            let need = |(name, at): &(&str, i64)| Need {
+                what: guichet_core::NeedKind::Check,
+                name: name.to_string(),
+                url: Some(format!("https://ci.example/{name}")),
+                at: Some(jiff::Timestamp::from_second(*at).unwrap()),
+            };
+            *checks = Some(failed.iter().map(need).collect());
+        }
+        Ok(asked)
+    }
+
+    #[test]
+    fn a_check_that_fails_is_named_while_others_run() {
+        let answers: Vec<Answer> = vec![
+            (0, || read("a", &["docs", "test"])),
+            (15, || failing(&["test"], &[("docs", 1), ("gate", 1)])),
+            (45, || failing(&["docs", "test"], &[])),
+            // It ran again.
+            (60, || failing(&["test"], &[("docs", 2)])),
+            (90, || failing(&[], &[("docs", 2)])),
+        ];
+        let (fake, ended) = run(false, 600, answers);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.waited, 90);
+        let docs = "A check failed: docs  https://ci.example/docs";
+        let (both, test) = ("Waiting for docs; test", "Waiting for test");
+        assert_eq!(fake.said, [both, docs, test, both, docs, test]);
+    }
+
+    #[test]
+    fn it_can_end_at_the_first_failed_check() {
+        let answers = || -> Vec<Answer> {
+            vec![
+                (0, || failing(&["docs", "test"], &[("gate", 1)])),
+                (30, || failing(&["test"], &[("docs", 1), ("gate", 1)])),
+            ]
+        };
+        let (fake, ended) = run_until(Until::Failure, 600, answers());
+        assert_eq!(ended.unwrap().waiting_for, None);
+        // It looks at GitHub once more, as at the end.
+        assert_eq!(fake.asked.last(), Some(&(30, true)));
+        assert_eq!(
+            fake.said,
+            [
+                "Waiting for docs; test",
+                "A check failed: docs  https://ci.example/docs",
+                "Not finished yet: test",
+            ]
+        );
+        let (fake, ended) = run_until(Until::Finished, 60, answers());
+        assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
+        assert_eq!(fake.waited, 60);
+        // Without a failure, it ends when all is finished.
+        let answers: Vec<Answer> = vec![(0, || read("a", &["test"])), (30, || read("b", &[]))];
+        let (fake, ended) = run_until(Until::Failure, 600, answers);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.said, ["Waiting for test"]);
+    }
+
+    #[test]
+    fn a_failure_that_is_gone_at_the_last_look_ends_nothing() {
+        // The first answer is from a copy, and the check runs again by now.
+        let answers = || -> Vec<Answer> {
+            vec![
+                (0, || failing(&["test"], &[("docs", 1)])),
+                (2, || failing(&["docs", "test"], &[])),
+            ]
+        };
+        let (fake, ended) = run_all(Until::Failure, 40, 1, answers());
+        let left = Some(vec!["docs".to_string(), "test".into()]);
+        assert_eq!(ended.unwrap().waiting_for, left);
+        assert_eq!(fake.said, ["Waiting for docs; test"]);
+        // Without time for the last look, it doesn't sound as if all were finished.
+        let (_, ended) = run_all(Until::Failure, 1, 1, answers());
+        let left = Some(vec!["test".to_string(), "a last look at GitHub".into()]);
+        assert_eq!(ended.unwrap().waiting_for, left);
+    }
+
+    #[test]
+    fn an_old_worker_doesnt_say_that_no_check_has_failed() {
+        let old = || {
+            let mut asked = read("a", &[])?;
+            if let Asked::Read { failed, .. } = &mut asked {
+                *failed = None;
+            }
+            Ok(asked)
+        };
+        let error = run_until(Until::Failure, 600, vec![(0, old)]).1.err();
+        let error = error.unwrap().to_string();
+        assert!(error.contains("too old"), "{error}");
+        // The rest works with it.
+        assert!(run(false, 600, vec![(0, old)]).1.is_ok());
     }
 
     #[test]
@@ -298,6 +454,7 @@ mod tests {
             Ok(Asked::Read {
                 pull,
                 waiting_for: None,
+                failed: None,
                 needs: None,
             })
         };
@@ -397,6 +554,7 @@ mod tests {
         Ok(Asked::Read {
             pull,
             waiting_for: Some(Vec::new()),
+            failed: Some(Vec::new()),
             needs: None,
         })
     }
