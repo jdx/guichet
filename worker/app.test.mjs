@@ -249,7 +249,11 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.match(over.stdout, /^Commit abcdef0123456789 /);
   const left = over.stdout.match(/^  in progress +(lint)/m)?.[1];
   assert.equal(left, "lint", over.stdout);
-  assert.doesNotMatch((await wait("--timeout", "4s", "--except", left)).stderr, /lint/);
+  const without = await wait("--timeout", "4s", "--except", left);
+  assert.equal(without.code, 1, without.stderr);
+  assert.match(without.stdout, /^  in progress +lint/m);
+  assert.match(without.stderr, /Still waiting for .*a review by reviewer/);
+  assert.doesNotMatch(without.stderr, /lint/);
   assert.match(over.stderr, /The time is over\. Still waiting for .*lint.*; a review by reviewer/);
   state(true, "ci");
   assert.match((await wait("--timeout", "4s")).stderr, /Still waiting for a review by reviewer\n$/);

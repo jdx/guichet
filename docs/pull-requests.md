@@ -47,6 +47,8 @@ can take hours. Leave them out by the name that the command shows, once for each
 guichet wait example/widget#7 --except release-window
 ```
 
+That works for a review bot too, such as with `--except "a review by reviewer"`.
+
 **Finished doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
 without a review, such as at its limit. So read what it shows.
 
