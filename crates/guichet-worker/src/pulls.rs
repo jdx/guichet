@@ -986,13 +986,17 @@ fn judge_talk(
         // CodeRabbit says how many findings with a thread it has. If there are others, one
         // may be without a thread. One that could be of two reviews is of none.
         let has_all = || {
-            let announces = |text: &&Text| announced(text.body.as_deref().unwrap_or_default()) > 0;
+            let announces = |text: &&Text| {
+                text.state.is_some()
+                    && settings.reviewer_account(text.post.user.as_ref()) == Some(name)
+                    && announced(text.body.as_deref().unwrap_or_default()) > 0
+            };
             let is_own = |thread: &&Thread| {
                 let of = |review: &&Text| thread.is_of(review, name, settings);
                 of(&text) && texts.iter().filter(announces).filter(of).count() == 1
             };
             let own = threads.iter().filter(is_own).map(Thread::findings);
-            !announces(&text) || own.sum::<usize>() == announced(body)
+            announced(body) == 0 || own.sum::<usize>() == announced(body)
         };
         if is_new
             && !findings.contains(&name)
@@ -1174,7 +1178,7 @@ fn entries(prompt: &[&str]) -> Option<usize> {
             && file.ends_with(':')
             && entry.starts_with("- "))
             // The beginning of another part, or a text that looks like it.
-            && !part.iter().any(|line| {
+            && !part.iter().skip(1).any(|line| {
                 let line = line.trim().to_lowercase();
                 line.ends_with("comments:") || line.ends_with("findings:")
             })
@@ -1844,6 +1848,9 @@ mod tests {
         };
         assert_eq!(with(&repeating(1), 1, &[]).0, Ready);
         assert_eq!(with(&repeating(2), 2, &[]).0, Ready);
+        // A file can have any name.
+        let named = repeating(1).replace("src/example.rs", "docs/comments");
+        assert_eq!(with(&named, 1, &[]).0, Ready);
         // The text of a finding can mention other kinds.
         let mentions = repeating(1).replace("the example", "\"Outside diff\"");
         assert_eq!(with(&mentions, 1, &[]).0, Ready);
@@ -1956,6 +1963,21 @@ mod tests {
         let done = "<!-- cr-comment:v1:0a -->\n<!-- <review_comment_addressed> -->";
         world.answer(THREADS, json!([remark(1, None, bot, done)]));
         assert_eq!(world.state(), look);
+
+        // A comment, or what another bot writes at the same time, can quote the mark.
+        for (who, state) in [("me", None), ("cursor[bot]", Some("COMMENTED"))] {
+            let world = World::new();
+            let review = text(bot, -70, Some("COMMENTED"), &repeating(1));
+            let quote = text(who, -70, state, "Like `<!-- actionable-inline:0a -->`.");
+            let (reviews, comments) = match state {
+                Some(_) => (vec![review, quote], vec![]),
+                None => (vec![review], vec![quote]),
+            };
+            world.answer(REVIEWS, json!(reviews));
+            world.answer(COMMENTS, json!(comments));
+            world.answer(THREADS, json!([remark(1, None, bot, done)]));
+            assert!(!world.state().1.contains("coderabbitai"), "{who}");
+        }
 
         // Only a review is written like this.
         let world = World::new();
