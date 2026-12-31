@@ -777,6 +777,7 @@ pub async fn answer(
     if let ReadAnswer::Read {
         pull,
         waiting_for,
+        failed,
         needs,
     } = &mut answer
     {
@@ -800,6 +801,7 @@ pub async fn answer(
             let now = clock();
             let reviewers = store.reviewers(pull.repo_id, now).await?;
             *waiting_for = Some(pull.waiting_for(&reviewers, settings.approval_check, now));
+            *failed = Some(needs::failed(pull, settings.approval_check));
         }
     }
     Ok(answer)
@@ -885,6 +887,7 @@ fn about(copy: PullCopy, request: &ReadRequest) -> ReadAnswer {
         _ => ReadAnswer::Read {
             pull: Box::new(copy),
             waiting_for: None,
+            failed: None,
             needs: None,
         },
     }
@@ -1495,6 +1498,38 @@ mod tests {
     }
 
     #[test]
+    fn whoever_waits_hears_which_checks_have_failed() {
+        let store = Store::in_memory().unwrap();
+        let named = |name: &str, status: &str, conclusion: Option<&str>| {
+            let mut check = check(status, conclusion);
+            check["name"] = name.into();
+            check["checkSuite"]["workflowRun"] = Value::Null;
+            check
+        };
+        let failed = Some("FAILURE");
+        let fake = Fake::new([reply(with(json!({ "commits": checks(HEAD, json!([
+            named("lint", "COMPLETED", failed),
+            named(APPROVAL_CHECK, "COMPLETED", failed),
+            named("docs", "COMPLETED", Some("SUCCESS")),
+            named("test", "IN_PROGRESS", None),
+        ])) })))]);
+        let ask = |wait| {
+            let request = ReadRequest {
+                link: "example/widget#7".into(),
+                wait,
+                ..ReadRequest::default()
+            };
+            match ready(answer(&fake, &store, &request, &SETTINGS, || time(5))).unwrap() {
+                ReadAnswer::Read { failed, .. } => failed,
+                other => panic!("{other:?}"),
+            }
+        };
+        let names: Vec<_> = ask(true).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["lint"]);
+        assert_eq!(ask(false), None);
+    }
+
+    #[test]
     fn whoever_watches_hears_what_it_needs() {
         let store = Store::in_memory().unwrap();
         let mut failed = check("COMPLETED", Some("FAILURE"));
@@ -1524,6 +1559,7 @@ mod tests {
                 ReadAnswer::Read {
                     pull,
                     waiting_for: None,
+                    failed: None,
                     needs,
                 } => (pull.reviews[0].post.body.clone(), needs),
                 other => panic!("{other:?}"),

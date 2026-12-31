@@ -27,6 +27,13 @@ pub struct Reason {
     pub url: Option<String>,
 }
 
+impl Display for Reason {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.text)?;
+        self.url.iter().try_for_each(|url| write!(f, "  {url}"))
+    }
+}
+
 /// What whoever starts this knows already.
 #[derive(Debug, Default)]
 pub struct Start {
@@ -265,7 +272,7 @@ fn over(pull: &PullCopy) -> Option<Reason> {
     })
 }
 
-fn reason(need: &Need) -> Reason {
+pub fn reason(need: &Need) -> Reason {
     let name = &need.name;
     let (what, text) = match need.what {
         NeedKind::Check => ("check", format!("A check failed: {name}")),
@@ -287,9 +294,8 @@ fn reason(need: &Need) -> Reason {
 /// Before the pull request itself. Once it is merged or closed, there is nothing to go on with.
 pub fn text(why: &[Reason], again: Option<&Again>) -> String {
     let mut out = String::from("Ended because of this:\n");
-    for Reason { text, url, .. } in why {
-        let url = url.as_ref().map(|url| format!("  {url}"));
-        out += &format!("  {text}{}\n", url.unwrap_or_default());
+    for reason in why {
+        out += &format!("  {reason}\n");
     }
     if let Some(again) = again {
         out += &format!("Once you have handled it, start this again with {again}\n");
@@ -378,6 +384,7 @@ mod tests {
             Ok(Asked::Read {
                 pull: pull(state, mergeable),
                 waiting_for: None,
+                failed: None,
                 needs: Some(needs.clone()),
             })
         };
@@ -620,6 +627,7 @@ mod tests {
             Ok(Asked::Read {
                 pull: pull("OPEN", "MERGEABLE"),
                 waiting_for: None,
+                failed: None,
                 needs: None,
             })
         };

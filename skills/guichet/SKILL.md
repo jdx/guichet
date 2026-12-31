@@ -123,12 +123,19 @@ Don't run it in a loop to wait for something. Use `guichet wait` instead.
 
 ```bash
 guichet wait example/widget#7 --commit 1a2b3c4   # until checks and review bots are finished
+guichet wait example/widget#7 --commit 1a2b3c4 --fail-fast   # the same, or until a check fails
 guichet wait example/widget#7 --any              # until something changes
 ```
 
 It takes minutes, so run it in the background. Then it shows what `guichet pr` shows, and takes
 `--brief`, `--since` and `--resolved` too.
 
+- **To act on a failed check while others still run, use `--fail-fast`.** It ends at the first one, with
+  exit code 0, and `Not finished yet:` names what still runs. Reviews can be missing then. After you have
+  fixed it and pushed, start a new one. If you don't push, start it again without `--fail-fast`, because
+  the same failure would end it at once.
+- **Without `--fail-fast`, it prints `A check failed: …` with the link at once and goes on.** If it runs in the
+  background, you only see that when you read its output.
 - **Exit code 0 means finished, not good.** Read which checks failed and what the reviews say.
 - **With 1, the time ran out or guichet couldn't read it.** The message says what it was waiting
   for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
