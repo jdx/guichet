@@ -299,12 +299,6 @@ a notification. It shows how many repositories are included and warns about
 incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
-The first page checks the cached feed every minute while the tab is visible.
-It updates in place and keeps your draft filters. When you scroll down, focus
-a result or select text, choose **Show updates** to see changes. Use **Pause**
-to stop checking and **Resume** to check immediately. Older pages stay still.
-If a check fails, the previous results stay visible with a warning.
-
 Use the shortcuts for unanswered issues, discussions updated today or in the
 previous six UTC days, and failed workflows. To save a combination, set the
 filters, enter a name and choose **Save view**. The link always opens the
@@ -319,6 +313,12 @@ failed workflows on main in the same order. Those two sources rely on webhooks
 from the past seven days. Guichet shows the last pull request summary received
 and the latest [workflow result](#failed-workflows-on-main) if it failed.
 Missed deliveries can leave entries missing or out of date.
+
+The first page checks the cached feed every minute while the tab is visible.
+It updates in place and keeps your draft filters. When you scroll down, focus
+a result or select text, choose **Show updates** to see changes. Use **Pause**
+to stop checking and **Resume** to check immediately. Older pages stay still.
+If a check fails, the previous results stay visible with a warning.
 
 Search by title, limit the results to an owner, or choose a start date in UTC.
 **Open without comments** counts comments by anyone, including bots and the
