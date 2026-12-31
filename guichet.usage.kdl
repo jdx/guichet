@@ -1,7 +1,7 @@
 // @generated from usage-rs metadata
 name guichet
 bin guichet
-version "0.2.0"
+version "0.3.0"
 about "Collects work from any source, sorts it and shows only what needs you"
 unknown_flags error
 arg_required_else_help #true
