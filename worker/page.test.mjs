@@ -224,38 +224,18 @@ test("what guichet can't see is said, and has no button", () => {
 
 const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&#38;")}`;
 
-test("pull requests lead to the approval page, or to GitHub where there is none", () => {
-  const ready = [
-    pull(1),
-    pull(2, { below: [[1, false]], onto: "one" }),
-    pull(3, { below: [[2, false], [1, false]], onto: "two" }),
-    pull(4, { below: [[5, true]], onto: "five" }),
-    pull(5, { approved: true }),
-    pull(6, { repo: "example/other", onto: "<i>", size: null }),
-  ];
-  const page = html(row({ pulls: pulls({ ready }) }));
-  const button = (number, repo = "widget") => /class="button" href="([^"]+)"[^>]*>([^<]+)</.exec(part(page, `pr-example/${repo}#${number}`)).slice(1);
-  assert.deepEqual(button(1), [confirm(1), "Approve"]);
-  assert.deepEqual(button(2), [confirm(1, 2), "Approve both"]);
-  assert.deepEqual(button(3), [confirm(2, 1, 3), "Approve all 3"]);
-  assert.deepEqual(button(4), [confirm(4), "Approve"]);
-  assert.match(part(page, "pr-example/widget#5"), /class="github" href="https:\/\/github.com\/example\/widget\/pull\/5" target="_blank"/);
-  assert.match(part(page, "pr-example/other#6"), /href="\/ship\/example\/other\/6"/);
-  assert.match(part(page, "pr-example/widget#2"), /#2 · \+41 −9 · on top of #1 · 1 h ago/);
-  assert.match(part(page, "pr-example/other#6"), /#6 · goes into &#60;i&#62; · 1 h ago/);
-  assert.ok(page.includes(`<a class="button main all" href="${confirm(1, 2, 3, 4)}">Look at these 4 and approve<`));
-
-  // Without a valid setting, only Ship and GitHub links remain for pull requests.
-  for (const none of [undefined, "", " ", "example/widget", "javascript:alert(1) example/widget", "http://approve.example example/widget"]) {
-    const page = html(row({ pulls: pulls({ ready }) }), { APPROVALS: none });
-    assert.ok(links(page).every((link) => /^(https:\/\/github\.com\/|#|\/ship\/[\w.-]+\/[\w.-]+\/\d+$|\/activity$|\/preview\/report$|\/$)/.test(link)), none);
-    assert.equal(page.includes("APPROVALS doesn&#39;t start with an https address"), Boolean(none?.trim()));
-  }
-  const { has } = approvalPage(SETTINGS.APPROVALS);
-  assert.ok(has("https://github.com/Example/Widget/pull/7"));
-  for (const link of ["https://github.com/example/widget/issues/7", "https://github.com/example/other/pull/7", "https://example.com/example/widget/pull/7"]) {
-    assert.ok(!has(link), link);
-  }
+test("Ship groups linked stacks within each section and repository without approval controls", () => {
+  const stacked = (n, position, repo) => pull(n, { repo, stack: { number: 8, position, size: 3 } });
+  const ready = [stacked(3, 3), pull(9), stacked(4, 1, "example/other"), stacked(1, 1), pull(5, { below: [[9, false]] })];
+  const page = html(row({ pulls: pulls({ ready, ci: [stacked(2, 2)] }) }));
+  assert.deepEqual([...page.matchAll(/id="pr-example\/(\w+#\d+)"/g)].map((m) => m[1]),
+    ["widget#1", "widget#3", "widget#9", "other#4", "widget#5", "widget#2"]);
+  assert.match(part(page, "pr-example/widget#1"), /Stack #8 · 1\/3/);
+  assert.match(part(page, "pr-example/widget#2"), /Stack #8 · 2\/3/);
+  assert.doesNotMatch(part(page, "pr-example/widget#5"), /Stack #/);
+  assert.match(part(page, "pr-example/widget#5"), /on top of #9/);
+  assert.doesNotMatch(page, /passkey|approve\.example|Approval page/);
+  assert.match(page, /href="\/ship\/example\/widget\/3"/);
 });
 
 test("releases aren't listed, but counted", () => {
@@ -267,60 +247,17 @@ test("releases aren't listed, but counted", () => {
 
   const mixed = html(row({ pulls: pulls({ ready: [release(1), pull(5), pull(6)] }) }));
   assert.equal(headline(mixed), "2 ready to merge");
-  assert.ok(mixed.includes(`href="${confirm(5, 6)}">Look at all 2 and approve<`));
+  assert.doesNotMatch(mixed, /approve\.example/);
   assert.match(text(mixed), /1 release pull request of yours isn't listed/);
   assert.doesNotMatch(html(row()), /release pull request/);
 });
 
-test("the approval page on Cloudflare works the same, but needs a sign-in", () => {
-  const ready = [
-    pull(1),
-    pull(2, { below: [[1, false]], onto: "one" }),
-    pull(3, { below: [[9, true]], onto: "nine" }),
-    pull(4, { approved: true, onto: "five" }),
-    pull(6, { repo: "example/other", onto: "six" }),
-    pull(200, { below: Array.from({ length: 50 }, (_, i) => [100 + i, false]), onto: "many" }),
-  ];
-  // `single` is the word from when it took one at a time.
-  for (const word of ["cloudflare", "single"]) {
-    const APPROVALS = `https://approve.example ${word} example/widget`;
-    const page = html(row({ pulls: pulls({ ready, rest: [pull(7, { why: ["made up"] })] }) }), { APPROVALS });
-    const button = (number, repo = "widget") => /class="button" href="([^"]+)"[^>]*>([^<]+)</.exec(part(page, `pr-example/${repo}#${number}`)).slice(1);
-    const github = (number, repo = "widget") => `https://github.com/example/${repo}/pull/${number}`;
-    assert.deepEqual(button(1), [confirm(1), "Approve"]);
-    assert.deepEqual(button(2), [confirm(1, 2), "Approve both"]);
-    assert.deepEqual(button(3), [confirm(3), "Approve"]);
-    assert.ok(part(page, "pr-example/widget#4").includes(`class="github" href="${github(4)}" target="_blank"`));
-    assert.ok(part(page, "pr-example/other#6").includes(`class="github" href="${github(6, "other")}" target="_blank"`));
-    assert.deepEqual(button(200), ["https://approve.example/", "Approval page"]);
-    const approvals = links(page).filter((link) => link.startsWith("https://approve.example"));
-    assert.deepEqual(approvals, [confirm(1), confirm(1, 2), confirm(3), "https://approve.example/", confirm(1, 2, 3), "https://approve.example/"]);
-    assert.match(page, /It needs your sign-in and your passkey/);
-    assert.ok(!page.includes("The setting"));
-  }
-
-  const wrong = html(row({ pulls: pulls({ ready }) }), { APPROVALS: "https://approve.example cloudflair example/widget" });
-  assert.match(wrong, /The setting APPROVALS has &#34;cloudflair&#34;, which isn&#39;t a repository/);
-});
-
-test("at most 50 are approved at once, and never one without what is below", () => {
-  const button = (ready) => /class="button main all" href="([^"]+)">([^<]+)</.exec(html(row({ pulls: pulls({ ready }) })));
-  const many = (n) => Array.from({ length: n }, (_, i) => pull(i + 1));
-  assert.equal(button(many(1)), null);
-  assert.match(button(many(50))[2], /^Look at all 50 /);
-  const [, link, label] = button([...many(49), pull(200, { below: [[199, false]] }), ...many(60).slice(49)]);
-  assert.match(label, /^Look at 50 of 62 and approve$/);
-  // Two, as many as are ready, but not the same.
-  assert.match(button([pull(1, { repo: "example/other" }), pull(3, { below: [[2, false]] })])[2], /^Look at these 2 /);
-  assert.equal(link.match(/pr=/g).length, 50);
-  assert.doesNotMatch(link, /%2F(200|199)(&|$)/);
-});
-
-test("a stack that is too long for one approval leads to the whole list", () => {
-  const below = (n) => Array.from({ length: n }, (_, i) => [i + 1, false]);
-  const top = (n) => part(html(row({ pulls: pulls({ ready: [pull(99, { below: below(n) })] }) })), "pr-example/widget#99");
-  assert.match(top(49), /class="button" href="[^"]+confirm[^"]+"[^>]*>Approve all 50</);
-  assert.match(top(50), /class="button" href="https:\/\/approve\.example\/"[^>]*>Approval page</);
+test("legacy CLI approval links still include lower PRs and respect the confirmation limit", () => {
+  const top = (n) => pull(99, { below: Array.from({ length: n }, (_, i) => [i + 1, false]) });
+  const seen = (ready) => inbox(row({ pulls: pulls({ ready }) }), "UTC", SETTINGS, NOW).ready;
+  assert.equal(seen([top(2)]).rows[0].next.url, confirm(1, 2, 99).replaceAll("&#38;", "&"));
+  assert.equal(seen([top(50)]).rows[0].next.url, "https://approve.example/");
+  assert.equal(seen([top(50), pull(65), pull(66)]).approve.url, confirm(65, 66).replaceAll("&#38;", "&"));
 });
 
 test("what isn't ready says why", () => {
@@ -332,7 +269,6 @@ test("what isn't ready says why", () => {
   const [ci] = /<section id="s-ci">.*?<\/section>/.exec(page);
   assert.deepEqual(ci.match(/id="pr-[^"]+/g), ['id="pr-example/lathe#422', 'id="pr-example/lathe#423']);
   assert.equal(headline(html(row({ pulls: pulls({ ci: [pull(1, { why: ["1 check still running"] })] }) }))), "1 with only CI left");
-  assert.match(page, /href="https:\/\/approve.example\/">Everything on the approval page/);
   assert.deepEqual([undefined, "", " 12 ", "0"].map((s) => stuckHours(s).hours), [4, 4, 12, 0]);
   for (const wrong of ["soon", "-1", "1e9", "0.5"]) {
     assert.match(html(row(), { STUCK_HOURS: wrong }), /STUCK_HOURS isn&#39;t a whole number/);

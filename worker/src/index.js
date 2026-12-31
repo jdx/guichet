@@ -63,6 +63,8 @@ export default {
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
       }
+      // A route on this hostname can send /merge/* to the separate merge Worker.
+      if (route === "POST /merge/plan" && (await isSignedIn(ctx))) return answer(404, { error: "Merging isn't configured on this site." });
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
       if (ship && (await isSignedIn(ctx))) {
         return shipPage(ship[1], ship[2], async (name) =>

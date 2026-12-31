@@ -114,7 +114,7 @@ th, td { padding: .35rem .55rem; border-bottom: 1px solid var(--line); }
         <button class="main" data-merge disabled>Squash merge…</button>
         <button data-merge disabled>Auto-merge…</button>
         <p id="simulation" role="status"></p>
-        <button id="confirm" disabled hidden>Confirm with passkey · Placeholder</button>
+        <button id="confirm" disabled hidden>Confirm · Preview only</button>
         <p class="note">Preview only · No GitHub writes</p>
       </div>
     </aside>
@@ -143,7 +143,7 @@ const actions = document.querySelectorAll("[data-merge]");
 for (const button of actions) {
   button.disabled = false;
   button.addEventListener("click", () => {
-    simulation.textContent = "Simulation · " + button.textContent.replace("…", "") + " #2236 at c9df001 into main. A new push voids this choice.";
+    simulation.textContent = "Simulation · " + button.textContent.replace("…", "") + " #2236 at c9df001 into main. GitHub checks branch rules.";
     confirmButton.hidden = false;
   });
 }

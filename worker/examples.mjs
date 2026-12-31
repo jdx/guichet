@@ -112,8 +112,8 @@ const WAITING = [
 const READY = [
   pull(2236, { title: "fix(cache): keep entries when the clock goes backwards", age: 12 * MINUTE }),
   pull(2234, { title: "feat(run): show which task failed first", age: 40 * MINUTE, size: { additions: 1118, deletions: 32 } }),
-  pull(140, { repo: "example/gadget", title: "refactor(store): split reads from writes", age: 50 * MINUTE }),
-  pull(141, { repo: "example/gadget", title: "feat(store): read from a second copy", age: 55 * MINUTE, onto: "split", below: [[140, false]] }),
+  pull(140, { stack: { number: 72, position: 1, size: 2 }, repo: "example/gadget", title: "refactor(store): split reads from writes", age: 50 * MINUTE }),
+  pull(141, { stack: { number: 72, position: 2, size: 2 }, repo: "example/gadget", title: "feat(store): read from a second copy", age: 55 * MINUTE, onto: "split", below: [[140, false]] }),
   pull(58, { repo: "example/sprocket", title: "fix(cli): say which file couldn't be read", age: 2 * HOUR }),
   pull(2230, { title: "chore: release 3.8.0", age: DAY, release: true, approved: true }),
 ];
@@ -124,8 +124,8 @@ const HIDDEN = [
   pull(77, { repo: "example/sprocket", title: "Put the <plugin> where it is found", age: 6 * DAY, state: "settled", why: ["it has a conflict"], hidden: at(NOW - 2 * DAY) }),
 ];
 const CI = [
-  pull(422, { repo: "example/lathe", title: "docs: a page about versions", state: "settled", why: ["2 checks still running"] }),
-  pull(423, { repo: "example/lathe", title: "docs: link to the page about versions", state: "settled", why: ["it is on top of #422, where only CI is left"], onto: "versions", below: [[422, false]] }),
+  pull(422, { stack: { number: 83, position: 1, size: 2 }, repo: "example/lathe", title: "docs: a page about versions", state: "settled", why: ["2 checks still running"] }),
+  pull(423, { stack: { number: 83, position: 2, size: 2 }, repo: "example/lathe", title: "docs: link to the page about versions", state: "settled", why: ["it is on top of #422, where only CI is left"], onto: "versions", below: [[422, false]] }),
 ];
 const REST = [
   pull(2240, { title: "feat: ask before a large download", state: "settling", why: ["reviewer is still reviewing"] }),

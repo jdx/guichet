@@ -91,9 +91,21 @@ dd { margin: 0; }
 :is(#ship, #rest, #hidden) :is(.row, li) { position: relative; }
 :is(#ship, #rest, #hidden) .title::after { content: ""; position: absolute; inset: 0; }
 :is(#ship, #rest, #hidden) :is(.github, .button, form) { position: relative; }
+.layer, #layers a { display: inline-block; padding: .16rem .5rem; border-radius: 5px; font-size: .8rem; font-weight: 600; color: var(--act); background: color-mix(in srgb, var(--act) 9%, var(--page)); }
+.layer { margin-right: .35rem; font-variant-numeric: tabular-nums; }
+:is(#ship, #rest, #hidden) :is(.row, li):has(.layer) { border-inline-start: 2px solid var(--act); }
+#layers, .merge-actions { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+#layers:not(:empty) { margin: .8rem 0; }
+#layers a { padding: .3rem .55rem; text-decoration: none; }
+#layers a:hover { text-decoration: underline; }
+#layers a[aria-current] { background: var(--act); color: var(--act-ink); }
+#merge .note:empty { display: none; }
+#merge { margin-block: .9rem; }
+.merge-actions button { min-height: 2.45rem; padding-inline: 1rem; }
+.merge-actions p { width: 100%; font-weight: 550; }
 .change { max-width: 78rem; margin: auto; }
 .change h1 { margin: 2rem 0 .75rem; font-size: clamp(1.35rem, 3vw, 2rem); }
-.change .links { gap: 1rem; margin-bottom: 1.6rem; }
+.change .links { gap: 1rem; }
 .change .links a { flex: none; }
 .change .plus { color: light-dark(#176536, #93e5a5); }
 .change article { margin-bottom: 2rem; }

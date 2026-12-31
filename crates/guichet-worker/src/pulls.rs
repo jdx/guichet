@@ -216,6 +216,7 @@ struct PullRequest {
     mergeable_state: Option<String>,
     #[serde(default, deserialize_with = "copy::is_there")]
     auto_merge: Option<bool>,
+    stack: Option<guichet_core::Stack>,
     head: Head,
     base: Base,
     #[serde(flatten)]
@@ -339,7 +340,13 @@ async fn look(
         let still = follow(github, &path, answer.header("etag")).await?;
         let facts = |p: &PullRequest| {
             let merge = (p.mergeable, p.mergeable_state.clone());
-            (p.head.sha.clone(), p.updated_at, merge, p.auto_merge)
+            (
+                p.head.sha.clone(),
+                p.updated_at,
+                merge,
+                p.auto_merge,
+                p.stack,
+            )
         };
         if still.status != 304 && facts(&read(&still)?) != facts(&pull) {
             blockers.push(changed());
@@ -353,6 +360,16 @@ async fn look(
         .max(Some(pull.updated_at))
         .unwrap_or(now)
         .min(now);
+    // REST may omit a request covering the stack from farther up.
+    let auto_merge = if pull.stack.is_some()
+        && copy
+            .as_ref()
+            .is_some_and(|c| c.head == pull.head.sha && c.auto_merge == Some(true))
+    {
+        Some(true)
+    } else {
+        pull.auto_merge
+    };
     let base = pull.base;
     let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
     let below = match &onto {
@@ -375,13 +392,14 @@ async fn look(
         looked_at: now,
         updated_at: pull.updated_at,
         below: below.map(|all| all.iter().map(|lower| lower.number).collect()),
+        stack: pull.stack,
         size: Some(pull.size),
         release: pull.labels.iter().any(|label| label.name == "release"),
         onto,
         finished: checks.finished,
         approved: checks.approved == Some(true),
         needs_approval,
-        auto_merge: pull.auto_merge,
+        auto_merge,
         reviewers: checks.reviewers,
         checks: blockers,
         talk,
@@ -1387,6 +1405,10 @@ pub(crate) mod tests {
         let size = facts.size.unwrap();
         assert_eq!((size.additions, size.deletions), (41, 9));
         assert_eq!((facts.below, facts.release), (Some(vec![]), false));
+        assert_eq!(facts.stack, None);
+        let stacked = json!({ "stack": { "number": 31, "position": 1, "size": 3 } });
+        let stack = seen(stacked).unwrap().stack.unwrap();
+        assert_eq!((stack.number, stack.position, stack.size), (31, 1, 3));
         let release = json!({ "labels": [{ "name": "bug" }, { "name": "release" }] });
         assert!(seen(release).unwrap().release);
         let onto = |branch| json!({ "base": { "ref": branch, "sha": "low", "repo": { "id": 5, "full_name": "new/widget", "default_branch": "main" } } });

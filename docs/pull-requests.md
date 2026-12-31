@@ -215,7 +215,7 @@ for a conflict, so the command can notice one about 6 minutes late, or later if 
 ## What waits for you
 
 If only [your approval](approvals/README.md) is missing, `guichet pr` and `guichet wait` show the link
-to it, the same as [the page](page.md#link-to-approvals):
+to it when [configured](page.md#link-to-approvals). For example,
 
 ```
 Only the user's approval is missing, as far as the checks and threads say.

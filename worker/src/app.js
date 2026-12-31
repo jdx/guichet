@@ -3,6 +3,8 @@
 // token. All of guichet shares one that can read what is public. `advisories.js` gets others, which
 // can read security advisories too.
 
+import { loginAsApp } from "./login.js";
+
 const TIMEOUT = 20_000;
 /** A token isn't used in its last minutes, so that it doesn't end during a run. */
 const SPARE = 5 * 60_000;
@@ -12,9 +14,6 @@ let known;
 
 const UNREADABLE = "GitHub's answer has an unexpected form";
 const NO_ADVISORIES = "the app can't read security advisories here. It needs the permission, and the account has to accept it";
-
-const base64 = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-const encode = (value) => base64(new TextEncoder().encode(JSON.stringify(value)));
 
 export class App {
   #id;
@@ -61,7 +60,7 @@ export class App {
   }
 
   async #renew() {
-    const login = await this.#login();
+    const login = await loginAsApp(this.#id, this.#key);
     const { active: [oldest], empty } = await this.#installed(login);
     if (empty) throw new Error("the app has to be installed on an account");
     if (!oldest) throw new Error("the app's installation is suspended");
@@ -81,7 +80,7 @@ export class App {
 
   /** Only metadata tokens go to the host, even for installations with advisory permissions. */
   async *installations() {
-    const login = await this.#login();
+    const login = await loginAsApp(this.#id, this.#key);
     const { active: installed } = await this.#installed(login);
     for (const id of installed) {
       if (known?.installation === id && known.id === this.#id && known.key === this.#key && Date.now() < known.until) {
@@ -96,7 +95,7 @@ export class App {
    * aren't published. `isEverything` is whether the app is installed on all of them. Nothing else in
    * guichet gets this token, and it isn't kept. */
   async advisoryLogin(account) {
-    const login = await this.#login();
+    const login = await loginAsApp(this.#id, this.#key);
     let installed;
     for (const kind of ["users", "orgs"]) {
       installed ??= await this.#ask(`${kind}/${account}/installation`, login, undefined, { 404: null });
@@ -110,26 +109,6 @@ export class App {
     if (!["read", "write"].includes(answer?.permissions?.repository_advisories)) throw new Error(NO_ADVISORIES);
     if (typeof answer.token !== "string" || !answer.token) throw new Error(UNREADABLE);
     return { token: answer.token, isEverything: installed.repository_selection === "all" };
-  }
-
-  /** Proves for some minutes that this is the app. */
-  async #login() {
-    if (!this.#id) throw new Error("the setting GITHUB_APP_ID is missing");
-    if (!this.#key) throw new Error("the setting GITHUB_APP_KEY is missing");
-    let key;
-    try {
-      const der = Uint8Array.fromBase64(this.#key.replace(/-----[^-]+-----/g, "").replace(/\s/g, ""));
-      const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-      key = await crypto.subtle.importKey("pkcs8", der, algorithm, false, ["sign"]);
-    } catch {
-      // Its own message could be about the key.
-      throw new Error("the key in GITHUB_APP_KEY can't be read. It has to be in the PKCS#8 format");
-    }
-    const now = Math.floor(Date.now() / 1000);
-    // The clocks may differ a little. GitHub allows at most 10 minutes.
-    const text = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iss: this.#id, iat: now - 60, exp: now + 300 })}`;
-    const signature = await crypto.subtle.sign(key.algorithm.name, key, new TextEncoder().encode(text));
-    return `${text}.${base64(new Uint8Array(signature))}`;
   }
 
   /** `expected` has what to return for a status that isn't an error here. */

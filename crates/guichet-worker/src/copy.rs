@@ -36,6 +36,7 @@ const LATE: SignedDuration = SignedDuration::from_secs(12);
 
 const HEAD: &str = "number title url state isDraft mergeable mergeStateStatus reviewDecision \
     headRefName baseRefName updatedAt mergeCommit{oid} autoMergeRequest{enabledAt} \
+    covered:autoMergeRequest(includeStack:true){enabledAt} \
     baseRepository{defaultBranchRef{name}} body \
     closingIssuesReferences(first:50){totalCount nodes{url}}";
 /// An issue in there can be one that guichet may not see.
@@ -123,6 +124,8 @@ struct Head {
     merge_commit: Option<MergeCommit>,
     #[serde(default, deserialize_with = "is_there")]
     auto_merge_request: Option<bool>,
+    #[serde(default, deserialize_with = "is_there")]
+    covered: Option<bool>,
     base_repository: Option<BaseRepository>,
     body: Option<String>,
     closing_issues_references: Option<Closes>,
@@ -779,7 +782,11 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         updated_at: about.updated_at,
         links,
         merge_commit: about.merge_commit.map(|commit| commit.oid),
-        auto_merge: about.auto_merge_request,
+        auto_merge: if about.covered == Some(true) {
+            Some(true)
+        } else {
+            about.auto_merge_request
+        },
         checks: contexts.into_iter().map(Context::check).collect(),
         threads,
         reviews: (reviews.into_iter())
@@ -1260,6 +1267,11 @@ mod tests {
     fn a_copy_says_whether_auto_merge_is_on() {
         let on = json!({ "autoMergeRequest": { "enabledAt": "2027-01-15T07:00:00Z" } });
         assert_eq!(Fake::new([reply(with(on))]).copy().auto_merge, Some(true));
+        let stack = json!({ "covered": { "enabledAt": "2027-01-15T07:00:00Z" } });
+        assert_eq!(
+            Fake::new([reply(with(stack))]).copy().auto_merge,
+            Some(true)
+        );
         assert_eq!(
             Fake::new([reply(pull(HEAD))]).copy().auto_merge,
             Some(false)

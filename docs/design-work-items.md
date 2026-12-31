@@ -154,7 +154,7 @@ can't tell which are closed or published.
 ## The user's pull requests
 
 guichet knows how far along each open pull request of the user is. Drafts don't count.
-It never merges anything, and no AI is involved:
+The notification Worker decides the state without AI and never merges anything.
 
 | State | Meaning |
 | --- | --- |
@@ -249,7 +249,7 @@ and no further request. guichet takes a pull request off the lists only if it is
 - **Auto-merge is on.** If the answer doesn't say, that is unknown.
 - **The user doesn't have to approve it anymore.** Agents turn on auto-merge for their own pull requests
   where the check `owner-approval` is required, and GitHub then waits for the user. So one stays in its
-  list, with the link to approve it, while that check is required and hasn't passed. The same goes for
+  list while that check is required and hasn't passed. The same goes for
   an approval that the user took back.
 
 This only concerns pull requests that are ready or have only CI left. With anything else in the way,

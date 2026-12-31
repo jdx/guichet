@@ -154,7 +154,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.equal(await check(), 200);
   const changed = await (await fetch(`${signedIn}/`)).text();
   assert.match(changed, /1 other pull request of yours, not ready yet.*Quiet &#60;fix&#62;.*it has just changed/);
-  assert.match(changed, /<a href="https:\/\/approve\.example\/">Everything on the approval page/);
+  assert.doesNotMatch(changed, /approve\.example|passkey/);
   pull.updated_at = change;
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
@@ -502,9 +502,8 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
   /** Title and address of each row on the page, in its order. */
   const onPage = (html) =>
-    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)<\/a>(?:<a class="github" href="([^"]*)")?/g)]
-      .map(([, link, title, github]) => `${unescape(title)} ${unescape(github ?? link)}`)
-      .filter((row) => !row.startsWith("Everything on the approval page"));
+    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">(?:<span class="layer">[^<]*<\/span> )?([^<]*)<\/a>(?:<a class="github" href="([^"]*)")?/g)]
+      .map(([, link, title, github]) => `${unescape(title)} ${unescape(github ?? link)}`);
   /** The same of what the command printed. */
   const printed = (stdout) =>
     [...stdout.matchAll(/^ {2}(\S.*)\n(?: {4}.*\n)*? {4}(https:\S+)$/gm)]

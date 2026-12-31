@@ -118,6 +118,14 @@ impl fmt::Display for Blocker {
     }
 }
 
+/// GitHub's own stack, independent of which branches happen to target each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stack {
+    pub number: u64,
+    pub position: usize,
+    pub size: usize,
+}
+
 /// What a look at GitHub found. It is saved, and read by later versions of guichet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
@@ -130,6 +138,8 @@ pub struct Facts {
     pub updated_at: Timestamp,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
+    #[serde(default)]
+    pub stack: Option<Stack>,
     /// The open pull requests of that branch, whoever opened them. `None` if there are more
     /// than guichet reads, or the look was by a version that didn't ask.
     #[serde(default)]
@@ -301,6 +311,7 @@ mod tests {
             updated_at: at(NOW - 8000),
             onto: None,
             below: Some(Vec::new()),
+            stack: None,
             size: None,
             release: false,
             finished: true,

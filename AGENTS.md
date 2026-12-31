@@ -9,7 +9,7 @@ how notifications are read or stored, and
 
 - **Nothing private in this repository.** It is public. Use made-up repositories,
   people and notifications in code, tests, docs, commits and pull requests.
-- **Never change anything on GitHub.** `crates/guichet-github` is the only way to
+- **The notification Worker and CLI never change anything on GitHub.** `crates/guichet-github` is the only way to
   GitHub, except for security advisories. `worker/src/host.js` sends its requests. It is also the only code that may use the
   user's GitHub token, and only with `GET`. `worker/src/app.js` logs in as guichet's own GitHub
   App, which can only read. There are two kinds of `POST`: one asks for the app's token, and
@@ -21,7 +21,11 @@ how notifications are read or stored, and
   more than what is public.
 - **Lookups use the app, never the user's own limit instead.** Only what GitHub tells nobody
   else is read with the user's token. If the app can't log in, the page says so.
-- **`crates/guichet-approve` is the one exception.** It is a separate program with its
+- **`merge/` runs separately.** Only a signed-in owner on the dashboard origin
+  can request a squash merge or enable auto-merge through its own GitHub App.
+  Recheck the entire stack before targeting the top. Never bypass rules or give
+  the notification Worker or CLI its credentials.
+- **`crates/guichet-approve` is separate too.** It is a separate program with its
   own GitHub App, and marks commits as approved. Nothing else may depend on it. Read
   [docs/approvals](docs/approvals/README.md) before changing it, and never let it
   merge, push or approve anything without a passkey.
