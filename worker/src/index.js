@@ -67,11 +67,6 @@ export default {
       if (route === "GET /sync" && (await isSignedIn(ctx))) {
         return syncPage(JSON.parse(await api(new Host(env), "/sync", "", settings(env))));
       }
-      if (route === "GET /activity" && (await isSignedIn(ctx))) {
-        return await activity(searchParams, request.cf?.timezone, async (filters) =>
-          JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
-        );
-      }
       if (route === "POST /activity/read" && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
         const form = new URLSearchParams(await request.text());
@@ -79,6 +74,11 @@ export default {
         if (!marks || marks.length > 65536) return answer(400, { error: "invalid read request" });
         await api(new Host(env), "/feed-read", marks, settings(env));
         return new Response(null, { status: 303, headers: { location: "/activity?" + searchParams, "cache-control": "no-store" } });
+      }
+      if (route === "GET /activity" && (await isSignedIn(ctx))) {
+        return await activity(searchParams, request.cf?.timezone, async (filters) =>
+          JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
+        );
       }
       if (pathname.startsWith("/merge/") && (await isSignedIn(ctx))) return shipMerge(request, env, ctx);
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
