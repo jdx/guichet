@@ -80,6 +80,35 @@ but [`guichet pr`](pull-requests.md) needs it.
 5. Open [the page](page.md) two minutes later. If the app can't log in, it says why. Between the
    two commands, that is normal. Then delete the downloaded file. You can always make another key.
 
+### Events
+
+GitHub can tell guichet when something changes on a pull request. Then `guichet pr` doesn't use a
+copy from before that. This is optional too.
+
+1. Make a secret, and store it in the Worker. The second command asks for it.
+
+   ```bash
+   openssl rand -hex 32
+   ```
+
+   ```bash
+   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put WEBHOOK_SECRET --name guichet
+   ```
+
+2. On the app's page, turn on **Webhook**. Its URL is the Worker's address with `/events` at the
+   end, and its secret is the one from before. Choose **Save changes**.
+3. Under **Permissions & events**, set **Pull requests**, **Issues**, **Checks** and **Commit
+   statuses** to **Read-only**. Then subscribe to **Pull request**, **Pull request review**, **Pull
+   request review comment**, **Pull request review thread**, **Issue comment**, **Check run** and
+   **Status**. guichet's own token still can't read more than what is public.
+4. GitHub asks you to accept the new permissions. Then install the app on the public
+   repositories that you want events from. No others send any.
+
+[`guichet status`](status.md#events) shows what arrives. To stop it, turn **Webhook** off and delete
+the secret.
+
+### Without the app
+
 To stop using the app, delete both secrets with `wrangler secret delete`.
 
 ## The command

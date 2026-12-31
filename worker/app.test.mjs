@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createHmac, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { glob, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +184,40 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.equal(other.code, 1);
   assert.match(other.stderr, /newest commit was abcdef0123456789/);
   assert.equal(asked().length, 1);
+
+  // GitHub says that something has changed, so the copy with the running check isn't used anymore.
+  const send = (name, event, { secret = "made-up-webhook-secret", at = url } = {}) => {
+    const body = typeof event === "string" ? event : JSON.stringify({ repository: { full_name: "example/widget", private: false }, ...event });
+    const signature = createHmac("sha256", secret).update(body).digest("hex");
+    const headers = { "x-github-event": name, "x-hub-signature-256": `sha256=${signature}`, "content-type": "application/json" };
+    return fetch(`${at}/events`, { method: "POST", headers, body }).then(({ status }) => status);
+  };
+  const aged = () => {
+    const readAt = Date.now() - 60_000;
+    db.exec(`UPDATE copies SET rung_at = NULL, read_at = ${readAt}, copy = json_set(copy, '$.read_at', '${new Date(readAt).toISOString()}')`);
+  };
+  for (const [name, event, reads] of [
+    ["issues", { issue: { number: 7 } }, 0],
+    ["pull_request", { pull_request: { number: 8 } }, 0],
+    ["pull_request", { pull_request: { number: 7 } }, 1],
+    ["check_run", { check_run: { head_sha: "0123456789" } }, 0],
+    ["check_run", { check_run: { head_sha: "abcdef0123456789" } }, 1],
+  ]) {
+    aged();
+    github.requests = [];
+    assert.equal(await send(name, event), 204);
+    assert.deepEqual([(await guichet()).code, asked().length], [0, reads], name);
+  }
+  // Without GitHub's signature, nothing happens. The Worker without the secret takes no events.
+  const unsigned = await fetch(`${url}/events`, { method: "POST", headers: { "x-github-event": "ping" }, body: "{}" });
+  assert.equal(unsigned.status, 401);
+  assert.equal(await send("ping", {}, { secret: "another" }), 401);
+  assert.equal(await send("ping", {}, { at: process.env.GUICHET_TEST_URL }), 401);
+  assert.equal(await send("Ping!", {}), 401);
+  assert.equal(await send("ping", " ".repeat(5_000_001)), 500);
+  assert.equal(await send("ping", "payload=1"), 500);
+  const counted = db.prepare("SELECT name, sum(arrived) AS n, sum(unreadable) AS bad FROM events GROUP BY name ORDER BY name").all();
+  assert.deepEqual(counted.map(({ name, n, bad }) => [name, n, bad]), [["check_run", 2, 0], ["issues", 1, 0], ["ping", 1, 1], ["pull_request", 2, 0]]);
 
   // The copy is old, and GitHub is down. The same for one that isn't public anymore.
   const later = () => db.exec("UPDATE copies SET busy_until = 0, copy = json_set(copy, '$.read_at', '2026-01-01T00:00:00Z')");

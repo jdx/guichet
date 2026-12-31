@@ -4,8 +4,9 @@ use crate::inbox;
 use crate::pr;
 use crate::session;
 use guichet_core::{
-    Claim, Comparison, Done, DoneRequest, Gap, IgnoreRequest, Ignored, InProgress, Link,
-    ReadAnswer, ReadRequest, StartRequest, Started, Status, StopRequest, Stopped, Worker, ago,
+    Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest, Ignored,
+    InProgress, Link, ReadAnswer, ReadRequest, StartRequest, Started, Status, StopRequest, Stopped,
+    Worker, ago,
 };
 use jdx_err::{Result, WrapErr, bail, bail_exit};
 use jiff::Timestamp;
@@ -438,6 +439,21 @@ fn print_status(status: &Status, now: Timestamp) {
                 ""
             }
         );
+    }
+    if let Some(Events { counts }) = &status.events {
+        let sum = |count: fn(&EventCount) -> i64| counts.iter().map(count).sum::<i64>();
+        let unreadable = match sum(|count| count.unreadable) {
+            0 => String::new(),
+            n => format!(", {n} of them unreadable"),
+        };
+        println!();
+        println!(
+            "Events          {} in the last 24 hours{unreadable}",
+            sum(|count| count.arrived)
+        );
+        for count in counts.iter().filter(|count| count.arrived > 0) {
+            println!("  {:<27} {}", count.name, count.arrived);
+        }
     }
     println!();
     if let Some(error) = &status.error {

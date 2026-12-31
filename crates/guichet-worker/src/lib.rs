@@ -4,6 +4,7 @@
 pub mod budget;
 pub mod catch;
 pub mod copy;
+pub mod event;
 pub mod look;
 pub mod pulls;
 #[cfg(target_arch = "wasm32")]

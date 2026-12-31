@@ -689,11 +689,18 @@ pub async fn answer(
     let Link { repo, number, .. } = &link;
     let now = clock();
     let failed = |why: &str| format!("guichet couldn't read it on GitHub: {why}");
-    let Known { copy: known, error } = store.copy(repo, *number, now).await?;
+    let Known {
+        copy: known,
+        error,
+        rung_at,
+    } = store.copy(repo, *number, now).await?;
     if let Some(error) = error {
         bail!("{}", failed(&error));
     }
-    if let Some(copy) = known.as_ref().filter(|copy| copy.answers(request, now)) {
+    if let Some(copy) = known
+        .as_ref()
+        .filter(|copy| copy.answers(request, rung_at, now))
+    {
         return Ok(about(copy.clone(), request));
     }
     let turn = now + TURN;

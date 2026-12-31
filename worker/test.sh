@@ -53,7 +53,7 @@ access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@exam
 sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
 start "$dir/wrangler.jsonc" $((port + 1)) "$GUICHET_TEST_GITHUB_PORT" "$GUICHET_TEST_STATE"
 start "$dir/wrangler.jsonc" $((port + 3)) "$GUICHET_TEST_APP_GITHUB_PORT" "$GUICHET_TEST_APP_STATE" \
-  --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
+  --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
 node --test worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs || {
   cat "$dir/log-$port" "$dir/log-$((port + 3))"
   exit 1

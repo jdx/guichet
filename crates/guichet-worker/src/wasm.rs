@@ -3,7 +3,7 @@
 
 use crate::budget::Lookups;
 use crate::pulls::Settings;
-use crate::{catch, copy, look, pulls, work};
+use crate::{catch, copy, event, look, pulls, work};
 use guichet_core::Outcome;
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
@@ -261,6 +261,13 @@ pub async fn api(host: Host, path: String, body: String) -> Result<String, JsErr
             _ => bail!("there is no {path}"),
         }
     };
+    run.await.map_err(thrown)
+}
+
+/// Take an event from GitHub. `worker/src/index.js` has checked its signature.
+#[wasm_bindgen]
+pub async fn happened(host: Host, name: String, body: String) -> Result<(), JsError> {
+    let run = async { event::take(&store(&host).await?, &name, &body, clock()).await };
     run.await.map_err(thrown)
 }
 

@@ -20,6 +20,8 @@ pub struct Known {
     pub copy: Option<PullCopy>,
     /// The last read failed, and it is too early for another one.
     pub error: Option<String>,
+    /// When GitHub last said that something changed there.
+    pub rung_at: Option<Timestamp>,
 }
 
 /// GitHub doesn't tell capital letters apart here.
@@ -34,11 +36,12 @@ impl Store {
             copy: Option<String>,
             error: Option<String>,
             busy_until: i64,
+            rung_at: Option<i64>,
         }
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT copy, error, busy_until FROM copies WHERE repo = ?1 AND number = ?2",
+                "SELECT copy, error, busy_until, rung_at FROM copies WHERE repo = ?1 AND number = ?2",
                 key(repo),
                 number as i64,
             )])
@@ -51,6 +54,7 @@ impl Store {
             // One from another version of guichet may be unreadable. Then it is read again.
             copy: row.copy.and_then(|copy| serde_json::from_str(&copy).ok()),
             error: row.error.filter(|_| row.busy_until > now.as_second()),
+            rung_at: (row.rung_at).map(Timestamp::from_millisecond).transpose()?,
         })
     }
 
@@ -97,9 +101,9 @@ impl Store {
             .batch(&[
                 // With an error, nobody is reading. It only says when to try again.
                 sql!(
-                    "INSERT INTO copies (repo, number, read_at, copy) VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO copies (repo, number, read_at, copy, head) VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (repo, number) DO UPDATE SET read_at = excluded.read_at,
-                       copy = excluded.copy, error = NULL,
+                       copy = excluded.copy, head = excluded.head, error = NULL,
                        busy_until = CASE WHEN error IS NULL THEN busy_until ELSE 0 END
                      WHERE coalesce(read_at, 0) < excluded.read_at
                        OR read_at = excluded.read_at AND copy IS NOT NULL",
@@ -107,6 +111,7 @@ impl Store {
                     number as i64,
                     read_at,
                     (text.len() <= LONGEST).then_some(text),
+                    copy.head,
                 ),
                 sql!(
                     "UPDATE copies SET busy_until = 0
