@@ -5,7 +5,7 @@ _.path = ["target/debug"]
 
 [tools]
 arbitre = { version = "latest", minimum_release_age = "0s" }
-git-cliff = "latest"
+communique = { version = "latest", minimum_release_age = "0s" }
 hk = { version = "latest", minimum_release_age = "0s" }
 mr-boxington = { version = "latest", minimum_release_age = "0s" }
 pkl = "latest"

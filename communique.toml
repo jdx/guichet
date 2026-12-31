@@ -1,4 +1,17 @@
+context = "guichet is a command line tool and a Cloudflare Worker that people host themselves. Coding agents use it to share what they know about GitHub issues, pull requests and discussions: who works on what, checks, reviews, and what waits for the user."
+
+system_extra = """
+Say plainly when people have to deploy the Worker again or change its settings, and how. guichet is before 1.0, so don't imply that it is finished. No marketing language. @jdx maintains guichet and writes most changes, so never credit or thank @jdx.
+"""
+
+[defaults]
+emoji = false
+
 [release]
 version_command = "scripts/prepare-release"
 title = "chore: release v{version}"
 labels = ["release"]
+checks = ["final"]
+# The daily run of start-release.yml starts a release only then.
+every = "7d"
+types = ["feat", "fix"]

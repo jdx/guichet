@@ -8,8 +8,21 @@ if git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
 	# The commits that a release and its merge into main made aren't changes.
 	changes=$(git log --format=%s "v$current..HEAD" | grep -Ev '^chore: (release|merge) v[0-9]' || true)
 	[ -n "$changes" ] || exit 0
-	next=$(git cliff --bumped-version)
-	next=${next#v}
+	# Before 1.0.0, a breaking change makes a new minor version, like a feature.
+	bodies=$(git log --format=%b "v$current..HEAD")
+	IFS=. read -r major minor patch <<<"$current"
+	breaking=false
+	if grep -Eq '^[a-z]+(\([^)]+\))?!: ' <<<"$changes" ||
+		grep -Eq '^BREAKING[ -]CHANGE: ' <<<"$bodies"; then
+		breaking=true
+	fi
+	if $breaking && ((major > 0)); then
+		next="$((major + 1)).0.0"
+	elif $breaking || grep -Eq '^feat(\([^)]+\))?: ' <<<"$changes"; then
+		next="$major.$((minor + 1)).0"
+	else
+		next="$major.$minor.$((patch + 1))"
+	fi
 else
 	# The version in Cargo.toml was never released, so release it as it is.
 	next=$current
@@ -19,8 +32,7 @@ fi
 sed -i.bak "s/version = \"\(=\{0,1\}\)${current//./\\.}\"/version = \"\1$next\"/" Cargo.toml
 rm Cargo.toml.bak
 cargo update --workspace --quiet
-git cliff --tag "v$next" --output CHANGELOG.md
+communique changelog write "$next" >"$COMMUNIQUE_NOTES_FILE"
 mise run render
 
 echo "$next" >"$COMMUNIQUE_VERSION_FILE"
-git cliff --tag "v$next" --unreleased --strip all >"$COMMUNIQUE_NOTES_FILE"
