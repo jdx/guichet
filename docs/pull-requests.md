@@ -58,8 +58,8 @@ guichet wait example/widget#7 --except release-window
 
 That works for a review bot too, such as with `--except "a review by reviewer"`.
 
-**If a check fails while others still run,** the command prints its name and link at once, and goes on
-waiting. With `--fail-fast`, it ends then, also if the check had failed before the start. It exits with
+**If a check fails while others still run,** the command prints its name at once, with the link if it
+has one, and goes on waiting. With `--fail-fast`, it ends then, also if the check had failed before the start. It exits with
 0, shows the pull request, and says what isn't finished yet. A check that you leave out with `--except`
 doesn't count, and neither does one that was cancelled because it runs again. `--fail-fast` can't be used
 with `--any` or `--until-needed`.

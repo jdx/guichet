@@ -134,9 +134,10 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   exit code 0, and `Not finished yet:` names what still runs. Reviews can be missing then. After you have
   fixed it and pushed, start a new one. If you don't push, start it again without `--fail-fast`, because
   the same failure would end it at once.
-- **Without `--fail-fast`, it prints `A check failed: …` with the link at once and goes on.** If it runs in the
+- **Without `--fail-fast`, it prints `A check failed: …` at once, with the link if there is one, and goes on.** If it runs in the
   background, you only see that when you read its output.
-- **Exit code 0 means finished, not good.** Read which checks failed and what the reviews say.
+- **Exit code 0 means finished, not good.** With `--fail-fast`, it can also mean that a check failed while
+  others still run. Read which checks failed, what isn't finished yet and what the reviews say.
 - **With 1, the time ran out or guichet couldn't read it.** The message says what it was waiting
   for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
 - **A check that only holds pull requests**, such as until a release is out, never finishes by work.
