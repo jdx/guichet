@@ -41,6 +41,7 @@ async function visit(t, items, size) {
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, async () => ({
+        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account" } },
         pull: { title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
     }
@@ -137,6 +138,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector(".diff > button").click()');
     await until('document.querySelector(".diff").textContent.includes("Reload")');
     assert.equal(await run('document.querySelectorAll(".diff details").length'), 2);
+    assert.equal(await run('document.querySelector("#report details").open'), false);
+    await run('document.querySelector("#report summary").click()');
+    assert.equal(await run('document.querySelector("#report .overview p").innerText'), "Saved account");
     assert.equal(await run("location.pathname"), "/ship/example/widget/7");
     assert.equal(await run('document.querySelector("dialog")'), null);
     await run('document.querySelector(".top a").click()');

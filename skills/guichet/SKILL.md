@@ -162,10 +162,14 @@ what remains untested and how to recover. Keep the submission under 64 KiB. Incl
 public information. Leave out credentials, private context and session transcripts.
 
 ```bash
-guichet report example/widget#7 --commit "$(git rev-parse HEAD)" --base "$(git rev-parse origin/main)" --file /path/to/report.json
+revision=$(guichet report example/widget#7)
+head=$(jq -er .head <<<"$revision")
+base=$(jq -er .base <<<"$revision")
+# Review this pair of commits and write the report before submitting it.
+guichet report example/widget#7 --commit "$head" --base "$base" --file /path/to/report.json
 ```
 
-Use the full head and target branch commits you reviewed. Adjust the base for a stack.
+Review the exact pair returned by the command. The PR base can differ from the branch tip.
 If the Worker rejects a changed revision, review it again before replacing the report.
 This only updates guichet. It doesn't post anything to GitHub or approve the pull request.
 

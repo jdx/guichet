@@ -187,6 +187,11 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   github.pages[path] = { node_id: "PR_7", title: "Clock", head: { sha: head }, base: { sha: base, repo: { private: false } }, changed_files: 1, additions: 1, deletions: 0 };
   const ship = async () => (await fetch(url + "/ship/example/widget/7")).text();
   assert.match(await ship(), /No agent report yet/);
+  const revision = await new Promise((resolve, reject) => {
+    execFile(program, ["report", "example/widget#7"], { env },
+      (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+  assert.deepEqual(JSON.parse(revision), { head, base });
   const submit = () => new Promise((done) => {
     execFile(program, ["report", "example/widget#7", "--commit", head, "--base", base, "--file", reportFile], { env },
       (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));

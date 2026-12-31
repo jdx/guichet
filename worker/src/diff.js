@@ -57,7 +57,14 @@ async function load() {
     if (snapshot !== key) {
       status.textContent = "The pull request changed. Reload the page to see the new revision.";
       status.className = "doubt";
-      document.getElementById("report").hidden = true;
+      const report = document.getElementById("current-report");
+      if (report) {
+        const fold = document.createElement("details");
+        fold.className = "doubt";
+        add(fold, "summary", "Outdated report · The pull request changed");
+        report.replaceWith(fold);
+        fold.append(report);
+      }
       return;
     }
     for (const file of data.files) {

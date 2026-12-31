@@ -13,7 +13,7 @@ function account(saved, head, base) {
   const stamp = `<p class="note">Submitted ${escape(saved.submitted.replace("T", " ").replace(/(:\d\d)(?:\.\d+)?Z$/, "$1 UTC"))} · Base ${escape(saved.base.slice(0, 8))} · Head ${escape(saved.head.slice(0, 8))}</p>`;
   return stale
     ? `<details class="doubt"><summary>Outdated report · The head or base changed</summary>${stamp}${sections}</details>`
-    : stamp + sections;
+    : `<div id="current-report">${stamp}${sections}</div>`;
 }
 
 export async function shipPage(repo, number, read) {

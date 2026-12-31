@@ -48,14 +48,18 @@ predictions.
 }
 ```
 
-For a pull request against `main`, with the reviewed commits checked out and fetched:
+Get the exact commits before reviewing. The PR base can differ from the current tip of
+the target branch, including in a stack.
 
 ```bash
-guichet report example/widget#7 --commit "$(git rev-parse HEAD)" --base "$(git rev-parse origin/main)" --file report.json
+revision=$(guichet report example/widget#7)
+head=$(jq -er .head <<<"$revision")
+base=$(jq -er .base <<<"$revision")
+# Review this pair of commits and write the report before submitting it.
+guichet report example/widget#7 --commit "$head" --base "$base" --file report.json
 ```
 
-Use the tip of the actual target branch for `--base`, including in a stack. GitHub must
-still show both commits. If either changed, review the new diff before submitting again.
+GitHub must still show both commits. If either changed, review the new diff before submitting again.
 The Worker stores the latest submission per pull request in D1, up to 64 KiB including
 the revision and link. Use only information suitable for the public pull request. Anyone
 with the guichet CLI token can replace the report. It doesn't publish anything to GitHub.

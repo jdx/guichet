@@ -152,6 +152,11 @@ async fn current(app: &impl GitHub, link: &Link) -> Result<Pull> {
     Ok(pull)
 }
 
+pub async fn revision(app: &impl GitHub, name: &str) -> Result<serde_json::Value> {
+    let pull = current(app, &pull_link(name)?).await?;
+    Ok(serde_json::json!({ "head": pull.head.sha, "base": pull.base.sha }))
+}
+
 pub async fn detail(app: &impl GitHub, store: &Store, name: &str) -> Result<Detail> {
     let pull = current(app, &pull_link(name)?).await?;
     let saved = store.change(&pull.node_id).await?;

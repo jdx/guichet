@@ -352,6 +352,9 @@ pub async fn api(
                 &crate::diff::detail(&needed_app(&host)?, &store, &request::<String>(&body)?)
                     .await?,
             ),
+            "/report-revision" => {
+                json(&crate::diff::revision(&needed_app(&host)?, &request::<String>(&body)?).await?)
+            }
             "/report" => json(
                 &crate::diff::submit(&needed_app(&host)?, &store, request(&body)?, clock()).await?,
             ),
