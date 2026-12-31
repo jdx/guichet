@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0] - 2026-12-31
+
+### Added
+
+- *(worker)* look things up with a GitHub App's own limit ([#81](https://github.com/jdx/guichet/pull/81))
+- *(pr)* read each pull request once for all agents ([#85](https://github.com/jdx/guichet/pull/85))
+
+### Fixed
+
+- *(ci)* let only the job that needs octroi's token get it ([#83](https://github.com/jdx/guichet/pull/83))
+
+### Other
+
+- *(agents)* make .claude/skills a link to .agents/skills ([#84](https://github.com/jdx/guichet/pull/84))
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
