@@ -222,6 +222,25 @@ test("what guichet can't see is said, and has no button", () => {
   for (const id of ["blind", "normal"]) assert.match(html(STATES[id]), /Nothing missed/);
 });
 
+test("open security reports are listed without what they say", () => {
+  const page = html(STATES.reports);
+  assert.equal(headline(page), "4 open security reports");
+  assert.deepEqual([...page.matchAll(/id="report-GHSA-aaaa-bbbb-000(\d)"/g)].map((m) => m[1]), ["4", "3", "2", "1"]);
+  assert.match(text(part(page, "report-GHSA-aaaa-bbbb-0004")), /Severity critical, in triage.*Security report in example\/widget.*open for 4 days/);
+  assert.match(part(page, "report-GHSA-aaaa-bbbb-0002"), /No severity yet, in triage/);
+  assert.match(part(page, "report-GHSA-aaaa-bbbb-0001"), /href="https:\/\/github.com\/example\/widget\/security\/advisories\/GHSA-aaaa-bbbb-0001"/);
+  // Only the one that couldn't be read is still counted, with the reason.
+  assert.match(text(part(page, "reports")), /which of 12 are still open.*example\/lathe.*the app isn't installed on this repository/);
+
+  const { waiting: listed, advisories } = STATES.reports;
+  const without = (change) => html(row({ waiting: listed, advisories: { ...advisories, open: [], ...change } }));
+  // Nothing is open only if everything was read.
+  assert.equal(headline(without({ unread: [] })), "Nothing needs you");
+  assert.doesNotMatch(without({ unread: [] }), /id="reports"/);
+  assert.match(without({ unread: [] }), /read the security reports of 1 repository 1 min ago/);
+  assert.equal(headline(without({})), "Nothing needs you that guichet can see");
+});
+
 test("it says that a text is private instead of quoting it", () => {
   const page = html(row({ waiting: waiting([item(1, { text: null, private: true }), item(2, { text: null })]) }));
   assert.match(part(page, "w1"), /The text is private, so it is only on GitHub/);
@@ -337,8 +356,8 @@ test("`guichet inbox` gets the same lists as the page", () => {
     const page = html(state);
     const seen = view(state, NOW, "America/Chicago", SETTINGS);
     assert.equal(seen.headline, unescape(headline(page)), name);
-    const { deployments, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored } = seen;
-    const rows = [...deployments.rows, ...waiting.rows, ...ready.rows, ...ci.rows, ...stuck.rows, ...[done, unseen, rest, hidden, work, ignored].flatMap((fold) => fold?.rows ?? [])];
+    const { deployments, security, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored } = seen;
+    const rows = [...deployments.rows, ...security.rows, ...waiting.rows, ...ready.rows, ...ci.rows, ...stuck.rows, ...[done, unseen, rest, hidden, work, ignored].flatMap((fold) => fold?.rows ?? [])];
     // Each title in the order of the page, with what is said about it.
     const said = unescape(text(page));
     let from = 0;
@@ -349,8 +368,8 @@ test("`guichet inbox` gets the same lists as the page", () => {
         from += part.length;
       }
     }
-    const listed = page.match(/class="row( wait)?" id="/g)?.length ?? 0;
-    assert.equal(listed, deployments.rows.length + waiting.rows.length + ready.rows.length + ci.rows.length + stuck.rows.length, name);
+    const listed = page.match(/class="row( wait( reports)?)?" id="(?!reports)/g)?.length ?? 0;
+    assert.equal(listed, deployments.rows.length + security.rows.length + waiting.rows.length + ready.rows.length + ci.rows.length + stuck.rows.length, name);
   }
 });
 
@@ -362,6 +381,7 @@ test("text from outside stays text", () => {
     error: bad,
     last_check: NOW - 9999,
     waiting: waiting([item(1, thing), item(2, { ...thing, done: true })], { unseen: [thing], security: [{ repo: bad, url: bad, count: 1, newest: at(NOW) }] }),
+    advisories: { read: 0, at: at(NOW), open: [{ repo: bad, state: bad, severity: bad, since: at(NOW), url: bad }], unread: [{ repo: bad, url: bad, count: 1, newest: at(NOW), why: bad }] },
     pulls: pulls({ ready: [pull(1, { ...thing, onto: bad })], ci: [pull(4, { ...thing, why: [bad] })], stuck: [pull(2, { ...thing, why: [bad] })], rest: [pull(3, { ...thing, why: [bad] })] }),
     work: [{ ...thing, by: { agent: bad, session: bad }, since: at(NOW) }],
   });

@@ -54,7 +54,7 @@ h2, small { font-size: .73rem; text-transform: uppercase; letter-spacing: .08em;
 h2 { padding: .6rem .8rem; border-block: 1px solid var(--line); background: var(--raised); }
 #stuck, .bad { color: var(--bad); }
 #inbox, #ship, #agents { scroll-margin-top: 100vh; }
-#stuck, #ci, #ready, #waiting, #deployments { scroll-margin-top: 1rem; }
+#stuck, #ci, #ready, #waiting, #security, #deployments { scroll-margin-top: 1rem; }
 section + section { margin-top: 1.6rem; }
 .note, .buttons { margin: .65rem 0; }
 .activity .buttons { gap: .6rem; flex-wrap: wrap; }

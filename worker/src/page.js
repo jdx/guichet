@@ -15,7 +15,7 @@ const NOTIFICATIONS = "https://github.com/notifications";
 /** So many pull requests fit in one confirmation of `guichet-approve`. */
 const MOST_APPROVALS = 50;
 /** So many rows of a list are shown. The others are behind a line with their number. */
-const ROWS = { failures: 6, deployments: 6, waiting: 6, ready: 7, ci: 7, stuck: 6 };
+const ROWS = { failures: 6, deployments: 6, security: 6, waiting: 6, ready: 7, ci: 7, stuck: 6 };
 /** With more to look at, guichet has just started, and not just fallen behind. */
 const FIRST_START = 100;
 /**
@@ -189,7 +189,22 @@ function waitingRow({ id, why, title, url, since, meta, name, by, claim, text, p
   return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}</div>${details}</div>`;
 }
 
-/** GitHub's notification doesn't say which report it is about, or whether it is still open. */
+/** The worst come first. What nobody has rated yet can be bad too, so it comes right after them. */
+const SEVERITIES = ["critical", "high", null, "medium", "low"];
+
+/** `advisories.js` knows no more about a report than this. */
+function securityView({ repo, state, severity, since, url }, now) {
+  const why = `${severity ? `Severity ${severity}` : "No severity yet"}, ${state === "triage" ? "in triage" : state}`;
+  return { title: `Security report in ${repo}`, name: repo, url, repo, state, severity, since, why, meta: `${repo} · open for ${lasted(seconds(since), now)}` };
+}
+
+function securityRow({ title, name, url, why, meta, since }) {
+  const details = inspect(title, why, { Repository: name, Since: since });
+  return `<div class="row wait reports" id="report-${escape(url.split("/").pop())}"><span class="kind">${escape(why)}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${details}</div>`;
+}
+
+/** Reports that guichet can't read. GitHub's notification doesn't say which one it is about, or
+ * whether it is still open. */
 function reportsView(security, now) {
   if (!security.length) return null;
   const total = security.reduce((sum, { count }) => sum + count, 0);
@@ -198,14 +213,14 @@ function reportsView(security, now) {
   return {
     why: "Security reports",
     title: `guichet can't see ${what}`,
-    repos: security.map(({ repo, url, count }) => ({ repo, url, count })),
-    meta: `the newest ${ago(newest, now)}`,
+    repos: security.map(({ repo, url, count, why }) => ({ repo, url, count, why: why ?? null })),
+    meta: [`the newest ${ago(newest, now)}`, ...new Set(security.map(({ why }) => why).filter(Boolean))].join(" · "),
   };
 }
 
 function reportsRow({ why, title, repos, meta }) {
   const links = repos.map(({ repo, url, count }) => `<a href="${escape(url)}">${escape(repo)}</a> (${number(count)})`);
-  return `<div class="row wait reports" id="reports"><span class="kind">${why}</span><span class="title">${escape(title)}</span><span class="meta">${links.join(", ")} · ${meta}</span></div>`;
+  return `<div class="row wait reports" id="reports"><span class="kind">${why}</span><span class="title">${escape(title)}</span><span class="meta">${links.join(", ")} · ${escape(meta)}</span></div>`;
 }
 
 // Keep each status section intact. Order a stack from its base, at the
@@ -399,10 +414,11 @@ function proof(row, now, time, releases, others) {
 }
 
 /** "At least 1 deployment to approve, 5 waiting for you, 2 ready to merge, 3 with only CI left and 1 stuck". `link` can lead to the lists. */
-function headline({ failures, deployments, waiting, ready, ci, stuck, sure, blind }, link = (text) => text) {
+function headline({ failures, deployments, security, waiting, ready, ci, stuck, sure, blind }, link = (text) => text) {
   const parts = [
     [deployments.count, `${deployments.count === 1 ? "deployment" : "deployments"} to approve`, "deployments"],
     [failures.count, `${failures.count === 1 ? "failed workflow" : "failed workflows"} on main`, "failures"],
+    [security.count, `open security ${security.count === 1 ? "report" : "reports"}`, "security"],
     [waiting.count, "waiting for you", "waiting"],
     [ready.count, "ready to merge", "ready"],
     [ci.count, "with only CI left", "ci"],
@@ -430,6 +446,10 @@ export function view(row, now, timeZone, settings = {}) {
   const unsure = [...missed, ...holes(row, now)];
   const sure = !unsure.length;
   const { items: listed = [], behind = 0, unseen = [], security = [], ignored = [] } = row.waiting ?? {};
+  // Without an answer about them, nothing is known about any.
+  const { open: reported = [], unread = security, read = 0, at: readAt } = row.advisories ?? {};
+  const worst = ({ severity }) => SEVERITIES.includes(severity) ? SEVERITIES.indexOf(severity) : SEVERITIES.length;
+  const reports = reported.toSorted((a, b) => worst(a) - worst(b) || seconds(a.since) - seconds(b.since));
   // What is done is only there for Undo.
   const [items, done] = [listed.filter(({ done }) => !done), listed.filter(({ done }) => done)];
   // The user releases when they choose, so a release never needs them here.
@@ -447,8 +467,9 @@ export function view(row, now, timeZone, settings = {}) {
       meta: `${repo} · main · ${ago(updated, now)}`,
     })), ROWS.failures, more),
     deployments: listView(deploys.map((deployment) => deploymentView(deployment, now)), ROWS.deployments, more),
+    security: listView(reports.map((report) => securityView(report, now)), ROWS.security, more),
     waiting: {
-      reports: reportsView(security, now),
+      reports: reportsView(unread, now),
       ...listView(
         items.map((item) => waitingView(item, now)),
         ROWS.waiting,
@@ -462,9 +483,10 @@ export function view(row, now, timeZone, settings = {}) {
     ci: listView(ci.map(unreadyView), ROWS.ci, more),
     stuck: listView(stuck.map((pull) => stuckView(pull, now)), ROWS.stuck, more),
   };
-  const isEmpty = !lists.failures.count && !lists.deployments.count && !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
+  const isEmpty = !lists.failures.count && !lists.deployments.count && !lists.security.count && !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
   const { facts, overdue } = proof(row, now, time, releases, others);
-  const said = { sure, blind: unseen.length + security.length > 0, ...lists };
+  if (read) facts.push({ text: `guichet read the security reports of ${count(read, "repository", "repositories")} ${ago(seconds(readAt), now)}. It only looks where a notification about one came from`, bad: false });
+  const said = { sure, blind: unseen.length + unread.length > 0, ...lists };
   return {
     at: new Date(now * 1000).toISOString(),
     time: time(now * 1000),
@@ -533,7 +555,7 @@ export function view(row, now, timeZone, settings = {}) {
 export function render(row, now, timeZone, nonce, settings = {}) {
   // Legacy approval links are still part of the CLI response.
   const seen = view(row, now, timeZone, { ...settings, APPROVALS: undefined });
-  const { failures, deployments, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored, proof } = seen;
+  const { failures, deployments, security, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored, proof } = seen;
   const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
   const doubt = seen.doubt
     ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
@@ -548,6 +570,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     const details = inspect(title, "Failed on main", { Repository: name, Run: String(runId), Attempt: String(attempt) });
     return `<div class="row" id="failure-${runId}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${details}</div>`;
   });
+  const reported = listRows("security", security, securityRow);
   const waits = (waiting.reports ? reportsRow(waiting.reports) : "") + listRows("waiting", waiting, waitingRow);
   const merge = listRows("ready", ready, readyRow);
   const running = listRows("ci", ci, ciRow);
@@ -585,9 +608,9 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const linked = headline(seen, (text, id) => `<a href="#${id}">${text}</a>`);
   const tab = (id, label, total, path) =>
     `<a href="#${id}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>${label}<span>${number(total)}</span></a>`;
-  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", deployments.count + failures.count + waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
+  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", deployments.count + failures.count + security.count + waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
   const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
-  const inbox = `<div id="inbox">${section("deployments", "Deployments to approve", deploys)}${section("failures", "Failed workflows on main", failed)}${section("waiting", "Waiting for you", waits) || (deploys || failed ? "" : empty("No visible items waiting for you."))}</div>`;
+  const inbox = `<div id="inbox">${section("deployments", "Deployments to approve", deploys)}${section("failures", "Failed workflows on main", failed)}${section("security", "Open security reports", reported)}${section("waiting", "Waiting for you", waits) || (deploys || failed || reported ? "" : empty("No visible items waiting for you."))}</div>`;
   const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("ci", "Only CI is left", running)}${section("stuck", "Stuck", halted)}${pending || quiet || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
   const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
   return whole(

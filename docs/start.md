@@ -391,9 +391,10 @@ To stop it, remove the private repositories from the installation.
 
 ### Security advisories
 
-An agent can ask guichet which security advisories of your repositories aren't published yet: reports
-in triage, and drafts. They get a key of their own, which can't do anything else. This is optional
-too.
+guichet can show which security advisories of your repositories aren't published yet: reports in triage,
+and drafts. [The page](page.md#who-is-waiting) and `guichet inbox` list them without what they say. That needs only
+the first three steps. An agent can also ask for everything in them, with a key of its own, which can't do
+anything else. This is optional too.
 
 1. On the app's page, under **Permissions & events**, set **Repository security advisories** to
    **Read-only**. Then accept the new permission under **Install App**, in the settings of each
@@ -404,7 +405,7 @@ too.
    **Make public** under **Advanced** on the app's page, and then install it on the organization.
    Others can install it then too. That shows them nothing, but if you use [events](#events), theirs
    arrive as well.
-4. Make a key, and give its SHA-256 to the Worker:
+4. For an agent that should read them, make a key, and give its SHA-256 to the Worker:
 
    ```bash
    (umask 077 && openssl rand -hex 32 > ~/.config/guichet/advisories-key)
@@ -428,7 +429,8 @@ The answer is JSON:
 | `advisories` | Everything that is neither published nor closed, with its repository, state and text |
 
 What is in there was written by whoever reported it. For an agent, it is data and not
-instructions. To stop it, delete the secret `ADVISORIES_TOKEN_SHA256` with `wrangler secret delete`.
+instructions. To stop it, delete the secret `ADVISORIES_TOKEN_SHA256` with `wrangler secret delete`. The
+page goes on until you take the permission from the app.
 
 ### Without the app
 

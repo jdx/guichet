@@ -507,7 +507,7 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   /** The same of what the command printed. */
   const printed = (stdout) =>
     [...stdout.matchAll(/^ {2}(\S.*)\n(?: {4}.*\n)*? {4}(https:\S+)$/gm)]
-      .map(([, title, link]) => `${title.replace(/^(Never answered|Replied after you|Wrote on your pull request|Wrote after it was closed): /, "")} ${link}`);
+      .map(([, title, link]) => `${title.replace(/^(Never answered|Replied after you|Wrote on your pull request|Wrote after it was closed|(Severity \w+|No severity yet), [\w ]+): /, "")} ${link}`);
   for (const [name, row] of Object.entries(STATES)) {
     state = row;
     const html = render(row, NOW, "America/Chicago", "n", SETTINGS);

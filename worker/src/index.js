@@ -9,7 +9,7 @@
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do, and
 // `/ignore` also what "Hide" does.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
-// nothing else, and the token doesn't open it.
+// nothing else, and the token doesn't open it. The page and `INBOX` only show which ones are open.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
 // pull request, issue or discussion has changed. `events.js` checks the signature.
 
@@ -18,7 +18,7 @@ import { api, check, collect, happened, initSync, refresh, report, tapped } from
 import SYNC_LIVE from "./sync-live.js";
 import { syncPage } from "./sync.js";
 import { activity, preview } from "./activity.js";
-import { advisories, owners } from "./advisories.js";
+import { advisories, openReports, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
 import { shipMerge } from "./merge.js";
@@ -176,7 +176,10 @@ function withLink({ approval: { unapproved = [], ...approval }, ...found }, env)
 
 /** What the page and `guichet inbox` are made of. */
 async function lists(env) {
-  return JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+  const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+  const { security } = row.waiting;
+  if (security.length) row.advisories = await openReports(env, security);
+  return row;
 }
 
 // Cloudflare sets `ctx.access` only for a request that Access let through. The

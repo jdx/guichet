@@ -2,6 +2,9 @@
 // answers with them only for a key of their own. They are read from GitHub for each request, with
 // a login of the app that is only for this, and guichet neither saves nor logs them.
 //
+// The page and `guichet inbox` show that there are open ones, with a link: `openReports`. It gives
+// away neither title nor text nor who reported it.
+//
 // Whoever asks has to be able to trust an empty list. So everything that couldn't be read is in
 // `missing`, with the reason. Archived repositories and forks without the app are only counted, in
 // `skipped`.
@@ -15,6 +18,13 @@ const AT_ONCE = 6;
 const MAX_OWNERS = 10;
 const MAX_PAGES = 50;
 const OWNER = /^[a-z\d](?:-?[a-z\d]){0,38}$/i;
+/** The page can wait for so long. Then it says that it couldn't read them. */
+const LONGEST = 8_000;
+/** The page loads itself every minute. So long, guichet uses what it has read, in memory only. */
+const KEPT = 10 * 60_000;
+/** The same if something couldn't be read, which can be a permission that the user gives now. */
+const KEPT_UNREAD = 2 * 60_000;
+const GHSA = /^GHSA(-[a-z\d]{4}){3}$/i;
 /** The states that need nothing anymore. A state that guichet doesn't know stays in the list. */
 const OVER = ["published", "closed"];
 const UNREADABLE = "GitHub's answer has an unexpected form";
@@ -77,6 +87,87 @@ export async function advisories(env, accounts) {
   found.sort((a, b) => byName(a.repository, b.repository) || byName(a.created_at ?? "", b.created_at ?? ""));
   missing.sort((a, b) => byName(a.name, b.name));
   return { complete: !missing.length, repositories_read: read, skipped, missing, advisories: found };
+}
+
+let kept;
+
+/**
+ * The open reports in the repositories that sent a notification about one, for the page. `asked` are
+ * their rows from `Store::waiting`. Each repository that couldn't be read is in `unread`, with the
+ * reason in `why`, and nothing is known about it then. This never throws.
+ */
+export async function openReports(env, asked, longest = LONGEST) {
+  const key = JSON.stringify([env.GITHUB_APP_ID, env.GITHUB_API, asked]);
+  if (kept?.key === key && Date.now() < kept.until) return kept.found;
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error("GitHub is too slow")), longest);
+  });
+  let found;
+  try {
+    found = await Promise.race([readOpen(env, asked), late]);
+  } catch (error) {
+    const why = String(error?.message ?? error);
+    found = { read: 0, open: [], unread: asked.map((one) => ({ ...one, why })) };
+  } finally {
+    clearTimeout(timer);
+  }
+  found.at = new Date().toISOString();
+  kept = { key, found, until: Date.now() + (found.unread.length ? KEPT_UNREAD : KEPT) };
+  return found;
+}
+
+async function readOpen(env, asked) {
+  const github = env.GITHUB_API ?? GITHUB;
+  const app = App.from(env, github);
+  if (!app) throw new Error("reading them needs guichet's GitHub App");
+  const [open, unread] = [[], []];
+  const attempt = async (which, read) => {
+    try {
+      await read();
+    } catch (error) {
+      const why = String(error?.message ?? error);
+      unread.push(...which.map((one) => ({ ...one, why })));
+    }
+  };
+  const ready = [];
+  const accounts = Map.groupBy(asked, ({ repo }) => repo.split("/")[0].toLowerCase());
+  for (const [account, which] of accounts) {
+    await attempt(which, async () => {
+      if (!OWNER.test(account)) throw new Error(UNREADABLE);
+      const { token } = await app.advisoryLogin(account);
+      // For any other repository, GitHub lists only what is published, as if there were nothing else.
+      const installed = await all(github, "installation/repositories", token, (body) => body?.repositories);
+      for (const one of which) {
+        await attempt([one], async () => {
+          const repository = installed.find(({ id }) => id === one.repo_id);
+          if (!repository) throw new Error("the app isn't installed on this repository");
+          if (repository.private !== false) throw new Error("GitHub only shows advisories of public repositories, and this one is private");
+          ready.push({ one, repo: repository.full_name, token });
+        });
+      }
+    });
+  }
+  let read = 0;
+  const waiting = ready.values();
+  const work = async () => {
+    for (const { one, repo, token } of waiting) {
+      await attempt([one], async () => {
+        const listed = await all(github, `repos/${repo}/security-advisories`, token, (body) => body);
+        open.push(...listed.filter(({ state }) => !OVER.includes(state)).map((advisory) => sketch(repo, advisory)));
+        read++;
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, work));
+  return { read, open, unread };
+}
+
+/** All that the page may know about an open advisory. */
+function sketch(repo, { ghsa_id, state, severity, created_at }) {
+  if (!GHSA.test(ghsa_id) || typeof state !== "string" || !Date.parse(created_at)) throw new Error(UNREADABLE);
+  const url = `https://github.com/${repo}/security/advisories/${ghsa_id}`;
+  return { repo, state, severity: typeof severity === "string" ? severity : null, since: created_at, url };
 }
 
 /** What it takes to decide what to do about an advisory. Not who reported it. */
