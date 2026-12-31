@@ -5,7 +5,7 @@
 
 use crate::budget::{Lookups, MOST_REQUESTS};
 use crate::over;
-use crate::work::follow;
+use crate::work::{follow, follow_to};
 use guichet_core::{Link, beginning};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
@@ -193,11 +193,11 @@ async fn look(
         .is_some_and(|who| people.is_machine(who));
     let may_be_over = over::may_be(at, now);
     let etag = at.etag.as_deref().filter(|_| !outdated && !may_be_over);
-    let res = follow(github, &path, etag).await?;
+    let (res, place) = follow_to(github, &path, etag).await?;
     let thing: Thing = match res.status {
         304 => return Ok(Look::Unchanged),
         404 | 410 | 451 => return Ok(Look::Hidden),
-        403 if is_private(github, at, &res).await? => return Ok(Look::Hidden),
+        403 if is_private(github, &place, &res).await? => return Ok(Look::Hidden),
         _ => read(&res)?,
     };
     let mut state = State {
@@ -269,7 +269,9 @@ async fn look(
 /// A rate limit and a suspended app are 403 too. Those have another message, and GitHub
 /// wouldn't show the repository then either. That is asked now, because what a notification
 /// said about it can be outdated.
-async fn is_private(github: &impl GitHub, at: &Due, refusal: &Response) -> Result<bool> {
+///
+/// `place` is where GitHub refused, which isn't the old repository of an issue that was moved.
+async fn is_private(github: &impl GitHub, place: &str, refusal: &Response) -> Result<bool> {
     #[derive(Deserialize)]
     struct Refusal {
         message: String,
@@ -284,7 +286,12 @@ async fn is_private(github: &impl GitHub, at: &Due, refusal: &Response) -> Resul
     if is_limit || !message.is_ok_and(|text| text.starts_with("Resource not accessible")) {
         return Ok(false);
     }
-    let repo = follow(github, &format!("repos/{}", at.repo), None).await?;
+    // `repos/OWNER/NAME/issues/7`, or `repositories/5/issues/7` after a redirect.
+    let mut parts = place.rsplitn(3, '/');
+    let Some(repo) = parts.nth(2) else {
+        return Ok(false);
+    };
+    let repo = follow(github, repo, None).await?;
     match repo.status {
         404 | 410 | 451 => Ok(true),
         _ => Ok(read::<Repository>(&repo)?.private),
@@ -367,6 +374,9 @@ mod tests {
             let (status, body) = match body {
                 Some(body) if body == "broken" => (500, body),
                 Some(body) if body.starts_with(r#"{"message""#) => (403, body),
+                Some(to) if to.starts_with("https:") => {
+                    return Ok(Response::new(301, &[("location", to)], "{}".into()));
+                }
                 Some(body) if etag == Some(&body) => (304, body),
                 Some(body) => (200, body),
                 None => (404, "{}".into()),
@@ -1255,6 +1265,24 @@ mod tests {
             let waiting = ready(world.store.waiting(time(1000))).unwrap();
             let found = (waiting.unseen.len() == 1, waiting.failed == 1);
             assert_eq!(found, (hidden, !hidden), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_was_moved_to_a_private_repository_is_no_failure() {
+        for (private, hidden) in [(true, true), (false, false)] {
+            let world = World::new();
+            let new = "repositories/6";
+            world.answer("issues/7", format!("https://api.github.com/{new}/issues/2"));
+            let mut pages = world.fake.pages.borrow_mut();
+            pages.insert(format!("{new}/issues/2"), NO_ACCESS.into());
+            pages.insert(new.into(), format!(r#"{{"private":{private}}}"#));
+            // The old one is something else.
+            let old = format!(r#"{{"private":{}}}"#, !private);
+            pages.insert("repos/example/widget".into(), old);
+            drop(pages);
+            world.notify("Issue", 7, 1000);
+            assert_eq!(world.run(1000).is_ok(), hidden, "{private}");
         }
     }
 
