@@ -70,7 +70,7 @@ test("a stale shared copy cannot acknowledge a newer change", () => {
   assert.equal(pending.previous.latest, 0);
   topic.read_at = new Date(8000).toISOString();
   assert.equal(collect([route], read, 22000).results[0].error, "refresh_failed");
-  topic.read_at = new Date(25000).toISOString();
+  topic.read_at = new Date(12000).toISOString();
   topic.comments.push({ body: "reply" });
   assert.deepEqual(collect([route], read, 30000).results[0].reasons, ["reply"]);
 });

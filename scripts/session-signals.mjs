@@ -10,7 +10,10 @@ function guichet(...args) {
   }));
 }
 
-const settleMs = 15000;
+// Match the shared copy settlement interval in guichet-core. Allow a
+// little longer to coalesce bursts before requesting a fresh copy.
+const settleMs = 10000;
+const debounceMs = 15000;
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const item = /^(?!\.)[\w.-]+\/[\w.-]+#[1-9]\d*$/;
 
@@ -52,7 +55,7 @@ export function collect(routes, read = guichet, now = Date.now()) {
     const latest = latestFor(previous?.head);
     const same = previous?.route === digest([claim, session, key, dependency, release]);
     if (same && now >= previous.checked && now - previous.checked < 300000 &&
-        (latest <= previous.latest || latest > now - settleMs)) {
+        (latest <= previous.latest || latest > now - debounceMs)) {
       results.push({ claim, session, previous, reasons: [] });
       continue;
     }

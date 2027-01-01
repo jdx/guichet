@@ -560,7 +560,7 @@ routing and inspect ownership. Retry errors without advancing the checkpoint.
 The host must check session liveness again before delivery. The script never
 sends anything, starts work or executes event text.
 
-Changes settle for 15 seconds. A fresh read through guichet checks for failure,
+Allow 15 seconds for bursts. Cached reads must start at least 10 seconds after the event. A fresh read through guichet checks for failure,
 changed feedback or replies, clean merge state and dependency merge. A five
 minute refresh catches missed changes. Readiness is a hint, never authorization
 to merge. Missing events and runs older than the window can hide pending jobs.
