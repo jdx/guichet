@@ -28,6 +28,8 @@ The documentation is on [guichet.jdx.dev](https://guichet.jdx.dev). Its source i
 
 ## Development
 
+See the [proposal for connecting your own tools to guichet](proposals/integrations.md).
+
 ```bash
 mise run test
 mise run test-worker # against the Worker with a local D1
