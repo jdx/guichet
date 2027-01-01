@@ -77,7 +77,7 @@ function rowText(item) {
 
 function matchesFilter(item, query, selectedRepo) {
   if (selectedRepo) {
-    const repo = item.repo ?? repoOf(item.name);
+    const repo = (item.repo ?? repoOf(item.name)).toLowerCase();
     if (repo !== selectedRepo) return false;
   }
   if (!query) return true;
@@ -101,7 +101,7 @@ function stackPositions(rows) {
 function countRepos(items) {
   const map = new Map();
   for (const item of items) {
-    const repo = item.repo ?? repoOf(item.name);
+    const repo = (item.repo ?? repoOf(item.name)).toLowerCase();
     if (!repo) continue;
     map.set(repo, (map.get(repo) ?? 0) + 1);
   }

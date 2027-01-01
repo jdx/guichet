@@ -695,7 +695,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("filtering, folding, repo pills and selection work across SPA views", async (t) => {
     const world = await visit(t, [
       ...many(11),
-      item(12, { repo: "example/gadget", title: "Gadget issue" }),
+      item(12, { repo: "Example/Gadget", title: "Gadget issue" }),
     ]);
     const { run, until } = world.tab;
     const selectedTitle = 'document.querySelector(".selected a")?.textContent';
@@ -707,10 +707,16 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(selectedTitle), "Example 2");
     world.items = [item(20), ...world.items.map((it) => it.id === 2 ? item(2, { title: "<new>" }) : it)];
     await until(`${selectedTitle} === "<new>"`);
+    world.inventory = { owner: "example", checked: NOW, rows: {
+      "example/gadget#12": { kind: "issue", title: "Gadget issue", linked: [], updated: at(NOW) },
+    } };
+    await until('!!document.getElementById("inventory")');
+    assert.equal(await run(`document.querySelectorAll('.repo-pills button[title="Example/Gadget"]').length`), 0);
     // Repo filter pill narrows to gadget and clears on Escape.
     await run(`document.querySelector('.repo-pills button[title="example/gadget"]').click()`);
     assert.equal(await run('document.querySelectorAll(".wait").length'), 1);
     assert.equal(await run('document.querySelector(".wait a.title").textContent'), "Gadget issue");
+    assert.equal(await run('document.querySelector("#inventory a.title").textContent'), "Gadget issue");
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     assert.equal(await run('document.querySelectorAll(".wait").length'), 6);
     // Text filter reveals folded items and restores fold on clear.
