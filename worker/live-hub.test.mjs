@@ -73,6 +73,42 @@ test("LiveHub broadcasts valid topics, filters noise, recycles expired sessions 
   assert.deepEqual(expired.closed, { code: 4001, reason: "refresh session" });
 });
 
+test("LiveHub evicts the oldest socket with close code 4002 when over capacity", async () => {
+  const sockets = Array.from({ length: 64 }, (_, i) => fakeSocket(1_000 + i));
+  const accepted = [];
+  const originalPair = globalThis.WebSocketPair;
+  const originalResponse = globalThis.Response;
+  globalThis.WebSocketPair = class {
+    constructor() {
+      this[0] = fakeSocket();
+      this[1] = fakeSocket();
+    }
+  };
+  // Node's Response rejects status 101; stub only for this unit test.
+  globalThis.Response = class {
+    constructor(body, init = {}) {
+      this.body = body;
+      this.status = init.status ?? 200;
+      this.webSocket = init.webSocket;
+    }
+  };
+  try {
+    const hub = new LiveHub({
+      getWebSockets: () => sockets,
+      acceptWebSocket: (ws) => accepted.push(ws),
+      setWebSocketAutoResponse: () => {},
+    });
+    const res = await hub.fetch(new Request("https://live/connect", { headers: { upgrade: "websocket" } }));
+    assert.equal(res.status, 101);
+    assert.equal(accepted.length, 1);
+    assert.deepEqual(sockets[0].closed, { code: 4002, reason: "replaced" });
+    assert.equal(sockets[1].closed, null);
+  } finally {
+    globalThis.WebSocketPair = originalPair;
+    globalThis.Response = originalResponse;
+  }
+});
+
 test("connectLive, notifyLive and tabId validate inputs and tolerate missing binding", async () => {
   assert.equal(tabId(new Request("https://example.org", { headers: { "x-guichet-tab": "tab-1_ok" } })), "tab-1_ok");
   assert.equal(tabId(new Request("https://example.org", { headers: { "x-guichet-tab": "bad id!" } })), undefined);

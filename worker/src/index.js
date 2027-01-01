@@ -47,13 +47,16 @@ const API_TOPICS = {
   "/feed-read": ["activity"],
 };
 const SHIP_EVENTS = new Set([
-  "pull_request",
   "check_run",
   "check_suite",
   "status",
-  "pull_request_review",
   "pull_request_review_thread",
   "pull_request_review_comment",
+]);
+const ACTIVITY_EVENTS = new Set([
+  "issues",
+  "discussion",
+  "discussion_comment",
 ]);
 
 const INBOX = "GET /inbox";
@@ -271,10 +274,14 @@ export default {
             const topics = event.name === "workflow_run"
               ? ["inbox", "activity"]
               : event.name === "pull_request"
-                ? ["activity", "ship"]
-                : SHIP_EVENTS.has(event.name)
-                  ? ["ship"]
-                  : [];
+                ? ["inbox", "activity", "ship"]
+                : event.name === "pull_request_review" || event.name === "issue_comment"
+                  ? ["activity", "ship"]
+                  : ACTIVITY_EVENTS.has(event.name)
+                    ? ["activity"]
+                    : SHIP_EVENTS.has(event.name)
+                      ? ["ship"]
+                      : [];
             if (topics.length) notifyLive(env, ctx, topics);
           }
           return new Response(null, { status: 204 });

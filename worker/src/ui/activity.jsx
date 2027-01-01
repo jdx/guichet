@@ -187,6 +187,9 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     paused: false,
     pending: null,
     pendingPush: false,
+    missedWhileHidden: false,
+    queryLoading: false,
+    gen: 0,
     timer: null,
     request: null,
     delay: INTERVAL,
@@ -213,15 +216,21 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     const isMarkReload = !searchChanged && reloadKindRef.current === "mark";
     reloadKindRef.current = "query";
     const controller = new AbortController();
+    const s = liveRef.current;
+    const myGen = ++s.gen;
+    s.queryLoading = true;
+    s.request?.abort();
+    s.request = null;
     const requestedFilters = filtersFromSearch(search);
     if (searchChanged) setDraft(requestedFilters);
     setLoading(true);
     setPending(null);
     setMarkError(null);
-    liveRef.current.pending = null;
+    s.pending = null;
     fetchActivity(search, controller.signal)
       .then(({ ok, data: next }) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || myGen !== s.gen) return;
+        s.queryLoading = false;
         const canPreserve = isMarkReload && dataRef.current && !dataRef.current.error && dataSearchRef.current === search;
         if (canPreserve && (!ok || next?.error)) {
           setMarkError({ message: "Marked as read, but could not refresh the list — try again.", staleRefresh: true });
@@ -232,12 +241,17 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
         setData(next);
         if (searchChanged && next.filters) setDraft({ ...emptyFilters(), ...next.filters });
         setLoading(false);
-        setLiveStatus(liveRef.current.paused ? "Updates paused" : isLiveConnected() ? "Live updates" : "Updates every minute");
-        liveRef.current.delay = INTERVAL;
-        liveRef.current.last = Date.now();
+        setLiveStatus(s.paused ? "Updates paused" : isLiveConnected() ? "Live updates" : "Updates every minute");
+        s.delay = INTERVAL;
+        s.last = Date.now();
+        if (s.pendingPush && !s.paused && !document.hidden) {
+          s.pendingPush = false;
+          s.refresh?.();
+        }
       })
       .catch(() => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || myGen !== s.gen) return;
+        s.queryLoading = false;
         if (isMarkReload && dataRef.current && !dataRef.current.error && dataSearchRef.current === search) {
           setMarkError({ message: "Marked as read, but could not refresh the list — try again.", staleRefresh: true });
           setLoading(false);
@@ -247,7 +261,10 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
         setData({ view: "activity", filters: requestedFilters, error: "Unable to load activity." });
         setLoading(false);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (myGen === s.gen) s.queryLoading = false;
+    };
   }, [reloadKey, search]);
 
   // Keep saved views synced across browser tabs.
@@ -316,27 +333,29 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     };
 
     const refresh = async () => {
-      if (s.paused || document.hidden || s.request) return;
+      if (s.paused || document.hidden || s.request || s.queryLoading) return;
+      s.missedWhileHidden = false;
+      const myGen = ++s.gen;
       const controller = new AbortController();
       s.request = controller;
       const timeout = setTimeout(() => controller.abort(), 15_000);
       try {
         const { ok, data: incoming } = await fetchActivity(s.search, controller.signal);
         if (!ok || incoming?.error) throw new Error();
-        if (s.request !== controller) return;
+        if (s.request !== controller || myGen !== s.gen) return;
         s.last = Date.now();
         s.delay = INTERVAL;
         s.pending = incoming;
         reconcile();
       } catch {
-        if (s.request !== controller) return;
+        if (s.request !== controller || myGen !== s.gen) return;
         s.delay = Math.min(5 * INTERVAL, s.delay * 2);
         reconcile();
       } finally {
         clearTimeout(timeout);
         if (s.request === controller) {
           s.request = null;
-          if (s.pendingPush && !s.paused && !document.hidden) {
+          if (s.pendingPush && !s.paused && !document.hidden && !s.queryLoading) {
             s.pendingPush = false;
             refresh();
           } else {
@@ -370,12 +389,22 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
       if (document.hidden) stop();
       else if (!s.paused) {
         if (s.deferred) reconcile();
-        schedule(Math.max(0, s.last + nextInterval() - Date.now()));
+        if (s.missedWhileHidden) {
+          s.missedWhileHidden = false;
+          if (s.queryLoading) s.pendingPush = true;
+          else refresh();
+        } else {
+          schedule(Math.max(0, s.last + nextInterval() - Date.now()));
+        }
       }
     };
     const unsubLive = subscribeLive(["activity"], () => {
-      if (s.paused || document.hidden) return;
-      if (s.request) {
+      if (s.paused) return;
+      if (document.hidden) {
+        s.missedWhileHidden = true;
+        return;
+      }
+      if (s.request || s.queryLoading) {
         s.pendingPush = true;
         return;
       }
@@ -433,6 +462,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     if (nextPaused) {
       s.stop?.();
       s.deferred = false;
+      s.missedWhileHidden = false;
       s.pending = null;
       setPending(null);
       setLiveStatus("Updates paused");

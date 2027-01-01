@@ -75,7 +75,7 @@ export class LiveHub {
           (a, b) => (a.deserializeAttachment?.()?.at ?? 0) - (b.deserializeAttachment?.()?.at ?? 0),
         );
         for (const ws of ordered.slice(0, existing.length - MAX_SOCKETS + 1)) {
-          safeClose(ws, 1000, "replaced");
+          safeClose(ws, 4002, "replaced");
         }
       }
       const pair = new WebSocketPair();

@@ -125,6 +125,9 @@ async function visit(t, items, size) {
       return activity(new URL(request.url, "https://example.org").searchParams, "UTC",
         () => ({ coverage: { repositories: 1, included: 1, stale: 0 }, entries: world.activity ?? [] }));
     }
+    if (request.url === "/ui/ws") {
+      return new Response(null, { status: 426 });
+    }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
     if (request.url === "/merge/plan") return Response.json({
       stack: 10, branch: "main", revision: "reviewed", canEnable: true,
@@ -212,48 +215,47 @@ async function visit(t, items, size) {
       socket.write(Buffer.concat([header, payload]));
     } catch {}
   };
-  if (size?.ws) {
-    server.on("upgrade", (req, socket) => {
-      if (req.url !== "/ui/ws" || world.wsDown) {
-        socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
-        return;
-      }
-      const key = req.headers["sec-websocket-key"];
-      const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-      socket.write(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
-      );
-      wsClients.add(socket);
-      let buf = Buffer.alloc(0);
-      socket.on("data", (chunk) => {
-        buf = Buffer.concat([buf, chunk]);
-        while (buf.length >= 2) {
-          const opcode = buf[0] & 0x0f;
-          const masked = (buf[1] & 0x80) !== 0;
-          let len = buf[1] & 0x7f;
-          let off = 2;
-          if (len === 126) {
-            if (buf.length < 4) return;
-            len = buf.readUInt16BE(2);
-            off = 4;
-          }
-          const maskLen = masked ? 4 : 0;
-          if (buf.length < off + maskLen + len) return;
-          const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
-          if (masked) {
-            const mask = buf.subarray(off, off + 4);
-            for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
-          }
-          buf = buf.subarray(off + maskLen + len);
-          if (opcode === 1 && payload.toString("utf8") === "ping") wsSend(socket, "pong");
-          else if (opcode === 8) socket.end();
+  // Always intercept upgrades so non-WS tests don't fall through to answer() and skew world.loads.
+  server.on("upgrade", (req, socket) => {
+    if (!size?.ws || req.url !== "/ui/ws" || world.wsDown) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+      return;
+    }
+    const key = req.headers["sec-websocket-key"];
+    const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    wsClients.add(socket);
+    let buf = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = (buf[1] & 0x80) !== 0;
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          off = 4;
         }
-      });
-      socket.on("close", () => wsClients.delete(socket));
-      socket.on("error", () => wsClients.delete(socket));
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < off + maskLen + len) return;
+        const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
+        if (masked) {
+          const mask = buf.subarray(off, off + 4);
+          for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+        }
+        buf = buf.subarray(off + maskLen + len);
+        if (opcode === 1 && payload.toString("utf8") === "ping") wsSend(socket, "pong");
+        else if (opcode === 8) socket.end();
+      }
     });
-  }
+    socket.on("close", () => wsClients.delete(socket));
+    socket.on("error", () => wsClients.delete(socket));
+  });
   world.wsClients = wsClients;
   world.push = (topics, source) => {
     const frame = JSON.stringify({ type: "changed", topics, ...(source ? { source } : {}), at: Date.now() });
@@ -1378,17 +1380,18 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Sync shows Live updates and updates on sync push.
     world.indexed = 2;
     await run(`document.querySelector('nav a[href="/sync"]').click()`);
-    await until(`document.querySelector("#sync-status")?.textContent.includes("Live updates")`);
+    await until(`document.querySelector("#sync-status")?.textContent.includes("Live updates") && document.querySelector("#sync-snapshot")?.dataset.indexed === "2"`);
     world.indexed = 5;
     world.push(["sync"]);
     await until(`document.querySelector("#sync-status")?.textContent.includes("3 more indexed")`);
 
     // Ship detail refreshes checks immediately when a ship push arrives.
+    world.diff = () => Response.json({ files: [], more: false });
     world.statusReads = 0;
     let checkPass = 0;
     world.checks = () => {
       checkPass++;
-      return Response.json({ head: "abcdef123", total: 4, failed: 0, running: checkPass === 1 ? 2 : 0, open: 0, read: at(NOW) });
+      return Response.json({ head: "abcdef123", total: 4, failed: 0, running: checkPass === 1 ? 2 : 0, open: 0, read: new Date().toISOString() });
     };
     const shipTab = await browser.tab(world.origin + "/ship/example/widget/7", { script: "" });
     await shipTab.until(`document.body.textContent.includes("2 of 4 checks finished")`);
@@ -1398,11 +1401,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.push(["ship"]);
     await shipTab.until(`document.body.textContent.includes("4 of 4 checks finished")`);
 
-    // Dropping the WebSocket switches back to disconnected status cleanly.
-    const fallbackTab = await browser.tab(world.origin, { script: "" });
+    // Dropping the WebSocket switches back to disconnected status and resumes polling.
+    const fallbackTab = await browser.tab(world.origin, { script: FASTER });
     await fallbackTab.until(`document.getElementById("state")?.dataset.live === "true"`);
     world.wsDown = true;
     world.dropWs();
     await fallbackTab.until(`document.getElementById("state")?.dataset.live === "false"`);
+    world.items = many(4);
+    await fallbackTab.until(`!!document.getElementById("w4")`);
   });
 });

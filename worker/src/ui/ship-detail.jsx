@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { fetchShipDetail } from "./api.js";
-import { FALLBACK_EVERY, TAB_ID, isLiveConnected, onLiveStatus, subscribeLive } from "./live.js";
+import { TAB_ID, subscribeLive } from "./live.js";
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -343,7 +343,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     };
   }, [data?.pull, requestMerge]);
 
-  // Refresh /ship-status on push updates or fallback poll while visible, stopping if the head changes.
+  // Refresh /ship-status on push updates and every minute while visible, stopping if the head changes.
   useEffect(() => {
     if (!data?.pull) return;
     const pullName = data.name;
@@ -353,16 +353,23 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     let lastStart = 0;
     let reading = false;
     let pendingPush = false;
+    let missedWhileHidden = false;
+    let pendingEventAt = 0;
+    let staleEventRetries = 0;
     let timer;
     let busyReads = 0;
     let lastCounts = "";
     const PUSH_COOLDOWN = 2_000;
-
-    const baseInterval = () => (isLiveConnected() ? FALLBACK_EVERY : CHECK_INTERVAL);
+    // Matches the server's 10s READ_PAUSE plus a small margin.
+    const READ_PAUSE_RETRY = 11_000;
 
     const showChecks = async () => {
       clearTimeout(timer);
       if (cancelled || staleRef.current || document.hidden || reading) return;
+      if (missedWhileHidden) {
+        missedWhileHidden = false;
+        nextRead = 0;
+      }
       const wait = nextRead - Date.now();
       if (wait > 0) {
         timer = setTimeout(showChecks, wait);
@@ -370,7 +377,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       }
       reading = true;
       lastStart = Date.now();
-      let delay = baseInterval();
+      let delay = CHECK_INTERVAL;
       let wasBusy = false;
       try {
         const response = await fetch("/ship-status", {
@@ -406,6 +413,16 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
           tone: failed || open ? "doubt" : "note",
           bar: total ? { max: total, value: total - running, state: failed ? "failed" : running ? "pending" : "passed" } : null,
         });
+        // If a push arrived during the server's 10s READ_PAUSE, this read can
+        // still be a pre-event cached copy. Retry once after the pause window.
+        const readMs = Date.parse(result.read);
+        if (pendingEventAt && Number.isFinite(readMs) && readMs < pendingEventAt && staleEventRetries < 2) {
+          staleEventRetries++;
+          delay = Math.max(PUSH_COOLDOWN, Math.min(READ_PAUSE_RETRY, readMs + READ_PAUSE_RETRY - Date.now()));
+        } else {
+          pendingEventAt = 0;
+          staleEventRetries = 0;
+        }
       } catch {
         if (cancelled) return;
         delay = CHECK_INTERVAL;
@@ -427,21 +444,22 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       }
     };
 
-    const unsubLive = subscribeLive(["ship"], () => {
-      if (cancelled || staleRef.current || document.hidden) return;
+    const unsubLive = subscribeLive(["ship"], (event) => {
+      if (cancelled || staleRef.current) return;
+      if (event.type === "changed" && typeof event.at === "number") {
+        pendingEventAt = Math.max(pendingEventAt, event.at);
+        staleEventRetries = 0;
+      }
+      if (document.hidden) {
+        missedWhileHidden = true;
+        return;
+      }
       if (reading) {
         pendingPush = true;
         return;
       }
       nextRead = Math.min(nextRead, lastStart + PUSH_COOLDOWN);
       showChecks();
-    });
-    const unsubStatus = onLiveStatus((connected) => {
-      if (cancelled || staleRef.current || document.hidden || reading) return;
-      const interval = connected ? FALLBACK_EVERY : CHECK_INTERVAL;
-      nextRead = Math.min(nextRead, lastStart + interval);
-      clearTimeout(timer);
-      timer = setTimeout(showChecks, Math.max(0, nextRead - Date.now()));
     });
 
     document.addEventListener("visibilitychange", showChecks);
@@ -450,7 +468,6 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     return () => {
       cancelled = true;
       unsubLive();
-      unsubStatus();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", showChecks);
       removeEventListener("pageshow", showChecks);
