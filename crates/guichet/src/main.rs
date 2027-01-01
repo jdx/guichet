@@ -2,6 +2,7 @@ mod cli;
 mod client;
 mod config;
 mod inbox;
+mod jobs;
 mod pr;
 mod remind;
 mod session;

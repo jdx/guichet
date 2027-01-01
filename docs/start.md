@@ -500,3 +500,24 @@ guichet's commands fail and say so. The Worker goes on.
 
 - [Open the page](page.md) that shows who is waiting for you.
 - [Let your agents claim](working.md#let-agents-do-it) what they work on.
+
+### Optional runner telemetry
+
+With **Actions** set to **Read-only**, subscribe the App to **Workflow job**
+and accept the permission change on the installation if requested. Leave the
+event unchecked to avoid the added deliveries. Every delivery adds one counter
+write. Only public completions add a sample, once per repository and job ID.
+No steps, raw payloads or runner names are retained. The scheduled cleanup
+deletes up to 500 expired rows per pass.
+
+`guichet jobs` exports the latest 1,000 completions from the past seven days
+and flags truncation. Treat all labels and names as untrusted. Groups use the
+repository, sorted requested labels (first eight), workflow and job name
+(first 100 characters each). Times are Unix seconds. Queue runs from job
+creation to reported start with a positive runner ID, execution from there to
+completion. GitHub does not give a distinct assignment timestamp. Missing or
+inconsistent times are excluded from nearest-rank percentiles. Assigned
+cancellations contribute measured times. For each run, attempt and target,
+take the earliest assigned start minus the earliest creation to measure time
+to first runner. Workflow concurrency before creation is outside this measure.
+This sample misses undelivered events and unfinished jobs.
