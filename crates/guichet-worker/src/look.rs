@@ -195,11 +195,18 @@ const PRIVATE: &str = "private ";
 struct Private<'a, G> {
     github: &'a G,
     repo_id: i64,
+    /// How its paths begin, such as `repos/example/widget/`.
+    own: String,
 }
 
 impl<G: GitHub> GitHub for Private<'_, G> {
     async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
-        self.github.get_private(self.repo_id, path, etag).await
+        let res = self.github.get_private(self.repo_id, path, etag).await?;
+        // What is written there can link another repository, which this login can't read.
+        if !path.starts_with(&self.own) && (res.status == 404 || is_inaccessible(&res)) {
+            return self.github.get(path, etag).await;
+        }
+        Ok(res)
     }
 }
 
@@ -267,7 +274,13 @@ async fn look(
             let can_change = true;
             return Ok(Look::Hidden { why, can_change });
         }
-        let login = Private { github, repo_id };
+        let own = place.rsplitn(3, '/').nth(2).unwrap_or(&place);
+        let own = format!("{own}/");
+        let login = Private {
+            github,
+            repo_id,
+            own,
+        };
         let (res, place) = follow_to(&login, &place, private).await?;
         // Only who can read the old repository is redirected from there. This login is for that one
         // alone, and the new one can be public, so start again there.
@@ -1707,6 +1720,26 @@ mod tests {
             it.write("me", 2000, "#8 adds this.");
             it.pull(8, closed);
             it.world.turn(true);
+            it.world.run_app(2 * DAY).unwrap();
+            let claims = ready(it.world.store.in_progress()).unwrap();
+            assert_eq!(!claims.is_empty(), held, "{closed:?}");
+        }
+    }
+
+    #[test]
+    fn a_private_thread_can_link_a_public_pull_request() {
+        for (closed, held) in [(None, true), (Some(3000), false)] {
+            let it = Claimed::new();
+            it.write("me", 2000, "example/gadget#8 adds this.");
+            it.pull(8, closed);
+            it.world.turn(true);
+            let fake = &it.world.fake;
+            let pull = fake
+                .secret
+                .borrow_mut()
+                .remove("repos/example/widget/issues/8");
+            let path = "repos/example/gadget/issues/8".to_string();
+            fake.pages.borrow_mut().insert(path, pull.unwrap());
             it.world.run_app(2 * DAY).unwrap();
             let claims = ready(it.world.store.in_progress()).unwrap();
             assert_eq!(!claims.is_empty(), held, "{closed:?}");

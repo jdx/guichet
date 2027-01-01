@@ -372,7 +372,7 @@ impl Store {
                 soon,
             ),
             Look::Failed(error) => sql!(
-                "UPDATE states SET due_at = ?3, notified = iif(notified = ?5, 0, 2), error = ?4
+                "UPDATE states SET due_at = ?3, notified = iif(notified = ?5, 0, 2), error = ?4, hidden = 0
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -994,6 +994,13 @@ mod tests {
         ready(store.looked(&due(100)[0], &hidden(), Some(at(9000)), at(101))).unwrap();
         ready(store.look_soon(5, 7, at(200))).unwrap();
         assert_eq!((due(209).len(), due(210).len()), (0, 1));
+        // That one fails, so now it has to wait.
+        let failed = Look::Failed("made up".into());
+        ready(store.looked(&due(210)[0], &failed, Some(at(2000)), at(210))).unwrap();
+        ready(store.look_soon(5, 7, at(300))).unwrap();
+        assert_eq!((due(1999).len(), due(2000).len()), (0, 1));
+        let waiting = ready(store.waiting(at(300))).unwrap();
+        assert_eq!((waiting.failed, waiting.unseen.len()), (1, 0));
     }
 
     #[test]
