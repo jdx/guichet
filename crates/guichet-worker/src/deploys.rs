@@ -212,7 +212,7 @@ struct Look<'a, G, S> {
 }
 
 impl<G: GitHub, S: Site> Look<'_, G, S> {
-    async fn at(&self, runs: Vec<Run>) -> Result<Deployments> {
+    async fn at(&self, runs: Vec<Run>, incomplete: bool) -> Deployments {
         let mut found = Deployments::default();
         let (mut waiting, others): (Vec<_>, Vec<_>) =
             (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
@@ -231,49 +231,95 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 waiting.len()
             ));
         }
-        let commits: Vec<_> = waiting.iter().map(|run| run.head_sha.clone()).collect();
+        let mut gates = Vec::new();
+        let mut checked = Vec::new();
+        let mut failed = Vec::new();
+        let truncated = waiting.len() > MOST_RUNS;
         for run in waiting.into_iter().take(MOST_RUNS) {
             let path = format!(
                 "repos/{}/actions/runs/{}/pending_deployments",
                 self.repo, run.id
             );
-            // Empty if it has just gone on.
-            let pending: Vec<Pending> = read(&follow(self.github, &path, None).await?)
-                .wrap_err("guichet couldn't read what a workflow run waits for")?;
-            // Only read if it is listed, and once for all environments.
-            let brought = OnceCell::new();
-            if pending.is_empty()
-                && let Some(attempt) = run.run_attempt
+            match follow(self.github, &path, None)
+                .await
+                .and_then(|response| read::<Vec<Pending>>(&response))
             {
-                // GitHub can omit App rules. Only a site entry specific to this
-                // attempt proves that this run still needs a decision.
-                match self.site.approval_for(self.repo, run.id, attempt).await {
-                    Ok(Some(url)) => found.waiting.push(
-                        self.deployment(
-                            &run,
-                            "an environment".into(),
-                            Place { url, note: None },
-                            &brought,
-                        )
-                        .await?,
-                    ),
-                    Err(_) => {
-                        found
-                            .error
-                            .get_or_insert("cannot read deployment site".into());
-                    }
-                    Ok(None) => {}
+                Ok(pending) => gates.push((run, pending)),
+                Err(err) => {
+                    found.error.get_or_insert(format!(
+                        "couldn't read what run {} waits for: {err:#}",
+                        run.id
+                    ));
+                    failed.push(run.id);
                 }
             }
-            for one in pending {
-                match self.place(&run, &one, &commits, &mut found.error).await? {
-                    Some(place) => {
-                        let deployment =
-                            self.deployment(&run, one.environment.name, place, &brought);
-                        found.waiting.push(deployment.await?);
-                    }
-                    None => found.others += 1,
+        }
+        // An unrelated CI run cannot explain a release for its commit.
+        let commits: Vec<_> = gates
+            .iter()
+            .filter(|(_, pending)| !pending.is_empty())
+            .map(|(run, _)| run.head_sha.clone())
+            .collect();
+        for (run, pending) in gates {
+            match self.for_run(&run, pending, &commits).await {
+                Ok(one) => {
+                    checked.push(run.id);
+                    found.waiting.extend(one.waiting);
+                    found.others += one.others;
+                    found.error = found.error.or(one.error);
                 }
+                Err(err) => {
+                    found
+                        .error
+                        .get_or_insert(format!("couldn't check run {}: {err:#}", run.id));
+                    failed.push(run.id);
+                }
+            }
+        }
+        found.waiting.extend(
+            self.known
+                .iter()
+                .filter(|d| {
+                    failed.contains(&d.run_id)
+                        || ((incomplete || truncated) && !checked.contains(&d.run_id))
+                })
+                .cloned(),
+        );
+        found
+    }
+
+    async fn for_run(
+        &self,
+        run: &Run,
+        pending: Vec<Pending>,
+        commits: &[String],
+    ) -> Result<Deployments> {
+        let mut found = Deployments::default();
+        // Only read if it is listed, and once for all environments.
+        let brought = OnceCell::new();
+        if pending.is_empty()
+            && let Some(attempt) = run.run_attempt
+            && let Some(url) = self.site.approval_for(self.repo, run.id, attempt).await?
+        {
+            // GitHub can omit App rules. Only a site entry specific to this
+            // attempt proves that this run still needs a decision.
+            found.waiting.push(
+                self.deployment(
+                    run,
+                    "an environment".into(),
+                    Place { url, note: None },
+                    &brought,
+                )
+                .await?,
+            );
+        }
+        for one in pending {
+            match self.place(run, &one, commits, &mut found.error).await? {
+                Some(place) => {
+                    let deployment = self.deployment(run, one.environment.name, place, &brought);
+                    found.waiting.push(deployment.await?);
+                }
+                None => found.others += 1,
             }
         }
         Ok(found)
@@ -304,7 +350,8 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         // The preview confirmation service only accepts runs younger than 12 hours.
         // A scheduled preview can still be waiting on GitHub long after that.
         if pending.environment.name == "release-preview"
-            && run.path.as_deref() == Some(".github/workflows/release-preview.yml")
+            && run.path.as_deref().and_then(|p| p.split('@').next())
+                == Some(".github/workflows/release-preview.yml")
             && run
                 .created_at
                 .is_some_and(|at| self.now.duration_since(at) >= SignedDuration::from_hours(12))
@@ -543,15 +590,16 @@ pub async fn run(
                 if at.repo_id.is_some() && id != at.repo_id {
                     look.known = &[];
                 }
-                look.at(listed.workflow_runs).await.map(|mut found| {
-                    if incomplete {
-                        found
-                            .error
-                            .get_or_insert("more workflow runs than guichet reads".into());
-                    }
-                    found.error = found.error.or(problem);
-                    (id, found)
-                })
+                let mut found = look
+                    .at(listed.workflow_runs, incomplete || problem.is_some())
+                    .await;
+                if incomplete {
+                    found
+                        .error
+                        .get_or_insert("more workflow runs than guichet reads".into());
+                }
+                found.error = found.error.or(problem);
+                Ok((id, found))
             }
             Err(err) => Err(err),
         };
@@ -606,7 +654,7 @@ pub async fn of_merge(
             is_all: false,
             now,
         };
-        let mut found = look.at(workflow_runs).await?;
+        let mut found = look.at(workflow_runs, missing).await;
         if missing {
             let why = "the commit has more workflow runs than guichet reads";
             found.error.get_or_insert(why.into());
@@ -1003,12 +1051,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn partial_checks_keep_known_gates_and_add_new_ones() {
+        let world = World::new(github(pending(0, user("me"))));
+        let other = "repos/me/widget/actions/runs/2/pending_deployments";
+        world
+            .github
+            .set(ACTIVE, list(&[workflow_run(2, "abc", "in_progress")]));
+        world.github.set(other, pending(0, user("me")));
+        world.github.set(WAITING, list(&[]));
+        assert_eq!(world.look(&Fake::default(), 0).waiting[0].run_id, 2);
+        world
+            .github
+            .set(WAITING, list(&[workflow_run(1, "abc", "waiting")]));
+        world.github.pages.borrow_mut().remove(other);
+        for minute in [2, 7] {
+            let found = world.look(&Fake::default(), minute);
+            assert_eq!(found.waiting.len(), 2);
+            assert_eq!(found.failed.len(), 1);
+            world.github.pages.borrow_mut().remove(ACTIVE);
+        }
+        world.github.set(ACTIVE, list(&[]));
+        assert_eq!(world.look(&Fake::default(), 12).waiting.len(), 1);
+    }
+
+    #[test]
+    fn ordinary_ci_does_not_explain_a_release() {
+        let world = World::new(github(pending(0, json!([]))));
+        world
+            .github
+            .set(ACTIVE, list(&[workflow_run(2, "def", "in_progress")]));
+        world.github.set(
+            "repos/me/widget/actions/runs/2/pending_deployments",
+            json!([]),
+        );
+        let found = world.look(&site(&[("def", "2")]), 0);
+        assert_eq!(found.waiting[0].run_id, 1);
+        assert!(found.waiting[0].note.is_some());
+    }
+
+    #[test]
     fn an_expired_preview_does_not_hide_a_parallel_signing_gate() {
         let mut preview = pending(0, json!([]));
         preview[0]["environment"]["name"] = "release-preview".into();
         let world = World::new(github(preview));
         let mut run = workflow_run(1, "abc", "waiting");
-        run["path"] = ".github/workflows/release-preview.yml".into();
+        run["path"] = ".github/workflows/release-preview.yml@refs/heads/main".into();
         run["created_at"] = json!(time(-720));
         world.github.set(WAITING, list(&[run.clone()]));
         world
