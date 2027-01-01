@@ -346,6 +346,13 @@ impl Store {
                     i64::from(partial),
                     next.as_second(),
                 ),
+                // The search excludes archives. A fresh hit under a former
+                // name retires that alias even after the pull leaves the list.
+                sql!(
+                    "DELETE FROM archived WHERE renamed<?2 AND repo IN
+                       (SELECT value->>'$.repo' FROM json_each(?1))",
+                    list, now.as_millisecond()
+                ),
                 deploys::seen(now),
                 deploys::forget(now),
             ])
@@ -822,12 +829,20 @@ mod tests {
         ready(store.update_catalog(&[], &renamed, &[], at(NOW + 4))).unwrap();
         ready(store.catalog(&[], at(NOW + 5))).unwrap();
         assert_eq!(page(), (0, 0));
-        // A replacement outside the installation is known from a pull lookup.
+        // A fresh search identifies a replacement outside the installation.
+        search(&store, &[3], NOW, NOW + 6);
+        assert_eq!(page().1, 1);
+        search(&store, &[], NOW, NOW + 600);
+        assert_eq!(page().1, 1);
+        // An old pull under that name cannot override a new archive.
+        search(&store, &[4], NOW, NOW + 601);
         let mut replacement = facts;
         replacement.repo_id = 6;
-        ready(store.looked_at_pull(&due(&store, NOW + 600)[0], &replacement, at(NOW + 900)))
+        ready(store.looked_at_pull(&due(&store, NOW + 602)[0], &replacement, at(NOW + 900)))
             .unwrap();
-        assert_eq!(page().1, 1);
+        ready(store.update_catalog(&[], &[("example/widget".into(), 7)], &[], at(NOW + 603)))
+            .unwrap();
+        assert_eq!(page().1, 0);
     }
 
     #[test]

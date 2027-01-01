@@ -263,7 +263,7 @@ test("a late advisory response cannot restore an archive", async (t) => {
   const slow = openReports(env, repos);
   await started.promise;
   repo.archived = true;
-  const archived = await openReports(env, repos);
+  const archived = await openReports(env, [asked("example/widget", 1, 2)]);
   pending.resolve(Response.json([advisory(1, "triage")]));
   for (const result of [archived, await slow, await openReports(env, repos)]) {
     assert.deepEqual([result.read, result.open, result.unread], [0, [], []]);

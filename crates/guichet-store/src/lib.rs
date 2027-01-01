@@ -628,19 +628,27 @@ impl Store {
                     archives, requested
                 ),
                 sql!(
-                    "INSERT OR IGNORE INTO archived(repo_id,repo)
+                    "UPDATE archived SET renamed=?2 FROM json_each(?1) j
+                     JOIN archive_checks c ON c.repo_id=j.value->>0
+                     WHERE archived.repo_id=c.repo_id AND archived.repo<>j.value->>1
+                       AND renamed IS NULL AND c.requested=?2 AND j.value->>2=1",
+                    archives, requested
+                ),
+                sql!(
+                    "INSERT INTO archived(repo_id,repo)
                      SELECT c.repo_id,j.value->>1 FROM json_each(?1) j JOIN archive_checks c ON c.repo_id=j.value->>0
-                     WHERE c.requested=?2 AND j.value->>2=1",
+                     WHERE c.requested=?2 AND j.value->>2=1
+                     ON CONFLICT(repo_id,repo) DO UPDATE SET renamed=NULL WHERE renamed IS NOT NULL",
                     archives, requested
                 ),
                 // Save the former name too if the notification is the first
                 // place we see both a rename and an archive.
                 sql!(
-                    "INSERT OR IGNORE INTO archived(repo_id,repo)
-                     SELECT f.github_id,f.repo FROM json_each(?1) j
+                    "INSERT OR IGNORE INTO archived(repo_id,repo,renamed)
+                     SELECT f.github_id,f.repo,?2 FROM json_each(?1) j
                        JOIN feed_repositories f ON f.github_id=j.value->>0
                      WHERE j.value->>2=1 AND f.github_id IN (SELECT repo_id FROM archived)",
-                    archives
+                    archives, requested
                 ),
                 sql!(
                     "DELETE FROM feed_repositories WHERE github_id IN
