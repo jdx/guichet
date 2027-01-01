@@ -562,10 +562,9 @@ async fn runs(
         problems.push(format!(
             "GitHub reported {total_count} {label} workflow runs but returned {n}"
         ));
-    } else {
-        return Ok(workflow_runs);
     }
-    // Neither snapshot proves that a run missing from the other has finished.
+    // A run can leave in_progress for waiting after we listed waiting runs.
+    // Even a consistent recheck cannot tell us whether it needs approval.
     for run in previous {
         if !workflow_runs.iter().any(|r| r.id == run.id) {
             workflow_runs.push(run);
@@ -1158,6 +1157,22 @@ pub(crate) mod tests {
                 2
             );
         }
+    }
+
+    #[test]
+    fn a_run_can_start_waiting_between_active_lists() {
+        let world = World::new(github(pending(0, user("me"))));
+        assert_eq!(world.look(&Fake::default(), 0).waiting.len(), 1);
+        world.github.set(WAITING, list(&[]));
+        world.github.first.borrow_mut().insert(
+            ACTIVE.into(),
+            short(&[workflow_run(1, "abc", "in_progress")]),
+        );
+        world.github.requests.borrow_mut().clear();
+        let found = world.look(&Fake::default(), 10);
+        assert!(found.failed.is_empty());
+        assert_eq!(found.waiting.len(), 1);
+        assert!(world.github.requests.borrow().iter().any(|p| p == PENDING));
     }
 
     #[test]
