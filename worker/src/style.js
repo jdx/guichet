@@ -38,8 +38,8 @@ ul { list-style: none; }
 .top, nav, nav a, .bar, .does, .buttons { display: flex; align-items: center; }
 .top, .bar { justify-content: space-between; gap: 1rem; }
 .top { border-bottom: 1px solid var(--line); }
-.top b { font-size: 1.22rem; letter-spacing: -.05em; display: flex; align-items: center; gap: .55rem; }
-.top b::before { content: ""; background: var(--act); width: 1.25rem; height: 1.25rem; border-radius: 50% 50% 50% 3px; box-shadow: inset 0 0 0 5px var(--act), inset 0 0 0 7px var(--page); }
+.top b { font-size: 1.22rem; letter-spacing: -.05em; display: flex; align-items: center; gap: .5rem; }
+.brand-mark { width: 1.35rem; height: 1.35rem; flex: none; color: var(--act); }
 nav { gap: 1.7rem; margin: 0 auto 0 2vw; }
 nav a { gap: .45rem; color: var(--soft); padding: 1.1rem 0; font-weight: 600; text-decoration: none; border-bottom: 2px solid transparent; }
 nav svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }

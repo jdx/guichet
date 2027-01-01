@@ -89,6 +89,6 @@ export async function shipPage(repo, number, read) {
       </div>
     </div><script type="module" src="/diff.js"></script>`, false));
   const policy = "content-security-policy";
-  response.headers.set(policy, response.headers.get(policy) + "; img-src blob:");
+  response.headers.set(policy, response.headers.get(policy).replace("img-src 'self'", "img-src 'self' blob:"));
   return response;
 }
