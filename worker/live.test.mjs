@@ -1001,6 +1001,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.activeElement.matches("#inventory-Deferred a.title")');
     await key("Escape");
     await until('!document.querySelector("#inventory .row")');
+    assert.equal(await run('document.activeElement.tagName'), 'INPUT');
+    await run('location.hash = "inventory-example/widget%237"');
+    await until('!!document.querySelector("#inventory-Deferred .row.selected")');
   });
 
   test("nothing to do, undo toast, and Settings recovery", async (t) => {
@@ -1017,7 +1020,23 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // browser so a busy runner cannot miss it between DevTools requests.
     world.slow = 30;
     await run(`{
+      window.undoEvents = [];
+      const record = (event) => {
+        window.undoEvents.push([Math.round(performance.now()), event]);
+        if (window.undoEvents.length > 40) window.undoEvents.shift();
+      };
+      const request = window.fetch;
+      window.fetch = async (...args) => {
+        record("request " + args[0]);
+        const response = await request(...args);
+        record("response " + args[0]);
+        return response;
+      };
+      let toast = false;
       const observer = new MutationObserver(() => {
+        const visible = !!document.querySelector(".toast-undo");
+        if (toast !== visible) record(visible ? "Undo appeared" : "Undo disappeared");
+        toast = visible;
         if (document.getElementById("w2") || document.getElementById("w3")) return;
         const btn = document.querySelector(".toast-undo");
         if (!btn) return;
@@ -1026,9 +1045,17 @@ describe("in a browser", { concurrency: true, skip }, () => {
         btn.click();
       });
       observer.observe(document.body, { childList: true, subtree: true });
-      for (const id of [2, 3]) document.querySelector("#w" + id + " button").click();
+      for (const id of [2, 3]) {
+        record("Done " + id);
+        document.querySelector("#w" + id + " button").click();
+      }
     }`);
-    await until("window.beforeUndo !== undefined");
+    try {
+      await until("window.beforeUndo !== undefined");
+    } catch (error) {
+      t.diagnostic(JSON.stringify({ sent: world.sent, events: await run("window.undoEvents") }));
+      throw error;
+    }
     assert.deepEqual(world.sent.slice(0, 2).map(([id]) => id), [2, 3]);
     assert.equal(await run("window.beforeUndo"), "8 waiting");
     await until(`!!document.getElementById("w3")`);

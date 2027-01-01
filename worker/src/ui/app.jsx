@@ -60,7 +60,7 @@ function routeFromLocation() {
     if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
     if (/^(agents|work|claim-.+)$/.test(fragment)) return { view: "agents", search: "" };
     if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return { view: "settings", search: "" };
-    if (/^(inbox|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
+    if (/^(inbox|inventory|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
   }
   if (path === "/ship") return { view: "ship", search: "" };
   if (path === "/agents") return { view: "agents", search: "" };
@@ -231,7 +231,9 @@ function App({ initial }) {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
     if (!active?.id) return;
     const fold = findFoldForKey(nextData, active.id);
-    if (active.id.startsWith("inventory-") && fold) focusAfterRef.current = { key: active.id };
+    if (active.id.startsWith("inventory-")) {
+      focusAfterRef.current = { key: active.id, inventory: true };
+    }
     if (filteringRef.current) return;
     if (fold === "rest") setRestOpen(true);
     else if (fold && fold !== "visible") setExpandedFolds((prev) => (prev[fold] ? prev : { ...prev, [fold]: true }));
@@ -259,7 +261,8 @@ function App({ initial }) {
       const active = document.activeElement;
       if (!active || active === document.body) {
         const target = nextFocus.key ? document.getElementById(nextFocus.key) : null;
-        const focusable = target?.querySelector("button, a.title") ?? document.querySelector(".toast-undo") ?? document.querySelector("a.title");
+        const focusable = target?.querySelector("button, a.title") ??
+          (nextFocus.inventory ? filterRef.current : document.querySelector(".toast-undo") ?? document.querySelector("a.title"));
         focusable?.focus({ preventScroll: true });
       }
     }
@@ -460,7 +463,7 @@ function App({ initial }) {
     if (fragment === "rest") setRestOpen(true);
     const moreMatch = /^more-(.+)$/.exec(fragment);
     if (moreMatch) setExpandedFolds((prev) => ({ ...prev, [moreMatch[1]]: true }));
-    if (/^(pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
+    if (/^(inventory-.+#|pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
       setSelectedKey(fragment, null);
       if (expandBookmarkFold(fragment, dataRef.current)) {
         pendingBookmarkRef.current = null;
@@ -809,9 +812,10 @@ function App({ initial }) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     const inInput = event.target instanceof HTMLElement && event.target.matches("input, textarea, select");
     if (event.key === "Escape") {
+      if (filtering && event.target instanceof HTMLElement && event.target.closest(".row[id^=inventory-]")) filterRef.current?.focus();
       if (query) {
         setQuery("");
-        filterRef.current?.blur();
+        if (inInput) filterRef.current?.blur();
       } else if (selectedRepo) {
         setSelectedRepo("");
       } else if (inInput) {
