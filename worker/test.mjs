@@ -509,6 +509,18 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   assert.equal(run.code, 1);
   assert.match(run.stdout, /is taken: claude \(session one\), started/);
 
+  const owner = async () => JSON.parse((await guichet("one", "list", "--json")).stdout)
+    .find(o => o.repo === "example/widget" && o.number === 7);
+  const id = String((await owner()).claim);
+  assert.equal((await guichet("two", "activity", id, "--to", "three")).code, 1);
+  assert.equal((await guichet("one", "activity", id, "--to", "three", "--waiting", "review")).code, 0);
+  const next = await owner();
+  assert.equal(next.waiting, "review");
+  assert.equal(next.session, "three");
+  assert.equal((await guichet("one", "activity", id, "--to", "three", "--waiting", "review")).code, 0);
+  assert.notEqual(next.claim, Number(id));
+  assert.equal((await guichet("three", "activity", String(next.claim), "--to", "one")).code, 0);
+
   // GitHub knows this one, but never sent a notification.
   github.pages = {
     "/repos/example/other/issues/3": { html_url: "https://github.com/example/other/pull/3" },

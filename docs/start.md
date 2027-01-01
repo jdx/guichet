@@ -468,12 +468,13 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/jobs", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
+   paths = ["/owners", "/activity", "/jobs", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
    ```
 
    For an existing proxy, add `/report-revision` to let agents read the commits for a
    change report. Add `/report` to let them submit or replace reports in Ship.
    Add `/jobs` to read public runner telemetry with `guichet jobs`.
+   Include `/owners` for `list --json` and `/activity` for heartbeats and handoff.
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.
 3. There, tell guichet about the relay's socket in `~/.config/guichet/config.toml`:

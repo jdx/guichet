@@ -31,8 +31,8 @@ pub use pulls::{
 pub use runs::{RunCheck, WorkflowRun, WorkflowRuns, replaced, workflow_runs_of};
 pub use topic::{TopicAnswer, TopicComment, TopicCopy, TopicKind, TopicRequest};
 pub use work::{
-    Claim, Done, DoneRequest, IgnoreRequest, Ignored, InProgress, Item, Link, ParkRequest, Parked,
-    Start, StartRequest, Started, StopRequest, Stopped, Subject, Worker,
+    Activity, Claim, Done, DoneRequest, IgnoreRequest, Ignored, InProgress, Item, Link,
+    ParkRequest, Parked, Start, StartRequest, Started, StopRequest, Stopped, Subject, Worker,
 };
 
 /// How often the whole list is read.

@@ -244,6 +244,15 @@ pub struct InProgress {
     pub claim: Claim,
 }
 
+/// A heartbeat or explicit transfer from a known session.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Activity {
+    pub claim: i64,
+    pub by: Worker,
+    pub waiting: Option<String>,
+    pub to: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

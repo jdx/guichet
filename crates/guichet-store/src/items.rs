@@ -48,6 +48,80 @@ pub(crate) fn claim(row: &Row) -> Result<Claim> {
 }
 
 impl Store {
+    /// A stale heartbeat calls for inspection. It never unlocks a reservation.
+    pub async fn owners(&self, now: Timestamp) -> Result<Vec<Row>> {
+        let mut results = self
+            .db
+            .batch(&[sql!(
+                "SELECT c.id AS claim,s.repo,s.type,CAST(s.ref AS INTEGER) AS number,
+             c.agent,c.session,c.started_at,coalesce(c.active_at,c.started_at) AS activity,
+             coalesce(c.active_at,c.started_at)<=?1 AS stale,c.waiting,
+             CASE WHEN c.agent='codex' AND c.session<>'' AND c.session NOT GLOB '*[^a-zA-Z0-9_-]*'
+             THEN 'codex://threads/'||c.session END AS session_url
+             FROM claims c JOIN items i ON i.id=c.item_id JOIN subjects s ON s.id=i.subject_id
+             WHERE c.ended_at IS NULL AND s.repo_id NOT IN (SELECT repo_id FROM archived)
+             ORDER BY c.id",
+                now.as_second() - 14400
+            )])
+            .await?;
+        Ok(results.remove(0))
+    }
+
+    pub async fn activity(&self, change: &guichet_core::Activity, now: Timestamp) -> Result<bool> {
+        let by = &change.by;
+        if by.session.is_empty()
+            || change.waiting.as_deref().is_some_and(|s| {
+                !matches!(
+                    s,
+                    "ci" | "review" | "reply" | "dependency" | "release" | "user"
+                )
+            })
+            || change.to.as_deref().is_some_and(|s| {
+                s == by.session
+                    || s.is_empty()
+                    || s.len() > 128
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            jdx_err::bail!("invalid session or waiting reason")
+        }
+        let statements = if let Some(to) = &change.to {
+            // A reply can be lost. Keep a single successor and acknowledge a
+            // retry only while that successor still owns the reservation.
+            vec![
+                sql!("UPDATE claims SET ended_at=?4,handed_to=?5
+                      WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL",
+                      change.claim,by.agent,by.session,now.as_second(),to),
+                sql!("INSERT INTO claims(item_id,agent,session,started_at,active_at,previous_claim,waiting)
+                      SELECT item_id,agent,handed_to,started_at,ended_at,id,?5 FROM claims
+                      WHERE id=?1 AND agent=?2 AND session=?3 AND handed_to=?4
+                        AND NOT EXISTS (SELECT 1 FROM claims WHERE previous_claim=?1)",
+                      change.claim,by.agent,by.session,to,change.waiting),
+                sql!("SELECT c.id FROM claims p JOIN claims c ON c.previous_claim=p.id
+                      WHERE p.id=?1 AND p.agent=?2 AND p.session=?3
+                        AND c.session=?4 AND c.ended_at IS NULL",
+                      change.claim,by.agent,by.session,to)
+            ]
+        } else {
+            vec![sql!(
+                "UPDATE claims SET active_at=max(?4,coalesce(active_at,started_at)),waiting=?5
+                       WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL RETURNING id",
+                change.claim,
+                by.agent,
+                by.session,
+                now.as_second(),
+                change.waiting
+            )]
+        };
+        Ok(self
+            .db
+            .batch(&statements)
+            .await?
+            .last()
+            .is_some_and(|rows| rows.len() == 1))
+    }
     /// The item a link is about, if guichet has it.
     pub async fn find(&self, link: &Link) -> Result<Option<Item>> {
         let results = self
@@ -366,6 +440,39 @@ impl Store {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    #[test]
+    fn stale_is_reserved_until_explicit_transfer() {
+        let store = Store::in_memory().unwrap();
+        let item = ready(store.item(&subject(7), at(0))).unwrap();
+        let one = worker("codex", "one");
+        let two = worker("codex", "two");
+        ready(store.start(item.id, &one, false, at(1))).unwrap();
+        let owner = ready(store.owners(at(20000))).unwrap().remove(0);
+        assert_eq!(owner["stale"], 1);
+        assert!(matches!(
+            ready(store.start(item.id, &two, false, at(20000))).unwrap(),
+            Start::Taken(_)
+        ));
+        let mut change = guichet_core::Activity {
+            claim: owner["claim"].as_i64().unwrap(),
+            by: two,
+            waiting: Some("ci".into()),
+            to: None,
+        };
+        assert!(!ready(store.activity(&change, at(20001))).unwrap());
+        change.by = one;
+        change.to = Some("two".into());
+        assert!(ready(store.activity(&change, at(20002))).unwrap());
+        assert!(ready(store.activity(&change, at(20003))).unwrap());
+        change.to = Some("three".into());
+        assert!(!ready(store.activity(&change, at(20003))).unwrap());
+        let owner = ready(store.owners(at(20004))).unwrap().remove(0);
+        assert_eq!(owner["session_url"], "codex://threads/two");
+        assert_eq!(owner["waiting"], "ci");
+        assert_eq!(owner["started_at"], 1);
+        assert_eq!(owner["activity"], 20002);
+        assert_eq!(owner["stale"], 0);
+    }
     use super::*;
     use crate::ready;
 

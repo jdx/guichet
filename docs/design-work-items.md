@@ -491,3 +491,22 @@ text around.
 - Something that never sent a notification and was never claimed isn't on the list of who is
   waiting.
 - guichet doesn't merge what is ready.
+
+## Session ownership
+
+`guichet list --json` (authenticated `GET /owners`) gives active claim IDs,
+repository and number, session, a Codex link where available, start and
+activity in Unix seconds, waiting reason and a numeric stale flag. Join by
+repository and number. Four hours of silence warrants inspection. A reservation
+with no session stays reserved too.
+
+Run `guichet activity 42 --waiting review` from the owning session to record
+activity without restarting work. Omit the reason when work resumes.
+`guichet activity 42 --to session-two --waiting ci` transfers directly to
+another known session of the same agent in one transaction. Read the new ID
+after transfer. The reservation keeps its original start so earlier replies and
+closures still count. The transfer updates activity. Starting again also creates a new interval and clears waiting.
+This relies on clients sharing a trusted Worker token and declaring session
+IDs honestly. End work with `stop`. If a session disappears, verify that it
+ended and get explicit authorization before using the existing takeover
+command. Age alone never grants ownership.
