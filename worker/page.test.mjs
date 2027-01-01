@@ -249,6 +249,14 @@ test("it says that a text is private instead of quoting it", () => {
 
 const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&#38;")}`;
 
+test("Ship marks current and outdated reports alongside stack badges", () => {
+  const ready = [pull(1, { report_current: true, stack: { number: 8, position: 1, size: 2 } }), pull(2)];
+  const page = html(row({ pulls: pulls({ ready, ci: [pull(3, { report_current: false })] }) }));
+  assert.match(part(page, "pr-example/widget#1"), /Stack #8 .*Agent report/);
+  assert.doesNotMatch(part(page, "pr-example/widget#2"), /report-tag/);
+  assert.match(part(page, "pr-example/widget#3"), /Outdated report/);
+});
+
 test("Ship groups linked stacks within each section and repository without approval controls", () => {
   const stacked = (n, position, repo) => pull(n, { repo, stack: { number: 8, position, size: 3 } });
   const ready = [stacked(3, 3), pull(9), stacked(4, 1, "example/other"), stacked(1, 1), pull(5, { below: [[9, false]] })];

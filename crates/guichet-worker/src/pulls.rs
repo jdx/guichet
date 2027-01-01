@@ -208,6 +208,7 @@ async fn search(
 
 #[derive(Deserialize)]
 struct PullRequest {
+    node_id: Option<String>,
     state: String,
     draft: bool,
     updated_at: Timestamp,
@@ -386,6 +387,8 @@ async fn look(
         blockers.push(Blocker::Blocked(why));
     }
     Ok(Some(Facts {
+        node_id: pull.node_id,
+        base: Some(base.sha),
         repo_id: base.repo.id,
         head_at: before.map_or(pushed, |f| f.head_at.min(pushed)),
         head: pull.head.sha,

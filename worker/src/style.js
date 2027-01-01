@@ -103,8 +103,9 @@ dd { margin: 0; }
 :is(#ship, #rest, #hidden) :is(.row, li) { position: relative; }
 :is(#ship, #rest, #hidden) .title::after { content: ""; position: absolute; inset: 0; }
 :is(#ship, #rest, #hidden) :is(.github, .button, form) { position: relative; }
-.layer, #layers a { display: inline-block; padding: .16rem .5rem; border-radius: 5px; font-size: .8rem; font-weight: 600; color: var(--act); background: color-mix(in srgb, var(--act) 9%, var(--page)); }
-.layer { margin-right: .35rem; font-variant-numeric: tabular-nums; }
+.layer, .report-tag, #layers a { display: inline-block; padding: .16rem .5rem; border-radius: 5px; font-size: .8rem; font-weight: 600; color: var(--act); background: color-mix(in srgb, var(--act) 9%, var(--page)); }
+.report-tag.outdated { color: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--page)); }
+.layer, .report-tag { margin-right: .35rem; font-variant-numeric: tabular-nums; }
 :is(#ship, #rest, #hidden) :is(.row, li):has(.layer) { border-inline-start: 2px solid var(--act); }
 #layers, .merge-actions { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
 #layers:not(:empty) { margin: .8rem 0; }

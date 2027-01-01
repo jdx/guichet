@@ -129,6 +129,9 @@ pub struct Stack {
 /// What a look at GitHub found. It is saved, and read by later versions of guichet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
+    /// Older looks did not record the identity and base used by agent reports.
+    pub node_id: Option<String>,
+    pub base: Option<String>,
     pub repo_id: i64,
     /// The newest commit, and a time at which it was there already.
     pub head: String,
@@ -304,6 +307,8 @@ mod tests {
 
     fn good() -> Facts {
         Facts {
+            node_id: None,
+            base: None,
             repo_id: 5,
             head: "abc".into(),
             head_at: at(NOW - 9000),
