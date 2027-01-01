@@ -504,6 +504,9 @@ guichet's commands fail and say so. The Worker goes on.
 
 ### Optional runner telemetry
 
+First enable the webhook under [Events](#events), configure `WEBHOOK_SECRET`
+and the `/events` URL, and install the App on the public repositories to measure.
+
 With **Actions** set to **Read-only**, subscribe the App to **Workflow job**
 and accept the permission change on the installation if requested. Leave the
 event unchecked to avoid the added deliveries. Every delivery adds one counter
