@@ -62,7 +62,7 @@ impl Settings<'_> {
     }
 
     /// The name of the review bot, if it is one.
-    fn reviewer(&self, name: &str) -> Option<&str> {
+    pub(crate) fn reviewer(&self, name: &str) -> Option<&str> {
         self.reviewers().find(|r| r.eq_ignore_ascii_case(name))
     }
 
@@ -269,7 +269,7 @@ async fn look(
     }
     let mut checks = checks(github, &at.repo, &pull.head.sha, settings).await?;
     let copy = match github.has_app() {
-        true => read_copy(github, store, at, clock).await?,
+        true => read_copy(github, store, at, settings, clock).await?,
         false => None,
     };
     let talk = match (&copy, &at.facts) {
@@ -411,11 +411,12 @@ async fn read_copy(
     github: &Lookups<impl GitHub>,
     store: &Store,
     at: &DuePull,
+    settings: &Settings<'_>,
     clock: &impl Fn() -> Timestamp,
 ) -> Result<Option<PullCopy>> {
     let before = at.facts.as_ref().map(|facts| (&*facts.head, facts.head_at));
     let began = clock();
-    let found = copy::read(github, &at.repo, at.number, before, clock).await;
+    let found = copy::read(github, &at.repo, at.number, before, settings, clock).await;
     if let Err(err) = &found {
         let why = format!("{err:#}");
         store
@@ -669,7 +670,13 @@ async fn checks(
             let began = checks.reviewers.entry(name.into()).or_insert(started);
             *began = started.max(*began);
             checks.finished |= conclusion.is_some();
-            let unfinished = unfinished(name, &run);
+            let output = &run.output;
+            let (title, summary) = (output.title.as_deref(), output.summary.as_deref());
+            let unfinished = match conclusion {
+                None => Some(Blocker::Reviewing(name.into())),
+                Some(conclusion) => unreviewed(conclusion, title, summary)
+                    .map(|why| Blocker::Unreviewed(name.into(), why)),
+            };
             // GitHub's rules can require it too.
             if unfinished.is_none() {
                 checks.passed.push(Named {
@@ -719,32 +726,32 @@ async fn checks(
     Ok(checks)
 }
 
-/// Why the check of a review bot doesn't count as a finished review.
+/// Why the check of a review bot has ended without a finished review.
 ///
 /// The conclusion doesn't tell. CodeRabbit is `neutral` when it is rate-limited, and
 /// Bugbot when it has findings. So only what is known to mean a review is one.
-fn unfinished(name: &str, run: &CheckRun) -> Option<Blocker> {
-    let title = run.output.title.as_deref().unwrap_or_default();
-    let summary = run.output.summary.as_deref().unwrap_or_default();
-    let done = match run.conclusion.as_deref() {
-        None => return Some(Blocker::Reviewing(name.into())),
-        Some("success") => true,
+pub(crate) fn unreviewed(
+    conclusion: &str,
+    title: Option<&str>,
+    summary: Option<&str>,
+) -> Option<String> {
+    let title = title.unwrap_or_default();
+    let summary = summary.unwrap_or_default();
+    let done = match conclusion {
+        "success" => true,
         // Bugbot. Its findings have threads.
-        Some("neutral") => ["completed review", "no file changed since the last review"]
+        "neutral" => ["completed review", "no file changed since the last review"]
             .iter()
             .any(|result| summary.contains(result)),
         // CodeRabbit. The user has decided that it doesn't review these.
-        Some("skipped") => matches!(
+        "skipped" => matches!(
             title,
             "No files to review" | "Review skipped: ignored keyword in the PR title"
         ),
-        Some(_) => false,
+        _ => false,
     };
-    let why = match title {
-        "" => run.conclusion.as_deref().unwrap_or_default(),
-        title => title,
-    };
-    (!done).then(|| Blocker::Unreviewed(name.into(), why.chars().take(100).collect()))
+    let why = if title.is_empty() { conclusion } else { title };
+    (!done).then(|| why.chars().take(100).collect())
 }
 
 /// GitHub doesn't allow merging, although no check has failed. That is fine if only the

@@ -2,10 +2,11 @@
 //! says what it may need, and this only looks for what is new in there.
 
 use crate::wait::{Asked, BUSY_PAUSE, PAUSE, PUSH_SHOWS, World, list};
-use guichet_core::{Need, NeedKind, PullCopy};
+use guichet_core::{Check, Need, NeedKind, PullCopy};
 use jdx_err::{Result, WrapErr, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
@@ -76,6 +77,15 @@ impl Again {
             since,
             shown: (known.iter().filter(is_new).map(id))
                 .chain(open.iter().cloned())
+                // It was finished while guichet read.
+                .chain(
+                    (reviews(pull, &[]).iter()).filter_map(|(app, review)| match review {
+                        Review::Finished(check) if check.ended_at > Some(since) => {
+                            Some(review_id(app, check))
+                        }
+                        _ => None,
+                    }),
+                )
                 .collect(),
         }
     }
@@ -105,6 +115,46 @@ fn id(need: &Need) -> String {
     format!("{:016x}", hash.finish())
 }
 
+/// How far the review bots are with the newest commit, by the name of each bot's app.
+enum Review<'a> {
+    /// It has ended without a review.
+    Missing(String),
+    Running,
+    Finished(&'a Check),
+}
+
+fn reviews<'a>(pull: &'a PullCopy, except: &[String]) -> BTreeMap<&'a str, Review<'a>> {
+    let mut reviews = BTreeMap::new();
+    let checks = pull.checks.iter().filter(|check| check.reviewer);
+    for check in checks.filter(|check| !except.contains(&check.name)) {
+        let Some(app) = check.app.as_deref() else {
+            continue;
+        };
+        let new = match check.missing_review() {
+            Some(missing) => Review::Missing(missing.to_string()),
+            None if !check.ended => Review::Running,
+            None => Review::Finished(check),
+        };
+        // With several checks, all of them have to be finished.
+        match (reviews.get(app), &new) {
+            (Some(Review::Missing(_)), _) | (Some(Review::Running), Review::Finished(_)) => {}
+            (Some(Review::Finished(old)), Review::Finished(new)) if old.ended_at > new.ended_at => {
+            }
+            _ => {
+                reviews.insert(app, new);
+            }
+        }
+    }
+    reviews
+}
+
+/// The same as [`id`] for a review that is finished.
+fn review_id(app: &str, check: &Check) -> String {
+    let mut hash = DefaultHasher::new();
+    ("review", app, &check.name, check.ended_at).hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
 pub struct Watched {
     pub pull: Box<PullCopy>,
     /// Empty if the time ran out.
@@ -130,6 +180,9 @@ pub fn watch(
         known: Vec<Need>,
         /// While GitHub works out again whether there is a conflict: the IDs of those that were known.
         open: Vec<String>,
+        /// The bots whose review isn't missing. A push doesn't change that, because the next review
+        /// usually comes by itself. But it is missing once the bot couldn't finish it.
+        reviewed: BTreeSet<String>,
         pull: Box<PullCopy>,
     }
     let since = start.since;
@@ -144,6 +197,7 @@ pub fn watch(
                 known,
                 open,
                 pull,
+                ..
             }) = seen
             else {
                 let why = other_commit.as_deref();
@@ -190,13 +244,49 @@ pub fn watch(
                         conflicts.map(id).chain(seen.open.clone()).collect()
                     }
                 };
-                if !pull.is_open() || !new.is_empty() {
+                let mut reviewed = match &mut seen {
+                    Some(seen) => std::mem::take(&mut seen.reviewed),
+                    None => BTreeSet::new(),
+                };
+                let mut came = Vec::new();
+                let mut missing = Vec::new();
+                for (app, review) in reviews(&pull, except) {
+                    match review {
+                        Review::Missing(why) => {
+                            reviewed.remove(app);
+                            missing.push(why);
+                        }
+                        Review::Running if !reviewed.contains(app) => {
+                            missing.push(format!("{app} is still reviewing"));
+                        }
+                        Review::Running => {}
+                        Review::Finished(check) => {
+                            // Unlike a text, GitHub shows it right away. So whoever read the pull
+                            // request after that has seen it.
+                            let is_later = |than| check.ended_at.is_some_and(|at| at > than);
+                            let is_new = match (&seen, since) {
+                                (Some(_), since) => is_later(since.unwrap_or(first)),
+                                (None, Some(since)) => is_later(since),
+                                (None, None) => false,
+                            } && !start.shown.contains(&review_id(app, check));
+                            if reviewed.insert(app.into()) && is_new {
+                                came.push(Reason {
+                                    what: "review",
+                                    text: format!("{app} has finished a review that was missing"),
+                                    url: check.url.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                if !pull.is_open() || !new.is_empty() || !came.is_empty() {
                     let oldest = new.iter().filter_map(|need| need.at).min();
                     let since = since.unwrap_or(first);
                     return Ok(Watched {
                         why: over(&pull)
                             .into_iter()
                             .chain(new.into_iter().map(reason))
+                            .chain(came)
                             .collect(),
                         again: Again::new(&needs, &open, &pull),
                         since: oldest.map_or(since, |oldest| oldest.min(since)),
@@ -210,13 +300,18 @@ pub fn watch(
                         true => String::new(),
                         false => format!(". Known already: {}", list(&known)),
                     };
-                    world.say(format!("Watching until it needs something{known}"));
+                    let missing = match missing.is_empty() {
+                        true => String::new(),
+                        false => format!(". Reviews that are missing: {}", list(&missing)),
+                    };
+                    world.say(format!("Watching until it needs something{known}{missing}"));
                 }
                 // What is gone and comes back is new again, such as a check that fails twice.
                 seen = Some(Seen {
                     first,
                     known: needs,
                     open,
+                    reviewed,
                     pull,
                 });
             }
@@ -646,5 +741,112 @@ mod tests {
             serde_json::from_value(json!({ "what": "new", "name": "a", "url": null, "at": null }))
                 .unwrap();
         assert_eq!(run(vec![open(0, &[]), open(60, &[need])]).0, 60);
+    }
+
+    /// How a review bot's check is from a second on. It ended at a second, or still runs.
+    fn review(second: u64, checks: &[(&str, Option<i64>, Option<&str>)]) -> Answer {
+        let check = |(name, ended, why): &(&str, Option<i64>, Option<&str>)| {
+            json!({ "name": name, "state": if ended.is_some() { "NEUTRAL" } else { "QUEUED" },
+                "ended": ended.is_some(), "ended_at": ended.map(at), "required": false,
+                "url": "https://example.com/review", "app": "reviewer", "reviewer": true,
+                "unreviewed": why })
+        };
+        let checks: Vec<_> = checks.iter().map(check).collect();
+        let answer = move || {
+            let mut pull = pull("OPEN", "MERGEABLE");
+            pull.checks = serde_json::from_value(json!(checks)).unwrap();
+            Ok(Asked::Read {
+                pull,
+                waiting_for: None,
+                failed: None,
+                findings: None,
+                needs: Some(Vec::new()),
+            })
+        };
+        (second, Box::new(answer))
+    }
+
+    const LIMIT: Option<&str> = Some("Review rate limited");
+
+    #[test]
+    fn a_missing_review_that_comes_in_ends_it() {
+        let came = || vec!["reviewer has finished a review that was missing".to_string()];
+        let limited = || review(0, &[("Review", Some(-100), LIMIT)]);
+        let finished = |second: u64| review(second, &[("Review", Some(second as i64 - 5), None)]);
+        // It was at its limit, still ran, or hadn't begun.
+        for start in [
+            limited(),
+            review(0, &[("Review", None, None)]),
+            open(0, &[]),
+        ] {
+            assert_eq!(run(vec![start, finished(120)]), (120, came()));
+        }
+        // It runs in between, or is at its limit again.
+        let answers = vec![
+            limited(),
+            review(60, &[("Review", None, None)]),
+            review(120, &[("Review", Some(110), LIMIT)]),
+            finished(180),
+        ];
+        assert_eq!(run(answers), (180, came()));
+        // All checks of a bot have to be finished.
+        let half = [("Review", Some(50), None), ("More", None, None)];
+        let both = [("Review", Some(50), None), ("More", Some(170), None)];
+        let answers = vec![limited(), review(60, &half), review(180, &both)];
+        assert_eq!(run(answers), (180, came()));
+        let (fake, _) = run_since(None, vec![limited()]);
+        let missing = "Reviews that are missing: reviewer didn't finish: Review rate limited";
+        assert!(fake.said[0].contains(missing), "{:?}", fake.said);
+    }
+
+    #[test]
+    fn a_review_after_a_push_doesnt_end_it() {
+        let finished = |second: u64, ended| review(second, &[("Review", Some(ended), None)]);
+        let running = |second| review(second, &[("Review", None, None)]);
+        let answers = vec![
+            finished(0, -100),
+            open(60, &[]),
+            running(120),
+            finished(180, 170),
+        ];
+        assert_eq!(run(answers), (OVER, vec![]));
+        // But the bot couldn't finish the one after the push.
+        let limited = review(120, &[("Review", Some(110), LIMIT)]);
+        let answers = vec![finished(0, -100), limited, running(180), finished(240, 230)];
+        assert_eq!(run(answers).0, 240);
+        // One that is left out doesn't count.
+        let gate = |second, ended, why| review(second, &[("gate", Some(ended), why)]);
+        assert_eq!(run(vec![gate(0, -100, LIMIT), gate(60, 50, None)]).0, OVER);
+    }
+
+    #[test]
+    fn a_review_that_came_before_the_start_counts_once() {
+        let since = |since| {
+            let finished = review(0, &[("Review", Some(-30), None)]);
+            let (fake, watched) = run_since(Some(since), vec![finished]);
+            (fake.waited, watched.unwrap())
+        };
+        // The last answer was from before it, so that said that it is missing.
+        let (waited, watched) = since(-60);
+        assert_eq!((waited, watched.why[0].what), (0, "review"));
+        // Whoever read it after that knows it, even if that was only some seconds later.
+        assert_eq!(since(-25).0, OVER);
+        let again = watched.again.since.as_second() - START;
+        assert_eq!(since(again).0, OVER);
+        // It was finished while guichet read.
+        let during = || vec![review(0, &[("Review", Some(1), None)])];
+        assert_eq!(run(during()), (OVER, vec![]));
+        let (fake, watched) = run_since(Some(-60), during());
+        assert_eq!(fake.waited, 0);
+        let again = watched.unwrap().again;
+        let start = |shown| Start {
+            since: Some(again.since),
+            shown,
+        };
+        assert_eq!(
+            run_from(&start(again.shown.clone()), during()).0.waited,
+            OVER
+        );
+        assert_eq!(run_from(&start(Vec::new()), during()).0.waited, 0);
     }
 }

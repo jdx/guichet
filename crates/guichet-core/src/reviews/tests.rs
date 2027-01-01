@@ -129,3 +129,37 @@ fn marks_in_a_thread_are_counted_outside_of_code() {
     assert_eq!(in_thread(&format!("Text.\n\n{indented}")), 0);
     assert_eq!(in_thread(&format!("{mark} this.")), 0);
 }
+
+#[test]
+fn only_a_clear_answer_of_coderabbit_is_agreement() {
+    let reply = |text: &str| {
+        format!(
+            "<!-- coderabbit-ai-generated:v1 -->\n\n@me {text}\n\n<sub><i>An AI system.</i></sub>\n\n\
+             <!-- This is an auto-generated reply by CodeRabbit -->\n"
+        )
+    };
+    assert!(agrees(&reply("Thanks.\n\nReview thread resolved.")));
+    for text in [
+        "Thanks. I am not marking the finding as addressed yet.",
+        "Thanks.",
+        "Understood.\n\n<details>\n<summary>Learnings added</summary>\n</details>",
+        "```\nReview thread resolved.\n```",
+        "> Review thread resolved.",
+        "Review thread resolved.\n\nOne case remains.",
+    ] {
+        assert!(!agrees(&reply(text)), "{text}");
+    }
+    assert!(!agrees("Thanks.\n\nReview thread resolved."));
+
+    let limit = "You have exceeded the limit.\n\nCodeRabbit didn't process this message and won't \
+                 process it later. Send it again after **12:00**.";
+    let limit = reply("").replace("@me ", &format!("### Rate Limit Exceeded\n\n{limit}"));
+    assert!(is_unread(&limit) && !agrees(&limit));
+    assert!(!is_unread(
+        &limit.replace("### Rate", "One case remains.\n\n### Rate")
+    ));
+    assert!(!is_unread(&limit.replace("didn't process", "processed")));
+    assert!(!is_unread(
+        &limit.replace("<!-- coderabbit-ai-generated:v1 -->", "")
+    ));
+}

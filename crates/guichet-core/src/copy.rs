@@ -5,7 +5,7 @@
 //! finished is only used again if GitHub would have said that something changed, and none for more
 //! than a few minutes.
 
-use crate::{COMMIT_SETTLES, Findings, Links, Need};
+use crate::{Blocker, COMMIT_SETTLES, Findings, Links, Need};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +91,17 @@ pub struct Check {
     /// The GitHub App that reports it.
     #[serde(default)]
     pub app: Option<String>,
+    /// That app reviews. An older guichet doesn't say it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reviewer: bool,
+    /// It has ended without a review, and why, such as because the bot was at its limit. GitHub can
+    /// count it as passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreviewed: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Check {
@@ -100,6 +111,13 @@ impl Check {
 
     pub fn failed(&self) -> bool {
         self.ended && !self.passed()
+    }
+
+    /// That the review didn't happen, in the same words as on the page.
+    pub fn missing_review(&self) -> Option<Blocker> {
+        let why = self.unreviewed.clone()?;
+        let who = self.app.as_ref().unwrap_or(&self.name);
+        Some(Blocker::Unreviewed(who.clone(), why))
     }
 }
 
@@ -111,6 +129,10 @@ pub struct Thread {
     pub outdated: bool,
     pub path: String,
     pub line: Option<u64>,
+    /// It is resolved, and someone else wrote in it after the user's last answer. Never in a stored
+    /// copy, because it depends on who asks. An older Worker doesn't say it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unanswered: bool,
     pub posts: Vec<Post>,
 }
 
@@ -378,9 +400,13 @@ impl PullCopy {
     pub fn cleaned(mut self) -> Self {
         let lines = [&mut self.title, &mut self.branch, &mut self.onto];
         let checks = self.checks.iter_mut();
-        let checks = checks.flat_map(|check| [Some(&mut check.name), check.url.as_mut()]);
+        let checks = checks.flat_map(|check| {
+            let why = check.unreviewed.as_mut();
+            [Some(&mut check.name), check.url.as_mut(), why]
+        });
         let paths = self.threads.iter_mut().map(|thread| &mut thread.path);
-        for line in lines.into_iter().chain(checks.flatten()).chain(paths) {
+        let lines = lines.into_iter().chain(checks.flatten()).chain(paths);
+        for line in lines {
             *line = visible_line(line);
         }
         let threads = self.threads.iter_mut().flat_map(|t| &mut t.posts);
@@ -564,6 +590,8 @@ mod tests {
             required: false,
             url: None,
             app: None,
+            reviewer: false,
+            unreviewed: None,
         }
     }
 
@@ -773,6 +801,7 @@ mod tests {
                     id: String::new(),
                     resolved: false,
                     outdated: false,
+                    unanswered: false,
                     path: String::new(),
                     line: None,
                     posts: Vec::new(),

@@ -7,7 +7,7 @@
 
 use crate::look::People;
 use crate::needs;
-use crate::pulls::Settings;
+use crate::pulls::{self, Settings};
 use guichet_core::{
     Author, Check, Comment, Findings, Link, Links, Post, PullCopy, READ_PAUSE, ReadAnswer,
     ReadRequest, Review, Rung, Thread, is_commit,
@@ -60,7 +60,7 @@ impl List {
         match self {
             Self::Checks => format!(
                 "commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100{after}){{{PAGE} \
-                 nodes{{__typename ...on CheckRun{{name status conclusion startedAt completedAt detailsUrl \
+                 nodes{{__typename ...on CheckRun{{name status conclusion title summary startedAt completedAt detailsUrl \
                  isRequired(pullRequestNumber:$number) checkSuite{{app{{slug}} workflowRun{{workflow{{name}}}}}}}} \
                  ...on StatusContext{{context state createdAt targetUrl \
                  isRequired(pullRequestNumber:$number)}}}}}}}}}}}}}}"
@@ -213,6 +213,8 @@ enum Context {
         name: String,
         status: String,
         conclusion: Option<String>,
+        title: Option<String>,
+        summary: Option<String>,
         started_at: Option<Timestamp>,
         completed_at: Option<Timestamp>,
         details_url: Option<String>,
@@ -264,12 +266,14 @@ impl Context {
         }
     }
 
-    fn check(self) -> Check {
+    fn check(self, settings: &Settings<'_>) -> Check {
         match self {
             Self::CheckRun {
                 name,
                 status,
                 conclusion,
+                title,
+                summary,
                 started_at,
                 completed_at,
                 details_url,
@@ -281,6 +285,12 @@ impl Context {
                     None => (None, None),
                 };
                 let ended = status == "COMPLETED";
+                let app = app.map(|app| app.slug);
+                let reviewer = (app.as_ref()).is_some_and(|app| settings.reviewer(app).is_some());
+                // Without a result, nobody knows whether there was a review.
+                let result = conclusion.as_deref().unwrap_or("UNKNOWN").to_lowercase();
+                let unreviewed = (reviewer && ended)
+                    .then(|| pulls::unreviewed(&result, title.as_deref(), summary.as_deref()));
                 Check {
                     name: match run {
                         Some(run) => format!("{} / {name}", run.workflow.name),
@@ -295,7 +305,9 @@ impl Context {
                     ended_at: completed_at.or(started_at).filter(|_| ended),
                     required: is_required,
                     url: details_url,
-                    app: app.map(|app| app.slug),
+                    app,
+                    reviewer,
+                    unreviewed: unreviewed.flatten(),
                 }
             }
             Self::StatusContext {
@@ -313,6 +325,8 @@ impl Context {
                 required: is_required,
                 url: target_url,
                 app: None,
+                reviewer: false,
+                unreviewed: None,
             },
         }
     }
@@ -664,16 +678,32 @@ fn links(about: &Head) -> Option<Links> {
     Some(Links::read(&repo, about.body.as_deref()?, closes))
 }
 
+/// A review that didn't happen doesn't matter anymore once the bot has begun another one.
+fn forget_repeated(checks: &mut [Check]) {
+    let runs: Vec<_> = (checks.iter().filter(|check| check.reviewer))
+        .map(|check| (check.app.clone(), check.name.clone(), check.started_at))
+        .collect();
+    for check in checks.iter_mut().filter(|check| check.unreviewed.is_some()) {
+        let is_newer = |(app, name, at): &(Option<String>, String, Option<Timestamp>)| {
+            *app == check.app && *name == check.name && *at > check.started_at
+        };
+        if runs.iter().any(is_newer) {
+            check.unreviewed = None;
+        }
+    }
+}
+
 /// Read all of a pull request. `before` is a commit that was there at a time.
 pub(crate) async fn read(
     github: &impl GitHub,
     repo: &str,
     number: u64,
     before: Option<(&str, Timestamp)>,
+    settings: &Settings<'_>,
     clock: &impl Fn() -> Timestamp,
 ) -> Result<Found<PullCopy>> {
     let reader = Reader::new(github, repo, number, clock);
-    let found = read_all(&reader, before).await;
+    let found = read_all(&reader, before, settings).await;
     // That isn't a failed read: nothing of it may stay, whoever has read it.
     reader
         .gone
@@ -684,6 +714,7 @@ pub(crate) async fn read(
 async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     reader: &Reader<'_, G, C>,
     before: Option<(&str, Timestamp)>,
+    settings: &Settings<'_>,
 ) -> Result<Found<PullCopy>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -733,6 +764,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
             id: node.id,
             resolved: node.is_resolved,
             outdated: node.is_outdated,
+            unanswered: false,
             path: node.path,
             line: node.line.or(node.original_line),
         });
@@ -759,6 +791,10 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     let began = contexts.iter().filter_map(Context::began).min();
     let pushed = began.max(Some(about.updated_at)).unwrap_or(read_at);
     let seen = before.filter(|(commit, _)| *commit == head);
+    let mut checks: Vec<_> = (contexts.into_iter())
+        .map(|context| context.check(settings))
+        .collect();
+    forget_repeated(&mut checks);
     let head_at = seen.map_or(pushed, |(_, at)| at.min(pushed)).min(read_at);
     Ok(Found::Copy(Box::new(PullCopy {
         read_at,
@@ -787,7 +823,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         } else {
             about.auto_merge_request
         },
-        checks: contexts.into_iter().map(Context::check).collect(),
+        checks,
         threads,
         reviews: (reviews.into_iter())
             .map(|node| Review {
@@ -819,7 +855,7 @@ pub async fn answer(
     settings: &Settings<'_>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<ReadAnswer> {
-    let mut answer = find(github, store, request, &clock).await?;
+    let mut answer = find(github, store, request, settings, &clock).await?;
     if let ReadAnswer::Read {
         pull,
         waiting_for,
@@ -828,18 +864,24 @@ pub async fn answer(
         needs,
     } = &mut answer
     {
+        // Most of the time, nobody has to know the user's name.
+        let me = match request.needs || needs::depends_on_name(pull) {
+            true => store.me().await?.map(|(me, _)| me),
+            false => None,
+        };
         // Bots mark their texts in a way that people don't see.
         let mut written = None;
         if request.needs {
             // Without it, the user's own words would look like someone else's.
-            let Some((me, _)) = store.me().await? else {
+            let Some(me) = &me else {
                 bail!(
                     "guichet doesn't know your name on GitHub, so it can't tell your words from others'. It needs GITHUB_TOKEN for that, and learns the name in its next check"
                 );
             };
-            written = Some(needs::written(pull, &People::new(&me, settings.machines)));
+            written = Some(needs::written(pull, &People::new(me, settings.machines)));
         }
-        let open = (request.wait).then(|| needs::findings(pull, settings.machines));
+        let open = (request.wait).then(|| needs::findings(pull, me.as_deref(), settings.machines));
+        needs::mark_unanswered(pull, me.as_deref(), settings.machines);
         **pull = pull.clone().cleaned();
         *needs = written.map(|written| {
             let state = needs::state(pull, settings.approval_check);
@@ -862,6 +904,7 @@ async fn find(
     github: &impl GitHub,
     store: &Store,
     request: &ReadRequest,
+    settings: &Settings<'_>,
     clock: &impl Fn() -> Timestamp,
 ) -> Result<ReadAnswer> {
     let Some(link) = Link::parse(&request.link).filter(|link| !link.discussion) else {
@@ -873,7 +916,7 @@ async fn find(
     let answers = |copy: &PullCopy, rung, now| copy.answers(request, rung, now);
     let read = async |known: Option<&PullCopy>| {
         let before = known.map(|copy| (&*copy.head, copy.head_at));
-        read(github, &link.repo, link.number, before, clock).await
+        read(github, &link.repo, link.number, before, settings, clock).await
     };
     Ok(match shared(store, &link, clock, answers, read).await? {
         None => ReadAnswer::Busy,
@@ -1062,7 +1105,9 @@ mod tests {
 
     impl Fake {
         fn read(&self) -> Result<Found<PullCopy>> {
-            ready(read(self, "example/widget", 7, None, &|| time(0)))
+            ready(read(self, "example/widget", 7, None, &SETTINGS, &|| {
+                time(0)
+            }))
         }
 
         fn copy(&self) -> PullCopy {
@@ -1337,7 +1382,7 @@ mod tests {
                 18
             })
         };
-        let found = ready(read(&fake, "example/widget", 7, None, &clock)).unwrap();
+        let found = ready(read(&fake, "example/widget", 7, None, &SETTINGS, &clock)).unwrap();
         assert!(matches!(found, Found::Copy(copy) if copy.mergeable == "UNKNOWN"));
         assert_eq!((fake.count(), fake.pauses.get()), (1, 0));
         // GitHub never says it once it is merged.
@@ -1724,5 +1769,91 @@ mod tests {
                 .body
                 .contains("run this")
         );
+    }
+
+    fn ask_as(fake: &Fake, store: &Store, wait: bool) -> (PullCopy, Option<Findings>) {
+        let request = ReadRequest {
+            link: "example/widget#7".into(),
+            wait,
+            ..ReadRequest::default()
+        };
+        match ready(answer(fake, store, &request, &SETTINGS, || time(5))).unwrap() {
+            ReadAnswer::Read { pull, findings, .. } => (*pull, findings),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_review_that_didnt_happen_is_named() {
+        let run = |app: &str, conclusion: Option<&str>, title: &str, hour: u32| {
+            let status = conclusion.map_or("IN_PROGRESS", |_| "COMPLETED");
+            let mut check = check(status, conclusion);
+            check["name"] = "Review".into();
+            check["title"] = title.into();
+            check["summary"] = "Bugbot completed review".into();
+            check["startedAt"] = format!("2027-01-15T0{hour}:00:00Z").into();
+            check["checkSuite"] = json!({ "app": { "slug": app }, "workflowRun": null });
+            check
+        };
+        let read = |runs: Value| {
+            let store = Store::in_memory().unwrap();
+            let fake = Fake::new([reply(with(json!({ "commits": checks(HEAD, runs) })))]);
+            let (pull, _) = ask_as(&fake, &store, false);
+            assert_eq!(fake.count(), 1);
+            let query = fake.asked.borrow()[0]["query"].to_string();
+            assert!(query.contains("conclusion title summary"));
+            let missing = |check: &Check| check.missing_review().map(|why| why.to_string());
+            (pull.checks.iter().map(missing).collect::<Vec<_>>(), pull)
+        };
+        let bot = "coderabbitai";
+        let limited = || run(bot, Some("SKIPPED"), "Review\u{200b} rate limited", 6);
+        let (missing, pull) = read(json!([limited()]));
+        let why = "coderabbitai didn't finish: Review rate limited";
+        assert_eq!(missing, [Some(why.to_string())]);
+        assert!(pull.checks[0].passed() && pull.checks[0].reviewer);
+        // It is finished, still runs, or doesn't review.
+        for (app, conclusion) in [
+            (bot, Some("SUCCESS")),
+            ("cursor", Some("NEUTRAL")),
+            (bot, None),
+            ("ci", Some("SKIPPED")),
+        ] {
+            let (missing, pull) = read(json!([run(app, conclusion, "Something", 6)]));
+            assert_eq!(missing, [None], "{app} {conclusion:?}");
+            assert_eq!(pull.checks[0].reviewer, app != "ci");
+        }
+        // It tries again. An older run doesn't count as that.
+        let again = |hour| read(json!([limited(), run(bot, None, "", hour)])).0;
+        assert_eq!(again(7), [None, None]);
+        assert!(again(5)[0].is_some());
+        // Nothing of it makes a copy larger or different where there is nothing to say.
+        let (_, pull) = read(json!([check("COMPLETED", Some("SUCCESS"))]));
+        let text = serde_json::to_string(&pull).unwrap();
+        assert!(!text.contains("reviewer") && !text.contains("unreviewed"));
+    }
+
+    #[test]
+    fn a_reply_in_a_resolved_thread_is_marked_for_everyone_who_asks() {
+        let store = Store::in_memory().unwrap();
+        let posts = json!([
+            post("bot", "Bot", "Wrong"),
+            post("me", "User", "Fixed"),
+            post("ann", "User", "No"),
+        ]);
+        let threads = json!({ "reviewThreads": page(json!([thread(true, posts)])) });
+        let fake = Fake::new([reply(with(threads))]);
+        ready(store.save_me("ann", time(0))).unwrap();
+        assert!(!ask_as(&fake, &store, false).0.threads[0].unanswered);
+        // The copy is the same, and doesn't say it.
+        ready(store.save_me("me", time(0))).unwrap();
+        let (pull, findings) = ask_as(&fake, &store, true);
+        assert!(pull.threads[0].unanswered);
+        let names: Vec<_> = (findings.unwrap().open.into_iter())
+            .map(|need| need.name)
+            .collect();
+        assert_eq!(names, ["ann"]);
+        let known = ready(store.copy::<PullCopy>("example/widget", 7, time(5))).unwrap();
+        assert!(!known.copy.unwrap().threads[0].unanswered);
+        assert_eq!(fake.count(), 1);
     }
 }

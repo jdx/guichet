@@ -4,8 +4,9 @@
 
 use crate::look::People;
 use crate::pulls::SAME_REVIEW;
-use guichet_core::reviews::{announced, has_findings, hidden_lines, in_thread};
-use guichet_core::{Check, Need, NeedKind, Post, PullCopy};
+use guichet_core::reviews::{agrees, announced, has_findings, hidden_lines, in_thread, is_unread};
+use guichet_core::{Check, Need, NeedKind, Post, PullCopy, Thread};
+use std::collections::BTreeSet;
 
 /// What GitHub says about it.
 pub(crate) fn state(pull: &PullCopy, approval_check: &str) -> Vec<Need> {
@@ -54,6 +55,11 @@ fn is_replaced(old: &Check, checks: &[Check]) -> bool {
 
 /// What people and bots wrote. The texts have to be as GitHub has them, with what bots hide there.
 pub(crate) fn written(pull: &PullCopy, people: &People<'_>) -> Vec<Need> {
+    written_by(pull, people, Some(people))
+}
+
+/// The same. `known` is `None` if `people` doesn't have the user's name.
+fn written_by(pull: &PullCopy, people: &People<'_>, known: Option<&People<'_>>) -> Vec<Need> {
     let mut needs = Vec::new();
     let mut add = |post: &Post, may_be_finding: bool| {
         let what = match who(post, people) {
@@ -61,17 +67,21 @@ pub(crate) fn written(pull: &PullCopy, people: &People<'_>) -> Vec<Need> {
             Who::Machine if may_be_finding => NeedKind::Findings,
             Who::Machine | Who::User => return,
         };
-        needs.push(Need {
-            what,
-            name: post.who().into(),
-            url: Some(post.url.clone()),
-            at: Some(post.changed_at()),
-        });
+        needs.push(need(what, post));
     };
     for thread in &pull.threads {
-        for (n, post) in thread.posts.iter().enumerate() {
-            let is_last = n + 1 == thread.posts.len();
-            add(post, is_last && !thread.resolved && !is_settled(post));
+        let open = match thread.resolved {
+            true => unanswered(thread, known),
+            // Whoever answered there, it is for the bots to agree.
+            false => {
+                let posts = said(thread);
+                let answer =
+                    (posts.iter()).rposition(|post| !matches!(who(post, people), Who::Machine));
+                last_words(&posts, answer.map_or(0, |answer| answer + 1))
+            }
+        };
+        for post in &thread.posts {
+            add(post, open.iter().any(|open| std::ptr::eq(*open, post)));
         }
     }
     for review in &pull.reviews {
@@ -93,11 +103,110 @@ pub(crate) fn written(pull: &PullCopy, people: &People<'_>) -> Vec<Need> {
     needs
 }
 
-/// What bots wrote that may still be an open finding. Nobody has to know the user's name for that.
-pub(crate) fn findings(pull: &PullCopy, machines: &str) -> Vec<Need> {
-    let mut needs = written(pull, &People::new("", machines));
+fn need(what: NeedKind, post: &Post) -> Need {
+    Need {
+        what,
+        name: post.who().into(),
+        url: Some(post.url.clone()),
+        at: Some(post.changed_at()),
+    }
+}
+
+/// What may still be an open finding: what bots wrote, and what a person replied in a thread that is
+/// resolved. Only the latter depends on the user's name.
+pub(crate) fn findings(pull: &PullCopy, me: Option<&str>, machines: &str) -> Vec<Need> {
+    let people = People::new(me.unwrap_or_default(), machines);
+    let known = me.map(|_| &people);
+    let mut needs = written_by(pull, &people, known);
     needs.retain(|need| need.what == NeedKind::Findings);
+    for thread in pull.threads.iter().filter(|thread| thread.resolved) {
+        let posts = unanswered(thread, known).into_iter();
+        let persons = posts.filter(|post| matches!(who(post, &people), Who::Person));
+        needs.extend(persons.map(|post| need(NeedKind::Person, post)));
+    }
     needs
+}
+
+/// Mark the resolved threads in which someone wrote after the user's last answer.
+pub(crate) fn mark_unanswered(pull: &mut PullCopy, me: Option<&str>, machines: &str) {
+    let people = me.map(|me| People::new(me, machines));
+    for thread in &mut pull.threads {
+        thread.unanswered = thread.resolved && !unanswered(thread, people.as_ref()).is_empty();
+    }
+}
+
+/// Whether the user's name makes a difference for [`unanswered`]. If only one account that isn't a
+/// bot's wrote in a thread, bots answer that one, whoever it is.
+pub(crate) fn depends_on_name(pull: &PullCopy) -> bool {
+    let several = |thread: &Thread| {
+        let persons = thread.posts.iter().filter(|post| !is_bot(post));
+        let names: BTreeSet<_> = persons.map(|post| post.who().to_lowercase()).collect();
+        names.len() > 1
+    };
+    (pull.threads.iter()).any(|thread| thread.resolved && several(thread))
+}
+
+/// What others wrote in a thread after the user's last answer, unless they agree: the last words of
+/// each. If the user wrote nothing there, this is what bots wrote after the last answer of anyone
+/// else. Without `people`, nobody knows who of several persons is the user, so all may be others.
+fn unanswered<'a>(thread: &'a Thread, people: Option<&People<'_>>) -> Vec<&'a Post> {
+    let posts = said(thread);
+    let mine = people.and_then(|people| {
+        posts
+            .iter()
+            .rposition(|post| matches!(who(post, people), Who::User))
+    });
+    let from = match (mine, people) {
+        (Some(mine), _) => Some(mine),
+        (None, Some(_)) => posts.iter().rposition(|post| !is_bot(post)),
+        (None, None) => {
+            let first = posts.iter().position(|post| !is_bot(post));
+            let several = first.is_some_and(|first| {
+                let mut later = posts[first..].iter().filter(|post| !is_bot(post));
+                later.any(|post| !is_by_same(post, posts[first]))
+            });
+            match several {
+                true => first,
+                false => posts.iter().rposition(|post| !is_bot(post)),
+            }
+        }
+    };
+    from.map_or_else(Vec::new, |from| last_words(&posts, from + 1))
+}
+
+/// The last words of everyone who wrote after that many posts, unless they agree with it.
+fn last_words<'a>(posts: &[&'a Post], from: usize) -> Vec<&'a Post> {
+    let later = &posts[from..];
+    let is_last = |n: usize| !later[n + 1..].iter().any(|post| is_by_same(post, later[n]));
+    // A bot can also settle it with an edit of what it wrote first.
+    let is_open = |last: &Post| {
+        let mut own = posts.iter().filter(|post| is_by_same(post, last));
+        // Nothing of the same author comes after it, so only an edit can be newer.
+        let is_newer = |post: &Post| post.changed_at() > last.changed_at();
+        !is_settled(last) && !own.any(|post| is_newer(post) && is_settled(post))
+    };
+    let last = later.iter().enumerate().filter(|(n, _)| is_last(*n));
+    last.map(|(_, post)| *post)
+        .filter(|post| is_open(post))
+        .collect()
+}
+
+/// GitHub says so. A machine in the settings can have the account of a person.
+fn is_bot(post: &Post) -> bool {
+    post.by.as_ref().is_some_and(|by| by.kind == "Bot")
+}
+
+fn is_by_same(one: &Post, other: &Post) -> bool {
+    let kind = |post: &Post| post.by.as_ref().map(|by| by.kind.clone());
+    one.who().eq_ignore_ascii_case(other.who()) && kind(one) == kind(other)
+}
+
+/// What was written in a thread, without a bot's answer that it hasn't read the one before.
+fn said(thread: &Thread) -> Vec<&Post> {
+    let posts = thread.posts.iter();
+    posts
+        .filter(|post| !(is_bot(post) && is_unread(&post.body)))
+        .collect()
 }
 
 /// CodeRabbit announced another number of findings than its threads have, so one may be only in
@@ -131,15 +240,19 @@ fn who(post: &Post, people: &People<'_>) -> Who {
     }
 }
 
-/// CodeRabbit takes a finding back, or adds to it that it was fixed. It closes the thread too,
-/// but a bit later.
+/// CodeRabbit agrees, takes a finding back, or adds to it that it was fixed. It closes the thread
+/// too, but a bit later. What a person writes never counts as that.
 fn is_settled(post: &Post) -> bool {
+    if !is_bot(post) {
+        return false;
+    }
     let marks = [
         "<!-- <review_comment_addressed> -->",
         "<!-- <review_comment_withdrawn> -->",
     ];
     let last = post.body.trim_end().lines().last().unwrap_or_default();
-    hidden_lines(&post.body).any(|line| marks.contains(&line))
+    agrees(&post.body)
+        || hidden_lines(&post.body).any(|line| marks.contains(&line))
         || post.edited_at.is_some() && last.starts_with("✅ Addressed in commit")
 }
 
@@ -348,7 +461,7 @@ mod tests {
             { "id": "U", "resolved": false, "outdated": false, "path": "a.rs", "line": 1,
             "posts": [finding(), me] }] }),
         );
-        let names: Vec<_> = findings(&pull, "robot")
+        let names: Vec<_> = findings(&pull, None, "robot")
             .into_iter()
             .map(|f| f.name)
             .collect();
@@ -367,5 +480,139 @@ mod tests {
         let addressed = post("bot", body);
         assert_eq!(thread(false, json!([addressed])), found("bot"));
         assert_eq!(thread(false, json!([with(addressed, edited)])), []);
+    }
+
+    /// CodeRabbit agrees.
+    const AGREED: &str = "<!-- coderabbit-ai-generated:v1 -->\nThanks.\n\nReview thread resolved.";
+    const UNREAD: &str = "<!-- coderabbit-ai-generated:v1 -->\n### Rate Limit Exceeded\n\n\
+        CodeRabbit didn't process this message and won't process it later.";
+
+    fn at(post: Value, minute: u32) -> Value {
+        with(
+            post,
+            json!({ "at": format!("2027-01-15T07:{minute:02}:00Z") }),
+        )
+    }
+
+    /// Whose replies in a resolved thread end a `guichet wait`, and whether it is marked.
+    fn replies(me: Option<&str>, posts: Value) -> Vec<String> {
+        let mut pull = pull(
+            json!({ "threads": [{ "id": "T", "resolved": true, "outdated": false,
+            "path": "a.rs", "line": 1, "posts": posts }] }),
+        );
+        let names: Vec<_> = (findings(&pull, me, "robot").into_iter())
+            .map(|need| need.name)
+            .collect();
+        mark_unanswered(&mut pull, me, "robot");
+        assert_eq!(pull.threads[0].unanswered, !names.is_empty(), "{names:?}");
+        names
+    }
+
+    #[test]
+    fn a_reply_in_a_resolved_thread_counts_until_it_is_answered() {
+        let finding = || post("bot", "This is wrong");
+        let mine = || post("me", "Fixed");
+        let no = || post("bot", "Still wrong");
+        // With and without the name, because only one person wrote there.
+        for me in [Some("me"), None] {
+            let replies = |posts| replies(me, posts);
+            assert_eq!(replies(json!([finding(), mine(), no()])), ["bot"]);
+            assert_eq!(replies(json!([finding(), mine()])), [""; 0]);
+            assert_eq!(replies(json!([finding(), mine(), no(), mine()])), [""; 0]);
+            // Nobody has answered the finding. It can be fixed anyway.
+            assert_eq!(replies(json!([finding()])), [""; 0]);
+            assert_eq!(replies(json!([finding(), no()])), [""; 0]);
+            for settled in [AGREED, UNREAD] {
+                let posts = json!([finding(), mine(), post("bot", settled)]);
+                assert_eq!(replies(posts), [""; 0], "{settled}");
+            }
+            // That it hasn't read something takes nothing back. That it agrees does.
+            let unread = json!([finding(), mine(), no(), post("bot", UNREAD)]);
+            assert_eq!(replies(unread), ["bot"]);
+            let agreed = json!([finding(), mine(), no(), post("bot", AGREED)]);
+            assert_eq!(replies(agreed), [""; 0]);
+            // The agreement of one bot says nothing about what another one wrote.
+            let other = json!([finding(), mine(), no(), post("otherbot", AGREED)]);
+            assert_eq!(replies(other), ["bot"]);
+        }
+        // It marks its finding as fixed later.
+        let body = "This is wrong\n<!-- <review_comment_addressed> -->";
+        let marked = |minute: u32| {
+            let edited = json!({ "edited_at": format!("2027-01-15T07:{minute:02}:00Z") });
+            with(post("bot", body), edited)
+        };
+        let posts = |minute| json!([marked(minute), at(mine(), 10), at(no(), 20)]);
+        assert_eq!(replies(Some("me"), posts(30)), [""; 0]);
+        for before in [15, 20] {
+            assert_eq!(replies(Some("me"), posts(before)), ["bot"]);
+        }
+        // A program with an account of a person has answered.
+        let by = json!({ "by": { "name": "robot", "kind": "User" } });
+        let program = json!([finding(), with(post("robot", "Fixed"), by), no()]);
+        assert_eq!(replies(Some("me"), program), ["bot"]);
+    }
+
+    #[test]
+    fn a_persons_reply_in_a_resolved_thread_needs_the_users_name() {
+        let ann = || post("ann", "I don't think so");
+        let finding = || post("bot", "This is wrong");
+        let mine = || post("me", "Fixed");
+        let posts = || json!([finding(), mine(), ann()]);
+        assert_eq!(replies(Some("me"), posts()), ["ann"]);
+        assert_eq!(
+            replies(Some("ME"), json!([finding(), ann(), mine()])),
+            [""; 0]
+        );
+        // What a person writes isn't taken for agreement, whatever it is.
+        let quoted = json!([finding(), mine(), post("ann", AGREED)]);
+        assert_eq!(replies(Some("me"), quoted), ["ann"]);
+        // Someone else's pull request. A bot answers the last person.
+        let others = json!([finding(), ann()]);
+        assert_eq!(replies(Some("me"), others), [""; 0]);
+        let others = json!([finding(), ann(), post("bot", "No")]);
+        assert_eq!(replies(Some("me"), others), ["bot"]);
+        // Nobody knows who of them is the user.
+        assert_eq!(replies(None, posts()), ["ann"]);
+
+        let depends = |resolved, posts| {
+            let pull = pull(json!({ "threads": [{ "id": "T", "resolved": resolved,
+                "outdated": false, "path": "a.rs", "line": 1, "posts": posts }] }));
+            depends_on_name(&pull)
+        };
+        assert!(depends(true, posts()));
+        assert!(!depends(false, posts()));
+        assert!(!depends(true, json!([finding(), mine(), post("ME", "Hi")])));
+        // A program with an account of a person can be the last one, or the user.
+        let by = json!({ "by": { "name": "robot", "kind": "User" } });
+        let robot = || with(post("robot", "Rebased"), by.clone());
+        let last = json!([finding(), mine(), post("bot", "No"), robot()]);
+        assert!(depends(true, last.clone()));
+        for me in [Some("me"), None] {
+            assert_eq!(replies(me, last.clone()), ["bot", "robot"]);
+        }
+        let last = json!([finding(), robot(), mine()]);
+        assert!(depends(true, last.clone()));
+        assert_eq!(replies(Some("me"), last), [""; 0]);
+    }
+
+    #[test]
+    fn an_open_thread_goes_by_the_same_rules() {
+        let (finding, mine) = (|| post("bot", "Wrong"), || post("me", "Fixed"));
+        for settled in [AGREED, UNREAD] {
+            let posts = json!([finding(), mine(), post("bot", settled)]);
+            assert_eq!(thread(false, posts.clone()), [], "{settled}");
+            assert_eq!(thread(true, posts), [], "{settled}");
+        }
+        let posts = json!([finding(), mine(), post("bot", "No")]);
+        assert_eq!(thread(true, posts), found("bot"));
+        // Another bot agrees, with and without an answer before it.
+        let other = || post("otherbot", AGREED);
+        let posts = json!([finding(), mine(), post("bot", "No"), other()]);
+        assert_eq!(thread(false, posts), found("bot"));
+        assert_eq!(thread(false, json!([finding(), other()])), found("bot"));
+        // A program with an account of a person has found something.
+        let by = json!({ "by": { "name": "robot", "kind": "User" } });
+        let posts = json!([with(post("robot", "Wrong"), by)]);
+        assert_eq!(thread(false, posts), found("robot"));
     }
 }
