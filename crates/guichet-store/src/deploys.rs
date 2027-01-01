@@ -2,7 +2,7 @@
 
 use crate::database::sql;
 use crate::{Statement, Store, parse};
-use guichet_core::Deployment;
+use guichet_core::{Deployment, Deployments};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ const BEHIND: SignedDuration = SignedDuration::from_mins(15);
 /// A repository to look at.
 #[derive(Debug, Clone)]
 pub struct DueDeploys {
+    pub repo_id: Option<i64>,
     pub repo: String,
     due_at: i64,
     /// What waited at the last look.
@@ -91,6 +92,7 @@ impl Store {
     pub async fn due_deploys(&self, now: Timestamp, most: usize) -> Result<Vec<DueDeploys>> {
         #[derive(Deserialize)]
         struct DueRow {
+            repo_id: Option<i64>,
             repo: String,
             due_at: i64,
             waiting: Option<String>,
@@ -98,7 +100,7 @@ impl Store {
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT repo, due_at, waiting FROM deploys WHERE due_at <= ?1
+                "SELECT repo_id, repo, due_at, waiting FROM deploys WHERE due_at <= ?1
                  ORDER BY due_at, repo LIMIT ?2",
                 now.as_second(),
                 most as i64,
@@ -107,6 +109,7 @@ impl Store {
         let due = |row| -> Result<DueDeploys> {
             let row: DueRow = parse(row)?;
             Ok(DueDeploys {
+                repo_id: row.repo_id,
                 repo: row.repo,
                 due_at: row.due_at,
                 waiting: waiting(row.waiting.as_deref()).unwrap_or_default(),
@@ -120,28 +123,28 @@ impl Store {
     pub async fn looked_at_deploys(
         &self,
         at: &DueDeploys,
-        waiting: &[Deployment],
-        others: usize,
-        error: Option<&str>,
+        repo_id: Option<i64>,
+        found: &Deployments,
         now: Timestamp,
         again: Timestamp,
     ) -> Result<()> {
-        let waiting = match waiting {
+        let waiting = match found.waiting.as_slice() {
             [] => None,
             some => Some(serde_json::to_string(some)?),
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET waiting = ?2, others = ?3, error = ?4, due_at = ?6,
+                "UPDATE deploys SET repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
                  WHERE repo = ?1 AND due_at = ?5",
                 at.repo,
                 waiting,
-                others as i64,
-                error,
+                found.others as i64,
+                found.error,
                 at.due_at,
                 again.as_second(),
                 now.as_second(),
+                repo_id,
             )])
             .await?;
         Ok(())
@@ -178,7 +181,11 @@ impl Store {
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT repo, due_at, waiting, others, error FROM deploys ORDER BY repo"
+                "SELECT repo, due_at, waiting, others, error FROM deploys
+                 WHERE CASE WHEN repo_id IS NULL
+                   THEN repo NOT IN (SELECT repo FROM archived_names)
+                   ELSE repo_id NOT IN (SELECT repo_id FROM archived) END
+                 ORDER BY repo"
             )])
             .await?;
         let mut deploys = Deploys::default();
@@ -237,7 +244,18 @@ mod tests {
         ready(store.deploy_changed("example/widget", at(111))).unwrap();
         let found = [deployment(2, 60), deployment(1, 50)];
         let save = |look: &DueDeploys, found: &[Deployment], others| {
-            ready(store.looked_at_deploys(look, found, others, None, at(121), at(900))).unwrap();
+            ready(store.looked_at_deploys(
+                look,
+                None,
+                &Deployments {
+                    waiting: found.to_vec(),
+                    others,
+                    ..Default::default()
+                },
+                at(121),
+                at(900),
+            ))
+            .unwrap();
         };
         save(&look, &[deployment(3, 1)], 0);
         let next = due(&store, 121).remove(0);
@@ -259,14 +277,24 @@ mod tests {
         let store = Store::in_memory().unwrap();
         ready(store.deploy_changed("example/widget", at(0))).unwrap();
         let look = due(&store, 10).remove(0);
-        ready(store.looked_at_deploys(&look, &[deployment(1, 0)], 0, None, at(10), at(20)))
-            .unwrap();
+        ready(store.looked_at_deploys(
+            &look,
+            None,
+            &Deployments {
+                waiting: vec![deployment(1, 0)],
+                ..Default::default()
+            },
+            at(10),
+            at(20),
+        ))
+        .unwrap();
         let look = due(&store, 20).remove(0);
         ready(store.deploys_failed(&look, "no", at(30))).unwrap();
         let page = ready(store.deploys(at(20))).unwrap();
         assert_eq!((page.waiting.len(), &*page.failed[0].why), (1, "no"));
         let look = due(&store, 30).remove(0);
-        ready(store.looked_at_deploys(&look, &[], 0, None, at(30), at(40))).unwrap();
+        ready(store.looked_at_deploys(&look, None, &Deployments::default(), at(30), at(40)))
+            .unwrap();
         let page = ready(store.deploys(at(30))).unwrap();
         assert_eq!(page, Deploys::default());
     }
@@ -301,7 +329,18 @@ mod tests {
         for (day, found, others) in [(8, vec![deployment(1, 0)], 0), (14, vec![], 1)] {
             let look = due(&store, day * DAY).remove(0);
             let now = at(day * DAY);
-            ready(store.looked_at_deploys(&look, &found, others, None, now, now)).unwrap();
+            ready(store.looked_at_deploys(
+                &look,
+                None,
+                &Deployments {
+                    waiting: found.to_vec(),
+                    others,
+                    ..Default::default()
+                },
+                now,
+                now,
+            ))
+            .unwrap();
             search(&[], (day + 6) * DAY);
             assert_eq!(repos((day + 6) * DAY), ["example/b"]);
         }

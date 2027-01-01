@@ -632,6 +632,9 @@ impl Store {
                      FROM pulls p LEFT JOIN hidden_pulls h
                        ON h.repo_id = p.facts ->> '$.repo_id' AND h.number = p.number
                      LEFT JOIN change_reports r ON r.node = p.facts ->> '$.node_id'
+                     WHERE CASE WHEN p.facts ->> '$.repo_id' IS NULL
+                       THEN p.repo COLLATE NOCASE NOT IN (SELECT repo FROM archived_names)
+                       ELSE p.facts ->> '$.repo_id' NOT IN (SELECT repo_id FROM archived) END
                      ORDER BY p.updated_at DESC, p.repo, p.number"
                 ),
                 sql!("SELECT found_at, partial FROM pull_search"),
@@ -798,6 +801,36 @@ mod tests {
 
     fn names(list: &[Pull]) -> Vec<&str> {
         list.iter().map(|pull| &*pull.name).collect()
+    }
+
+    #[test]
+    fn archiving_hides_ship_and_deployments_before_and_after_a_look() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1, 2], NOW - 600, NOW);
+        let facts = seen(NOW, NOW - 600, vec![]);
+        ready(store.looked_at_pull(&due(&store, NOW)[0], &facts, at(NOW + 300))).unwrap();
+        ready(store.deploy_changed("example/widget", at(NOW))).unwrap();
+        let page = || {
+            let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(NOW + 3600))).unwrap();
+            let deploys = ready(store.deploys(at(NOW + 3600))).unwrap();
+            (pulls.behind, deploys.behind)
+        };
+        assert_eq!(page(), (2, 1));
+        ready(store.update_catalog(&[], &[("example/widget".into(), 5)], &[], at(NOW))).unwrap();
+        assert_eq!(page(), (0, 0));
+        let renamed = [("example/renamed".into(), 5)];
+        ready(store.update_catalog(&[], &renamed, &[], at(NOW + 1))).unwrap();
+        assert_eq!(page(), (0, 0));
+        ready(store.catalog(&renamed, at(NOW + 2))).unwrap();
+        assert_eq!(page(), (2, 1));
+        // The rename and archive can also happen between two listings.
+        ready(store.catalog(&[("example/widget".into(), 5)], at(NOW + 3))).unwrap();
+        ready(store.update_catalog(&[], &renamed, &[], at(NOW + 4))).unwrap();
+        ready(store.catalog(&[], at(NOW + 5))).unwrap();
+        assert_eq!(page(), (0, 0));
+        // Even a late search cannot restore a deployment by name alone.
+        search(&store, &[3], NOW, NOW + 6);
+        assert_eq!(page().1, 0);
     }
 
     #[test]

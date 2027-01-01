@@ -9,6 +9,15 @@ use jdx_err::{Result, bail};
 use serde::Deserialize;
 use std::time::Duration;
 
+/// The active public feed and the repositories to leave out of work lists.
+#[derive(Deserialize)]
+pub struct Repositories {
+    pub active: Vec<(String, u64)>,
+    pub archived: Vec<(String, u64)>,
+    /// Active but outside the public feed. Only IDs are needed to clear archives.
+    pub nonpublic: Vec<u64>,
+}
+
 #[allow(async_fn_in_trait)] // nothing here moves between threads
 pub trait GitHub {
     /// Read `path`. With an `etag`, GitHub may answer 304 and no body. It can also be a
@@ -23,9 +32,9 @@ pub trait GitHub {
         bail!("only guichet's GitHub App may ask this")
     }
 
-    /// All public repositories selected across the app's active installations,
+    /// All public active repositories and archived repositories selected across the app's active installations,
     /// most recently active first for the initial backfill.
-    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+    async fn repositories(&self) -> Result<Repositories> {
         bail!("listing repositories requires the app")
     }
 
@@ -64,7 +73,7 @@ impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
         (**self).query(body).await
     }
 
-    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+    async fn repositories(&self) -> Result<Repositories> {
         (**self).repositories().await
     }
 
@@ -90,7 +99,7 @@ impl<T: GitHub + ?Sized> GitHub for &T {
         (**self).query(body).await
     }
 
-    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+    async fn repositories(&self) -> Result<Repositories> {
         (**self).repositories().await
     }
 

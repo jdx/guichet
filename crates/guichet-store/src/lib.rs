@@ -49,7 +49,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 29] = [
+const MIGRATIONS: [&str; 30] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -79,6 +79,7 @@ const MIGRATIONS: [&str; 29] = [
     include_str!("feed_metadata.sql"),
     include_str!("feed_reads.sql"),
     include_str!("repair_metadata.sql"),
+    include_str!("archived.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without
@@ -141,6 +142,7 @@ struct Repository {
     full_name: String,
     #[serde(default)]
     private: bool,
+    archived: Option<bool>,
 }
 
 /// An entry the way the statements below read it.
@@ -486,8 +488,21 @@ impl Store {
         Ok(())
     }
 
-    /// Save a page of the list, all of it or nothing.
+    #[cfg(feature = "sqlite")]
     pub async fn save_page(&self, check: i64, body: &str, now: Timestamp) -> Result<Page> {
+        self.save_requested_page(check, body, now, now).await
+    }
+
+    /// Save a page of the list, all of it or nothing. Only use the archive flags
+    /// if no newer request has already answered for that repository.
+    pub async fn save_requested_page(
+        &self,
+        check: i64,
+        body: &str,
+        requested: Timestamp,
+        now: Timestamp,
+    ) -> Result<Page> {
+        let requested = requested.as_millisecond();
         let payloads: Vec<&RawValue> =
             serde_json::from_str(body).wrap_err("GitHub's answer isn't a list")?;
         // An entry without an id or a time can't be saved, and skipping it
@@ -496,6 +511,15 @@ impl Store {
             .iter()
             .map(|raw| serde_json::from_str(raw.get()).wrap_err("GitHub sent an unreadable entry"))
             .collect::<Result<_>>()?;
+        // Notifications can also cover repositories outside the app's installations.
+        let archives: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| {
+                let repo = entry.repository.as_ref()?;
+                Some((repo.id, &repo.full_name, repo.archived?))
+            })
+            .collect();
+        let archives = serde_json::to_string(&archives)?;
         let fields = serde_json::to_string(&entries.iter().map(fields).collect::<Vec<_>>())?;
         // As strings, so that they are saved exactly as GitHub sent them.
         let payloads: Vec<&str> = payloads.iter().map(|raw| raw.get()).collect();
@@ -587,6 +611,42 @@ impl Store {
                          due_at - 1, excluded.due_at)",
                     check,
                     now.as_second(),
+                ),
+                sql!(
+                    "INSERT INTO archive_checks(repo_id,requested)
+                     SELECT DISTINCT value->>0,?2 FROM json_each(?1)
+                     WHERE value->>0 NOT IN (SELECT j.value FROM feed_catalog f, json_each(f.listed_ids) j
+                                             WHERE f.checked>=?2)
+                     ON CONFLICT(repo_id) DO UPDATE SET requested=excluded.requested
+                     WHERE requested<excluded.requested",
+                    archives, requested
+                ),
+                sql!(
+                    "DELETE FROM archived WHERE repo_id IN
+                       (SELECT c.repo_id FROM json_each(?1) j JOIN archive_checks c ON c.repo_id=j.value->>0
+                        WHERE c.requested=?2 AND j.value->>2=0)",
+                    archives, requested
+                ),
+                sql!(
+                    "INSERT OR IGNORE INTO archived(repo_id,repo)
+                     SELECT c.repo_id,j.value->>1 FROM json_each(?1) j JOIN archive_checks c ON c.repo_id=j.value->>0
+                     WHERE c.requested=?2 AND j.value->>2=1",
+                    archives, requested
+                ),
+                // Save the former name too if the notification is the first
+                // place we see both a rename and an archive.
+                sql!(
+                    "INSERT OR IGNORE INTO archived(repo_id,repo)
+                     SELECT f.github_id,f.repo FROM json_each(?1) j
+                       JOIN feed_repositories f ON f.github_id=j.value->>0
+                     WHERE j.value->>2=1 AND f.github_id IN (SELECT repo_id FROM archived)",
+                    archives
+                ),
+                sql!(
+                    "DELETE FROM feed_repositories WHERE github_id IN
+                       (SELECT value->>0 FROM json_each(?1) WHERE value->>2=1)
+                       AND github_id IN (SELECT repo_id FROM archived)",
+                    archives
                 ),
             ])
             .await?;

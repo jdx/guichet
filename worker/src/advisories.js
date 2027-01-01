@@ -6,7 +6,7 @@
 // away neither title nor text nor who reported it.
 //
 // Whoever asks has to be able to trust an empty list. So everything that couldn't be read is in
-// `missing`, with the reason. Archived repositories and forks without the app are only counted, in
+// `missing`, with the reason. Archived repositories and uninstalled forks are only counted, in
 // `skipped`.
 
 import { App } from "./app.js";
@@ -56,8 +56,11 @@ export async function advisories(env, accounts) {
       const { token, isEverything } = await app.advisoryLogin(account);
       const installed = await all(github, "installation/repositories", token, (body) => body?.repositories);
       // GitHub only has advisories for public repositories.
-      const open = installed.filter((repository) => !repository.private);
-      repositories.push(...open.map(({ full_name }) => ({ full_name, token })));
+      for (const { full_name, private: hidden, archived } of installed) {
+        if (hidden) continue;
+        if (archived === true) skipped++;
+        else repositories.push({ full_name, token });
+      }
       if (isEverything) return;
       const names = new Set(installed.map(({ full_name }) => full_name));
       const others = await all(github, `users/${account}/repos`, token, (body) => body);
@@ -90,6 +93,9 @@ export async function advisories(env, accounts) {
 }
 
 let kept;
+let listing = 0;
+// Overlapping requests can ask about different sets of notifications.
+const reading = new Map();
 
 /**
  * The open reports in the repositories that sent a notification about one, for the page. `asked` are
@@ -100,6 +106,11 @@ export async function openReports(env, asked, longest = LONGEST) {
   const key = JSON.stringify([env.GITHUB_APP_ID, env.GITHUB_API, asked]);
   const known = () => (kept?.key === key && Date.now() < kept.until ? kept : undefined);
   if (known()) return known().found;
+  const keys = asked.map(({ repo_id, repo }) => JSON.stringify([env.GITHUB_APP_ID, env.GITHUB_API, repo_id ?? repo]));
+  for (const id of keys) {
+    if (!reading.has(id)) reading.set(id, { readers: 0 });
+    reading.get(id).readers++;
+  }
   let timer;
   const late = new Promise((_, fail) => {
     timer = setTimeout(() => fail(new Error("GitHub is too slow")), longest);
@@ -115,11 +126,16 @@ export async function openReports(env, asked, longest = LONGEST) {
     clearTimeout(timer);
   }
   const found = { read: 0, open: [], unread: [] };
-  // Another request can have read others meanwhile. What either of them knows counts.
-  const others = known()?.reports;
-  const reported = asked.map((one, at) => results.get(one)?.reports ?? others?.[at]);
   for (const [at, one] of asked.entries()) {
-    const reports = reported[at];
+    // Use the newest successful listing for this repository even if another
+    // notification invalidated the whole-page cache in the meantime.
+    const id = keys[at];
+    const shared = reading.get(id);
+    const result = results.get(one);
+    if (result?.order > (shared.latest?.order ?? 0)) shared.latest = result;
+    if (--shared.readers === 0) reading.delete(id);
+    if (shared.latest?.archived) continue;
+    const reports = shared.latest?.reports;
     const why = results.get(one)?.why ?? reason;
     if (reports) {
       found.read++;
@@ -129,7 +145,7 @@ export async function openReports(env, asked, longest = LONGEST) {
     }
   }
   found.at = new Date().toISOString();
-  kept = { key, found, reports: reported, until: Date.now() + (found.unread.length ? KEPT_UNREAD : KEPT) };
+  kept = { key, found, until: Date.now() + (found.unread.length ? KEPT_UNREAD : KEPT) };
   return found;
 }
 
@@ -147,24 +163,25 @@ async function readOpen(env, asked, results) {
   };
   const inTurn = turns(AT_ONCE);
   // No account and no repository waits for another one, except for a turn.
-  const readOne = (one, installed, token) => attempt([one], async () => {
+  const readOne = (one, installed, token, order) => attempt([one], async () => {
     const repository = installed.find(({ id }) => id === one.repo_id);
     if (!repository) throw new Error("the app isn't installed on this repository");
+    if (repository.archived === true) return results.set(one, { order, archived: true });
     if (repository.private !== false) throw new Error("GitHub only shows advisories of public repositories, and this one is private");
     const repo = repository.full_name;
     const listed = await inTurn(() => all(github, `repos/${repo}/security-advisories`, token, (body) => body));
     const reports = listed.filter(({ state }) => !OVER.includes(state)).map((advisory) => sketch(repo, advisory));
-    results.set(one, { reports });
+    results.set(one, { order, reports });
   });
   const accounts = Map.groupBy(asked, ({ repo }) => repo.split("/")[0].toLowerCase());
   await Promise.all([...accounts].map(([account, which]) => attempt(which, async () => {
     if (!OWNER.test(account)) throw new Error(UNREADABLE);
-    const { token, installed } = await inTurn(async () => {
+    const { token, installed, order } = await inTurn(async () => {
       const { token } = await app.advisoryLogin(account);
       // For any other repository, GitHub lists only what is published, as if there were nothing else.
-      return { token, installed: await all(github, "installation/repositories", token, (body) => body?.repositories) };
+      return { token, order: ++listing, installed: await all(github, "installation/repositories", token, (body) => body?.repositories) };
     });
-    await Promise.all(which.map((one) => readOne(one, installed, token)));
+    await Promise.all(which.map((one) => readOne(one, installed, token, order)));
   })));
 }
 

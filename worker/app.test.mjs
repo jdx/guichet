@@ -604,6 +604,7 @@ test("catalog puts recent public activity first across pages with no extra reque
   const host = new Host({ GITHUB_APP_ID: "catalog", GITHUB_APP_KEY: key, GITHUB_API: "http://localhost" });
   const repository = (id, dates) => ({ id, full_name: "Example/r" + id, private: false, visibility: "public", ...dates });
   const first = Array.from({ length: 100 }, (_, i) => repository(i + 1, { private: true }));
+  first[2] = repository(3, { archived: true });
   first[0] = repository(1, { pushed_at: null, updated_at: "unknown" });
   first[1] = repository(2, { updated_at: "2026-01-01T00:00:00Z" });
   const pages = [
@@ -619,6 +620,10 @@ test("catalog puts recent public activity first across pages with no extra reque
     assert.equal(pathname, "/installation/repositories");
     return Response.json({ total_count: 103, repositories: pages[Number(searchParams.get("page")) - 1] });
   });
-  assert.deepEqual(JSON.parse(await host.repositories()), [102, 101, 2, 1, 103].map(id => ["example/r" + id, id]));
+  assert.deepEqual(JSON.parse(await host.repositories()), {
+    active: [102, 101, 2, 1, 103].map(id => ["example/r" + id, id]),
+    archived: [["example/r3", 3]],
+    nonpublic: first.slice(3).map(({ id }) => id),
+  });
   assert.equal(requests.mock.callCount(), 4);
 });

@@ -105,6 +105,20 @@ test("it never looks like nothing if something couldn't be read", async (t) => {
 const asked = (repo, repo_id, count = 1) => ({ repo, repo_id, count, url: `https://github.com/${repo}/security/advisories`, newest: "2026-01-09T00:00:00Z" });
 const ghsa = (n) => `GHSA-aaaa-bbbb-000${n}`;
 
+test("archived installations contribute no reports, read counts or warnings", async (t) => {
+  const { env, requests } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/old", { id: 1, archived: true })] },
+  });
+  const { open, unread, read } = await openReports(env, [asked("example/old", 1)]);
+  assert.deepEqual({ open, unread, read }, { open: [], unread: [], read: 0 });
+  assert.deepEqual(await advisories(env, ["example"]), {
+    complete: true, repositories_read: 0, skipped: 1, missing: [], advisories: [],
+  });
+  assert.ok(!requests.some(({ path }) => path.includes("security-advisories")));
+});
+
 test("the page only learns which reports are open", async (t) => {
   const { env, requests } = await github(t, {
     "/users/example/installation": { id: 5, repository_selection: "selected" },
@@ -228,6 +242,58 @@ test("what two requests have read at the same time is put together", async (t) =
   const { open, unread } = await second;
   assert.deepEqual([open.map(({ repo }) => repo), unread], [["example/gadget", "example/widget"], []]);
   assert.deepEqual((await openReports(env, repos)).unread, []);
+});
+
+test("a late advisory response cannot restore an archive", async (t) => {
+  const repo = repository("example/widget", { id: 1 });
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repo] },
+  });
+  const send = globalThis.fetch;
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (!String(url).includes("/security-advisories")) return send(url, options);
+    started.resolve();
+    return pending.promise;
+  });
+  const repos = [asked("example/widget", 1)];
+  const slow = openReports(env, repos);
+  await started.promise;
+  repo.archived = true;
+  const archived = await openReports(env, [asked("example/widget", 1, 2)]);
+  pending.resolve(Response.json([advisory(1, "triage")]));
+  for (const result of [archived, await slow, await openReports(env, repos)]) {
+    assert.deepEqual([result.read, result.open, result.unread], [0, [], []]);
+  }
+});
+
+test("a newer listing can restore reports after unarchiving", async (t) => {
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 1 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "triage")],
+  });
+  const send = globalThis.fetch;
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let first = true;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (!first || !String(url).includes("/installation/repositories")) return send(url, options);
+    first = false;
+    started.resolve();
+    return pending.promise;
+  });
+  const repos = [asked("example/widget", 1)];
+  const slow = openReports(env, repos);
+  await started.promise;
+  assert.equal((await openReports(env, repos)).open.length, 1);
+  pending.resolve(Response.json({ repositories: [repository("example/widget", { id: 1, archived: true })] }));
+  assert.equal((await slow).open.length, 1);
+  assert.equal((await openReports(env, repos)).open.length, 1);
 });
 
 test("a slow failure doesn't replace what another request has read", async (t) => {
