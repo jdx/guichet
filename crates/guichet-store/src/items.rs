@@ -416,11 +416,22 @@ impl Store {
 
     /// Everything that is being worked on, oldest first.
     pub async fn in_progress(&self) -> Result<Vec<InProgress>> {
+        Ok(self
+            .progress_with_activity()
+            .await?
+            .into_iter()
+            .map(|(work, _, _)| work)
+            .collect())
+    }
+
+    pub(crate) async fn progress_with_activity(
+        &self,
+    ) -> Result<Vec<(InProgress, Option<i64>, Option<String>)>> {
         let results = self
             .db
             .batch(&[sql!(
                 "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-               c.agent, c.session, c.started_at
+               c.agent, c.session, c.started_at, c.active_at, c.waiting
              FROM claims c JOIN items i ON i.id = c.item_id JOIN subjects s ON s.id = i.subject_id
              WHERE c.ended_at IS NULL AND s.repo_id NOT IN (SELECT repo_id FROM archived)
              ORDER BY c.started_at, c.id"
@@ -429,10 +440,15 @@ impl Store {
         results[0]
             .iter()
             .map(|row| {
-                Ok(InProgress {
+                let work = InProgress {
                     item: parse::<ItemRow>(row)?.into(),
                     claim: claim(row)?,
-                })
+                };
+                Ok((
+                    work,
+                    row["active_at"].as_i64(),
+                    row["waiting"].as_str().map(String::from),
+                ))
             })
             .collect()
     }
@@ -471,6 +487,9 @@ mod tests {
         assert_eq!(owner["waiting"], "ci");
         assert_eq!(owner["started_at"], 1);
         assert_eq!(owner["activity"], 20002);
+        let page = ready(store.page(jiff::SignedDuration::ZERO, at(20004))).unwrap();
+        assert_eq!(page["work"][0]["activity"], 20002);
+        assert_eq!(page["work"][0]["waiting"], "ci");
         assert_eq!(owner["stale"], 0);
     }
     use super::*;

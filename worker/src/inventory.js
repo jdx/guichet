@@ -48,8 +48,11 @@ export function inventory(snapshot, replies, work, states, now) {
     else if (item.reminder > today) put("Deferred", `Reminder on ${item.reminder} UTC`);
     else if (item.reminder) put("Needs you", `Reminder due ${item.reminder}`);
     else if (claim) {
-      const old = now - Date.parse(claim.since) / 1000 >= 86400;
-      put(old ? "Needs you" : "In progress", `${old ? "Check stale claim by" : "Claimed by"} ${claim.by.agent}`);
+      const lastActive = claim.activity ?? Date.parse(claim.since) / 1000;
+      const reason = claim.waiting ? ` · waiting for ${claim.waiting}` : "";
+      if (now - lastActive >= 4 * 3600) put("Needs you", `Check stale claim by ${claim.by.agent}${reason}`);
+      else if (claim.waiting) put(claim.waiting === "user" ? "Needs you" : "Waiting", `${claim.by.agent}${reason}`);
+      else put("In progress", `Claimed by ${claim.by.agent}`);
     } else if (parkedByName.has(name)) {
       const pull = parkedByName.get(name);
       put("Waiting", ["Parked", pull.state, ...pull.why].join(" · "));

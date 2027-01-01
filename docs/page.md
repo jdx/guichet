@@ -73,7 +73,7 @@ actions, so don't add their counts to this one.
 
 Expand any group or run `guichet inbox --all` to see its items.
 
-- **Needs you** includes replies, ready and stuck pull requests, due reminders, claims at least a day old and unclaimed work quiet for a week.
+- **Needs you** includes replies, ready and stuck pull requests, due reminders, claims with four hours of inactivity and unclaimed work quiet for a week.
 - **Unclaimed** shows work without a recorded next action.
 - **In progress** shows current claims and issues linked to open pull requests.
 - **Waiting** gives the reason, including CI or auto-merge.

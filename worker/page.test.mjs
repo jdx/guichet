@@ -656,3 +656,14 @@ test("inventory keeps parked and release status and checks repository names lite
   assert.match(seen.inventory.groups[3].rows[0].why, /Parked · ready/);
   assert.equal(seen.ready.count, 0);
 });
+
+test("recent agent activity keeps an old claim current and explains the wait", () => {
+  const name = "example/widget#7";
+  const work = [{ name, by: { agent: "helper" }, since: at(NOW - 90000), activity: NOW, waiting: "review" }];
+  const inventory = { owner: "example", checked: NOW, rows: { [name]: {
+    title: "Work", kind: "issue", updated: at(NOW), linked: [],
+  } } };
+  assert.equal(data(row({ work, inventory })).inventory.groups[3].rows[0].why, "helper · waiting for review");
+  work[0].activity -= 14400;
+  assert.match(data(row({ work, inventory })).inventory.groups[0].rows[0].why, /stale claim/);
+});

@@ -409,9 +409,9 @@ impl Store {
         let row = results.pop().and_then(|mut rows| rows.pop());
         let mut row = row.wrap_err("the database's answer is incomplete")?;
         row.insert("inventory".into(), self.inventory().await?);
-        let work = self.in_progress().await?;
-        let work = work.iter().map(|InProgress { item, claim }| {
-            json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since })
+        let work = self.progress_with_activity().await?;
+        let work = work.iter().map(|(InProgress { item, claim }, activity, waiting)| {
+            json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since, "activity":activity, "waiting":waiting })
         });
         row.insert("work".into(), work.collect());
         let waiting = serde_json::to_value(self.waiting(now).await?)?;
