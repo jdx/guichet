@@ -68,12 +68,20 @@ commit, only that one counts.
 ## Change reports
 
 After the checks and review findings are settled, the local agent can save a report for
-the person reviewing the change in Ship. Write a JSON file with plain text in each field.
+the person reviewing the change in Ship. Write a JSON file. Prose stays plain text by default.
+Set `"markdown": true` for headings, lists, tables, inline code, fenced code and HTTP or
+HTTPS links in prose. HTML is escaped and external images are disabled. Paths and symbols
+stay literal. A fenced `mermaid` block can show a sequence diagram or flowchart.
+Ship renders these locally in the browser using Beautiful Mermaid. Start with
+`sequenceDiagram`, `flowchart` or `graph`. Unsupported syntax may render differently.
+Ship attempts the first six diagrams. If rendering fails or the source exceeds
+4,096 characters, Ship keeps the text.
 The `decision` and `walkthrough` fields are optional. Say what wasn't tested and distinguish observations from
 predictions.
 
 ```json
 {
+  "markdown": true,
   "overview": "Keep cached entries when the clock moves backwards.",
   "decision": "Should a clock reset invalidate the cache?",
   "behavior": "A timestamp in the future now gives an age of zero.",
@@ -83,6 +91,10 @@ predictions.
       "symbol": "age",
       "side": "new",
       "line": 42,
+      "end": 44,
+      "annotations": [
+        { "start": 43, "end": 44, "body": "Use `saturating_sub` because the saved time can be in the future." }
+      ],
       "why": "Clamping the age to zero prevents underflow. The expiry check will see a fresh entry until the clock catches up.",
       "test": "clock_moves_backwards checks a five-minute rollback."
     }
@@ -100,6 +112,12 @@ points to test evidence. Use GitHub's filename (the new path for a rename) and a
 one-based changed line number. Use `new` for added lines and `old` for removed lines.
 Ship inserts an excerpt from the matching patch when that file loads. Missing lines
 stay marked unavailable. An outdated report never borrows code from a newer revision.
+
+Set an optional inclusive `end` to show only that side from `line` through `end`
+(up to 80 lines in one hunk). Without it, Ship shows surrounding patch context.
+An optional `annotations` array adds numbered notes. Each note's `start` and `end`
+are inclusive file line numbers inside the requested range, or both equal to `line`
+if no range was requested. Select a note to highlight its lines.
 
 Get the exact commits before reviewing. The PR base can differ from the current tip of
 the target branch, including in a stack.

@@ -221,7 +221,11 @@ Start with the decision they still own, if any. Keep a small fix short. For a la
 follow one real input through the code in the order a reader needs to understand it.
 Group related edits across files. Skip mechanical edits unless they change behavior.
 
-Write a JSON file outside the checkout. Use plain text for these fields.
+Write a JSON file outside the checkout. Set `"markdown": true` at the top level for Markdown in prose, including tour explanations, tests and annotations. Keep paths and symbols literal.
+Use short headings, lists, inline code and tables where they make the change easier to scan.
+For a protocol or branching flow, consider a fenced `mermaid` block starting with
+`sequenceDiagram` or `flowchart`. Explain the takeaway in text too. Use at most six diagrams,
+each under 4,096 characters. Omit raw HTML and images. Only HTTP and HTTPS links work.
 
 - `decision` (optional) asks the most important unresolved question and gives the consequence
   of each choice. Omit it if no decision remains.
@@ -245,6 +249,11 @@ Write a JSON file outside the checkout. Use plain text for these fields.
 - `rollout` covers compatibility, migrations, deployment order and what a revert would
   leave behind, as applicable.
 
+Choose an optional inclusive `end` for a focused excerpt of up to 80 lines from
+`line` on the same side of one hunk. Use `annotations` for individual decisions or
+risks that are easy to miss. Give each a `body` and inclusive `start` and `end`
+within the excerpt, using file line numbers. Without `end`, only annotate the anchor.
+
 Example stop in `walkthrough`:
 
 ```json
@@ -253,6 +262,10 @@ Example stop in `walkthrough`:
   "symbol": "age",
   "side": "new",
   "line": 42,
+  "end": 44,
+  "annotations": [
+    { "start": 43, "end": 44, "body": "Use `saturating_sub` because the saved time can be in the future." }
+  ],
   "why": "Clamping the age to zero avoids underflow after a clock reset. The expiry check now treats that entry as fresh until the clock catches up.",
   "test": "clock_moves_backwards checks a five-minute rollback. A large forward jump is untested."
 }

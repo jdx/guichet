@@ -125,11 +125,30 @@ dd { margin: 0; }
 .change article h3 { margin: 0 0 .4rem; font-size: 1.05rem; }
 .change section p { white-space: pre-wrap; line-height: 1.65; }
 .change .decision { border-left: 3px solid var(--act); background: var(--raised); padding: 1rem; }
-.tour ol { list-style: none; padding: 0; }
-.tour li { margin-top: 1rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 10px; }
+.tour > ol { list-style: none; padding: 0; }
+.tour > ol > li { margin-top: 1rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 10px; }
 .tour small { color: var(--act); }
-.tour code { display: block; margin: 1rem 0 .4rem; font-size: .9rem; }
+.tour .location { display: block; margin: 1rem 0 .4rem; font-size: .9rem; }
 .tour .note { margin-bottom: 0; }
+.tour .note > p, .tour .note > .prose > p:only-child { display: inline; }
+.tour .note > .prose:has(> p:only-child) { display: inline; }
+.tour-note { display: flex; align-items: baseline; gap: .75rem; margin: .75rem 0; }
+.tour-note button { flex: none; color: var(--act); }
+.tour-note p { margin: 0; }
+.excerpt pre > span::before { content: attr(data-number); display: inline-block; min-width: 8ch; text-align: right; margin-right: 1em; color: var(--soft); }
+.excerpt pre > span[data-notes]::before { content: attr(data-notes) " · " attr(data-number); color: var(--act); font-weight: bold; }
+.change .excerpt .annotated { background: light-dark(#e8eaff, #393658); }
+.change .prose { min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
+.change .prose p { white-space: normal; }
+.prose ul { list-style: disc; padding-left: 1.5rem; }
+.prose > * + * { margin-top: .7rem; }
+.prose h4 { margin-bottom: .3rem; }
+.prose table { display: block; overflow-x: auto; border-collapse: collapse; }
+.prose th, .prose td { border: 1px solid var(--line); padding: .45rem .7rem; text-align: left; }
+.prose blockquote { margin: 1rem 0; padding-left: 1rem; border-left: 3px solid var(--act); }
+.prose code { background: var(--raised); padding: .1rem .25rem; border-radius: .25rem; }
+.change .prose pre { padding: .8rem; }
+.prose img { display: block; max-width: 100%; margin: 1rem auto; }
 .excerpt { color: var(--soft); }
 .excerpt pre { color: var(--ink); margin-bottom: .6rem; }
 .focus-line { box-shadow: inset 3px 0 var(--act); }
