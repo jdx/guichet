@@ -882,15 +882,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("nothing to do, undo toast, and Settings recovery", async (t) => {
     const world = await visit(t, many(10));
     const { run, until } = world.tab;
-    const press = (id) => run(`document.querySelector("#w${id} button").click()`);
-    await Promise.all([press(2), press(3)]);
-    await until(`!document.getElementById("w2") && !document.getElementById("w3") && (() => {
-      const btn = document.querySelector(".toast-undo");
-      if (!btn) return false;
-      window.beforeUndo = document.querySelector("#headline").textContent;
-      btn.click();
-      return true;
-    })()`);
+    // The accelerated clock leaves only 200 ms to click Undo. Observe the
+    // render inside the tab so a busy test runner cannot miss the button.
+    await run(`{
+      const observer = new MutationObserver(() => {
+        const btn = document.querySelector(".toast-undo");
+        if (!btn || document.getElementById("w2") || document.getElementById("w3")) return;
+        observer.disconnect();
+        window.beforeUndo = document.querySelector("#headline").textContent;
+        btn.click();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      for (const id of [2, 3]) document.querySelector("#w" + id + " button").click();
+    }`);
+    await until("!!window.beforeUndo");
     assert.equal(await run("window.beforeUndo"), "8 waiting");
     await until(`!!document.getElementById("w3")`);
     assert.equal(await run("window.same"), true);
@@ -932,6 +937,65 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`clearInterval(touching); document.querySelector("#w2 button").click()`);
     await until(`!document.getElementById("w1") && !document.getElementById("w2")`);
   });
+
+  test("an insertion after dismissal keeps focus on the last visible neighbor", async (t) => {
+    const world = await visit(t, many(10), { script: "window.now = 100000; Date.now = () => window.now;" });
+    const { run, until } = world.tab;
+    const focus = 'document.activeElement.closest(".row")?.id';
+    await run('document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()');
+    await until('!!document.querySelector(".toast-undo") && !!document.getElementById("w7")');
+    assert.equal(await run(focus), "w5");
+    // Row 7 became visible after dismissal but the next refresh folds it away.
+    world.items = [item(100), ...world.items];
+    await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+    await until('!!document.getElementById("w100")');
+    assert.equal(await run('document.querySelector("#more-waiting button").getAttribute("aria-expanded")'), "false");
+    assert.equal(await run(focus), "w5");
+  });
+
+  for (const first of ["refresh", "tap"]) {
+    test(`dismissing a focused row keeps the fold when the ${first} finishes first`, async (t) => {
+      // Hold the first snapshot of each kind until both requests are in flight.
+      const world = await visit(t, many(10), { script: `
+        window.now = 100000;
+        Date.now = () => window.now;
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await original(...args);
+          const key = args[1]?.method === "POST" ? "tap" : "refresh";
+          if (!window[key]) {
+            const snapshot = await response.json();
+            response.json = () => new Promise(resolve => { window[key] = () => resolve(snapshot); });
+          }
+          return response;
+        };
+      ` });
+      const { run, until } = world.tab;
+      const expanded = 'document.querySelector("#more-waiting button").getAttribute("aria-expanded")';
+      const focus = 'document.activeElement.closest(".row")?.id';
+      world.items = [item(100), ...world.items];
+      await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+      await until("!!window.refresh");
+      await run('document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()');
+      await until("!!window.tap");
+      await run(`window.${first}()`);
+      const refreshed = '!document.getElementById("state").disabled';
+      const dismissed = '!!document.querySelector(".toast-undo") && !!document.getElementById("w100")';
+      await until(first === "tap" ? dismissed : refreshed);
+      await run(first === "tap" ? "window.refresh()" : "window.tap()");
+      await until(`${refreshed} && ${dismissed}`);
+      assert.equal(await run(expanded), "false");
+      assert.equal(await run(focus), "w5");
+
+      await run('document.querySelector("#more-waiting button").click()');
+      await until('!!document.getElementById("w7")');
+      assert.equal(await run('!!document.getElementById("w6")'), false);
+      await run('document.querySelector("#w7 button").focus(); document.querySelector("#w7 button").click()');
+      await until('!document.getElementById("w7")');
+      assert.equal(await run(expanded), "true");
+      assert.equal(await run(focus), "w8");
+    });
+  }
 
   test("no update gets in the way of a slow tap", async (t) => {
     const world = await visit(t, many(2));
