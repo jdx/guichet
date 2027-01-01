@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { App } from "./src/app.js";
 import { handle } from "./src/merge.js";
 
@@ -242,4 +248,150 @@ test("the same app uses an uncached write token scoped to one repository", async
   assert.equal(await app.token(), "fake-1");
   const write = ["/app/installations/9/access_tokens", { repository_ids: [4], permissions: { contents: "write", pull_requests: "write" } }];
   assert.deepEqual(tokens, [["/app/installations/5/access_tokens", { permissions: { metadata: "read" } }], write, write]);
+});
+
+test("the default GitHub caller uses manual redirects and rejects 3xx responses", async (t) => {
+  const seen = [];
+  let redirect = null;
+  const repo = {
+    databaseId: 4, nameWithOwner: "example/widget", isPrivate: false, defaultBranchRef: { name: "main" },
+    squashMergeAllowed: true, autoMergeAllowed: true, pullRequest: member(1),
+  };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url, method: init.method, redirect: init.redirect, cache: init.cache, headers: init.headers });
+    if (redirect && (!redirect.method || redirect.method === init.method)) {
+      return new Response(null, { status: redirect.status, headers: { location: "https://other.example" } });
+    }
+    if (url.endsWith("/graphql")) return Response.json({ data: { repository: repo } });
+    return Response.json({ status: "merged" });
+  });
+  const app = {
+    async token() { return "read"; },
+    forget() {},
+    async mergeInstallation() { return 9; },
+    async mergeToken() { return "write"; },
+  };
+  const ask = (action, extra) => {
+    const body = JSON.stringify({ pull: "example/widget#1", id: "PR_1", head: "commit1", base: "commit0", ...extra });
+    const request = new Request(origin + "/merge/" + action, {
+      method: "POST", body, headers: {
+        origin, "sec-fetch-site": "same-origin", "content-type": "application/json", "content-length": String(body.length),
+      },
+    });
+    return handle(request, { access: { getIdentity: async () => ({ email: user }) } }, app);
+  };
+
+  const plan = await (await ask("plan")).json();
+  assert.equal(plan.members.length, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, "https://api.github.com/graphql");
+  assert.equal(seen[0].redirect, "manual");
+  assert.equal(seen[0].cache, "no-store");
+
+  redirect = { status: 301 };
+  await assert.rejects(ask("plan"));
+  redirect = { status: 307, method: "PUT" };
+  assert.equal((await ask("now", { revision: plan.revision })).status, 409);
+  assert.equal(seen.at(-1).redirect, "manual");
+
+  redirect = null;
+  const merged = await ask("now", { revision: plan.revision });
+  assert.equal(merged.status, 200);
+  assert.equal(seen.at(-1).url, "https://api.github.com/repos/example/widget/pulls/1/merge-async");
+  assert.equal(seen.at(-1).redirect, "manual");
+});
+
+test("the default GitHub caller runs under the Worker's Wrangler runtime", { timeout: 30000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "guichet-merge-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const configText = readFileSync(resolve(import.meta.dirname, "wrangler.jsonc"), "utf8");
+  const date = /"compatibility_date"\s*:\s*"([^"]+)"/.exec(configText)?.[1];
+  assert.ok(date, "worker/wrangler.jsonc must declare compatibility_date");
+  const flags = /"compatibility_flags"\s*:\s*(\[[^\]]*\])/.exec(configText)?.[1];
+  const config = { name: "guichet-merge-test", main: "entry.js", compatibility_date: date };
+  if (flags) config.compatibility_flags = JSON.parse(flags);
+  writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(config));
+  const mergeModule = JSON.stringify(resolve(import.meta.dirname, "src/merge.js"));
+  writeFileSync(join(dir, "entry.js"), `
+    import { handle } from ${mergeModule};
+    const repo = {
+      databaseId: 4, nameWithOwner: "example/widget", isPrivate: false, defaultBranchRef: { name: "main" },
+      squashMergeAllowed: true, autoMergeAllowed: true,
+      pullRequest: {
+        id: "PR_1", number: 1, state: "OPEN", isDraft: false, isCrossRepository: false,
+        headRefOid: "commit1", headRefName: "topic1", baseRefOid: "commit0", baseRefName: "main",
+        labels: { pageInfo: { hasNextPage: false }, nodes: [] }, canEnable: true, canStack: true,
+      },
+    };
+    const app = {
+      async token() { return "read"; },
+      forget() {},
+      async mergeInstallation() { return 9; },
+      async mergeToken() { return "write"; },
+    };
+    export default {
+      async fetch(request) {
+        const seen = [];
+        const previous = globalThis.fetch;
+        globalThis.fetch = async (input, init) => {
+          // Validate RequestInit with workerd's native Request constructor.
+          const built = new Request(input, init);
+          seen.push({ url: built.url, method: built.method, redirect: built.redirect });
+          if (built.url.endsWith("/graphql")) return Response.json({ data: { repository: repo } });
+          return Response.json({ status: "merged" });
+        };
+        try {
+          const url = new URL(request.url);
+          const body = await request.text();
+          const forwarded = new Request("https://desk.example" + url.pathname, {
+            method: "POST", body, headers: {
+              origin: "https://desk.example", "sec-fetch-site": "same-origin",
+              "content-type": "application/json", "content-length": String(body.length),
+            },
+          });
+          const result = await handle(forwarded, { access: { getIdentity: async () => ({ email: "user@example.org" }) } }, app);
+          return Response.json({ status: result.status, body: await result.json(), seen });
+        } catch (error) {
+          return Response.json({ error: String(error) }, { status: 500 });
+        } finally {
+          globalThis.fetch = previous;
+        }
+      },
+    };
+  `);
+  const child = spawn("wrangler", [
+    "dev", join(dir, "entry.js"), "--config", join(dir, "wrangler.jsonc"),
+    "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0",
+  ], {
+    env: { ...process.env, WRANGLER_REGISTRY_PATH: join(dir, "registry") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const stopped = once(child, "exit");
+  t.after(() => {
+    child.kill();
+    return stopped;
+  });
+  let log = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { log += chunk; });
+  let base;
+  for (let i = 0; i < 60; i++) {
+    base = /Ready on (http:\/\/127\.0\.0\.1:\d+)/.exec(log)?.[1];
+    if (base) break;
+    if (child.exitCode !== null) break;
+    await delay(250);
+  }
+  t.after(() => { if (!t.passed) console.log(log.slice(-1800)); });
+  assert.ok(base, "wrangler dev failed to start:\n" + log);
+
+  const post = async (path, payload) => (await fetch(base + path, { method: "POST", body: JSON.stringify(payload) })).json();
+  const baseBody = { pull: "example/widget#1", id: "PR_1", head: "commit1", base: "commit0" };
+  const planned = await post("/merge/plan", baseBody);
+  assert.equal(planned.status, 200, planned.error);
+  assert.equal(planned.body.members.length, 1);
+  assert.equal(planned.seen[0].redirect, "manual");
+
+  const merged = await post("/merge/now", { ...baseBody, revision: planned.body.revision });
+  assert.equal(merged.status, 200, merged.error);
+  assert.equal(merged.body.message, "Merged.");
+  assert.equal(merged.seen.at(-1).redirect, "manual");
 });
