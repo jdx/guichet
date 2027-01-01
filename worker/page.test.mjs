@@ -58,6 +58,7 @@ test("the page never claims more than it knows", () => {
     [{ pulls: pulls({ partial: true }) }, {}, /may be missing. The last search for them was 1 min ago/],
     [{ pulls: pulls({ behind: 2 }) }, {}, /still has to look at 2 pull requests/],
     [{ deploys: deploys([], { failed: [{ repo: "example/widget", why: "GitHub answered 503" }] }) }, {}, /wait for you in example\/widget may be missing: GitHub answered 503\./],
+    [{ deploys: { ...deploys([]), site_error: "it answered 503" } }, {}, /Release approvals may be missing.*503/],
     [{ deploys: deploys([], { behind: 2 }) }, {}, /look for waiting deployments in 2 repositories/],
   ];
   for (const [change, status, why] of cases) {
@@ -110,7 +111,6 @@ test("a deployment has the link to where it is approved", () => {
 });
 
 test("the site for deployments is only asked with its key", async (t) => {
-  assert.match(text(html(row({ deploys: { ...deploys([]), site_error: "it answered 503" } }))), /Release approvals may be missing.*503/);
   assert.deepEqual(deploymentSite(undefined), {});
   assert.deepEqual(deploymentSite(" https://releases.example/list "), { address: "https://releases.example" });
   assert.match(data(row(), { DEPLOYMENTS: "releases.example" }).problems[0], /DEPLOYMENTS doesn't start with an https address/);
