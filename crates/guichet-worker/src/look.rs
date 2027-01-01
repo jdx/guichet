@@ -50,6 +50,9 @@ pub async fn run(
                 // before it began.
                 let now = clock();
                 let again = match at.was_notified() {
+                    // It may have come too early to see what the event was about, also if that
+                    // was the user's answer to someone who seems to wait.
+                    _ if at.has_changed() => Some(now + SETTLED),
                     _ if at.waits(&look) => Some(now + AGAIN),
                     true => Some(now + SETTLED),
                     false => None,
@@ -465,6 +468,44 @@ mod tests {
                 time(second),
             );
             ready(self.store.save_page(check, &body, time(second))).unwrap();
+        }
+
+        /// GitHub sends an event about number 7.
+        fn event(&self, name: &str, action: &str, by: &str, second: i64) {
+            self.event_about(7, name, action, by, second);
+        }
+
+        fn event_about(&self, number: u32, name: &str, action: &str, by: &str, second: i64) {
+            let user: serde_json::Value = serde_json::from_str(&user(by)).unwrap();
+            let mut body = serde_json::json!({
+                "action": action, "sender": user,
+                "repository": { "id": 5, "full_name": "example/widget", "private": false },
+            });
+            let (about, post) = match name {
+                "issues" => ("issue", None),
+                "issue_comment" => ("issue", Some("comment")),
+                "discussion" => ("discussion", None),
+                "discussion_comment" => ("discussion", Some("comment")),
+                "pull_request_review" => ("pull_request", Some("review")),
+                "pull_request_review_comment" => ("pull_request", Some("comment")),
+                _ => ("pull_request", None),
+            };
+            body[about] = serde_json::json!({ "number": number });
+            if let Some(post) = post {
+                body[post] = serde_json::json!({ "user": user });
+            }
+            let body = body.to_string();
+            ready(crate::event::take(&self.store, name, &body, time(second))).unwrap();
+        }
+
+        /// Someone waits in issue 7, which was looked at last at 1000.
+        fn with_someone_waiting() -> Self {
+            let world = Self::new();
+            world.thing("issues/7", "someone", None, &[]);
+            world.notify("Issue", 7, 1000);
+            world.run(1000).unwrap();
+            assert_eq!(world.waiting().len(), 1);
+            world
         }
 
         /// Run once, and say what was asked for.
@@ -974,7 +1015,8 @@ mod tests {
             assert_eq!(ready(world.store.in_progress()).unwrap().len(), 1);
         }
         ready(world.store.stop(item.id, None, time(4900))).unwrap();
-        assert!(!world.run(6600).unwrap().is_empty());
+        assert!(!world.run(4910).unwrap().is_empty());
+        assert!(!world.run(5030).unwrap().is_empty());
         assert!(world.run(9000).unwrap().is_empty());
     }
 
@@ -1324,5 +1366,201 @@ mod tests {
         assert!((50..=52).contains(&asked), "{asked}");
         world.fake.left.set(1600);
         assert_eq!(world.run(1060).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_answer_and_a_closing_are_seen_soon() {
+        for (name, action, closed, answer) in [
+            ("issue_comment", "created", None, &[("me", 1100)][..]),
+            ("issues", "closed", Some(1100), &[]),
+        ] {
+            let world = World::with_someone_waiting();
+            world.thing("issues/7", "someone", closed, answer);
+            world.event(name, action, "me", 1100);
+            assert_eq!(world.run(1109).unwrap().len(), 0);
+            assert!(!world.run(1110).unwrap().is_empty());
+            assert_eq!(world.waiting(), [], "{name}");
+            // Once more, in case that was too early.
+            assert_eq!(world.run(1229).unwrap().len(), 0);
+            assert!(!world.run(1230).unwrap().is_empty());
+            assert_eq!(world.run(99_999).unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_reply_from_someone_else_is_seen_soon() {
+        let world = World::with_someone_waiting();
+        world.thing("issues/7", "someone", None, &[("me", 1100)]);
+        world.event("issue_comment", "created", "me", 1100);
+        world.run(1110).unwrap();
+        world.run(1230).unwrap();
+        world.thing(
+            "issues/7",
+            "someone",
+            None,
+            &[("me", 1100), ("other", 1300)],
+        );
+        world.event("issue_comment", "created", "other", 1300);
+        world.run(1310).unwrap();
+        assert_eq!(world.waiting(), [("other".into(), 1300, Some(true))]);
+        // It was deleted.
+        world.thing("issues/7", "someone", None, &[("me", 1100)]);
+        world.event("issue_comment", "deleted", "other", 1500);
+        world.run(1510).unwrap();
+        assert_eq!(world.waiting(), []);
+    }
+
+    #[test]
+    fn github_can_show_a_change_after_its_event() {
+        let world = World::with_someone_waiting();
+        world.event("issue_comment", "created", "me", 1100);
+        world.event("issues", "closed", "me", 1103);
+        world.run(1110).unwrap();
+        // Someone still seems to wait, but the next look isn't as late as usual.
+        assert_eq!(world.waiting().len(), 1);
+        world.thing("issues/7", "someone", Some(1103), &[("me", 1100)]);
+        assert_eq!(world.run(1229).unwrap().len(), 0);
+        world.run(1230).unwrap();
+        assert_eq!(world.waiting(), []);
+        assert_eq!(world.run(99_999).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_notification_doesnt_hide_an_event() {
+        let world = World::with_someone_waiting();
+        world.event("issue_comment", "created", "me", 1100);
+        world.notify("Issue", 7, 1101);
+        world.run(1101).unwrap();
+        world.thing("issues/7", "someone", None, &[("me", 1100)]);
+        world.run(1221).unwrap();
+        assert_eq!(world.waiting(), []);
+    }
+
+    #[test]
+    fn only_events_that_can_matter_lead_to_a_look() {
+        for (name, action, by, expected) in [
+            ("issue_comment", "created", "someone", true),
+            ("issue_comment", "edited", "someone", true),
+            ("issue_comment", "deleted", "me", true),
+            ("issue_comment", "created", "ci[bot]", false),
+            ("issue_comment", "edited", "ci[bot]", false),
+            ("issue_comment", "pinned", "me", false),
+            ("discussion_comment", "created", "someone", true),
+            ("discussion_comment", "created", "ci[bot]", false),
+            ("pull_request_review", "submitted", "someone", true),
+            ("pull_request_review", "submitted", "ci[bot]", false),
+            ("pull_request_review", "dismissed", "someone", false),
+            ("pull_request_review_comment", "created", "someone", true),
+            ("pull_request_review_comment", "created", "ci[bot]", false),
+            ("pull_request_review_thread", "resolved", "me", false),
+            // A machine can close something, unlike with its comments.
+            ("issues", "closed", "ci[bot]", true),
+            ("issues", "reopened", "me", true),
+            ("issues", "transferred", "me", true),
+            ("issues", "labeled", "me", false),
+            ("issues", "assigned", "me", false),
+            ("pull_request", "closed", "me", true),
+            ("pull_request", "reopened", "me", true),
+            ("pull_request", "synchronize", "me", false),
+            ("pull_request", "labeled", "me", false),
+            ("discussion", "closed", "me", true),
+            ("discussion", "answered", "me", true),
+            ("discussion", "labeled", "me", false),
+        ] {
+            let world = World::with_someone_waiting();
+            world.event(name, action, by, 1100);
+            let looks = !world.run(1110).unwrap().is_empty();
+            assert_eq!(looks, expected, "{name} {action} {by}");
+            // The usual look comes either way.
+            assert!(!world.run(1600).unwrap().is_empty(), "{name} {action}");
+        }
+    }
+
+    #[test]
+    fn repeated_and_late_events_change_nothing_by_themselves() {
+        let world = World::with_someone_waiting();
+        for second in 1100..1105 {
+            world.event("issues", "closed", "me", second);
+        }
+        // It is still open.
+        assert_eq!(world.run(1110).unwrap().len(), 2);
+        assert_eq!(world.waiting().len(), 1);
+        world.run(1230).unwrap();
+        assert_eq!(world.run(1829).unwrap().len(), 0);
+        assert_eq!(world.run(1830).unwrap().len(), 2);
+        // GitHub sends the same one again hours later.
+        world.thing(
+            "issues/7",
+            "someone",
+            None,
+            &[("me", 1900), ("someone", 2000)],
+        );
+        world.event("issues", "closed", "me", 9000);
+        world.run(9010).unwrap();
+        assert_eq!(world.waiting(), [("someone".into(), 2000, Some(true))]);
+    }
+
+    #[test]
+    fn an_event_doesnt_bring_back_what_is_ignored_or_done() {
+        let link = Link::parse("example/widget#7").unwrap();
+        for ignored in [true, false] {
+            let world = World::with_someone_waiting();
+            let item = ready(world.store.find(&link)).unwrap().unwrap().id;
+            if ignored {
+                ready(world.store.ignore(item, time(1010))).unwrap();
+            } else {
+                ready(world.store.nothing_to_do(item, time(100), time(1010))).unwrap();
+            }
+            world.event("issues", "edited", "someone", 1100);
+            assert!(!world.run(1110).unwrap().is_empty());
+            world.run(1230).unwrap();
+            // What is done can be listed for Undo for a while.
+            let waiting = || {
+                ready(world.store.waiting(time(99_999)))
+                    .unwrap()
+                    .items
+                    .len()
+            };
+            assert_eq!(waiting(), 0);
+            assert_eq!(world.run(9999).unwrap().len(), 0);
+            world.thing("issues/7", "someone", None, &[("someone", 10_000)]);
+            world.event("issue_comment", "created", "someone", 10_000);
+            world.run(10_010).unwrap();
+            assert_eq!(waiting(), usize::from(!ignored));
+        }
+    }
+
+    #[test]
+    fn an_event_about_something_unknown_adds_nothing() {
+        let world = World::with_someone_waiting();
+        world.thing("issues/8", "someone", None, &[]);
+        world.event_about(8, "issue_comment", "created", "someone", 1100);
+        assert_eq!(world.run(1110).unwrap().len(), 0);
+        assert_eq!(world.waiting().len(), 1);
+    }
+
+    #[test]
+    fn what_was_claimed_is_looked_at_when_the_claim_ends() {
+        let world = World::with_someone_waiting();
+        let link = Link::parse("example/widget#7").unwrap();
+        let item = ready(world.store.find(&link)).unwrap().unwrap().id;
+        let who = |session: &str| Worker {
+            agent: "claude".into(),
+            session: session.into(),
+        };
+        ready(world.store.start(item, &who("one"), false, time(1010))).unwrap();
+        world.run(1600).unwrap();
+        // The agent answers without an event, and stops.
+        world.thing("issues/7", "someone", None, &[("me", 1700)]);
+        ready(world.store.stop(item, Some(&who("two")), time(1701))).unwrap();
+        assert_eq!(world.run(1711).unwrap().len(), 0);
+        ready(world.store.stop(item, Some(&who("one")), time(1701))).unwrap();
+        assert!(!world.run(1711).unwrap().is_empty());
+        assert_eq!(world.waiting(), []);
+        assert!(!world.run(1831).unwrap().is_empty());
+        assert_eq!(world.run(99_999).unwrap().len(), 0);
+        // There is nothing to end.
+        ready(world.store.stop(item, None, time(99_999))).unwrap();
+        assert_eq!(world.run(100_100).unwrap().len(), 0);
     }
 }

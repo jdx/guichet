@@ -23,7 +23,7 @@ const BEHIND: SignedDuration = SignedDuration::from_mins(5);
 const CHANGED: SignedDuration = SignedDuration::from_mins(2);
 
 /// GitHub may not show a change yet when it sends the event.
-const EVENT_SETTLES: SignedDuration = SignedDuration::from_secs(10);
+pub(crate) const EVENT_SETTLES: SignedDuration = SignedDuration::from_secs(10);
 
 /// An open pull request of the user, as GitHub's search lists it.
 #[derive(Debug, Clone, Serialize)]

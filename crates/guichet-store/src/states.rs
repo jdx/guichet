@@ -3,6 +3,7 @@
 
 use crate::database::sql;
 use crate::items::claim;
+use crate::pulls::EVENT_SETTLES;
 use crate::{Row, Store, one, parse};
 use guichet_core::{Claim, Item};
 use jdx_err::Result;
@@ -16,6 +17,7 @@ pub struct Due {
     subject_id: i64,
     due_at: i64,
     waiting: i64,
+    /// The lowest bit is a notification. The rest counts what [`soon`] was used for.
     notified: i64,
     open_at: Option<i64>,
     done_until: Option<i64>,
@@ -54,6 +56,11 @@ impl Due {
     /// There was a notification since the last look.
     pub fn was_notified(&self) -> bool {
         self.notified != 0
+    }
+
+    /// Since the last look, GitHub sent an event about it, or a claim on it ended.
+    pub fn has_changed(&self) -> bool {
+        self.notified > 1
     }
 
     /// When whoever works on it began.
@@ -192,6 +199,19 @@ macro_rules! places {
     };
 }
 
+/// Look soon, at `?2`, and count that there is a reason to. What is due already keeps its time, so
+/// that a busy thread can't put its look off. If a look is under way, the new count tells
+/// [`Store::looked`] about it. What has failed keeps its time too: a look that fails ends the run,
+/// so events could hold up everything else.
+macro_rules! soon {
+    () => {
+        "UPDATE states SET notified = notified + 2,
+           due_at = iif(due_at <= ?2 OR (due_at IS NOT NULL AND error IS NOT NULL), due_at, ?2)
+         WHERE subject_id IN "
+    };
+}
+pub(crate) use {places, soon};
+
 /// The subjects of what is ignored, also the old places of a moved issue. Nobody waits for
 /// the user there, so it doesn't matter if guichet knows its state.
 macro_rules! ignored {
@@ -245,8 +265,36 @@ impl Store {
         Ok(due)
     }
 
+    /// Look soon at an issue, pull request or discussion, because GitHub sent an event about it.
+    /// This does nothing if guichet has no state for it, and never decides one.
+    ///
+    /// The repository's number stays the same when it gets a new name.
+    pub async fn look_soon(&self, repo_id: u64, number: u64, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                concat!(
+                    soon!(),
+                    // A moved issue is one item, so its other places have to follow.
+                    "(WITH item (id) AS (SELECT coalesce(i.moved_to, i.id)
+                        FROM subjects s CROSS JOIN items i ON i.subject_id = s.id
+                        WHERE s.repo_id = ?1 AND s.type IN ('Issue', 'PullRequest', 'Discussion')
+                          AND s.ref = ?3)
+                      SELECT i.subject_id FROM item CROSS JOIN items i ON i.id = item.id
+                      UNION SELECT i.subject_id FROM item CROSS JOIN items i ON i.moved_to = item.id)"
+                ),
+                repo_id as i64,
+                (now + EVENT_SETTLES).as_second(),
+                number.to_string(),
+            )])
+            .await?;
+        Ok(())
+    }
+
     /// Save what a look found, and when to look again. This does nothing if there was a
     /// notification or another look meanwhile, because then this one may be outdated.
+    ///
+    /// After an event during the look, this saves what it found all the same, and guichet looks
+    /// again soon. Otherwise a thread with many events could stay outdated.
     ///
     /// Closing something ends the claim on it. One that began after that stays, because
     /// then someone works on what was written since. If the work is over, that ends only the
@@ -260,29 +308,39 @@ impl Store {
     ) -> Result<()> {
         let id = at.subject_id;
         let again = again.map(Timestamp::as_second);
+        let soon = (now + EVENT_SETTLES).as_second();
         let save = match look {
             Look::Unchanged => sql!(
-                "UPDATE states SET due_at = ?3, notified = 0, error = NULL WHERE subject_id = ?1 AND due_at = ?2",
+                "UPDATE states SET due_at = iif(notified = ?4, ?3, ?5), notified = iif(notified = ?4, 0, 2),
+                   error = NULL WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
                 again,
+                at.notified,
+                soon,
             ),
             Look::Failed(error) => sql!(
-                "UPDATE states SET due_at = ?3, notified = 0, error = ?4 WHERE subject_id = ?1 AND due_at = ?2",
-                id,
-                at.due_at,
-                again,
-                error,
-            ),
-            Look::Hidden => sql!(
-                "UPDATE states SET due_at = ?3, notified = 0, etag = NULL, error = NULL, hidden = 1, waiting = 0
+                "UPDATE states SET due_at = ?3, notified = iif(notified = ?5, 0, 2), error = ?4
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
                 again,
+                error,
+                at.notified,
+            ),
+            Look::Hidden => sql!(
+                "UPDATE states SET due_at = iif(notified = ?4, ?3, ?5), notified = iif(notified = ?4, 0, 2),
+                   etag = NULL, error = NULL, hidden = 1, waiting = 0
+                 WHERE subject_id = ?1 AND due_at = ?2",
+                id,
+                at.due_at,
+                again,
+                at.notified,
+                soon,
             ),
             Look::Seen(state) => sql!(
-                "UPDATE states SET due_at = ?3, notified = 0, etag = ?4, error = NULL, hidden = 0, closed = ?5,
+                "UPDATE states SET due_at = iif(notified = ?13, ?3, ?14),
+                   notified = iif(notified = ?13, 0, 2), etag = ?4, error = NULL, hidden = 0, closed = ?5,
                    answered = ?6, word_by = ?7, word_at = ?8, word_text = ?12,
                    -- The user may have said that there is nothing to do during the look.
                    waiting = iif(?8 <= done_until, 0, ?9), open_at = ?10, mine = ?11,
@@ -301,6 +359,8 @@ impl Store {
                 state.open_at.map(Timestamp::as_second),
                 i64::from(state.mine),
                 state.text.clone(),
+                at.notified,
+                soon,
             ),
         };
         let mut statements = Vec::new();
@@ -799,6 +859,103 @@ mod tests {
             ready(store.looked(&due, &Look::Seen(State::default()), None, at(1000))).unwrap();
             assert_eq!(ready(store.due(at(100), 1)).unwrap().len(), 1, "{arrivals}");
         }
+    }
+
+    #[test]
+    fn a_busy_thread_is_saved_and_looked_at_again() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 7, 100);
+        let event = |second| ready(store.look_soon(5, 7, at(second))).unwrap();
+        let due = |second| ready(store.due(at(second), 9)).unwrap();
+        let mut now = 100;
+        for word in 1..=5 {
+            // More events don't put a look off that is due.
+            for second in now..now + 20 {
+                event(second);
+            }
+            now += 20;
+            let slow = due(now).remove(0);
+            event(now);
+            now += 1;
+            let look = [waits(word), Look::Hidden, Look::Unchanged][word as usize % 3].clone();
+            ready(store.looked(&slow, &look, None, at(now))).unwrap();
+            assert!(due(now + 9).is_empty());
+            let next = due(now + 10);
+            assert_eq!(next.len(), 1, "{look:?}");
+            assert!(next[0].has_changed());
+            if let Look::Seen(_) = look {
+                let items = ready(store.waiting(at(now))).unwrap().items;
+                assert_eq!(items[0].since, at(word));
+            }
+            // Another look that began at the same time comes too late.
+            ready(store.looked(&slow, &waits(99), None, at(now))).unwrap();
+            assert_eq!(due(now + 10).len(), 1);
+        }
+        let last = due(now + 10).remove(0);
+        ready(store.looked(&last, &waits(6), None, at(now + 11))).unwrap();
+        assert!(due(99_999).is_empty());
+    }
+
+    #[test]
+    fn events_dont_repeat_a_failed_look_sooner() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 7, 100);
+        let due = |second| ready(store.due(at(second), 9)).unwrap();
+        let slow = due(100).remove(0);
+        ready(store.look_soon(5, 7, at(100))).unwrap();
+        let failed = Look::Failed("made up".into());
+        ready(store.looked(&slow, &failed, Some(at(1900)), at(101))).unwrap();
+        ready(store.look_soon(5, 7, at(200))).unwrap();
+        assert!(due(1899).is_empty());
+        assert!(due(1900)[0].has_changed());
+    }
+
+    #[test]
+    fn a_busy_repository_doesnt_push_out_what_has_waited_longest() {
+        let store = Store::in_memory().unwrap();
+        for number in 1..=9 {
+            notify(&store, number, 100 + i64::from(number));
+        }
+        // These are due already, so they keep their place.
+        for number in 5..=9 {
+            ready(store.look_soon(5, number, at(300))).unwrap();
+        }
+        let due = |most| {
+            let due = ready(store.due(at(400), most)).unwrap();
+            due.iter().map(|d| d.number).collect::<Vec<_>>()
+        };
+        assert_eq!(due(4), [9, 1, 8, 2]);
+    }
+
+    #[test]
+    fn an_event_reaches_all_places_of_a_moved_issue() {
+        let (store, old, new) = two_places();
+        moves(&store, new);
+        assert_ne!(old, new);
+        while let Some(due) = ready(store.due(at(9000), 1)).unwrap().pop() {
+            ready(store.looked(&due, &waits(1), None, at(9000))).unwrap();
+        }
+        let due = |second| ready(store.due(at(second), 9)).unwrap().len();
+        ready(store.look_soon(6, 2, at(9000))).unwrap();
+        ready(store.look_soon(5, 20, at(9000))).unwrap();
+        assert_eq!(due(9999), 0);
+        ready(store.look_soon(5, 2, at(9000))).unwrap();
+        assert_eq!(due(9010), 2);
+    }
+
+    #[test]
+    fn an_event_doesnt_read_every_item() {
+        let store = Store::in_memory().unwrap();
+        ready(store.look_soon(5, 7, at(100))).unwrap();
+        assert!(ready(store.due(at(999), 9)).unwrap().is_empty());
+        let plan = ready(store.db.batch(&[sql!(
+            "EXPLAIN QUERY PLAN SELECT i.moved_to FROM subjects s CROSS JOIN items i ON i.subject_id = s.id
+             WHERE s.repo_id = 5 AND s.type IN ('Issue', 'PullRequest', 'Discussion') AND s.ref = '7'"
+        )]))
+        .unwrap();
+        let plan = format!("{plan:?}");
+        assert!(plan.contains("repo_id=? AND type=? AND ref=?"), "{plan}");
+        assert!(!plan.contains("SCAN"), "{plan}");
     }
 
     #[test]
@@ -1343,6 +1500,11 @@ mod tests {
         assert_eq!(names(), ["example/widget#3", "example/widget#1"]);
         ready(store.stop(item.id, Some(&who), at(300))).unwrap();
         assert_eq!(names().len(), 3);
+        // It is looked at soon, because it comes back with what was known.
+        assert!(ready(store.due(at(309), 9)).unwrap().is_empty());
+        let due = ready(store.due(at(310), 9)).unwrap();
+        assert_eq!((due.len(), due[0].number), (1, 2));
+        ready(store.looked(&due[0], &Look::Unchanged, Some(at(900)), at(1000))).unwrap();
 
         // The page says what it doesn't know.
         let unsure = |now| {

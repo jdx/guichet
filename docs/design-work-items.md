@@ -126,7 +126,8 @@ marked as done keeps it until something changes there.
 
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some
-seconds to show a review. The user's own answers send no notification. So it looks
+seconds to show a review. The user's own answers send no notification, but [events](#events-and-the-list)
+can tell. For what no event tells, it looks
 at everything on the list again every 10 minutes, and at what is claimed every 30 minutes,
 to see if it was closed or [finished](#when-work-is-finished). That is free while nothing changed. Once a
 claim is a day old, it takes about two requests, and one more for each linked pull request after a day
@@ -149,6 +150,36 @@ installed there, it answers 403, because the token for lookups can't read issues
 a 403 as "can't see" only if GitHub says that the resource isn't accessible, and the repository is
 private when guichet asks. A 403 or 429 because of a limit, a suspended app or anything in a public
 repository is a look that has failed.
+
+### Events and the list
+
+With [events](start.md#events), the list follows an answer or a closing within about a minute. An event
+makes the item due 10 seconds later, and the next run looks at it. Two minutes after that look, guichet
+looks once more, even if someone still seems to wait, because GitHub may not have shown the change yet.
+
+- **An event only leads to a look.** It never decides who is waiting. So a late, repeated or wrong one
+  costs a look and changes nothing else. The regular looks stay, for events that never arrive.
+- **Only what can change the list counts:** a new, changed or deleted comment, a review, a comment on
+  the code, and closing, reopening, editing, deleting, moving or answering the item itself. Labels,
+  pushes and checks don't.
+- **Comments and reviews by GitHub Apps don't count.** The event has the same type of account that the look
+  goes by. guichet looks after those of an account in `MACHINES`, and then leaves them out. If an
+  App closes something, that counts.
+- **Only what guichet has looked at or was told about before.** An event puts nothing on the list that
+  never sent a notification. The item is found by the repository's number, so a new name doesn't matter.
+  All places of a moved issue are looked at.
+- **Many events lead to one look.** What is due already keeps its time, so a busy thread can't put its
+  look off, or get ahead of what has waited longer. If an event arrives during a look, guichet saves what it found and looks
+  again soon. So a busy thread is looked at once a minute at most.
+- **After a look that has failed, events don't bring the next one forward.** A look that fails ends the run, so a
+  busy thread could hold up all the others.
+
+**The end of a claim counts like an event,** because the item goes back to the list with what guichet
+knew. So `guichet stop` leads to a look within about a minute too, also where there are no events.
+
+Most events are about checks, and cost nothing more by this. One that counts reads about 17 more rows
+and writes 2 if guichet knows the item, and otherwise reads 10. The look takes two requests to GitHub, or three for a
+pull request, and the one after it usually takes one that is free.
 
 ### Security reports
 
@@ -405,7 +436,7 @@ hundreds of comments.
   number that someone asked for and the time stay, so that a slower read can't bring the copy back.
   They are deleted when guichet saves a copy of any pull request that it began to read more than 5
   minutes later. Until then, they stay.
-- **An event only makes a copy old.** GitHub can send one when something changes. guichet
+- **For a copy, an event only makes it old.** GitHub can send one when something changes. guichet
   notes the time for that number or commit, and reads the item itself when someone
   asks and the copy is older, or was read in the 10 seconds after the event, when GitHub may not have
   shown the change yet. So an event that

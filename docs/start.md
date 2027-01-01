@@ -294,7 +294,8 @@ check failed the command says so.
 
 GitHub can tell guichet when something changes on a pull request, or when someone writes a comment on
 an issue. Then `guichet pr` and `guichet read` don't use a copy from before that, unless it is
-less than 10 seconds old. This is optional too.
+less than 10 seconds old. The list of [who is waiting](design-work-items.md#events-and-the-list) also
+follows your answers and what you close within about a minute, instead of up to 10 or 30 minutes. This is optional too.
 
 1. Make a secret, and store it in the Worker. The second command asks for it.
 

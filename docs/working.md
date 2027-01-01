@@ -20,7 +20,7 @@ Sessions of Claude Code and Codex are recognized. Anyone else uses `--agent NAME
 and `stop --force`, because guichet can't tell two of the same name apart.
 
 Closing the issue, pull request or discussion ends the claim too. guichet sees that within
-about 30 minutes.
+about 30 minutes, or within a minute or two with [events](start.md#events).
 
 A claim also ends by itself a day after its work is finished: you, or an agent with your account, have answered there,
 and every pull request linked in the answer is merged or closed. The day begins again when someone

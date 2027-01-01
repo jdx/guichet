@@ -1,6 +1,8 @@
 //! Work items and who works on them.
 
 use crate::database::sql;
+use crate::pulls::EVENT_SETTLES;
+use crate::states::{places, soon};
 use crate::{Row, Statement, Store, one, parse};
 use guichet_core::{Claim, InProgress, Item, Link, Start, Stopped, Subject, Worker};
 use jdx_err::Result;
@@ -186,10 +188,26 @@ impl Store {
 
     /// End `who`'s claim on an item, or anyone's. Without a session, a claim could be
     /// of another one with the same name, so it isn't ended.
+    ///
+    /// The item goes back to the list with what guichet knew, so it looks again soon. An agent often
+    /// stops right after its answer.
     pub async fn stop(&self, item: i64, who: Option<&Worker>, now: Timestamp) -> Result<Stopped> {
         let results = self
             .db
             .batch(&[
+                sql!(
+                    concat!(
+                        soon!(),
+                        places!(),
+                        " AND EXISTS (SELECT 1 FROM claims WHERE item_id =
+                             (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL
+                           AND (?3 IS NULL OR (?4 <> '' AND (agent, session) = (?3, ?4))))"
+                    ),
+                    item,
+                    (now + EVENT_SETTLES).as_second(),
+                    who.map(|w| w.agent.clone()),
+                    who.map(|w| w.session.clone()),
+                ),
                 sql!(
                     "UPDATE claims SET ended_at = ?2 WHERE item_id =
                    (SELECT coalesce(moved_to, id) FROM items WHERE id = ?1) AND ended_at IS NULL
@@ -208,7 +226,7 @@ impl Store {
                 ),
             ])
             .await?;
-        Ok(match (results[0].first(), results[1].first()) {
+        Ok(match (results[1].first(), results[2].first()) {
             (Some(ended), _) => Stopped::Stopped {
                 claim: claim(ended)?,
             },

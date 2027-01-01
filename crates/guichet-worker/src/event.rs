@@ -57,9 +57,16 @@ struct Label {
 
 #[derive(Deserialize)]
 struct Comment {
+    user: Option<Author>,
     body: Option<String>,
     updated_at: Option<Timestamp>,
     submitted_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +123,39 @@ fn auto_merge(event: &Event) -> Option<(&str, u64)> {
     let is_it = matches!(action, "auto_merge_enabled" | "auto_merge_disabled");
     let pull = event.pull_request.as_ref().filter(|_| is_it)?;
     Some((&repository.full_name, pull.number))
+}
+
+/// The repository and number where this can change who had the last word, what it says or whether it
+/// is closed. Labels, pushes and checks can't. `None` for a machine's comment, which GitHub
+/// marks in the event in the same way as where guichet looks.
+fn talk(name: &str, event: &Event) -> Option<(u64, u64)> {
+    let action = event.action.as_deref()?;
+    let repository = event.repository.as_ref().filter(|r| !r.private)?;
+    let pull = || event.pull_request.as_ref().map(|p| p.number);
+    let issue = || event.issue.as_ref().map(|i| i.number);
+    let discussion = || event.discussion.as_ref().map(|d| d.number);
+    let is_edit = matches!(action, "created" | "edited" | "deleted");
+    // Closing, and what the opening post says. A new one is found by its notification.
+    let is_state = matches!(
+        action,
+        "closed" | "reopened" | "edited" | "deleted" | "transferred" | "answered" | "unanswered"
+    );
+    let number = match name {
+        "issue_comment" if is_edit => issue(),
+        "pull_request_review_comment" if is_edit => pull(),
+        "discussion_comment" if is_edit => discussion(),
+        "pull_request_review" if matches!(action, "submitted" | "edited") => pull(),
+        "issues" if is_state => issue(),
+        "pull_request" if is_state => pull(),
+        "discussion" if is_state => discussion(),
+        _ => None,
+    }?;
+    let post = event.comment.as_ref().or(event.review.as_ref());
+    let author = post.and_then(|post| post.user.as_ref());
+    // The account of who wrote it can be deleted.
+    let kind = author.and_then(|author| author.kind.as_deref());
+    let is_machine = kind.is_some_and(|kind| kind != "User");
+    (!is_machine).then_some((repository.id, number))
 }
 
 /// What an event is about. Empty if it is about something else, or if the
@@ -326,6 +366,7 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         ))
     });
     let deploys = event.as_ref().ok().and_then(deploys).map(String::from);
+    let talk = event.as_ref().ok().and_then(|event| talk(name, event));
     let auto_merge = event.as_ref().ok().and_then(auto_merge);
     let auto_merge = auto_merge.map(|(repo, number)| (repo.to_string(), number));
     let (rings, unreadable) = match event.map(rings) {
@@ -346,6 +387,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     }
     if let Some((repo, number)) = auto_merge {
         store.look_again(&repo, number, now).await?;
+    }
+    if let Some((repo_id, number)) = talk {
+        store.look_soon(repo_id, number, now).await?;
     }
     if let Some(err) = unreadable {
         return Err(err);
