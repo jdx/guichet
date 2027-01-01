@@ -134,7 +134,17 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     text: "It <fails> since today",
   });
   assert.match(html, /It \\u003cfails\\u003e since today/);
-  // The search has found the repository, and the next check looks there.
+  // No app here. Signed events can still check the owner and login age.
+  const identity = db.prepare("SELECT me, me_at FROM app_login").get();
+  assert.equal(identity.me, "me");
+  assert.ok(identity.me_at > 0);
+  // The external pull by itself does not schedule deployment checks.
+  assert.equal(db.prepare("SELECT count(*) AS n FROM deploys").get().n, 0);
+  assert.ok(!github.requests.some((r) => r.path === "/repos/example/quiet/actions/runs"));
+  // Install the lookup app and let the next author search pick it up.
+  db.exec("INSERT INTO feed_repositories(repo,github_id) VALUES ('example/quiet',7)");
+  db.exec("UPDATE pull_search SET next_at = 0");
+  assert.equal(await check(), 200);
   const deployment = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout);
   assert.equal(await check(), 200);
   const initialInbox = await deployment();

@@ -226,9 +226,9 @@ impl<G: GitHub> Lookups<G> {
             Some((me, at)) if now.duration_since(at) < NAME_LASTS => me,
             known => match (self.ask_who(now).await, known) {
                 (Ok(me), _) => {
-                    if self.has_app() {
-                        store.save_me(&me, now).await?;
-                    }
+                    // Ownership and signed reopen events need a verified name
+                    // even without an app. Only app lookups reuse the cache.
+                    store.save_me(&me, now).await?;
                     me
                 }
                 // Asking again every minute wouldn't help while the limit is used up.
@@ -472,7 +472,22 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(me(5000, false, 0), (name.clone(), ask.clone()));
         }
-        assert_eq!(me(5000, true, 0), (name.clone(), ask.clone()));
+        // A signed reopen can use the last verified name immediately.
+        let now = Timestamp::from_second(0).unwrap();
+        let pull = guichet_store::Found {
+            repo: "example/widget".into(),
+            number: 7,
+            title: "Example".into(),
+            updated_at: now,
+        };
+        ready(store.pull_opened("me", &pull, now)).unwrap();
+        assert_eq!(
+            ready(store.due_pulls(Timestamp::from_second(300).unwrap(), 1))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(me(5000, true, 0), (name.clone(), None));
         assert_eq!(me(5000, true, 3599), (name.clone(), None));
         assert_eq!(me(0, true, 3600), (name.clone(), ask.clone()));
         assert_eq!(me(0, true, 3601), (name.clone(), None));

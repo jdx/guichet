@@ -127,6 +127,16 @@ gets that in the same answer from GitHub that says who wrote, so it takes no mor
 it sees that the user has answered or closed the item, it removes that text. An item that is
 marked as done keeps it until something changes there.
 
+Guichet saves every notification before deciding which conversations to check.
+It follows all notified issues, discussions and pull requests in the user's own repositories
+and those in the lookup app's installation catalog. Elsewhere, a subscription or CI notification
+alone doesn't start a conversation check. Authorship, participation, a claim, an open pull request
+of the user's, or a notification such as an assignment, review request, mention or reply keeps
+that item in scope. Guichet keeps unknown reasons too. It can only tell about participation
+from notifications and what it has already seen. A later mention wakes just that item. Installing the app also wakes skipped conversations in that repository.
+A complete author search retires missing pull requests from CI checks, including retries.
+A partial search keeps them until GitHub can confirm the result.
+
 A notification doesn't say who wrote, so the Worker looks at what it is about, right
 after the check that found it, and once more two minutes later. GitHub can take some
 seconds to show a review. The user's own answers send no notification, but [events](#events-and-the-list)
@@ -416,9 +426,19 @@ them, what it waits for. At the first check and after an environment event, a re
 it also checks runs still in progress. One job can need approval while another runs. For public repositories, this takes no permission beyond the one for metadata
 that [the app for lookups](design-catching.md#the-app-for-lookups) has.
 
-**Which repositories?** Those where the user has an open pull request, and those where GitHub has
-said that a job uses an environment. One with neither for a week is forgotten, unless something waits
-there. One that can't be read stays for two weeks.
+**Which repositories?** An open pull request starts repository-wide checks only under the user's
+GitHub login or in a public repository in the lookup app's installation catalog. Install the app
+on a shared project to include it. These checks continue for a week after the last pull request
+or environment activity, two weeks if a check fails.
+
+An environment event can also start checks that continue while a timer or another reviewer
+could give way to the user's approval. A known approval stays visible through failures until a
+successful check clears it or six weeks pass without activity. That allows a week beyond
+[GitHub's workflow lifetime](https://docs.github.com/en/actions/reference/limits). Outside the monitored repositories, the next scheduling pass
+drops old pull-request scans and their errors, keeping pending approvals and outstanding signals.
+Older versions stored a first environment event and a new pull request the same way. Outside
+the catalog, guichet gives these ambiguous entries ten minutes from the last activity for a
+retry during upgrades. A lone old event with no recorded approval can then expire with the old scans.
 
 **When?** The event `check_run`, which [guichet gets already](start.md#events), says if a job uses an
 environment. GitHub sends it when the job begins to wait and when it ends, so guichet looks within
