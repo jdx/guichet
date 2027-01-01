@@ -254,11 +254,13 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         let github = Lookups::new(Login::user(&host), app, clock());
         // It takes few requests, and someone may be waiting for the link.
         let deployed = deploys::run(&github, &store, &Asked::new(host), clock).await;
+        let workflows = event::workflows::refresh(&github, &store, clock).await;
         let looked = look::run(&github, &store, settings.machines, clock).await;
         // One thing that can't be read must not hold up everything else.
         pulls::run(&github, &store, &settings, clock).await?;
         looked?;
         deployed?;
+        workflows?;
         Ok(went_well)
     };
     run.await.map_err(thrown)
