@@ -132,6 +132,10 @@ report. Either action covers the **whole open stack**, even when you start at
 the bottom. The confirmation names each pull request and commit. Check all
 of them. The checks and report below it describe only the selected pull request.
 
+With [events](start.md#events), Ship can pick up a finished check, a resolved
+review thread or a closed pull request on the next scheduled run after GitHub has
+had ten seconds to catch up. The page refreshes every minute. Busy runs can take longer.
+
 **Only CI is left** has those whose reviews and findings are settled, and that become ready by
 themselves once the checks that are left pass: those that are still running, and required ones
 that haven't begun. The exception is if [guichet can't see](design-work-items.md#ci-and-merging)

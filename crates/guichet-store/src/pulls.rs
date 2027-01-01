@@ -347,12 +347,32 @@ impl Store {
         }
         let results = self
             .db
-            .batch(&[sql!(
-                "SELECT repo, number, updated_at, due_at, facts FROM pulls
-                 WHERE due_at <= ?1 ORDER BY due_at, updated_at DESC, repo, number LIMIT ?2",
-                now.as_second(),
-                most as i64,
-            )])
+            .batch(&[
+                // Use the same indexed event records as the shared copy. A burst
+                // costs one look. Leave first looks and failed-look backoff alone.
+                // Compare with the start of the look so an event during it wins.
+                sql!(
+                    "UPDATE pulls SET due_at = ?1
+                     WHERE due_at > ?1 AND error IS NULL AND facts IS NOT NULL
+                       AND EXISTS (
+                         SELECT 1 FROM rings r
+                         WHERE r.repo = lower(pulls.repo)
+                           AND r.what IN ('#' || pulls.number, pulls.facts ->> '$.head')
+                           AND r.rung_at + ?2 > round(1000 * unixepoch(
+                             pulls.facts ->> '$.looked_at', 'subsec'))
+                           AND r.rung_at <= ?3
+                       )",
+                    now.as_second(),
+                    EVENT_SETTLES.as_millis(),
+                    (now - EVENT_SETTLES).as_millisecond(),
+                ),
+                sql!(
+                    "SELECT repo, number, updated_at, due_at, facts FROM pulls
+                     WHERE due_at <= ?1 ORDER BY due_at, updated_at DESC, repo, number LIMIT ?2",
+                    now.as_second(),
+                    most as i64,
+                ),
+            ])
             .await?;
         let due = |row| -> Result<DuePull> {
             let row: DueRow = parse(row)?;
@@ -364,7 +384,7 @@ impl Store {
                 facts: facts(row.facts.as_deref()),
             })
         };
-        results[0].iter().map(due).collect()
+        results[1].iter().map(due).collect()
     }
 
     /// Save what a look found, and when to look again. That is soon if something has
@@ -981,6 +1001,57 @@ mod tests {
         let all = ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap();
         assert_eq!(names(&all.rest), ["example/widget#1"]);
         assert_eq!(names(&all.ready), ["example/widget#2"]);
+    }
+
+    #[test]
+    fn ship_rechecks_the_number_or_current_head_once_after_events() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1, 2, 3], 100, 1000);
+        for pull in due(&store, 1000) {
+            let mut facts = seen(1000, 100, vec![]);
+            facts.head = format!("head{}", pull.number);
+            facts.looked_at += SignedDuration::from_millis(500);
+            ready(store.looked_at_pull(&pull, &facts, at(5000))).unwrap();
+        }
+        let ring = |repo: &str, numbers: Vec<u64>, head: Option<&str>, second| {
+            let event = crate::Ring {
+                repo: repo.into(),
+                numbers,
+                pull_request: false,
+                commit: head.map(str::to_owned),
+            };
+            let kind = if head.is_some() {
+                "status"
+            } else {
+                "pull_request_review"
+            };
+            ready(store.event(kind, Some(&[event]), second)).unwrap();
+        };
+        ring("example/other", vec![3], Some("head3"), at(1500));
+        ring("example/widget", vec![], Some("old"), at(1500));
+        ring("example/widget", vec![3], None, at(900));
+        // An event that had settled before the look needs no repeat.
+        ring(
+            "example/widget",
+            vec![3],
+            None,
+            at(990) + SignedDuration::from_millis(500),
+        );
+        ring("Example/Widget", vec![1], None, at(1999));
+        ring("Example/Widget", vec![1], None, at(2000));
+        ring("example/widget", vec![], Some("head2"), at(2000));
+        assert!(due(&store, 2009).is_empty());
+        let pulls = due(&store, 2010);
+        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+        ready(store.looked_at_pull(&pulls[0], &seen(2010, 100, vec![]), at(5000))).unwrap();
+        ready(store.pull_failed(&pulls[1], "unavailable", at(4000))).unwrap();
+        ring("example/widget", vec![2], None, at(2020));
+        assert!(due(&store, 2030).is_empty());
+        ring("example/widget", vec![1], None, at(2040));
+        let slow = due(&store, 2050).remove(0);
+        ring("example/widget", vec![1], None, at(2051));
+        ready(store.looked_at_pull(&slow, &seen(2050, 100, vec![]), at(5000))).unwrap();
+        assert_eq!(due(&store, 2061)[0].number, 1);
     }
 
     #[test]
