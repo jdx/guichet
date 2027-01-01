@@ -358,6 +358,26 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 
+  test("Ship keeps the last counts while another reader refreshes them", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('document.querySelector("#checks")?.textContent.includes("2 failed")');
+    let release;
+    let busy = true;
+    world.checks = () => {
+      if (!busy) return new Promise(resolve => release = resolve);
+      busy = false;
+      return Response.json({ busy: true });
+    };
+    await eventually(() => !!release, "Ship retries the shared read");
+    assert.match(await run('document.querySelector("#checks").textContent'), /2 failed/);
+    release(Response.json({ head: "abcdef123", total: 4, failed: 0, running: 0, open: 0, read: at(NOW) }));
+    await until('document.querySelector("#checks").textContent.includes("0 failed")');
+    world.checks = undefined;
+  });
+
   test("Ship follows checks while visible and stops on a new head", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;

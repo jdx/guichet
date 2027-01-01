@@ -116,6 +116,8 @@ checks.textContent = "Reading checks and review threads…";
 let nextRead = 0;
 let reading = false;
 let timerForChecks;
+let busyReads = 0;
+let lastCounts = "";
 
 async function showChecks() {
   clearTimeout(timerForChecks);
@@ -126,6 +128,7 @@ async function showChecks() {
     return;
   }
   reading = true;
+  let delay = CHECK_INTERVAL;
   try {
     const response = await fetch("/ship-status", {
       method: "POST",
@@ -136,6 +139,16 @@ async function showChecks() {
     if (!response.ok) throw new Error();
     const result = await response.json();
     if (stale) return;
+    // Another tab or the CLI is filling the shared copy. Keep the last
+    // timestamped result while we wait, then back off if it stays busy.
+    if (result.busy) {
+      if (++busyReads <= 3) delay = 3000;
+      else {
+        checks.className = "doubt";
+        checks.textContent = lastCounts + "Still waiting for updated checks and review threads…";
+      }
+      return;
+    }
     if (result.head !== head) {
       checks.className = "doubt";
       outdated();
@@ -145,14 +158,17 @@ async function showChecks() {
     const { total, failed, running, open } = result;
     const summary = total ? total + " checks · " + failed + " failed · " + running + " pending" : "No checks reported";
     checks.textContent = summary + " · " + open + " open review threads · Read " + new Date(result.read).toLocaleString();
+    lastCounts = checks.textContent + " · ";
     checks.className = failed || open ? "doubt" : "note";
   } catch {
     checks.className = "doubt";
+    lastCounts = "";
     checks.textContent = "Checks and review threads unavailable. Check GitHub.";
   } finally {
     reading = false;
-    nextRead = Date.now() + CHECK_INTERVAL;
-    if (!stale && !document.hidden) timerForChecks = setTimeout(showChecks, CHECK_INTERVAL);
+    if (delay === CHECK_INTERVAL) busyReads = 0;
+    nextRead = Date.now() + delay;
+    if (!stale && !document.hidden) timerForChecks = setTimeout(showChecks, delay);
   }
 }
 document.addEventListener("visibilitychange", showChecks);
