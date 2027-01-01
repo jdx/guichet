@@ -15,10 +15,13 @@ claims, so they can appear again if you unarchive the repository.
 The toolbar summarizes the active view with jump links to each section, a text filter,
 and repository filter pills when a view spans multiple repositories. Long lists in Inbox
 and Ship show their first rows with a button to reveal the rest (Agents shows all active
-claims directly). The page updates itself every minute and leaves open what you have opened.
-If the page is at least ten seconds old, returning to the tab or switching between Inbox,
-Ship, Agents and Settings also triggers a refresh once you stop scrolling or typing. You can
-also click the status pill in the header or press **r** to refresh right away.
+claims directly). The page updates itself every minute, including in background tabs so the
+browser tab favicon stays current: a red dot at the top-left marks items waiting in Inbox
+and a green dot at the top-right marks pull requests ready to ship. The page leaves open
+what you have opened. If the page is at least ten seconds old, returning to the tab or
+switching between Inbox, Ship, Agents and Settings also triggers a refresh once you stop
+scrolling or typing. You can also click the status pill in the header or press **r** to
+refresh right away.
 
 Keyboard shortcuts **1**–**6** switch between all six views (Inbox, Ship, Agents, Activity,
 Sync and Settings). Across the dashboard views (Inbox, Ship, Agents and Settings), press

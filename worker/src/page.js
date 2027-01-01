@@ -8,7 +8,7 @@
 // only the time of reading can tell. It must never say that nothing is missing, or that
 // nothing needs the user, while that isn't sure.
 
-import { BRAND_MARK } from "./brand.js";
+import { BRAND_MARK, faviconHref } from "./brand.js";
 import { deploymentSite } from "./deployments.js";
 import { STYLE } from "./style.js";
 
@@ -515,12 +515,13 @@ export function safeJson(value) {
 }
 
 export function renderSpaHtml(title, initial, nonce) {
+  const icon = initial && !initial.view ? faviconHref(initial) : "/favicon.svg";
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="${icon}">
 <title>${escape(title)} · guichet</title>
 <style nonce="${nonce}">${STYLE}</style>
 <body>

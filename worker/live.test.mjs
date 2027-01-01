@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { syncData, syncPage } from "./src/sync.js";
 import { activity, activityData } from "./src/activity.js";
-import { FAVICON_SVG } from "./src/brand.js";
+import { faviconSvg } from "./src/brand.js";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { shipData, shipPage } from "./src/ship.js";
@@ -78,8 +78,13 @@ async function visit(t, items, size) {
       if (world.down) return Response.json({ error: "offline" }, { status: 503 });
       return Response.json(syncData({ configured: true, progress: { backfilled: world.indexed, repositories: 9, failed: 0 }, hours: [], recent: 0 }));
     }
-    if (request.url === "/favicon.svg") {
-      return new Response(FAVICON_SVG, { headers: { "content-type": "image/svg+xml; charset=utf-8" } });
+    if (request.url === "/favicon.svg" || request.url.startsWith("/favicon.svg?")) {
+      const badge = new URL(request.url, "https://example.org").searchParams.get("badge");
+      const svg = faviconSvg({
+        inbox: badge === "inbox" || badge === "both",
+        ready: badge === "ready" || badge === "both",
+      });
+      return new Response(svg, { headers: { "content-type": "image/svg+xml; charset=utf-8" } });
     }
     if (request.url === "/ship-status") {
       world.statusReads = (world.statusReads ?? 0) + 1;
@@ -1167,6 +1172,29 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.down = false;
     await until(`!document.getElementById("old")`);
     assert.ok(Math.abs((await run(top("headline"))) - before) < 1.5, "the headline stays in its place");
+  });
+
+  test("favicon indicators update live for inbox and ready-to-ship changes, including in the background", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const icon = 'document.querySelector(\'link[rel="icon"]\')?.getAttribute("href")';
+    assert.equal(await run(icon), "/favicon.svg");
+
+    world.items = [item(1)];
+    await until(`${icon} === "/favicon.svg?badge=inbox"`);
+
+    world.ready = [pull(7)];
+    await until(`${icon} === "/favicon.svg?badge=both"`);
+
+    await run('document.querySelector("#w1 button").click()');
+    await until(`${icon} === "/favicon.svg?badge=ready"`);
+
+    await run('Object.defineProperty(document, "hidden", { configurable: true, value: true })');
+    world.ready = [];
+    await until(`${icon} === "/favicon.svg"`);
+    world.items = [item(2)];
+    await until(`${icon} === "/favicon.svg?badge=inbox"`);
+    await run("delete document.hidden");
   });
 
   test("the page after an error becomes the lists", async (t) => {

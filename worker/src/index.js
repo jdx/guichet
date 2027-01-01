@@ -27,7 +27,7 @@ import { shipData, shipPage } from "./ship.js";
 import APP from "../build/app.txt";
 import DIAGRAM from "../build/diagram.txt";
 import SYNTAX from "../build/syntax.txt";
-import { FAVICON_SVG } from "./brand.js";
+import { faviconSvg } from "./brand.js";
 import { reportPreview } from "./report-preview.js";
 import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
@@ -141,7 +141,10 @@ export default {
         }
       }
       if (route === "GET /favicon.svg" && (await isSignedIn(ctx))) {
-        return new Response(FAVICON_SVG, {
+        const badge = searchParams.get("badge");
+        const inbox = badge === "inbox" || badge === "both";
+        const ready = badge === "ready" || badge === "both";
+        return new Response(faviconSvg({ inbox, ready }), {
           headers: {
             "content-type": "image/svg+xml; charset=utf-8",
             "cache-control": "no-cache",

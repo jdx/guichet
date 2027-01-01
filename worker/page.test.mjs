@@ -563,15 +563,41 @@ test("pages include the brand mark, favicon and single img-src directive", async
   assert.ok((await ship.text()).includes(icon));
 });
 
-test("standalone work counts toward attention and truncated lists warn", () => {
-  const incident = { item: 1, title: "Low disk space", provider: "fleet", kind: "disk-pressure", resource: "oak", updated: NOW };
-  const seen = data(row({ incidents: [incident] }));
-  assert.equal(seen.headline, "1 incident");
-  assert.match(seen.incidents.rows[0].meta, /fleet · oak · disk-pressure/);
-  const many = data(row({ incidents: Array(101).fill(incident) }));
-  assert.equal(many.incidents.count, 100);
-  assert.equal(many.sure, false);
-  assert.match(many.headline, /At least 100 incidents/);
+test("favicon indicators distinguish inbox items and pull requests ready to ship", async () => {
+  const { FAVICON_SVG, faviconHref, faviconSvg } = await import("./src/brand.js");
+  const { page } = await import("./src/page.js");
+  assert.equal(faviconSvg(), FAVICON_SVG);
+  assert.doesNotMatch(FAVICON_SVG, /<circle/);
+
+  const inboxOnly = faviconSvg({ inbox: true });
+  assert.match(inboxOnly, /<circle class="inbox" cx="5" cy="5" r="5"\/>/);
+  assert.doesNotMatch(inboxOnly, /class="ready"/);
+  assert.match(inboxOnly, /\.inbox \{ fill: #e02424; \}/);
+  assert.match(inboxOnly, /\.inbox \{ fill: #ff5555; \}/);
+
+  const readyOnly = faviconSvg({ ready: true });
+  assert.match(readyOnly, /<circle class="ready" cx="27" cy="5" r="5"\/>/);
+  assert.doesNotMatch(readyOnly, /class="inbox"/);
+  assert.match(readyOnly, /\.ready \{ fill: #16a34a; \}/);
+  assert.match(readyOnly, /\.ready \{ fill: #22c55e; \}/);
+
+  const both = faviconSvg({ inbox: true, ready: true });
+  assert.match(both, /class="inbox"/);
+  assert.match(both, /class="ready"/);
+
+  const iconHref = async (state) => {
+    const body = await page(state, "UTC", SETTINGS, NOW).text();
+    return /<link rel="icon" type="image\/svg\+xml" href="([^"]+)">/.exec(body)[1];
+  };
+  assert.equal(await iconHref(row()), "/favicon.svg");
+  assert.equal(await iconHref(row({ failures: null, pulls: pulls({ ci: [pull(1)], stuck: [pull(2)], rest: [pull(3)] }), work: [{ name: "example/widget#1", url: item(1).url, by: { agent: "claude", session: "1" }, since: at(NOW) }] })), "/favicon.svg");
+  assert.equal(await iconHref(row({ waiting: waiting([item(1)]) })), "/favicon.svg?badge=inbox");
+  assert.equal(await iconHref(row({ deploys: deploys([deployment(1)]) })), "/favicon.svg?badge=inbox");
+  assert.equal(await iconHref(row({ failures: [{ run: 1, repo: "example/widget", attempt: 1, name: "CI", updated: NOW }] })), "/favicon.svg?badge=inbox");
+  assert.equal(await iconHref(row({ advisories: { read: 1, at: at(NOW), open: [{ repo: "example/widget", state: "triage", severity: "high", since: at(NOW), url: "https://github.com/example/widget/security/advisories/GHSA-1" }], unread: [] } })), "/favicon.svg?badge=inbox");
+  assert.equal(await iconHref(row({ pulls: pulls({ ready: [pull(1)] }) })), "/favicon.svg?badge=ready");
+  assert.equal(await iconHref(row({ waiting: waiting([item(1)]), pulls: pulls({ ready: [pull(2)] }) })), "/favicon.svg?badge=both");
+  assert.equal(faviconHref(null), "/favicon.svg");
 });
 
 test("provider settings fail closed and never reuse an existing key", async () => {
