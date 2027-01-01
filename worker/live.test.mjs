@@ -44,6 +44,7 @@ async function visit(t, items, size) {
   const currentRow = () =>
     row({
       failures: world.failures,
+      inventory: world.inventory,
       waiting: waiting(world.items, { ignored: world.ignored, unseen: world.unseen, ignored_repositories: world.repositories }),
       work: world.work,
       pulls: pulls({ ready: world.ready, stuck: world.stuck, parked: world.parked, rest: world.rest }),
@@ -976,6 +977,30 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`!!document.getElementById("old")`), false, "nothing moves under their finger");
     await run("clearInterval(touching)");
     await until(`!!document.getElementById("old")`);
+  });
+
+  test("inventory supports keyboard selection, filters and moving groups", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const entry = { title: "Quiet work", kind: "issue", linked: [], updated: at(NOW) };
+    world.inventory = { owner: "example", checked: NOW, rows: { "example/widget#7": entry } };
+    await until('!!document.querySelector("#inventory-Unclaimed button")');
+    const key = (key) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"${key}", bubbles:true}))`);
+    await run('document.querySelector("#inventory-Unclaimed button").click()');
+    await until('!!document.querySelector("#inventory-Unclaimed .row")');
+    await key("j");
+    await until('document.activeElement.matches("#inventory-Unclaimed a.title")');
+    entry.reminder = "2099-01-01";
+    await until('document.activeElement.matches("#inventory-Deferred a.title")');
+    await run('document.querySelector("#inventory-Deferred button").click()');
+    await until('!document.querySelector("#inventory .row")');
+    await key("/");
+    await run('document.activeElement.value = "Quiet"; document.activeElement.dispatchEvent(new Event("input", {bubbles:true}))');
+    await until('!!document.querySelector("#inventory-Deferred .row")');
+    await key("Enter");
+    await until('document.activeElement.matches("#inventory-Deferred a.title")');
+    await key("Escape");
+    await until('!document.querySelector("#inventory .row")');
   });
 
   test("nothing to do, undo toast, and Settings recovery", async (t) => {

@@ -108,8 +108,14 @@ function countRepos(items) {
   return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+const inventoryFold = (label) => `inventory-${label.replaceAll(" ", "-")}`;
+
 function findFoldForKey(data, key) {
   if (!data || !key) return null;
+  if (key.startsWith("inventory-")) {
+    const group = data.inventory?.groups.find((g) => g.rows.some((r) => `inventory-${r.name}` === key));
+    return group ? inventoryFold(group.label) : null;
+  }
   const check = (id, rows, initialCount, keyOf) => {
     const idx = (rows ?? []).findIndex((r) => keyOf(r) === key);
     if (idx < 0) return null;
@@ -222,10 +228,11 @@ function App({ initial }) {
 
   /** Keep a focused row rendered if an incoming snapshot would push it behind a collapsed fold. */
   const keepFocusedRowVisible = useCallback((nextData) => {
-    if (filteringRef.current) return;
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
     if (!active?.id) return;
     const fold = findFoldForKey(nextData, active.id);
+    if (active.id.startsWith("inventory-") && fold) focusAfterRef.current = { key: active.id };
+    if (filteringRef.current) return;
     if (fold === "rest") setRestOpen(true);
     else if (fold && fold !== "visible") setExpandedFolds((prev) => (prev[fold] ? prev : { ...prev, [fold]: true }));
   }, []);
@@ -753,6 +760,12 @@ function App({ initial }) {
       for (const it of slice("waiting", filtered.waiting, 6)) {
         items.push({ key: `w${it.id}`, url: it.url, type: "waiting", item: it });
       }
+      for (const group of filtered.inventory ?? []) {
+        if (!filtering && !expandedFolds[inventoryFold(group.label)]) continue;
+        for (const it of group.rows) {
+          items.push({ key: `inventory-${it.name}`, url: it.url, type: "inventory", item: it });
+        }
+      }
     } else if (view === "ship") {
       for (const it of slice("ready", filtered.ready, 7)) {
         items.push({ key: `pr-${it.name}`, url: `/ship/${it.name.replace("#", "/")}`, type: "ship", item: it });
@@ -1085,17 +1098,28 @@ function App({ initial }) {
               <section id="inventory">
                 <h2>{data.inventory.text}</h2>
                 <p class="meta"><a href="/ship">{data.ready.count} ready · {data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
-                {filtered.inventory.map(({ label, rows }) => (
-                  <details class="fold" key={label} id={`inventory-${label.replaceAll(" ", "-")}`}>
-                    <summary>{label} ({rows.length})</summary>
-                    {rows.map((item) => (
-                      <div class="row" key={item.name} id={`inventory-${item.name}`}>
-                        <a class="title" href={item.url}>{item.title}</a>
-                        <span class="meta">{item.meta}</span>
-                      </div>
-                    ))}
-                  </details>
-                ))}
+                {filtered.inventory.map(({ label, rows }) => {
+                  const id = inventoryFold(label);
+                  const open = filtering ? rows.length > 0 : Boolean(expandedFolds[id]);
+                  return (
+                    <div key={id} id={id}>
+                      <button class="fold-btn" type="button" disabled={filtering || !rows.length}
+                        aria-expanded={open} onClick={() => toggleFold(id)}>
+                        {open ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+                        <span>{label} ({rows.length})</span>
+                      </button>
+                      {open && rows.map((item) => {
+                        const key = `inventory-${item.name}`;
+                        return (
+                          <div class={selectedKey === key ? "row selected" : "row"} key={key} id={key}>
+                            <a class="title" href={item.url}>{item.title}</a>
+                            <span class="meta">{item.meta}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </section>
             )}
             {!hasInboxItems && !filtered.inventory?.some((group) => group.rows.length) && (

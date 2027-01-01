@@ -77,7 +77,7 @@ Expand any group or run `guichet inbox --all` to see its items.
 - **Unclaimed** shows work without a recorded next action.
 - **In progress** shows current claims and issues linked to open pull requests.
 - **Waiting** gives the reason, including CI or auto-merge.
-- **Deferred** uses a GitHub label such as `defer:2027-06-01`. Apply it on GitHub to defer until midnight UTC on that date. Remove it to resume sooner. A ready merge, a stuck pull request or a waiting reply still takes priority.
+- **Deferred** uses a GitHub label such as `defer:2027-06-01`. Apply it on GitHub to defer until midnight UTC on that date. Only the first 20 labels are checked. Remove it to resume sooner. A ready merge, a stuck pull request or a waiting reply still takes priority.
 
 The app searches GitHub every five minutes, even without events. A warning means the count
 may be incomplete. GitHub can take time to index changes. A stale claim stays claimed until
