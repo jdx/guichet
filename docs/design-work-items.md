@@ -248,8 +248,11 @@ the label after its first look, so a new one can be behind the line for some min
 ### Finding them
 
 The user's own pull requests often send no notification. So the Worker searches for the
-open ones every five minutes, by author. What isn't found anymore leaves the list, unless
-GitHub says that the search was incomplete. The search shows the Worker only what its login
+open ones every five minutes, by author. A signed event can add a public pull request
+sooner when it is opened, reopened or marked ready for review. Its author must match
+the user's cached login from the last hour. The first look still waits two minutes
+after the change. Until then, a search can miss it while GitHub indexes it.
+After that, a complete search removes anything it no longer finds. The search shows the Worker only what its login
 can see, so pull requests in private repositories are missing, also those that the app
 [may look at](design-catching.md#private-repositories).
 
