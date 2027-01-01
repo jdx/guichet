@@ -742,7 +742,7 @@ fn only_newer_attempts_reopen_workflows() {
     use guichet_store::ready;
     use serde_json::json;
     let store = Store::in_memory().unwrap();
-    let now = Timestamp::now();
+    let now = Timestamp::now() - jiff::SignedDuration::from_secs(60);
     for (action, attempt, private) in [
         ("completed", 1, false),
         ("requested", 2, false),
@@ -759,6 +759,8 @@ fn only_newer_attempts_reopen_workflows() {
     assert_eq!(signals["rings"][0]["what"], "abc");
 
     let before = signals["rings"][0]["rung_at"].as_i64().unwrap();
+    // A request queued for a minute must invalidate a copy read while it waited.
+    assert!(before >= (now + jiff::SignedDuration::from_secs(50)).as_millisecond());
     let early = now - jiff::SignedDuration::from_secs(10);
     ready(store.run_signal("example/widget", 4, "abc", 2, 3, early)).unwrap();
     let after = ready(store.signals(now)).unwrap();

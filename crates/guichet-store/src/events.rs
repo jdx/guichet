@@ -55,7 +55,8 @@ impl Store {
                     // A handler can start earlier and commit later. Advance beyond
                     // the marker already visible for this head, even across runs.
                     "INSERT INTO run_signals VALUES(?1,?2,?3,?4,?5,
-                     max(?6,coalesce((SELECT rung_at+1 FROM rings WHERE repo=?1 AND what=?3),?6)))
+                     max(?6, CAST(round(unixepoch('subsec')*1000) AS INTEGER),
+                         coalesce((SELECT rung_at+1 FROM rings WHERE repo=?1 AND what=?3),?6)))
              ON CONFLICT(repo,run) DO UPDATE SET attempt=excluded.attempt,phase=excluded.phase,
                 seen=max(seen+1,excluded.seen)
              WHERE head=excluded.head AND (excluded.attempt,excluded.phase)>(attempt,phase)",
