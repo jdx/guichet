@@ -579,6 +579,7 @@ function App({ initial }) {
           if (s.dashboardActive) {
             captureAnchor(false);
             focusAfterRef.current = dismissedKey ? { key: fallbackKey } : null;
+            keepFocusedRowVisible(next);
           }
           setData(next);
           setStale(false);
@@ -615,7 +616,7 @@ function App({ initial }) {
         }
       }
     });
-  }, [captureAnchor, resetAging, resume, runUpdate, scheduleUpdate, showToast]);
+  }, [captureAnchor, keepFocusedRowVisible, resetAging, resume, runUpdate, scheduleUpdate, showToast]);
 
   const onDone = useCallback((item) => {
     mutate(

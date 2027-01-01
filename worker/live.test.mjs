@@ -1012,6 +1012,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.querySelector("#inventory-Deferred .row.selected")');
   });
 
+  test("Done preserves focus on an inventory row that moves out of Needs you", async (t) => {
+    const world = await visit(t, [item(7)]);
+    world.inventory = { owner: "example", checked: NOW, rows: {
+      "example/widget#7": { kind: "issue", title: "Quiet work", linked: [], updated: at(NOW) },
+    } };
+    const { run, until } = world.tab;
+    await until('!!document.querySelector("#inventory-Needs-you button:not(:disabled)")');
+    await run('document.querySelector("#inventory-Needs-you button").click()');
+    await until('!!document.querySelector("#inventory-Needs-you a.title")');
+    world.slow = 50;
+    await run('document.querySelector("#w7 button").click(); document.querySelector("#inventory-Needs-you a.title").focus()');
+    await until('document.activeElement.matches("#inventory-Unclaimed a.title")');
+  });
+
   test("nothing to do, undo toast, and Settings recovery", async (t) => {
     const world = await visit(t, many(10), {
       script: `{
