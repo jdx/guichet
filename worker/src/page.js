@@ -171,17 +171,21 @@ function waitingView(item, now) {
   const { id, name, url, by, since, closed, claim } = item;
   const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
   const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
-  return { id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, private: Boolean(item.private), closed, claim: claim ?? null, meta };
+  return { id, repo_id: item.repo_id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, private: Boolean(item.private), closed, claim: claim ?? null, meta };
 }
 
 const form = (path, label, field, value, title, more = "") =>
   `<form method="post" action="${path}"><input type="hidden" name="${field}" value="${escape(value)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
 
-function waitingRow({ id, why, title, url, since, meta, text, private: hidden }) {
+function ignoreRepository(id, name) {
+  return form("/ignore-repository", "Ignore repository", "repo", id, name.split("#")[0]);
+}
+
+function waitingRow({ id, repo_id, name, why, title, url, since, meta, text, private: hidden }) {
   const said = text ? `<q class="said">${escape(text)}</q>` : hidden ? `<span class="meta">The text is private, so it is only on GitHub.</span>` : "";
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
   const does = (path, label, more) => form(path, label, "item", id, title, more);
-  return `<div class="row wait" id="w${escape(id)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta"><span class="kind">${why}</span> · ${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}</div></div>`;
+  return `<div class="row wait" id="w${escape(id)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta"><span class="kind">${why}</span> · ${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}${ignoreRepository(repo_id, name)}</div></div>`;
 }
 
 /** The worst come first. What nobody has rated yet can be bad too, so it comes right after them. */
@@ -463,7 +467,7 @@ export function view(row, now, timeZone, settings = {}) {
   const missed = doubts(row, now);
   const unsure = [...missed, ...holes(row, now)];
   const sure = !unsure.length;
-  const { items: listed = [], behind = 0, unseen = [], security = [], ignored = [] } = row.waiting ?? {};
+  const { items: listed = [], behind = 0, unseen = [], security = [], ignored = [], ignored_repositories = [] } = row.waiting ?? {};
   // Without an answer about them, nothing is known about any.
   const { open: reported = [], unread = security, read = 0, at: readAt } = row.advisories ?? {};
   const worst = ({ severity }) => SEVERITIES.includes(severity) ? SEVERITIES.indexOf(severity) : SEVERITIES.length;
@@ -521,7 +525,7 @@ export function view(row, now, timeZone, settings = {}) {
       ? {
           text: `${number(unseen.length)} that guichet can't look into`,
           note: "guichet doesn't know if someone waits for you there. If you give its GitHub App more access, it looks again within 6 hours, or at once if GitHub sends it events.",
-          rows: unseen.map(({ name, url, title, why }) => ({ title: title ?? name, name, url, why: why ?? null, meta: why ? `${name} · ${why}` : name })),
+          rows: unseen.map(({ id, repo_id, name, url, title, why }) => ({ id, repo_id, title: title ?? name, name, url, why: why ?? null, meta: why ? `${name} · ${why}` : name })),
         }
       : null,
     hidden: hidden.length
@@ -566,6 +570,7 @@ export function view(row, now, timeZone, settings = {}) {
           rows: ignored.map(({ id, name, url, title, since }) => ({ id, title: title ?? name, name, url, since, meta: `${name} · ignored ${ago(seconds(since), now)}` })),
         }
       : null,
+    ignored_repositories,
     proof: { overdue, facts },
   };
 }
@@ -595,6 +600,11 @@ export function render(row, now, timeZone, nonce, settings = {}) {
 
   const links = (rows) =>
     rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
+  const repositories = seen.ignored_repositories;
+  const blocked = repositories.length ? fold("ignored-repositories",
+    `${number(repositories.length)} ignored ${repositories.length === 1 ? "repository" : "repositories"}`,
+    `<p class="note">Current and future items here stay out of Waiting for you and the list guichet can't look into. Security reports and Ship are unaffected.</p>` +
+    list(repositories.map(({ repo_id, repo }) => `<a href="https://github.com/${escape(repo)}">${escape(repo)}</a>` + form("/unignore-repository", "Stop ignoring", "repo", repo_id, repo)))) : "";
   let unknown = "";
   const undoable = (id, { text, note, rows }, path, label, field = "item", key = "id") => {
     const items = field === "pull"
@@ -606,7 +616,14 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const muted = ignored ? undoable("ignored", ignored, "/unignore", "Stop ignoring") : "";
   const quiet = hidden ? undoable("hidden", hidden, "/unhide", "Show again", "pull", "name") : "";
   let pending = "";
-  if (unseen) unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`);
+  if (unseen) {
+    const rows = links(unseen.rows).map((link, i) => {
+      const { id, repo_id, title, name } = unseen.rows[i];
+      const hide = id == null ? "" : form("/ignore", "Hide", "item", id, title);
+      return link + `<div class="does">${hide}${ignoreRepository(repo_id, name)}</div>`;
+    });
+    unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(rows)}`);
+  }
   if (rest) {
     const rows = rest.rows.map((row) => shipContent(row, escape(row.meta), hidePull(row.name, row.title)));
     pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));
@@ -629,7 +646,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     nonce,
     `<header class="top"><b>${BRAND_MARK}guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
     `<div class="bar"><h1 id="headline">${linked}</h1><input id="filter" type="search" placeholder="Filter   /" aria-label="Filter this view"></div>` +
-    `<div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>${checks}` +
+    `<div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}${blocked}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>${checks}` +
     `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,
   );
 }

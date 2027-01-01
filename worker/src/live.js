@@ -130,11 +130,24 @@ const filterOpened = new WeakSet();
 // Keep the original searchable text only while the server lists a restore
 // action. Requests may fail or overlap, so use the rendered result.
 let restoreText = new Map();
+function restoreKey(input) {
+  return input && input.name + ":" + input.value;
+}
+
 function rememberRemoved(page) {
   const next = new Map();
-  for (const { name, value } of page.querySelectorAll("#done input, #ignored input, #hidden input")) {
-    const text = get((name === "pull" ? "pr-" : "w") + value)?.textContent ?? restoreText.get(value);
-    if (text) next.set(value, text);
+  const removed = new Map();
+  for (const input of root().querySelectorAll("#inbox input, #unseen input, #ship input, #rest input")) {
+    const row = input.closest(".row, li");
+    if (!row || input.name === "until") continue;
+    const key = restoreKey(input);
+    if (!removed.has(key)) removed.set(key, []);
+    removed.get(key).push(row.textContent);
+  }
+  for (const input of page.querySelectorAll("#done input, #ignored input, #ignored-repositories input, #hidden input")) {
+    const key = restoreKey(input);
+    const text = removed.get(key)?.join(" ") ?? restoreText.get(key);
+    if (text) next.set(key, text);
   }
   restoreText = next;
 }
@@ -192,7 +205,7 @@ function workspace(bookmarked = false) {
   const allRows = [];
   for (const group of lists.children) {
     if (group.id === "no-results") continue;
-    const secondary = ["done", "ignored", "unseen", "hidden"].includes(group.id);
+    const secondary = ["done", "ignored", "ignored-repositories", "unseen", "hidden"].includes(group.id);
     const owner = ["rest", "hidden"].includes(group.id) ? "ship" : secondary ? "inbox" : group.id;
     group.hidden = owner !== view;
     if (group.hidden) continue;
@@ -211,7 +224,7 @@ function workspace(bookmarked = false) {
       }
     }
     for (const row of group.querySelectorAll(".row, li")) {
-      const original = query && secondary ? restoreText.get(row.querySelector('input[name="item"], input[name="pull"]')?.value) : undefined;
+      const original = query && secondary ? restoreText.get(restoreKey(row.querySelector("input"))) : undefined;
       row.hidden = !!query && !row.textContent.toLowerCase().includes(query) && !original?.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
@@ -400,9 +413,14 @@ function near(form) {
   const isPull = !!form.closest("#ship, #rest, #hidden");
   const rows = [...root().querySelectorAll(isPull ? "#ship .row, #rest li[id]" : "#inbox .row")];
   const at = rows.indexOf(form.closest(".row, #rest li[id]"));
-  const folds = [...root().querySelectorAll(isPull ? "#hidden, #proof" : "#done, #unseen, #ignored, #proof")].map(({ id }) => id);
-  if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
-  const taken = isPull ? "hidden" : form.getAttribute("action") === "/ignore" ? "ignored" : "done";
+  const folds = [...root().querySelectorAll(isPull ? "#hidden, #proof" : "#done, #unseen, #ignored, #ignored-repositories, #proof")].map(({ id }) => id);
+  const action = form.getAttribute("action");
+  const taken = isPull ? "hidden" : action === "/ignore-repository" ? "ignored-repositories" : action === "/ignore" ? "ignored" : "done";
+  if (at < 0) {
+    const fold = form.closest(".fold").id;
+    const remaining = folds.slice(folds.indexOf(fold));
+    return fold === "unseen" ? [taken, ...remaining] : remaining;
+  }
   return [...[...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id), taken, ...folds];
 }
 

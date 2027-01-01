@@ -116,6 +116,10 @@ async function visit(t, items, size) {
       const { loads } = world;
       await new Promise((done) => setTimeout(done, world.slow));
       world.meanwhile = world.loads - loads;
+      if (request.url === "/ignore-repository") {
+        world.repositories = [{ repo_id: Number(new URLSearchParams(body).get("repo")), repo: "example/widget" }];
+        world.items = [];
+      }
       if (request.url === "/ignore") {
         world.ignored = world.items.filter((item) => item.id === id);
         world.items = world.items.filter((item) => item.id !== id);
@@ -124,7 +128,7 @@ async function visit(t, items, size) {
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden, rest: world.rest }) }), "UTC", {}, NOW);
+    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored, ignored_repositories: world.repositories }), work: world.work, pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden, rest: world.rest }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -648,6 +652,18 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`document.querySelector("#done button").textContent.includes("Try again")`);
     await run('document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))');
     assert.equal(await run('document.querySelector("#done button").checkVisibility()'), true);
+  });
+
+  test("a filter matching a removed title keeps the repository restore button visible", async (t) => {
+    const { tab: { run, until } } = await visit(t, [item(1)]);
+    await run(`{
+      const input = document.getElementById("filter");
+      input.value = "Example 1";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector('#w1 [action="/ignore-repository"] button').click();
+    }`);
+    await until('document.querySelector("#ignored-repositories button")?.checkVisibility()');
+    assert.equal(await run("document.activeElement.textContent"), "1 ignored repository");
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {

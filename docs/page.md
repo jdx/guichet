@@ -112,7 +112,13 @@ reports are. GitHub's notification doesn't say which report it is about, or whet
 **Something in a private repository** is listed like anything else if guichet's app
 [may look there](start.md#private-repositories). The page then says that the text is private, because
 guichet doesn't save it. What guichet can't look into is behind a line of its own, with the reason and what
-you can do about it.
+you can do about it. Choose **Hide** there to ignore that item, even if someone writes again.
+
+**Ignore repository** is available there and under **Waiting for you**. It hides current and future
+items from that repository in both lists, including in `guichet inbox`. Security reports, deployments,
+failed workflows and Ship stay visible. Guichet keeps collecting notifications. To undo either choice,
+expand the ignored items or ignored repositories at the bottom of Inbox and choose **Stop ignoring**.
+Restoring a repository keeps any individual ignores.
 
 ## Your pull requests
 

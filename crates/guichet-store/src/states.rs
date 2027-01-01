@@ -136,11 +136,21 @@ pub struct Waiting {
     pub security: Vec<Reports>,
     /// What the user ignores, the latest first.
     pub ignored: Vec<IgnoredItem>,
+    pub ignored_repositories: Vec<IgnoredRepository>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct IgnoredRepository {
+    pub repo_id: i64,
+    pub repo: String,
 }
 
 /// Something that guichet knows only from its notification.
 #[derive(Debug, Serialize)]
 pub struct Unseen {
+    /// Only a current item can be ignored from this location.
+    pub id: Option<i64>,
+    pub repo_id: i64,
     pub name: String,
     pub url: String,
     pub title: Option<String>,
@@ -175,6 +185,7 @@ pub struct IgnoredItem {
 
 #[derive(Debug, Serialize)]
 pub struct WaitingItem {
+    pub repo_id: i64,
     /// For [`Store::nothing_to_do`].
     pub id: i64,
     /// The user has just said that there is nothing to do. It is only listed so that
@@ -241,7 +252,7 @@ macro_rules! ignored {
           UNION ALL SELECT i.subject_id FROM items here INDEXED BY items_ignored
             CROSS JOIN items i INDEXED BY items_by_new_place ON i.moved_to = here.id
           WHERE here.ignored_at IS NOT NULL AND i.subject_id IS NOT NULL
-          UNION ALL SELECT subject_id FROM moved_to_archive)"
+          UNION ALL SELECT subject_id FROM moved_to_quiet)"
     };
 }
 
@@ -607,11 +618,33 @@ impl Store {
         Ok(())
     }
 
+    /// Keep looking at new notifications so restoring the repository takes effect immediately.
+    pub async fn ignore_repository(&self, repo_id: i64, ignore: bool) -> Result<()> {
+        let change = if ignore {
+            sql!(
+                "INSERT OR IGNORE INTO ignored_repositories (repo_id, repo)
+                  SELECT s.repo_id, s.repo FROM subjects s
+                  LEFT JOIN threads t ON t.subject_id = s.id
+                  LEFT JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
+                  WHERE s.repo_id = ?1 ORDER BY a.id DESC, s.id DESC LIMIT 1",
+                repo_id
+            )
+        } else {
+            sql!(
+                "DELETE FROM ignored_repositories WHERE repo_id = ?1",
+                repo_id
+            )
+        };
+        self.db.batch(&[change]).await?;
+        Ok(())
+    }
+
     /// Where someone else had the last word, newest first. What someone works on is left out,
     /// unless they began longer than [`UNSEEN`] ago and it was written to since.
     pub async fn waiting(&self, now: Timestamp) -> Result<Waiting> {
         #[derive(Deserialize)]
         struct ItemRow {
+            repo_id: i64,
             id: i64,
             repo: String,
             #[serde(rename = "type")]
@@ -645,6 +678,8 @@ impl Store {
         }
         #[derive(Deserialize)]
         struct UnseenRow {
+            id: Option<i64>,
+            repo_id: i64,
             repo: String,
             #[serde(rename = "type")]
             kind: String,
@@ -663,7 +698,7 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                    "SELECT coalesce(i.moved_to, i.id) AS id, s.repo_id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        st.word_by, max(st.word_at) AS word_at, st.word_text, s.private, st.closed, st.answered,
                        st.mine, NOT st.waiting AS done,
                        c.agent, c.session, c.started_at,
@@ -682,8 +717,8 @@ impl Store {
                      -- What is done stays for Undo, also if someone starts to work on it.
                      WHERE (NOT st.waiting OR c.id IS NULL
                        OR (st.word_at > c.started_at AND c.started_at <= ?2))
-                       AND here.ignored_at IS NULL AND s.repo_id NOT IN (SELECT repo_id FROM archived)
-                       AND st.subject_id NOT IN (SELECT subject_id FROM moved_to_archive)
+                       AND here.ignored_at IS NULL AND s.repo_id NOT IN (SELECT repo_id FROM quiet_repositories)
+                       AND st.subject_id NOT IN (SELECT subject_id FROM moved_to_quiet)
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
@@ -696,16 +731,16 @@ impl Store {
                         "SELECT behind,
                            (SELECT count(*) FROM states CROSS JOIN subjects s ON s.id=subject_id
                             WHERE (hidden OR error IS NOT NULL) AND NOT hidden
-                              AND s.repo_id NOT IN (SELECT repo_id FROM archived)
+                              AND s.repo_id NOT IN (SELECT repo_id FROM quiet_repositories)
                               AND subject_id NOT IN ",
                         ignored!(),
                         ") AS failed,
                            iif(behind, (SELECT count(*) FROM states JOIN subjects s ON s.id=subject_id
-                             WHERE s.repo_id NOT IN (SELECT repo_id FROM archived)
-                               AND subject_id NOT IN (SELECT subject_id FROM moved_to_archive)), NULL) AS total
+                             WHERE s.repo_id NOT IN (SELECT repo_id FROM quiet_repositories)
+                               AND subject_id NOT IN (SELECT subject_id FROM moved_to_quiet)), NULL) AS total
                          FROM (SELECT count(*) AS behind FROM states CROSS JOIN subjects s ON s.id=subject_id
                            WHERE due_at <= ?1
-                             AND s.repo_id NOT IN (SELECT repo_id FROM archived)
+                             AND s.repo_id NOT IN (SELECT repo_id FROM quiet_repositories)
                              AND subject_id NOT IN ",
                         ignored!(),
                         ")"
@@ -713,14 +748,15 @@ impl Store {
                     (now - BEHIND).as_second(),
                 ),
                 sql!(concat!(
-                    "SELECT s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                    "SELECT i.id, s.repo_id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        a.payload ->> '$.subject.title' AS title, st.error
                      FROM states st JOIN subjects s ON s.id = st.subject_id
+                       LEFT JOIN items i ON i.subject_id = s.id AND i.moved_to IS NULL
                        LEFT JOIN arrivals a ON a.id = (SELECT max(a.id)
                          FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                          WHERE t.subject_id = s.id)
                      WHERE (st.hidden OR st.error IS NOT NULL) AND st.hidden
-                       AND s.repo_id NOT IN (SELECT repo_id FROM archived)
+                       AND s.repo_id NOT IN (SELECT repo_id FROM quiet_repositories)
                        AND st.subject_id NOT IN ",
                     ignored!(),
                     " ORDER BY a.id DESC"
@@ -750,6 +786,7 @@ impl Store {
                        AND s.repo_id NOT IN (SELECT repo_id FROM archived)
                      ORDER BY i.ignored_at DESC, i.id"
                 ),
+                sql!("SELECT repo_id, repo FROM ignored_repositories ORDER BY repo COLLATE NOCASE"),
             ])
             .await?;
         let item = |row: &Row| -> Result<WaitingItem> {
@@ -765,6 +802,7 @@ impl Store {
                 number: row.number,
             };
             Ok(WaitingItem {
+                repo_id: row.repo_id,
                 id: row.id,
                 done: row.done != 0,
                 name: item.to_string(),
@@ -784,12 +822,14 @@ impl Store {
         let unseen = |row| -> Result<Unseen> {
             let row: UnseenRow = parse(row)?;
             let item = Item {
-                id: 0,
+                id: row.id.unwrap_or_default(),
                 repo: row.repo,
                 kind: row.kind,
                 number: row.number,
             };
             Ok(Unseen {
+                id: row.id,
+                repo_id: row.repo_id,
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
@@ -830,6 +870,7 @@ impl Store {
             failed: counts.failed,
             unseen: results[2].iter().map(unseen).collect::<Result<_>>()?,
             security: results[3].iter().map(reports).collect::<Result<_>>()?,
+            ignored_repositories: results[5].iter().map(parse).collect::<Result<_>>()?,
             ignored: results[4].iter().map(ignored).collect::<Result<_>>()?,
         })
     }
@@ -1209,6 +1250,38 @@ mod tests {
         // A new one does.
         assert!(look(&waits(51), 900, Some(1000)));
         assert_eq!(listed(&store, 900), widget(false));
+    }
+
+    #[test]
+    fn ignore_an_inaccessible_item_or_its_whole_repository() {
+        let store = Store::in_memory().unwrap();
+        let page = || ready(store.waiting(at(500))).unwrap();
+        notify(&store, 1, 100);
+        let due = ready(store.due(at(100), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &hidden(), None, at(100))).unwrap();
+        let item = &page().unseen[0];
+        ready(store.ignore(item.id.unwrap(), at(101))).unwrap();
+        assert!(page().unseen.is_empty());
+        ready(store.ignore_repository(item.repo_id, true)).unwrap();
+        ready(store.unignore(item.id.unwrap(), at(102))).unwrap();
+        notify(&store, 2, 200);
+        assert_eq!(page().behind, 0);
+        let due = ready(store.due(at(200), 2)).unwrap();
+        for d in due {
+            let look = if d.number == 1 { hidden() } else { waits(200) };
+            ready(store.looked(&d, &look, None, at(200))).unwrap();
+        }
+        assert_eq!(page().ignored_repositories[0].repo, "example/widget");
+        assert!(page().items.is_empty() && page().unseen.is_empty());
+        let check = ready(store.begin_check(Kind::Quick, at(300))).unwrap();
+        let renamed = r#"[{"id":"3","updated_at":"1970-01-01T00:05:00Z","reason":"mention",
+          "subject":{"type":"Issue","url":"https://api.github.com/repos/example/new/issues/3"},
+          "repository":{"id":5,"full_name":"example/new"}}]"#;
+        ready(store.save_page(check, renamed, at(300))).unwrap();
+        assert_eq!(page().ignored_repositories[0].repo, "example/new");
+        ready(store.ignore_repository(item.repo_id, false)).unwrap();
+        assert_eq!(page().unseen.len(), 1);
+        assert_eq!(page().items.len(), 1);
     }
 
     #[test]

@@ -277,6 +277,13 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual(await done("--undo"), [0, "It wasn't marked as done.\n"]);
   // Whoever writes, what is ignored doesn't come back.
   const listed = /<a href="#waiting">1 waiting for you</;
+  const repo = /name="repo" value="(\d+)"/.exec(html)[1];
+  assert.equal((await tap("/ignore-repository", { item: id }))[0], 400);
+  assert.deepEqual(await tap("/ignore-repository", { repo }), [303, "/"]);
+  assert.doesNotMatch(await page(), listed);
+  assert.match(await page(), /1 ignored repository<.*example\/widget.*action="\/unignore-repository"/);
+  assert.deepEqual(await tap("/unignore-repository", { repo }), [303, "/"]);
+  assert.match(await page(), listed);
   assert.deepEqual(await tap("/ignore", { item: id }), [303, "/"]);
   assert.match(await page(), /1 ignored<.*Example 80/);
   assert.doesNotMatch(await page(), listed);

@@ -81,11 +81,11 @@ button:disabled { opacity: .65; cursor: default; }
 .all { margin-top: 1rem; }
 #filter { width: 14rem; max-width: 100%; background: var(--raised); border-color: transparent; flex-shrink: 0; }
 #filter:hover, #filter:focus { border-color: var(--line); background: var(--page); }
-.row, :is(#rest, #hidden, #done, #ignored, #work) li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; row-gap: .15rem; }
-.title, :is(#done, #ignored, #work) li > a { font-weight: 550; grid-area: 1 / 1; }
-.row .meta, :is(#rest, #hidden, #done, #ignored, #work) .meta { grid-area: 2 / 1; }
-:is(#done, #ignored, #work) li br { display: none; }
-.does, .ship-end, .row > .button, .row > form, :is(#done, #ignored) li > form { grid-area: 1 / 2 / 3 / 3; gap: .35rem; }
+.row, :is(#rest, #hidden, #done, #ignored, #ignored-repositories, #unseen, #work) li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; row-gap: .15rem; }
+.title, :is(#done, #ignored, #ignored-repositories, #unseen, #work) li > a { font-weight: 550; grid-area: 1 / 1; }
+.row .meta, :is(#rest, #hidden, #done, #ignored, #ignored-repositories, #unseen, #work) .meta { grid-area: 2 / 1; }
+:is(#done, #ignored, #ignored-repositories, #unseen, #work) li br { display: none; }
+.does, .ship-end, .row > .button, .row > form, :is(#done, #ignored, #ignored-repositories, #unseen) li > form { grid-area: 1 / 2 / 3 / 3; gap: .35rem; }
 .does form + form button, :is(#ship, #rest) .ship-end form button { background: transparent; border-color: transparent; color: var(--soft); }
 .does form + form button:hover:enabled, :is(#ship, #rest) .ship-end form button:hover:enabled { background: var(--raised); border-color: var(--line); color: var(--ink); }
 .kind { color: var(--ink); font-weight: 500; }
@@ -244,8 +244,8 @@ kbd { font: .72rem ui-monospace, monospace; border: 1px solid var(--line); paddi
   nav a { padding: .7rem 0; gap: .25rem; font-size: .8rem; white-space: nowrap; }
   .bar { align-items: stretch; flex-direction: column; padding: .9rem 0 1rem; gap: .65rem; }
   #filter { width: 100%; }
-  .row, :is(#rest, #hidden, #done, #ignored) li { grid-template-columns: minmax(0, 1fr); padding: .65rem .35rem; }
-  .does, .ship-end, .row > .button, .row > form, :is(#done, #ignored) li > form { grid-area: 4 / 1; margin-top: .45rem; justify-self: start; flex-wrap: wrap; }
+  .row, :is(#rest, #hidden, #done, #ignored, #ignored-repositories, #unseen) li { grid-template-columns: minmax(0, 1fr); padding: .65rem .35rem; }
+  .does, .ship-end, .row > .button, .row > form, :is(#done, #ignored, #ignored-repositories, #unseen) li > form { grid-area: 4 / 1; margin-top: .45rem; justify-self: start; flex-wrap: wrap; }
   .row button, .row .button { min-height: 2.2rem; }
   .enhanced footer { display: none; }
 }

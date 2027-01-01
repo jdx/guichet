@@ -210,13 +210,19 @@ test("any listed pull request can be hidden and shown again", () => {
   assert.match(release, /1 release pull request of yours isn&#39;t listed/);
 });
 
-test("what guichet can't see is said, and has no button", () => {
+test("inaccessible items can be hidden individually or by repository, except security reports", () => {
   const page = html(STATES.blind);
   assert.equal(headline(page), "Nothing needs you that guichet can see");
   const reports = part(page, "reports");
   assert.match(text(reports), /can't see which of 13 are still open\|.*Security reports\|.*example\/lathe\| \(12\), \|example\/widget\| \(1\).*newest 2 days ago/);
   assert.doesNotMatch(reports, /<button|<form/);
   assert.match(page, /1 that guichet can't look into.*private\/issues\/4">Something private<.*it is private, and the app isn&#39;t installed there/);
+  const unseen = page.slice(page.indexOf('id="unseen"'));
+  assert.match(unseen, /action="\/ignore".*name="item" value="4".*>Hide</);
+  assert.match(unseen, /action="\/ignore-repository".*name="repo" value="6".*>Ignore repository</);
+  const old = html(row({ waiting: waiting([], { unseen: [{ ...STATES.blind.waiting.unseen[0], id: null }] }) }));
+  assert.doesNotMatch(old, /action="\/ignore"/);
+  assert.match(old, /Something private.*action="\/ignore-repository"/);
   // They come first.
   const normal = html(STATES.normal);
   assert.ok(normal.indexOf('id="reports"') < normal.indexOf('id="w1"'));
