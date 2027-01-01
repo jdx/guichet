@@ -110,6 +110,7 @@ test("a deployment has the link to where it is approved", () => {
 });
 
 test("the site for deployments is only asked with its key", async (t) => {
+  assert.match(text(html(row({ deploys: { ...deploys([]), site_error: "it answered 503" } }))), /Release approvals may be missing.*503/);
   assert.deepEqual(deploymentSite(undefined), {});
   assert.deepEqual(deploymentSite(" https://releases.example/list "), { address: "https://releases.example" });
   assert.match(data(row(), { DEPLOYMENTS: "releases.example" }).problems[0], /DEPLOYMENTS doesn't start with an https address/);

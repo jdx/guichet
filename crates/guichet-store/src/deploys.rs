@@ -21,6 +21,8 @@ pub struct DueDeploys {
     pub repo_id: Option<i64>,
     pub repo: String,
     due_at: i64,
+    /// A recent environment event or a previous wait warrants checking parallel jobs.
+    pub check_active: bool,
     /// What waited at the last look.
     pub waiting: Vec<Deployment>,
 }
@@ -28,6 +30,8 @@ pub struct DueDeploys {
 /// For the page.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Deploys {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_error: Option<String>,
     /// What the user can approve, the oldest first.
     pub waiting: Vec<Deployment>,
     /// So many wait for something or someone else.
@@ -77,14 +81,44 @@ impl Store {
     pub async fn deploy_changed(&self, repo: &str, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "INSERT INTO deploys (repo, seen_at, due_at) VALUES (?1, ?2, ?3)
+                "INSERT INTO deploys (repo, seen_at, due_at, check_active) VALUES (?1, ?2, ?3, 1)
                  ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at,
-                   due_at = excluded.due_at",
+                   due_at = excluded.due_at, check_active = 1",
                 repo,
                 now.as_second(),
                 (now + SETTLES).as_second(),
             )])
             .await?;
+        Ok(())
+    }
+
+    /// A site can see a gate before the check event arrives. Only wake repositories
+    /// already known to be public from the installation catalog.
+    pub async fn release_waiting(
+        &self,
+        repos: &[&str],
+        error: Option<&str>,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE app_login SET site_error = ?1 WHERE site_error IS NOT ?1",
+                error
+            )])
+            .await?;
+        if !repos.is_empty() {
+            self.db
+                .batch(&[sql!(
+                    "INSERT INTO deploys (repo, seen_at, due_at, repo_id, check_active)
+                 SELECT DISTINCT f.repo, ?2, ?2, f.github_id, 1
+                 FROM json_each(?1) r JOIN feed_repositories f ON f.repo = lower(r.value)
+                 WHERE true ON CONFLICT (repo) DO UPDATE SET due_at = min(deploys.due_at, excluded.due_at),
+                   check_active = 1 WHERE deploys.check_active = 0 OR deploys.due_at > excluded.due_at",
+                    serde_json::to_string(repos)?,
+                    now.as_second(),
+                )])
+                .await?;
+        }
         Ok(())
     }
 
@@ -95,12 +129,14 @@ impl Store {
             repo_id: Option<i64>,
             repo: String,
             due_at: i64,
+            check_active: i64,
+            others: usize,
             waiting: Option<String>,
         }
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT repo_id, repo, due_at, waiting FROM deploys WHERE due_at <= ?1
+                "SELECT repo_id, repo, due_at, check_active, others, waiting FROM deploys WHERE due_at <= ?1
                  ORDER BY due_at, repo LIMIT ?2",
                 now.as_second(),
                 most as i64,
@@ -112,6 +148,7 @@ impl Store {
                 repo_id: row.repo_id,
                 repo: row.repo,
                 due_at: row.due_at,
+                check_active: row.waiting.is_some() || row.others > 0 || row.check_active != 0,
                 waiting: waiting(row.waiting.as_deref()).unwrap_or_default(),
             })
         };
@@ -134,7 +171,7 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
+                "UPDATE deploys SET check_active = ?4 IS NOT NULL, repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
                  WHERE repo = ?1 AND due_at = ?5",
                 at.repo,
@@ -180,15 +217,21 @@ impl Store {
         }
         let results = self
             .db
-            .batch(&[sql!(
-                "SELECT repo, due_at, waiting, others, error FROM deploys
+            .batch(&[
+                sql!(
+                    "SELECT repo, due_at, waiting, others, error FROM deploys
                  WHERE CASE WHEN repo_id IS NULL
                    THEN repo NOT IN (SELECT repo FROM archived_names)
                    ELSE repo_id NOT IN (SELECT repo_id FROM archived) END
                  ORDER BY repo"
-            )])
+                ),
+                sql!("SELECT site_error FROM app_login"),
+            ])
             .await?;
-        let mut deploys = Deploys::default();
+        let mut deploys = Deploys {
+            site_error: results[1][0]["site_error"].as_str().map(String::from),
+            ..Deploys::default()
+        };
         for row in &results[0] {
             let row: DeployRow = parse(row)?;
             let found = waiting(row.waiting.as_deref());

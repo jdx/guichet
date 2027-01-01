@@ -54,13 +54,14 @@ struct Release {
 impl Release {
     /// The workflow run that it is only for. The site ends the key of such a release with
     /// `"RUN/ATTEMPT"]`. If it has another form, the commit has to be enough.
-    fn run(&self) -> Option<u64> {
+    fn run(&self) -> Option<(u64, u64)> {
         let (_, only) = self.url.strip_suffix("%22%5D")?.rsplit_once("%22")?;
-        only.split_once("%2F")?.0.parse().ok()
+        let (id, attempt) = only.split_once("%2F")?;
+        Some((id.parse().ok()?, attempt.parse().ok()?))
     }
 }
 
-/// Asks the site only if something waits for an App, and only once.
+/// Shares one site response across the check.
 pub struct Asked<S> {
     site: S,
     releases: OnceCell<std::result::Result<Vec<Release>, String>>,
@@ -80,11 +81,9 @@ impl<S: Site> Asked<S> {
         let Ok(releases) = self.releases(&address).await else {
             bail!("cannot read deployment site")
         };
-        let suffix = format!("%22{id}%2F{attempt}%22%5D");
+
         let mut matches = releases.iter().filter(|release| {
-            release.repository.eq_ignore_ascii_case(repo)
-                && release.url.ends_with(&suffix)
-                && !release.url.chars().any(char::is_control)
+            release.repository.eq_ignore_ascii_case(repo) && release.run() == Some((id, attempt))
         });
         Ok(match (matches.next(), matches.next()) {
             (Some(one), None) => Some(one.url.clone()),
@@ -113,7 +112,10 @@ impl<S: Site> Asked<S> {
         let answer = self.site.waiting().await?;
         let answer: Answer =
             serde_json::from_str(&answer).wrap_err("its answer has an unexpected form")?;
-        let is_there = |release: &Release| release.url.starts_with(&format!("{address}/"));
+        let is_there = |release: &Release| {
+            release.url.starts_with(&format!("{address}/"))
+                && !release.url.chars().any(char::is_control)
+        };
         if !answer.waiting.iter().all(is_there) {
             bail!("its answer has a link to another site");
         }
@@ -129,6 +131,9 @@ struct Run {
     name: Option<String>,
     html_url: String,
     head_sha: String,
+    run_attempt: Option<u64>,
+    path: Option<String>,
+    created_at: Option<Timestamp>,
     status: Option<String>,
     /// Whoever started it, or started it again.
     triggering_actor: Option<Account>,
@@ -209,13 +214,20 @@ struct Look<'a, G, S> {
 impl<G: GitHub, S: Site> Look<'_, G, S> {
     async fn at(&self, runs: Vec<Run>) -> Result<Deployments> {
         let mut found = Deployments::default();
-        let (waiting, others): (Vec<_>, Vec<_>) =
+        let (mut waiting, others): (Vec<_>, Vec<_>) =
             (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
         let going = |run: &&Run| run.status.as_deref() != Some("completed");
         found.running = others.iter().filter(going).count();
+        // A sibling job can keep the workflow in progress while signing waits.
+        // Check waiting runs first so busy CI cannot crowd them out.
+        waiting.extend(
+            others
+                .into_iter()
+                .filter(|r| r.status.as_deref() == Some("in_progress")),
+        );
         if waiting.len() > MOST_RUNS {
             found.error = Some(format!(
-                "{} workflow runs wait there, and guichet only reads the newest {MOST_RUNS}",
+                "{} waiting or active workflow runs there, and guichet only checks {MOST_RUNS}",
                 waiting.len()
             ));
         }
@@ -230,6 +242,29 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 .wrap_err("guichet couldn't read what a workflow run waits for")?;
             // Only read if it is listed, and once for all environments.
             let brought = OnceCell::new();
+            if pending.is_empty()
+                && let Some(attempt) = run.run_attempt
+            {
+                // GitHub can omit App rules. Only a site entry specific to this
+                // attempt proves that this run still needs a decision.
+                match self.site.approval_for(self.repo, run.id, attempt).await {
+                    Ok(Some(url)) => found.waiting.push(
+                        self.deployment(
+                            &run,
+                            "an environment".into(),
+                            Place { url, note: None },
+                            &brought,
+                        )
+                        .await?,
+                    ),
+                    Err(_) => {
+                        found
+                            .error
+                            .get_or_insert("cannot read deployment site".into());
+                    }
+                    Ok(None) => {}
+                }
+            }
             for one in pending {
                 match self.place(&run, &one, &commits, &mut found.error).await? {
                     Some(place) => {
@@ -264,6 +299,16 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             return Ok(Some(Place { url, note: None }));
         }
         if !pending.reviewers.is_empty() || pending.is_early(self.now) {
+            return Ok(None);
+        }
+        // The preview confirmation service only accepts runs younger than 12 hours.
+        // A scheduled preview can still be waiting on GitHub long after that.
+        if pending.environment.name == "release-preview"
+            && run.path.as_deref() == Some(".github/workflows/release-preview.yml")
+            && run
+                .created_at
+                .is_some_and(|at| self.now.duration_since(at) >= SignedDuration::from_hours(12))
+        {
             return Ok(None);
         }
         Ok(self.place_of_app(run, commits, error).await)
@@ -327,10 +372,14 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         };
         let mut here: Vec<_> = releases.iter().filter(here).collect();
         let unclear = || Some(list("guichet can't tell which release there it is".into()));
-        let named = here.iter().filter(|release| release.run() == Some(run.id));
+        let named = here.iter().filter(|release| {
+            release.run().is_some_and(|(id, attempt)| {
+                id == run.id && run.run_attempt.is_none_or(|n| n == attempt)
+            })
+        });
         match named.collect::<Vec<_>>()[..] {
             [] => {}
-            [release] => return Some(own(&release.url)),
+            [release] if run.run_attempt.is_some() => return Some(own(&release.url)),
             _ => return unclear(),
         }
         // What is only for another run is out of the question.
@@ -432,6 +481,15 @@ pub async fn run(
     site: &Asked<impl Site>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
+    let mut repos = Vec::new();
+    let mut error = None;
+    if let Some(address) = site.site.address() {
+        match site.releases(&address).await {
+            Ok(releases) => repos.extend(releases.iter().map(|r| r.repository.as_str())),
+            Err(why) => error = Some(why.as_str()),
+        }
+    }
+    store.release_waiting(&repos, error, clock()).await?;
     let due = store.due_deploys(clock(), MOST_REPOS).await?;
     if due.is_empty() {
         return Ok(());
@@ -454,10 +512,28 @@ pub async fn run(
             now,
         };
         let found = match runs(github, &at.repo, "status=waiting").await {
-            Ok(runs) => {
+            Ok(mut listed) => {
+                let mut incomplete = listed.total_count > listed.workflow_runs.len();
+                let mut problem = None;
+                if at.check_active || repos.iter().any(|repo| repo.eq_ignore_ascii_case(&at.repo)) {
+                    match runs(github, &at.repo, "status=in_progress").await {
+                        Ok(active) => {
+                            incomplete |= active.total_count > active.workflow_runs.len();
+                            for run in active.workflow_runs {
+                                if !listed.workflow_runs.iter().any(|r| r.id == run.id) {
+                                    listed.workflow_runs.push(run);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            problem = Some(format!("couldn't check active workflows: {err:#}"))
+                        }
+                    }
+                }
+
                 // All runs are from this repository. Its number distinguishes a
                 // replacement from an archive, even after the pull has closed.
-                let id = runs
+                let id = listed
                     .workflow_runs
                     .iter()
                     .find_map(|run| run.repository.as_ref().map(|r| r.id))
@@ -467,7 +543,15 @@ pub async fn run(
                 if at.repo_id.is_some() && id != at.repo_id {
                     look.known = &[];
                 }
-                look.at(runs.workflow_runs).await.map(|found| (id, found))
+                look.at(listed.workflow_runs).await.map(|mut found| {
+                    if incomplete {
+                        found
+                            .error
+                            .get_or_insert("more workflow runs than guichet reads".into());
+                    }
+                    found.error = found.error.or(problem);
+                    (id, found)
+                })
             }
             Err(err) => Err(err),
         };
@@ -546,6 +630,7 @@ pub(crate) mod tests {
 
     const START: i64 = 1_800_000_000;
     const WAITING: &str = "repos/me/widget/actions/runs?status=waiting&per_page=100";
+    const ACTIVE: &str = "repos/me/widget/actions/runs?status=in_progress&per_page=100";
     const PENDING: &str = "repos/me/widget/actions/runs/1/pending_deployments";
     const PULLS: &str = "repos/me/widget/commits/abc/pulls?per_page=30";
     const OF_MERGE: &str = "repos/me/widget/actions/runs?head_sha=abc&per_page=100";
@@ -610,7 +695,7 @@ pub(crate) mod tests {
     }
 
     pub fn workflow_run(id: u64, commit: &str, status: &str) -> Value {
-        json!({ "id": id, "name": "deploy", "head_sha": commit, "status": status,
+        json!({ "id": id, "run_attempt": 1, "name": "deploy", "head_sha": commit, "status": status,
             "html_url": format!("https://github.com/me/widget/actions/runs/{id}"),
             "updated_at": time(-12) })
     }
@@ -633,6 +718,7 @@ pub(crate) mod tests {
         let github = Pages::default();
         github.set("user", json!({ "login": "me", "type": "User" }));
         github.set(WAITING, list(&[workflow_run(1, "abc", "waiting")]));
+        github.set(ACTIVE, list(&[]));
         github.set(PENDING, what);
         let pull = |number, commit: &str| json!({ "number": number, "title": "Add\u{202e} a lever", "merge_commit_sha": commit });
         github.set(PULLS, json!([pull(6, "def"), pull(7, "abc")]));
@@ -754,7 +840,10 @@ pub(crate) mod tests {
         world.look(&Fake::default(), 1);
         assert!(world.github.requests.borrow().is_empty());
         world.look(&Fake::default(), 2);
-        assert_eq!(*world.github.requests.borrow(), ["user", WAITING, PENDING]);
+        assert_eq!(
+            *world.github.requests.borrow(),
+            ["user", WAITING, ACTIVE, PENDING]
+        );
     }
 
     #[test]
@@ -796,7 +885,7 @@ pub(crate) mod tests {
             let site = site(&[("abc", "1")]);
             let found = world.look(&site, 0);
             assert_eq!((found.waiting.len(), found.others), (0, 1));
-            assert_eq!(site.asked.get(), 0);
+            assert_eq!(site.asked.get(), 1);
         }
     }
 
@@ -865,9 +954,76 @@ pub(crate) mod tests {
         );
         assert_eq!(look(&[("abc", &other)]), (None, 1));
         let again = this.replace("%2F1", "%2F2");
-        assert_eq!(look(&[("abc", &this), ("abc", &again)]), (all, 0));
+        assert_eq!(
+            look(&[("abc", &this), ("abc", &again)]),
+            (Some((page(&this), false)), 0)
+        );
         // The user has just approved it, or it isn't one for that site.
         assert_eq!(look(&[]), (None, 1));
+    }
+
+    #[test]
+    fn a_site_wakes_a_public_repository_before_a_check_event() {
+        let world = World::new(github(json!([])));
+        world.github.set(WAITING, list(&[]));
+        // No waiting run, so the next routine check is in half an hour.
+        world.github.set(ACTIVE, list(&[]));
+        assert!(world.look(&Fake::default(), 0).waiting.is_empty());
+        ready(
+            world
+                .store
+                .update_catalog(&[("me/widget".into(), 7)], &[], &[], time(0)),
+        )
+        .unwrap();
+        let mut active = workflow_run(1, "abc", "in_progress");
+        active["run_attempt"] = json!(2);
+        world.github.set(ACTIVE, list(&[active]));
+        let key = "%5B7%2C%221%2F2%22%5D";
+        let exact = site(&[("other", key)]);
+        let found = world.look(&exact, 1);
+        assert_eq!(found.waiting.len(), 1);
+        assert!(found.waiting[0].url.ends_with(key));
+        assert!(found.waiting[0].note.is_none());
+        assert_eq!(exact.asked.get(), 1);
+        world.github.set(PENDING, pending(0, json!([])));
+        let old = site(&[("abc", "%5B7%2C%221%2F1%22%5D")]);
+        assert!(world.look(&old, 2).waiting.is_empty());
+        let found = world.look(&exact, 3);
+        assert_eq!(found.waiting[0].environment, "live");
+        assert!(found.waiting[0].url.ends_with(key));
+    }
+
+    #[test]
+    fn a_failed_active_listing_warns_without_hiding_waiting_runs() {
+        let world = World::new(github(pending(0, user("me"))));
+        world.github.pages.borrow_mut().remove(ACTIVE);
+        let found = world.look(&Fake::default(), 0);
+        assert_eq!(found.waiting.len(), 1);
+        assert!(found.failed[0].why.contains("active workflows"));
+    }
+
+    #[test]
+    fn an_expired_preview_does_not_hide_a_parallel_signing_gate() {
+        let mut preview = pending(0, json!([]));
+        preview[0]["environment"]["name"] = "release-preview".into();
+        let world = World::new(github(preview));
+        let mut run = workflow_run(1, "abc", "waiting");
+        run["path"] = ".github/workflows/release-preview.yml".into();
+        run["created_at"] = json!(time(-720));
+        world.github.set(WAITING, list(&[run.clone()]));
+        world
+            .github
+            .set(ACTIVE, list(&[run, workflow_run(2, "abc", "in_progress")]));
+        world.github.set(
+            "repos/me/widget/actions/runs/2/pending_deployments",
+            pending(0, json!([])),
+        );
+        let found = world.look(&Fake::default(), 0);
+        assert_eq!(found.others, 1);
+        assert_eq!(found.waiting.len(), 1);
+        assert_eq!(found.waiting[0].run_id, 2);
+        assert!(found.waiting[0].note.is_some());
+        assert!(found.failed.is_empty());
     }
 
     #[test]
@@ -948,6 +1104,8 @@ pub(crate) mod tests {
             let found = world.look(&site, 0);
             assert_eq!(found.waiting[0].url, "https://releases.example.org/");
             assert!(found.failed[0].why.contains(why), "{found:?}");
+            assert!(found.site_error.is_some());
+            assert!(world.look(&Fake::default(), 1).site_error.is_none());
             // It is tried again after 5 minutes.
             assert_eq!(ready(world.store.due_deploys(time(4), 9)).unwrap().len(), 0);
             assert_eq!(ready(world.store.due_deploys(time(5), 9)).unwrap().len(), 1);
@@ -1003,6 +1161,10 @@ pub(crate) mod tests {
             workflow_run(3, "abc", "completed"),
         ];
         world.github.set(OF_MERGE, list(&runs));
+        world.github.set(
+            "repos/me/widget/actions/runs/2/pending_deployments",
+            json!([]),
+        );
         let found = of_merge(Some("abc"));
         assert_eq!((found.waiting.len(), found.running), (1, 1));
         assert_eq!(found.waiting[0].pull.as_ref().unwrap().title, "Mine");

@@ -258,6 +258,11 @@ Everything else isn't listed, because you can't approve it as far as guichet can
 another person, for a team, or for a time to pass. How many there are is at the end of the page. If
 guichet can't read this for a repository, the page says so. It can't see private ones.
 
+A scheduled run can use a merged pull request's commit. The pull request identifies that
+commit, and the run can still need approval. The `release-preview.yml` workflow's
+`release-preview` App confirmation expires after 12 hours. After that, guichet counts it
+with the other waits even if GitHub still says it is waiting.
+
 [How guichet finds them](design-work-items.md#waiting-deployments) says how long it can take until one
 is on the list, and leaves it.
 
