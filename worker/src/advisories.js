@@ -98,8 +98,8 @@ let kept;
  */
 export async function openReports(env, asked, longest = LONGEST) {
   const key = JSON.stringify([env.GITHUB_APP_ID, env.GITHUB_API, asked]);
-  const known = () => (kept?.key === key && Date.now() < kept.until ? kept.found : undefined);
-  if (known()) return known();
+  const known = () => (kept?.key === key && Date.now() < kept.until ? kept : undefined);
+  if (known()) return known().found;
   let timer;
   const late = new Promise((_, fail) => {
     timer = setTimeout(() => fail(new Error("GitHub is too slow")), longest);
@@ -115,8 +115,12 @@ export async function openReports(env, asked, longest = LONGEST) {
     clearTimeout(timer);
   }
   const found = { read: 0, open: [], unread: [] };
-  for (const one of asked) {
-    const { reports, why = reason } = results.get(one) ?? {};
+  // Another request can have read others meanwhile. What either of them knows counts.
+  const others = known()?.reports;
+  const reported = asked.map((one, at) => results.get(one)?.reports ?? others?.[at]);
+  for (const [at, one] of asked.entries()) {
+    const reports = reported[at];
+    const why = results.get(one)?.why ?? reason;
     if (reports) {
       found.read++;
       found.open.push(...reports);
@@ -124,10 +128,8 @@ export async function openReports(env, asked, longest = LONGEST) {
       found.unread.push({ ...one, why });
     }
   }
-  // Another request can have read more meanwhile. One that was slow or failed doesn't replace that.
-  if (known()?.unread.length < found.unread.length) return known();
   found.at = new Date().toISOString();
-  kept = { key, found, until: Date.now() + (found.unread.length ? KEPT_UNREAD : KEPT) };
+  kept = { key, found, reports: reported, until: Date.now() + (found.unread.length ? KEPT_UNREAD : KEPT) };
   return found;
 }
 
@@ -143,35 +145,43 @@ async function readOpen(env, asked, results) {
       for (const one of which) results.set(one, { why });
     }
   };
-  const ready = [];
+  const inTurn = turns(AT_ONCE);
+  // No account and no repository waits for another one, except for a turn.
+  const readOne = (one, installed, token) => attempt([one], async () => {
+    const repository = installed.find(({ id }) => id === one.repo_id);
+    if (!repository) throw new Error("the app isn't installed on this repository");
+    if (repository.private !== false) throw new Error("GitHub only shows advisories of public repositories, and this one is private");
+    const repo = repository.full_name;
+    const listed = await inTurn(() => all(github, `repos/${repo}/security-advisories`, token, (body) => body));
+    const reports = listed.filter(({ state }) => !OVER.includes(state)).map((advisory) => sketch(repo, advisory));
+    results.set(one, { reports });
+  });
   const accounts = Map.groupBy(asked, ({ repo }) => repo.split("/")[0].toLowerCase());
-  for (const [account, which] of accounts) {
-    await attempt(which, async () => {
-      if (!OWNER.test(account)) throw new Error(UNREADABLE);
+  await Promise.all([...accounts].map(([account, which]) => attempt(which, async () => {
+    if (!OWNER.test(account)) throw new Error(UNREADABLE);
+    const { token, installed } = await inTurn(async () => {
       const { token } = await app.advisoryLogin(account);
       // For any other repository, GitHub lists only what is published, as if there were nothing else.
-      const installed = await all(github, "installation/repositories", token, (body) => body?.repositories);
-      for (const one of which) {
-        await attempt([one], async () => {
-          const repository = installed.find(({ id }) => id === one.repo_id);
-          if (!repository) throw new Error("the app isn't installed on this repository");
-          if (repository.private !== false) throw new Error("GitHub only shows advisories of public repositories, and this one is private");
-          ready.push({ one, repo: repository.full_name, token });
-        });
-      }
+      return { token, installed: await all(github, "installation/repositories", token, (body) => body?.repositories) };
     });
-  }
-  const waiting = ready.values();
-  const work = async () => {
-    for (const { one, repo, token } of waiting) {
-      await attempt([one], async () => {
-        const listed = await all(github, `repos/${repo}/security-advisories`, token, (body) => body);
-        const reports = listed.filter(({ state }) => !OVER.includes(state)).map((advisory) => sketch(repo, advisory));
-        results.set(one, { reports });
-      });
+    await Promise.all(which.map((one) => readOne(one, installed, token)));
+  })));
+}
+
+/** Run what it is called with, but at most `most` at once. */
+function turns(most) {
+  const waiting = [];
+  return async (run) => {
+    if (most) most--;
+    else await new Promise((start) => waiting.push(start));
+    try {
+      return await run();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else most++;
     }
   };
-  await Promise.all(Array.from({ length: AT_ONCE }, work));
 }
 
 /** All that the page may know about an open advisory. */

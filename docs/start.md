@@ -392,9 +392,10 @@ To stop it, remove the private repositories from the installation.
 ### Security advisories
 
 guichet can show which security advisories of your repositories aren't published yet: reports in triage,
-and drafts. [The page](page.md#who-is-waiting) and `guichet inbox` list them without what they say. That needs only
-the first three steps. An agent can also ask for everything in them, with a key of its own, which can't do
-anything else. This is optional too.
+and drafts. [The page](page.md#who-is-waiting) and `guichet inbox` list them without what they say, but only for
+repositories that sent you a notification about a report. That needs only the first three steps. An agent
+can also ask for all of them in an account, with everything in them. That takes a key of its own, which
+can't do anything else. This is optional too.
 
 1. On the app's page, under **Permissions & events**, set **Repository security advisories** to
    **Read-only**. Then accept the new permission under **Install App**, in the settings of each

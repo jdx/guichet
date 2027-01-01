@@ -187,6 +187,49 @@ test("one slow repository doesn't hide the reports of the others", async (t) => 
   assert.deepEqual(unread.map(({ repo, why }) => [repo, why]), [["example/slow", "GitHub is too slow"]]);
 });
 
+test("one slow account doesn't hide the reports of another", async (t) => {
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 2 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+  });
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, options) =>
+    String(url).includes("/users/slow-org/") ? new Promise(() => {}) : send(url, options));
+  for (const order of [[0, 1], [1, 0]]) {
+    const repos = [asked("slow-org/gadget", 1), asked("example/widget", 2)];
+    const { open, unread } = await openReports(env, order.map((at) => repos[at]), 1000);
+    assert.deepEqual([open.map(({ repo }) => repo), unread.map(({ repo }) => repo)], [["example/widget"], ["slow-org/gadget"]]);
+  }
+});
+
+test("what two requests have read at the same time is put together", async (t) => {
+  const lists = ["example/gadget", "example/widget"].map((name) => `/repos/${name}/security-advisories`);
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/gadget", { id: 1 }), repository("example/widget", { id: 2 })] },
+    [lists[0]]: [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+    [lists[1]]: [advisory(2, "triage", { ghsa_id: ghsa(2) })],
+  });
+  const send = globalThis.fetch;
+  const seen = [0, 0];
+  // The first time, one of them never answers. The second time, it is the other one.
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    const at = lists.findIndex((list) => String(url).includes(list));
+    return at >= 0 && seen[at]++ === at ? new Promise(() => {}) : send(url, options);
+  });
+  const repos = [asked("example/gadget", 1), asked("example/widget", 2)];
+  const first = openReports(env, repos, 800);
+  while (!seen[0] || !seen[1]) await new Promise((done) => setTimeout(done, 5));
+  const second = openReports(env, repos, 1000);
+  assert.deepEqual((await first).unread.map(({ repo }) => repo), ["example/gadget"]);
+  const { open, unread } = await second;
+  assert.deepEqual([open.map(({ repo }) => repo), unread], [["example/gadget", "example/widget"], []]);
+  assert.deepEqual((await openReports(env, repos)).unread, []);
+});
+
 test("a slow failure doesn't replace what another request has read", async (t) => {
   const list = "/repos/example/widget/security-advisories";
   const { env, requests } = await github(t, {
@@ -208,9 +251,10 @@ test("a slow failure doesn't replace what another request has read", async (t) =
   const good = await openReports(env, repos);
   assert.equal(good.open.length, 1);
   fail(new Error("reset"));
-  assert.deepEqual(await slow, good);
+  const { open, unread } = await slow;
+  assert.deepEqual([open, unread], [good.open, []]);
   const before = requests.length;
-  assert.deepEqual(await openReports(env, repos), good);
+  assert.deepEqual((await openReports(env, repos)).open, good.open);
   assert.equal(requests.length, before);
 });
 
