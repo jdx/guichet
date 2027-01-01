@@ -435,8 +435,11 @@ pub async fn run(
                 let id = runs
                     .workflow_runs
                     .iter()
-                    .find_map(|run| run.repository.as_ref().map(|r| r.id));
-                if id != at.repo_id {
+                    .find_map(|run| run.repository.as_ref().map(|r| r.id))
+                    .or(at.repo_id);
+                // Rows saved before schema 30 have no ID yet. Only a confirmed
+                // change of repository invalidates the previous run details.
+                if at.repo_id.is_some() && id != at.repo_id {
                     look.known = &[];
                 }
                 look.at(runs.workflow_runs).await.map(|found| (id, found))
@@ -654,18 +657,38 @@ pub(crate) mod tests {
         set(6);
         ready(world.store.deploy_changed(repo, time(1))).unwrap();
         assert_eq!(world.look(&Fake::default(), 2).waiting.len(), 1);
+        world.github.set(WAITING, list(&[]));
+        ready(world.store.deploy_changed(repo, time(3))).unwrap();
+        assert!(world.look(&Fake::default(), 4).waiting.is_empty());
+        world.github.pages.borrow_mut().remove(WAITING);
+        ready(world.store.deploy_changed(repo, time(5))).unwrap();
+        assert_eq!(world.look(&Fake::default(), 6).failed.len(), 1);
         ready(
             world
                 .store
-                .update_catalog(&[], &[("me/new".into(), 6)], &[], time(3)),
+                .update_catalog(&[], &[("me/new".into(), 6)], &[], time(7)),
         )
         .unwrap();
         assert!(
-            ready(world.store.deploys(time(3)))
+            ready(world.store.deploys(time(7)))
                 .unwrap()
-                .waiting
+                .failed
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn learning_the_repository_id_preserves_the_wait() {
+        let world = World::new(github(pending(0, user("Me"))));
+        let before = world.look(&Fake::default(), 0);
+        assert_eq!(before.waiting.len(), 1);
+        let mut run = workflow_run(1, "abc", "waiting");
+        run["repository"] = json!({ "id": 6 });
+        run["updated_at"] = json!(time(1));
+        world.github.set(WAITING, list(&[run]));
+        world.github.pages.borrow_mut().remove(PULLS);
+        ready(world.store.deploy_changed("me/widget", time(1))).unwrap();
+        assert_eq!(world.look(&Fake::default(), 2).waiting, before.waiting);
     }
 
     #[test]
