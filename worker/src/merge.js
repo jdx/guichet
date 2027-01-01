@@ -39,7 +39,7 @@ const changed = () => problem(409, "The pull request or stack changed. Reload an
 
 async function github(token, path, method, body) {
   return fetch("https://api.github.com/" + path, {
-    method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15000),
+    method, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(15000),
     headers: {
       "user-agent": "guichet-merge", authorization: "Bearer " + token,
       "content-type": "application/json", "x-github-api-version": "2026-03-10",
