@@ -126,6 +126,52 @@ async function showChecks() {
 }
 showChecks();
 
+// Keep untrusted SVG out of the document. An image can't run scripts or
+// fetch external resources. Leave the source visible on errors or timeout.
+async function diagrams() {
+  const blocks = document.querySelectorAll("#current-report .prose pre > code.language-mermaid");
+  for (const code of [...blocks].slice(0, 6)) {
+    const source = code.textContent.trim();
+    if (source.length > 4096 || !/^(sequenceDiagram|graph|flowchart)\b/.test(source)) continue;
+    let worker;
+    try {
+      worker = new Worker("/diagram.js");
+    } catch {
+      return;
+    }
+    const svg = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 5000);
+      worker.onerror = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
+      worker.onmessage = ({ data }) => {
+        clearTimeout(timer);
+        resolve(data);
+      };
+      worker.postMessage({ source, dark: matchMedia("(prefers-color-scheme: dark)").matches });
+    });
+    worker.terminate();
+    if (!svg) continue;
+    const image = new Image();
+    image.alt = "Mermaid diagram. Expand the source below for text.";
+    image.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    try {
+      await image.decode();
+      const pre = code.parentElement;
+      const details = document.createElement("details");
+      add(details, "summary", "Diagram source");
+      pre.replaceWith(image, details);
+      details.append(pre);
+    } catch {
+      // Invalid image. Keep the original fence.
+    } finally {
+      URL.revokeObjectURL(image.src);
+    }
+  }
+}
+if (window.Worker) diagrams();
+
 // Show the plain patch first. Parse only expanded files and tour stops, one
 // file at a time. A slow grammar must never stall navigation or later files.
 let highlighter;
@@ -193,46 +239,84 @@ function illustrate(file, fold, code) {
   for (const step of steps) step.textContent = "No matching patch line available.";
   if (!code) return;
   const lines = [...code.children];
+  const positions = [];
+  const anchors = new Map();
+  let hunk;
   let oldLine;
   let newLine;
   for (const [index, span] of lines.entries()) {
     const text = span.textContent;
     const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
     if (header) {
+      hunk = index;
       oldLine = Number(header[1]);
       newLine = Number(header[2]);
       continue;
     }
     if (oldLine === undefined) continue;
+
     if (text.startsWith(" ")) {
-      oldLine++;
-      newLine++;
+      positions[index] = { hunk, old: oldLine++, new: newLine++ };
       continue;
     }
     const side = text.startsWith("+") ? "new" : text.startsWith("-") ? "old" : null;
     if (!side) continue;
     const number = side === "new" ? newLine++ : oldLine++;
-    for (const step of steps) {
-      if (step.dataset.side !== side || Number(step.dataset.line) !== number) continue;
-      step.replaceChildren();
-      const excerpt = add(step, "pre");
-      let first = index;
-      let last = index;
+    positions[index] = { hunk, [side]: number };
+    anchors.set(side + number, index);
+  }
+  for (const step of steps) {
+    const { side, line, end } = step.dataset;
+    const index = anchors.get(side + line);
+    if (index === undefined) continue;
+    const span = lines[index];
+    let first = index;
+    let last = index;
+    if (end) {
+      while (positions[last]?.hunk === positions[index].hunk && positions[last][side] !== Number(end)) last++;
+      if (positions[last]?.hunk !== positions[index].hunk) continue;
+    } else {
       while (first > 0 && first > index - 5 && !lines[first - 1].classList.contains("hunk")) first--;
       while (last + 1 < lines.length && last < index + 5 && !lines[last + 1].classList.contains("hunk")) last++;
-      for (let i = first; i <= last; i++) {
-        const copy = lines[i].cloneNode(true);
-        if (!excerpts.has(lines[i])) excerpts.set(lines[i], []);
-        excerpts.get(lines[i]).push(copy);
-        if (i === index) copy.classList.add("focus-line");
-        excerpt.append(copy);
-      }
-      add(step, "button", "See in full diff").onclick = () => {
-        fold.open = true;
-        fold.querySelector("summary").focus({ preventScroll: true });
-        span.scrollIntoView({ block: "center" });
-      };
     }
+    step.replaceChildren();
+    const excerpt = add(step, "pre");
+    for (let i = first; i <= last; i++) {
+      const number = positions[i]?.[side];
+      if (end && number === undefined) continue;
+      const copy = lines[i].cloneNode(true);
+      if (number !== undefined) copy.dataset.number = number;
+      if (!excerpts.has(lines[i])) excerpts.set(lines[i], []);
+      excerpts.get(lines[i]).push(copy);
+      if (i === index) copy.classList.add("focus-line");
+      excerpt.append(copy);
+    }
+    const notes = step.parentElement.querySelectorAll(".annotation");
+    notes.forEach((note, n) => {
+      const button = note.querySelector("button");
+      const { start, end } = note.dataset;
+      const marked = [...excerpt.children].filter((row) => {
+        const at = Number(row.dataset.number);
+        return at >= Number(start) && at <= Number(end);
+      });
+      if (!marked.length) return;
+      const row = marked[0];
+      row.dataset.notes = [row.dataset.notes, n + 1].filter(Boolean).join(",");
+      button.disabled = false;
+      const focus = () => {
+        for (const line of excerpt.children) line.classList.toggle("annotated", marked.includes(line));
+      };
+      button.onfocus = button.onmouseenter = focus;
+      button.onclick = () => {
+        focus();
+        row.scrollIntoView({ block: "nearest" });
+      };
+    });
+    add(step, "button", "See in full diff").onclick = () => {
+      fold.open = true;
+      fold.querySelector("summary").focus({ preventScroll: true });
+      span.scrollIntoView({ block: "center" });
+    };
   }
 }
 
@@ -270,7 +354,7 @@ async function load() {
       const path = file.previous_filename ? file.previous_filename + " → " + file.filename : file.filename;
       const summary = add(fold, "summary", path);
       add(summary, "span", " · " + file.status + "  +" + file.additions + " −" + file.deletions).className = "meta";
-      fold.open = files.childElementCount === 1;
+      fold.open = files.childElementCount === 1 && !/(?:^|\/)(?:[^/]+\.lock|(?:pnpm|aube)-lock\.yaml|package-lock\.json)$/.test(file.filename);
       if (!file.patch) {
         illustrate(file, fold);
         add(fold, "p", "GitHub supplied no text patch for this file.");

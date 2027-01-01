@@ -28,3 +28,6 @@ aube install --frozen-lockfile --ignore-scripts
   done
   cat src/syntax.js
 } >build/syntax.txt
+
+# The diagram renderer runs only in a browser worker on reports with Mermaid fences.
+node_modules/.bin/esbuild src/diagram.js --bundle --minify --outfile=build/diagram.txt

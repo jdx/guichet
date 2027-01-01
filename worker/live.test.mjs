@@ -43,7 +43,7 @@ async function visit(t, items, size) {
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, async () => ({
-        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", walkthrough: world.steps ?? [
+        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", ...world.report, walkthrough: world.steps ?? [
           { file: "<img>", side: "new", line: 11, symbol: "render", why: "Escape HTML", test: "Browser" },
           { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
           { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
@@ -51,8 +51,8 @@ async function visit(t, items, size) {
         pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
     }
-    if (request.url === "/syntax.js") {
-      return new Response(await readFile(new URL("build/syntax.txt", import.meta.url)), { headers: { "content-type": "text/javascript" } });
+    if (request.url === "/syntax.js" || request.url === "/diagram.js") {
+      return new Response(await readFile(new URL("build" + request.url.replace(".js", ".txt"), import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/sync") {
       if (world.down) return new Response("offline", { status: 503 });
@@ -298,6 +298,32 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
     await run('document.querySelector("#saved-views button").click()');
     await tab.until('!document.querySelector("#saved-views a")');
+  });
+
+  test("Ship renders Markdown, diagrams and notes against a single side of the reviewed hunk", async (t) => {
+    const world = await visit(t, [], { script: "" });
+    const { run, until } = world.tab;
+    world.report = { markdown: true, overview: "**Change** <script>bad()</script> [x](javascript:alert(1)) ![a](https://example.org/a)\n\n```mermaid\nsequenceDiagram\nA->>B: Hello\n```" };
+    const step = { file: "Cargo.lock", side: "new", line: 2, end: 4, symbol: "tag", why: "Keep text", test: "Browser" };
+    world.steps = [
+      { ...step, annotations: [{ start: 3, end: 4, body: "Read `both` lines" }] },
+      { ...step, end: 6 },
+    ];
+    world.diff = () => Response.json({
+      head: "abcdef123", base: "base1", total: 3, files: [
+        { filename: "Cargo.lock", status: "modified", additions: 3, deletions: 1, patch: "@@ -2,2 +2,3 @@\n+first\n context\n-old\n+last\n@@ -5 +6 @@\n+later" },
+      ],
+    });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!!document.querySelector(".overview img[src^=blob]")');
+    assert.equal(await run('document.querySelector(".overview strong").textContent'), "Change");
+    assert.equal(await run('document.querySelector(".overview script, .overview a[href^=javascript], .overview img[src^=http]")'), null);
+    assert.equal(await run('document.querySelector(".diff details").open'), false);
+    assert.equal(await run('document.querySelector(".excerpt pre").textContent'), "+first\n context\n+last\n");
+    assert.match(await run('document.querySelector(".tour li:last-child .excerpt").textContent'), /No matching/);
+    assert.equal(await run('document.querySelector(".annotation code").textContent'), "both");
+    await run('document.querySelector(".annotation button").click()');
+    assert.deepEqual(await run('[...document.querySelectorAll(".annotated")].map(row => row.dataset.number)'), ["3", "4"]);
   });
 
   test("Ship colors both sides of a hunk and tour excerpts without changing patch text", async (t) => {

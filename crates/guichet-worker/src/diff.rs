@@ -192,6 +192,19 @@ pub async fn submit(
         bail!("fill in all required report sections");
     }
     for step in &report.walkthrough {
+        let end = step.end.unwrap_or(step.line);
+        if end < step.line || end.get() - step.line.get() >= 80 {
+            bail!("a walkthrough excerpt must cover 1 to 80 lines");
+        }
+        for note in &step.annotations {
+            if note.start < step.line
+                || note.end < note.start
+                || note.end > end
+                || note.body.trim().is_empty()
+            {
+                bail!("each annotation needs text and a range inside the excerpt");
+            }
+        }
         if [&step.file, &step.symbol, &step.why, &step.test]
             .iter()
             .any(|s| s.trim().is_empty())
