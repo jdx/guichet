@@ -21,7 +21,8 @@ test("checking repository access cannot look like an empty inbox", () => {
   assert.equal(inbox(row({ failures: null }), "UTC", {}, NOW).failures, null);
   assert.equal(inbox(row({ failures: [] }), "UTC", {}, NOW).failures.count, 0);
   const failed = html(row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW }] }));
-  assert.match(part(failed, "failure-123"), /class="inspect"/);
+  assert.match(part(failed, "failure-123"), /href="https:\/\/github\.com\/example\/widget\/actions\/runs\/123\/attempts\/1">Build<\/a><span class="meta">example\/widget · main · just now<\/span>/);
+  assert.doesNotMatch(failed, /id="detail"|class="inspect"|\/preview\/report/);
   assert.doesNotMatch(headline(page), /Nothing needs you/);
 });
 
@@ -213,7 +214,7 @@ test("what guichet can't see is said, and has no button", () => {
   const page = html(STATES.blind);
   assert.equal(headline(page), "Nothing needs you that guichet can see");
   const reports = part(page, "reports");
-  assert.match(text(reports), /Security reports\|.*can't see which of 13 are still open.*example\/lathe\| \(12\), \|example\/widget\| \(1\).*newest 2 days ago/);
+  assert.match(text(reports), /can't see which of 13 are still open\|.*Security reports\|.*example\/lathe\| \(12\), \|example\/widget\| \(1\).*newest 2 days ago/);
   assert.doesNotMatch(reports, /<button|<form/);
   assert.match(page, /1 that guichet can't look into.*private\/issues\/4">Something private<.*it is private, and the app isn&#39;t installed there/);
   // They come first.
@@ -226,7 +227,7 @@ test("open security reports are listed without what they say", () => {
   const page = html(STATES.reports);
   assert.equal(headline(page), "4 open security reports");
   assert.deepEqual([...page.matchAll(/id="report-GHSA-aaaa-bbbb-000(\d)"/g)].map((m) => m[1]), ["4", "3", "2", "1"]);
-  assert.match(text(part(page, "report-GHSA-aaaa-bbbb-0004")), /Severity critical, in triage.*Security report in example\/widget.*open for 4 days/);
+  assert.match(text(part(page, "report-GHSA-aaaa-bbbb-0004")), /Security report in example\/widget\|.*Severity critical, in triage.*open for 4 days/);
   assert.match(part(page, "report-GHSA-aaaa-bbbb-0002"), /No severity yet, in triage/);
   assert.match(part(page, "report-GHSA-aaaa-bbbb-0001"), /href="https:\/\/github.com\/example\/widget\/security\/advisories\/GHSA-aaaa-bbbb-0001"/);
   // Only the one that couldn't be read is still counted, with the reason.
@@ -361,7 +362,6 @@ test("what merges by itself stays behind the line, with the reason", () => {
   const one = page([itself(1)]);
   assert.equal(headline(one), "Nothing needs you");
   assert.match(text(one), /1 other pull request of yours, merging by itself.*#1 · 1 check still running · it merges by itself, because auto-merge is on/);
-  assert.match(one, /data-status="Merges by itself"/);
   assert.match(text(page([itself(1), itself(2)])), /2 other pull requests of yours, merging by themselves/);
   const unready = pull(3, { state: "settled", why: ["made up"] });
   assert.match(text(page([itself(1), unready])), /2 other pull requests of yours, not ready yet, or merging by itself/);

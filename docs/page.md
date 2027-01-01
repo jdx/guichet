@@ -315,7 +315,7 @@ Ship has no passkey controls.
 
 ## Repository activity
 
-Select **Repository activity** or open `/activity` after signing in. This page
+Select **Activity** in the navigation bar or open `/activity` after signing in. This page
 lists recently updated public issues and discussions from the GitHub App's
 [repository feeds](start.md#repository-feeds), even when they never sent you
 a notification. It shows how many repositories are included and warns about
@@ -369,7 +369,7 @@ keeps the filters. Select **Apply** to see the latest matches again.
 
 ## Feed sync
 
-Select **Feed sync** on the inbox or open `/sync` after signing in. The page
+Select **Sync** in the navigation bar or open `/sync` after signing in. The page
 refreshes every minute while visible and shows progress since opening.
 Use **Pause** to hold the snapshot or **Refresh** to reload immediately. It reads D1 without calling GitHub. All times are UTC.
 

@@ -125,7 +125,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   now = await status();
   assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
   const html = await (await fetch(`${signedIn}/`)).text();
-  assert.match(html, /Never answered<\/span><a class="title" href="[^"]+issues\/80">Example 80 [^<]+<\/a>.*#80 · someone, .*<q class="said">It &#60;fails&#62; since today<\/q>/);
+  assert.match(html, /<a class="title" href="[^"]+issues\/80">Example 80 [^<]+<\/a><span class="meta"><span class="kind">Never answered<\/span> · [^<]*#80 · someone, .*<q class="said">It &#60;fails&#62; since today<\/q>/);
   // The search has found the repository, and the next check looks there.
   const deployment = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout);
   assert.equal(await check(), 200);
@@ -146,7 +146,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   ({ deployments, doubt } = await deployment());
   assert.deepEqual([doubt, deployments.count], [null, 0]);
   // It is old, so one look is enough.
-  const isReady = /1 ready to merge<.*quiet\/9"><span class="check-badge passed".*1\/1<\/span> Quiet.*quiet\/pull\/9" target="_blank".*\+41 −9/;
+  const isReady = /1 ready to merge<.*quiet\/9">Quiet.*?\+41 −9.*?<span class="check-badge passed".*?1\/1<\/span>.*?quiet\/pull\/9" target="_blank"/;
   assert.match(html, isReady);
   // After a change, it takes a moment.
   const pull = github.pages["/repos/example/quiet/pulls/9"];
@@ -530,7 +530,7 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
   /** Title and address of each row on the page, in its order. */
   const onPage = (html) =>
-    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">(?:<span class="layer">[^<]*<\/span> )?([^<]*)<\/a>(?:<a class="github" href="([^"]*)")?/g)]
+    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)<\/a>(?:(?:(?!<\/li>|<div class="row).)*?<a class="github" href="([^"]*)")?/g)]
       .map(([, link, title, github]) => `${unescape(title)} ${unescape(github ?? link)}`);
   /** The same of what the command printed. */
   const printed = (stdout) =>
@@ -634,8 +634,7 @@ test("the buttons work in a browser", { skip: !url || noBrowser }, async (t) => 
 test("the sample report fills its own page and simulates a new push", { skip: !url || noBrowser }, async (t) => {
   const browser = await open(program);
   t.after(() => browser.close());
-  const { run, until } = await browser.tab(signedIn, { width: 1440 });
-  await run(`document.querySelector('[href="/preview/report"]').click()`);
+  const { run, until } = await browser.tab(`${signedIn}/preview/report`, { width: 1440 });
   await until('document.querySelector("#push")?.hidden === false');
   assert.equal(await run('document.querySelector("main").offsetWidth'), await run("document.documentElement.clientWidth"));
   assert.equal(await run('document.querySelector("dialog, form")'), null);
