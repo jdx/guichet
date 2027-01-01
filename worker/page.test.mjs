@@ -600,6 +600,96 @@ test("favicon indicators distinguish inbox items and pull requests ready to ship
   assert.equal(faviconHref(null), "/favicon.svg");
 });
 
+test("open work is partitioned once even without a notification", () => {
+  const issue = { title: "Plan", kind: "issue", author: "example", updated: at(NOW), linked: [] };
+  const draft = { ...issue, kind: "pr", draft: true, author: "visitor", linked: ["example/widget#1"] };
+  const snapshot = { owner: "example", checked: NOW, rows: {
+    "example/widget#1": issue,
+    "example/widget#2": draft,
+    "example/widget#3": { ...issue, reminder: "2099-04-12" },
+    "example/widget#4": { ...issue, updated: at(NOW - 8 * 86400) },
+    "example/widget#5": { ...issue, reminder: "2020-01-01" },
+    "example/widget#6": issue,
+    "example/widget#7": issue,
+  } };
+  const work = [6, 7].map((n) => ({
+    name: `example/widget#${n}`, by: { agent: "helper" }, since: at(NOW - (n === 6 ? 10 : 90000)),
+  }));
+  const input = row({ inventory: snapshot, work });
+  const result = data(input).inventory;
+  assert.deepEqual(result, JSON.parse(JSON.stringify(inbox(input, "UTC", {}, NOW).inventory)));
+  assert.deepEqual([result.total, result.issues, result.pulls], [7, 6, 1]);
+  assert.deepEqual(result.groups.map((g) => g.count), [3, 1, 2, 0, 1]);
+  assert.match(result.groups[1].rows[0].meta, /Draft · visitor · No next action/);
+  assert.equal(new Set(result.groups.flatMap((g) => g.rows.map((r) => r.name))).size, 7);
+  for (const change of [{ failed: 1 }, { checked: NOW - 901 }]) {
+    const page = data(row({ inventory: { ...snapshot, ...change } }));
+    assert.equal(page.sure, false);
+    assert.equal(page.inventory.complete, false);
+    assert.equal(page.inventory.total, 7);
+    assert.match(page.headline, /can.t say if anything needs you · 7 open in public projects/);
+    assert.ok(page.doubt.reasons.includes(page.inventory.warning));
+  }
+});
+
+test("open inventory warns about disagreements and leaves auto-merge folded", () => {
+  const rows = { "example/widget#9": { kind: "pr", linked: [], updated: at(NOW), title: "Fix" } };
+  const seen = data(row({
+    inventory: { owner: "example", checked: NOW, rows },
+    pulls: pulls({ rest: [pull(9, { merges_itself: true })], ready: [pull(10)] }),
+    waiting: waiting([item(11, { private: true })]),
+  }));
+  assert.deepEqual(seen.inventory.missing, ["example/widget#10"]);
+  assert.equal(seen.inventory.complete, false);
+  assert.equal(seen.inventory.groups[3].rows[0].why, "Auto-merge");
+  assert.equal(seen.ready.count, 1);
+});
+
+test("inventory keeps parked and release status and checks repository names literally", () => {
+  const pr = { kind: "pr", linked: [], updated: at(NOW), title: "Fix" };
+  const seen = data(row({
+    inventory: { owner: "example", checked: NOW, rows: { "example/widget#1": pr, "example/widget#2": pr } },
+    pulls: pulls({ ready: [pull(1, { release: true })], parked: [pull(2, { parked: at(NOW) })] }),
+    waiting: waiting([item(3, { repo: "example/discussions" }), item(4, { path: "discussions" })]),
+  }));
+  assert.deepEqual(seen.inventory.missing, ["example/discussions#3"]);
+  assert.match(seen.inventory.groups[0].rows[0].meta, /Release · Ready to merge/);
+  assert.match(seen.inventory.groups[3].rows[0].why, /Parked · ready/);
+  assert.equal(seen.ready.count, 0);
+});
+
+test("recent agent activity keeps an old claim current and explains the wait", () => {
+  const name = "example/widget#7";
+  const work = [{ name, by: { agent: "helper" }, since: at(NOW - 90000), activity: NOW, waiting: "review" }];
+  const inventory = { owner: "example", checked: NOW, rows: { [name]: {
+    title: "Work", kind: "issue", updated: at(NOW), linked: [],
+  } } };
+  assert.equal(data(row({ work, inventory })).inventory.groups[3].rows[0].why, "helper · waiting for review");
+  work[0].activity -= 14400;
+  assert.match(data(row({ work, inventory })).inventory.groups[0].rows[0].why, /stale claim/);
+});
+
+test("ignored open work stays counted without stale reminders", () => {
+  const old = { title: "Plan", kind: "issue", linked: [], updated: at(NOW - 9 * 86400) };
+  const inventory = { owner: "example", checked: NOW, rows: {
+    "example/widget#1": old,
+    "example/gadget#2": old,
+    "example/gadget#3": { ...old, kind: "pr" },
+  } };
+  const seen = data(row({
+    inventory,
+    waiting: waiting([], {
+      ignored: [item(1, { repo: "Example/Widget" })],
+      ignored_repositories: [{ repo: "Example/Gadget", repo_id: 5 }],
+    }),
+    pulls: pulls({ ready: [pull(3, { repo: "Example/Gadget" })] }),
+  }));
+  assert.equal(seen.inventory.total, 3);
+  assert.deepEqual(seen.inventory.missing, []);
+  assert.deepEqual(seen.inventory.groups[0].rows.map((r) => r.name), ["example/gadget#3"]);
+  assert.deepEqual(seen.inventory.groups[3].rows.map((r) => r.why), ["Ignored", "Repository ignored"]);
+});
+
 test("provider settings fail closed and never reuse an existing key", async () => {
   const { providers, incident } = await import("./src/providers.js");
   const key = "a".repeat(64);

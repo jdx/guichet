@@ -582,6 +582,7 @@ async fn scheduled(host: &Host, store: &Store, standalone: bool) -> Result<()> {
         }
     }
     let sync = crate::feed::sync(&needed_app(host)?, store, clock()).await;
+    crate::inventory::refresh(&needed_app(host)?, store, clock()).await?;
     if standalone {
         let github = Lookups::new(Login::user(host), Some(needed_app(host)?), clock());
         event::workflows::refresh(&github, store, clock).await?;

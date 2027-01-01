@@ -10,6 +10,7 @@
 
 import { BRAND_MARK, faviconHref } from "./brand.js";
 import { deploymentSite } from "./deployments.js";
+import { inventory } from "./inventory.js";
 import { STYLE } from "./style.js";
 
 const NOTIFICATIONS = "https://github.com/notifications";
@@ -389,7 +390,7 @@ export function view(row, now, timeZone, settings = {}) {
   const approvals = approvalPage(settings.APPROVALS);
   const missed = doubts(row, now);
   const unsure = [...missed, ...holes(row, now)];
-  const sure = !unsure.length;
+
   const { items: listed = [], behind = 0, unseen = [], security = [], ignored = [], ignored_repositories = [] } = row.waiting ?? {};
   // Without an answer about them, nothing is known about any.
   const { open: reported = [], unread = security, read = 0, at: readAt } = row.advisories ?? {};
@@ -434,6 +435,11 @@ export function view(row, now, timeZone, settings = {}) {
   const isEmpty = !lists.incidents.count && !lists.failures.count && !lists.deployments.count && !lists.security.count && !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
   const { facts, overdue } = proof(row, now, time, releases, others);
   if (read) facts.push({ text: `guichet read the security reports of ${count(read, "repository", "repositories")} ${ago(seconds(readAt), now)}. It only looks where a notification about one came from`, bad: false });
+  const open = row.inventory === undefined ? null : inventory(row.inventory, {
+    replies: lists.waiting.rows, work, states: row.pulls, ignored, ignoredRepositories: ignored_repositories,
+  }, now);
+  if (open?.warning) unsure.push(open.warning);
+  const sure = !unsure.length;
   const said = { sure, blind: unseen.length + unread.length > 0, ...lists };
   const parkedFold = parked.length
     ? {
@@ -445,7 +451,9 @@ export function view(row, now, timeZone, settings = {}) {
   return {
     at: new Date(now * 1000).toISOString(),
     time: time(now * 1000),
-    headline: headline(said),
+    inventory: open,
+    inventory_unavailable: row.inventory_unavailable,
+    headline: open?.total ? `${isEmpty && sure ? "" : headline(said) + " · "}${open.total} open in public projects` : headline(said),
     hasIncidents: Boolean(row.has_incidents),
     state: sure
       ? `Nothing missed, ${ago(row.last_check, now)}`

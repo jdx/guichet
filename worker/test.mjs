@@ -137,7 +137,10 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   // The search has found the repository, and the next check looks there.
   const deployment = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout);
   assert.equal(await check(), 200);
-  let { deployments, doubt } = await deployment();
+  const initialInbox = await deployment();
+  assert.equal(initialInbox.inventory, null);
+  assert.match(initialInbox.inventory_unavailable, /GitHub App/);
+  let { deployments, doubt } = initialInbox;
   assert.deepEqual([doubt, deployments.count, deployments.rows[0].url, deployments.rows[0].pull.number], [null, 1, waits.html_url, 8]);
   assert.match((await guichet("one", "inbox")).stdout, /deploy wants to deploy to live\n.*#8 Quiet deploy.*\n.*\n {4}Approve: https:\/\/github\.com\/example\/quiet\/actions\/runs\/501\n/);
   // GitHub doesn't show it anymore, and then it is approved.

@@ -60,7 +60,7 @@ function routeFromLocation() {
     if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
     if (/^(agents|work|claim-.+)$/.test(fragment)) return { view: "agents", search: "" };
     if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return { view: "settings", search: "" };
-    if (/^(inbox|incidents|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
+    if (/^(inbox|incidents|inventory|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
   }
   if (path === "/ship") return { view: "ship", search: "" };
   if (path === "/agents") return { view: "agents", search: "" };
@@ -77,7 +77,7 @@ function rowText(item) {
 
 function matchesFilter(item, query, selectedRepo) {
   if (selectedRepo) {
-    const repo = item.repo ?? repoOf(item.name);
+    const repo = (item.repo ?? repoOf(item.name)).toLowerCase();
     if (repo !== selectedRepo) return false;
   }
   if (!query) return true;
@@ -101,15 +101,21 @@ function stackPositions(rows) {
 function countRepos(items) {
   const map = new Map();
   for (const item of items) {
-    const repo = item.repo ?? repoOf(item.name);
+    const repo = (item.repo ?? repoOf(item.name)).toLowerCase();
     if (!repo) continue;
     map.set(repo, (map.get(repo) ?? 0) + 1);
   }
   return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+const inventoryFold = (label) => `inventory-${label.replaceAll(" ", "-")}`;
+
 function findFoldForKey(data, key) {
   if (!data || !key) return null;
+  if (key.startsWith("inventory-")) {
+    const group = data.inventory?.groups.find((g) => g.rows.some((r) => `inventory-${r.name}` === key));
+    return group ? inventoryFold(group.label) : null;
+  }
   const check = (id, rows, initialCount, keyOf) => {
     const idx = (rows ?? []).findIndex((r) => keyOf(r) === key);
     if (idx < 0) return null;
@@ -221,11 +227,15 @@ function App({ initial }) {
   }, []);
 
   /** Keep a focused row rendered if an incoming snapshot would push it behind a collapsed fold. */
-  const keepFocusedRowVisible = useCallback((nextData) => {
-    if (filteringRef.current) return;
+  const keepFocusedRowVisible = useCallback((nextData, dismissedKey, fallbackKey) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
     if (!active?.id) return;
-    const fold = findFoldForKey(nextData, active.id);
+    const key = active.id === dismissedKey && fallbackKey ? fallbackKey : active.id;
+    const fold = findFoldForKey(nextData, key);
+    if (active.id.startsWith("inventory-")) {
+      focusAfterRef.current = { key: active.id, inventory: true };
+    }
+    if (filteringRef.current) return;
     if (fold === "rest") setRestOpen(true);
     else if (fold && fold !== "visible") setExpandedFolds((prev) => (prev[fold] ? prev : { ...prev, [fold]: true }));
   }, []);
@@ -252,7 +262,8 @@ function App({ initial }) {
       const active = document.activeElement;
       if (!active || active === document.body) {
         const target = nextFocus.key ? document.getElementById(nextFocus.key) : null;
-        const focusable = target?.querySelector("button, a.title") ?? document.querySelector(".toast-undo") ?? document.querySelector("a.title");
+        const focusable = target?.querySelector("button, a.title") ??
+          (nextFocus.inventory ? filterRef.current : document.querySelector(".toast-undo") ?? document.querySelector("a.title"));
         focusable?.focus({ preventScroll: true });
       }
     }
@@ -453,7 +464,7 @@ function App({ initial }) {
     if (fragment === "rest") setRestOpen(true);
     const moreMatch = /^more-(.+)$/.exec(fragment);
     if (moreMatch) setExpandedFolds((prev) => ({ ...prev, [moreMatch[1]]: true }));
-    if (/^(pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
+    if (/^(inventory-.+#|pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
       setSelectedKey(fragment, null);
       if (expandBookmarkFold(fragment, dataRef.current)) {
         pendingBookmarkRef.current = null;
@@ -569,6 +580,7 @@ function App({ initial }) {
           if (s.dashboardActive) {
             captureAnchor(false);
             focusAfterRef.current = dismissedKey ? { key: fallbackKey } : null;
+            keepFocusedRowVisible(next, dismissedKey, fallbackKey);
           }
           setData(next);
           setStale(false);
@@ -605,7 +617,7 @@ function App({ initial }) {
         }
       }
     });
-  }, [captureAnchor, resetAging, resume, runUpdate, scheduleUpdate, showToast]);
+  }, [captureAnchor, keepFocusedRowVisible, resetAging, resume, runUpdate, scheduleUpdate, showToast]);
 
   const onDone = useCallback((item) => {
     mutate(
@@ -690,6 +702,7 @@ function App({ initial }) {
         ...(data.failures?.rows ?? []),
         ...(data.security?.rows ?? []),
         ...(data.waiting?.rows ?? []),
+        ...(data.inventory?.groups.flatMap((g) => g.rows) ?? []),
       ]);
     }
     if (view === "ship") {
@@ -723,6 +736,7 @@ function App({ initial }) {
       deployments: f(data.deployments?.rows),
       failures: f(data.failures?.rows),
       security: f(data.security?.rows),
+      inventory: data.inventory?.groups.map((group) => ({ ...group, rows: f(group.rows) })),
       waiting: f(data.waiting?.rows),
       ready: f(data.ready?.rows),
       ci: f(data.ci?.rows),
@@ -752,6 +766,12 @@ function App({ initial }) {
       }
       for (const it of slice("waiting", filtered.waiting, 6)) {
         items.push({ key: `w${it.id}`, url: it.url, type: "waiting", item: it });
+      }
+      for (const group of filtered.inventory ?? []) {
+        if (!filtering && !expandedFolds[inventoryFold(group.label)]) continue;
+        for (const it of group.rows) {
+          items.push({ key: `inventory-${it.name}`, url: it.url, type: "inventory", item: it });
+        }
       }
     } else if (view === "ship") {
       for (const it of slice("ready", filtered.ready, 7)) {
@@ -796,9 +816,10 @@ function App({ initial }) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     const inInput = event.target instanceof HTMLElement && event.target.matches("input, textarea, select");
     if (event.key === "Escape") {
+      if (filtering && event.target instanceof HTMLElement && event.target.closest(".row[id^=inventory-]")) filterRef.current?.focus();
       if (query) {
         setQuery("");
-        filterRef.current?.blur();
+        if (inInput) filterRef.current?.blur();
       } else if (selectedRepo) {
         setSelectedRepo("");
       } else if (inInput) {
@@ -1099,7 +1120,36 @@ function App({ initial }) {
                 />
               </Section>
             )}
-            {!hasInboxItems && (
+            {data.inventory_unavailable && <p class="meta">{data.inventory_unavailable}</p>}
+            {data.inventory && (
+              <section id="inventory">
+                <h2>{data.inventory.text}</h2>
+                <p class="meta"><a href="/ship">{data.ready.count} ready · {data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
+                {filtered.inventory.map(({ label, rows }) => {
+                  const id = inventoryFold(label);
+                  const open = filtering ? rows.length > 0 : Boolean(expandedFolds[id]);
+                  return (
+                    <div key={id} id={id}>
+                      <button class="fold-btn" type="button" disabled={filtering || !rows.length}
+                        aria-expanded={open} onClick={() => toggleFold(id)}>
+                        {open ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+                        <span>{label} ({rows.length})</span>
+                      </button>
+                      {open && rows.map((item) => {
+                        const key = `inventory-${item.name}`;
+                        return (
+                          <div class={selectedKey === key ? "row selected" : "row"} key={key} id={key}>
+                            <a class="title" href={item.url}>{item.title}</a>
+                            <span class="meta">{item.meta}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+            {!hasInboxItems && !filtered.inventory?.some((group) => group.rows.length) && (
               <p class="empty" id={filtering ? "no-results" : undefined}>
                 {filtering
                   ? "No matches in this view."
