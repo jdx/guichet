@@ -790,11 +790,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("withdrawn incidents leave the inbox but remain in history", async (t) => {
-    const world = await visit(t, []);
+    const world = await visit(t, [item(1), item(2, { repo: "example/gadget" })]);
     const { run, until } = world.tab;
     const incident = { item: 1, resource: "oak", kind: "disk-pressure", external_id: "disk/1", provider: "fleet", title: "Low disk space", updated: NOW };
     world.incidents = [incident];
     await until('document.querySelector("#incident-1 .title")?.textContent === "Low disk space"');
+    await run(`document.querySelector('.repo-pills button[title="example/gadget"]').click()`);
+    assert.equal(await run('document.querySelectorAll(".wait").length'), 1);
+    assert.equal(await run('document.querySelector("#incident-1 .title")?.textContent'), "Low disk space");
+    const search = (q) => run(`{ const input = document.getElementById("filter"); input.value = ${JSON.stringify(q)}; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    await search("unrelated");
+    assert.equal(await run('document.getElementById("incident-1")'), null);
+    await search("disk");
+    await until('!!document.getElementById("incident-1")');
+    await search("");
     world.incidents = [];
     world.history = [{ ...incident, event: 2, received: NOW, state: "cancelled", title: "Space recovered" }];
     await until('!document.getElementById("s-incidents")');

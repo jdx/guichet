@@ -701,7 +701,8 @@ function App({ initial }) {
     if (!data) return null;
     const f = (rows) => (rows ?? []).filter((item) => matchesFilter(item, q, selectedRepo));
     return {
-      incidents: f(data.incidents?.rows),
+      // Standalone incidents belong to a resource, independent of the selected repository.
+      incidents: (data.incidents?.rows ?? []).filter((item) => matchesFilter(item, q, "")),
       deployments: f(data.deployments?.rows),
       failures: f(data.failures?.rows),
       security: f(data.security?.rows),
