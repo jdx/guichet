@@ -145,7 +145,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   ({ deployments, doubt } = await deployment());
   assert.deepEqual([doubt, deployments.count], [null, 0]);
   // It is old, so one look is enough.
-  const isReady = /1 ready to merge<.*quiet\/9">Quiet.*quiet\/pull\/9" target="_blank".*\+41 −9/;
+  const isReady = /1 ready to merge<.*quiet\/9"><span class="check-badge passed".*1\/1<\/span> Quiet.*quiet\/pull\/9" target="_blank".*\+41 −9/;
   assert.match(html, isReady);
   // After a change, it takes a moment.
   const pull = github.pages["/repos/example/quiet/pulls/9"];
