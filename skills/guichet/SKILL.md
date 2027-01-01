@@ -1,6 +1,6 @@
 ---
 name: guichet
-description: Claim a GitHub issue, pull request or discussion before working on it, read a whole issue or discussion, read a pull request's checks, reviews and comments, wait until they are finished, watch it until it needs something, and see who is waiting for the user on GitHub, with the direct link to whatever the user has to approve. Use before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need to read an issue or a discussion, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, when a pull request or a deployment waits for the user's approval, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
+description: Claim a GitHub issue, pull request or discussion before working on it, read a whole issue or discussion, read a pull request's checks, reviews and comments, wait until they are finished, watch it until it needs something, and see who is waiting for the user on GitHub, with the direct link to whatever the user has to approve. Use to monitor public GitHub Actions runs and releases, before starting work on a GitHub link, when the work is finished or given up, when someone else already has it, when you need to read an issue or a discussion, when you need the state, checks, findings or comments of a pull request, when you have to wait for its CI or reviews, when a pull request or a deployment waits for the user's approval, and when the user asks about their GitHub inbox, what needs them, what other agents work on, or whether a notification was missed.
 ---
 
 # guichet
@@ -429,3 +429,22 @@ The scheduled check can also do that refresh.
 
 guichet needs the network. If a sandbox blocks it, ask to run the command outside. Don't
 read or print the files in guichet's configuration directory: one of them is a token.
+
+## Monitor a public GitHub Actions run
+
+Use `guichet run https://github.com/example/widget/actions/runs/42` for one
+snapshot or add `--wait --timeout 2h` in the background. Readers share each
+lookup for 30 seconds. After a rerun request add `--attempt 2` (or the next
+attempt number) to avoid stopping on the previous result. Use `--json` for
+one object per change. Read `run.status`, `run.attempt` and `run.conclusion`.
+Exit 0 includes failure, cancellation, GitHub timeout and waiting. Local
+timeout (default 30m) and read errors exit 1.
+
+At a waiting state give the user the approval link if known, otherwise the
+run URL. A timer or protection rule can also cause a wait. Never assume the
+user can approve. Resume after approval. This command only reads public runs.
+
+For release workflows add `--release TAG` with the exact expected tag. Only
+a non-null `published_at` confirms the public GitHub Release for that tag.
+It cannot identify which run published it. Report the workflow result
+separately, even on success. If publication is unconfirmed, say so.

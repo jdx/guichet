@@ -235,9 +235,10 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   github.pages[path].node_id = "PR_other";
   assert.match(await ship(), /No agent report yet/);
   assert.equal((await fetch(url + "/report", { method: "POST", body: "{}" })).status, 401);
-  const guichet = (...args) =>
+  const guichet = (...args) => cliResult("pr", "https://github.com/Example/widget/pull/7", ...args);
+  const cliResult = (...args) =>
     new Promise((done) => {
-      execFile(program, ["pr", "https://github.com/Example/widget/pull/7", ...args], { env }, (error, stdout, stderr) =>
+      execFile(program, args, { env }, (error, stdout, stderr) =>
         done({ code: error?.code ?? 0, stdout, stderr }),
       );
     });
@@ -248,6 +249,31 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     github.requests = [];
   };
   const asked = () => github.requests.map(({ method, path, authorization }) => `${method} ${path} ${authorization}`);
+  const runPath = "/repos/example/widget/actions/runs/7";
+  github.pages[runPath] = "https://api.github.com/repositories/77/actions/runs/7";
+  github.pages["/repositories/77/actions/runs/7"] = {
+    id: 7, run_attempt: 1, status: "completed", conclusion: "success",
+    repository: { id: 77, full_name: "example/renamed", private: false, visibility: "public" },
+  };
+  github.requests = [];
+  const monitor = (...args) => cliResult("run", "https://github.com/example/widget/actions/runs/7", "--wait", ...args);
+  const snapshot = await monitor("--json", "--release", "v1");
+  assert.equal(snapshot.code, 0, snapshot.stderr);
+  assert.partialDeepStrictEqual(JSON.parse(snapshot.stdout), { link: "https://github.com/example/renamed/actions/runs/7", run: { conclusion: "success" }, published_at: null });
+  const timeout = await monitor("--attempt", "2", "--timeout", "1s");
+  assert.equal(timeout.code, 1);
+  assert.match(timeout.stderr, /timed out/);
+  assert.deepEqual(asked(), [`GET ${runPath} Bearer app-token-4`, "GET /repositories/77/actions/runs/7 Bearer app-token-4", "GET /repos/example/renamed/releases/tags/v1 Bearer app-token-4"]);
+  const renamed = "https://github.com/example/renamed/actions/runs/8";
+  github.pages["/repos/example/widget/actions/runs/8"] = "https://api.github.com/repositories/77/actions/runs/8";
+  github.pages["/repositories/77/actions/runs/8"] = {
+    id: 8, run_attempt: 2, status: "waiting",
+    repository: { id: 77, full_name: "example/renamed", private: false },
+  };
+  github.pages["/repos/example/renamed/actions/runs/8/pending_deployments"] = [{ reviewers: [{ type: "User" }] }];
+  const waiting = await cliResult("run", "https://github.com/example/widget/actions/runs/8", "--wait", "--json", "--timeout", "10s");
+  assert.equal(waiting.code, 0, waiting.stderr);
+  assert.partialDeepStrictEqual(JSON.parse(waiting.stdout), { link: renamed, run: { approval: renamed, approval_unknown: false } });
   answers(false, 500);
   const both = await Promise.all([guichet(), guichet("--commit", "abcdef0")]);
   for (const { code, stdout, stderr } of both) {

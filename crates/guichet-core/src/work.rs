@@ -47,7 +47,7 @@ impl Link {
 }
 
 /// Only what GitHub allows, because it becomes part of a request's path.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     !matches!(text, "" | "." | "..") && text.bytes().all(allowed)
 }

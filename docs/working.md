@@ -76,3 +76,35 @@ the Worker. This rule in `~/.codex/rules/guichet.rules` lets it out:
 ```python
 prefix_rule(pattern = ["guichet", ["start", "stop", "list", "pr", "status"]], decision = "allow")
 ```
+
+## Follow a public workflow run
+
+Once you have the run URL, use [guichet run](cli/run.md) to read its latest
+attempt. This also works for a release workflow without a pull request.
+
+```bash
+guichet run https://github.com/example/widget/actions/runs/42
+guichet run https://github.com/example/widget/actions/runs/42 --wait --release v1.2.3
+guichet run https://github.com/example/widget/actions/runs/42 --wait --attempt 2 --timeout 2h
+```
+
+With `--wait` the command prints changes as the run starts, queues and runs.
+It stops at `waiting`, `action_required` or `completed`. A wait can be a timer
+or a protection rule. When reviewers are listed, the link goes to GitHub.
+An exact match on the configured deployment site gives a direct approval link.
+Check who may approve there. Run the command again after approval.
+
+The command exits with 0 even for failure, cancellation or GitHub's `timed_out`.
+Read the conclusion. An unreadable run or a local timeout (30 minutes by
+default) exits with 1. For a rerun use the next attempt number so that the
+previous conclusion cannot end the wait. `--json` prints one object per change.
+
+`--release TAG` checks the public GitHub Release independently. Only a matching
+non-draft release with a publication time confirms publication. It could have
+been published by another run. A workflow can succeed without publishing, or
+fail after publication. The command ends on the workflow state even if the
+release is still unconfirmed. Check again later if needed.
+
+The Worker uses the existing GitHub App and shares each run and each tag
+lookup for 30 seconds, even after completion. It cannot start, approve, cancel
+or rerun workflows.

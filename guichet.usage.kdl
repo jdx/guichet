@@ -152,6 +152,21 @@ Without flags, prints the head and base commit IDs as JSON. Supply all three fla
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <LINK> help="A pull request link or owner/repository#7"
 }
+cmd run help="Show a public GitHub Actions run, including a release workflow" {
+    flag --wait help="Follow changes until completion or a waiting or approval state"
+    flag --attempt help="Wait for at least this attempt, so an earlier result cannot end a rerun wait" {
+        arg <NUMBER>
+    }
+    flag --timeout help="Limit the wait, for example 90m or 2h (default 30m)" {
+        arg <TIME>
+    }
+    flag --release help="Independently check the public GitHub Release for this exact tag" {
+        arg <TAG>
+    }
+    flag --json help="Print one JSON object per change"
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <LINK> help="https://github.com/OWNER/REPO/actions/runs/ID"
+}
 cmd start help="Claim an issue, pull request or discussion before working on it" {
     long_help #"""
 Claim an issue, pull request or discussion before working on it

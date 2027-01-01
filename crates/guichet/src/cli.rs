@@ -43,6 +43,7 @@ enum Commands {
     Pr(ShowPull),
     Read(ShowTopic),
     Report(SendReport),
+    Run(ShowRun),
     Start(StartWork),
     Status(ShowStatus),
     Stop(StopWork),
@@ -197,6 +198,128 @@ struct ShowTopic {
     json: bool,
 }
 
+/// Show a public GitHub Actions run, including a release workflow
+#[derive(Debug, usage_rs::Args)]
+struct ShowRun {
+    /// https://github.com/OWNER/REPO/actions/runs/ID
+    link: String,
+    /// Follow changes until completion or a waiting or approval state
+    #[usage(long)]
+    wait: bool,
+    /// Wait for at least this attempt, so an earlier result cannot end a rerun wait
+    #[usage(long, value_name = "NUMBER")]
+    attempt: Option<String>,
+    /// Limit the wait, for example 90m or 2h (default 30m)
+    #[usage(long, value_name = "TIME")]
+    timeout: Option<String>,
+    /// Independently check the public GitHub Release for this exact tag
+    #[usage(long, value_name = "TAG")]
+    release: Option<String>,
+    /// Print one JSON object per change
+    #[usage(long)]
+    json: bool,
+}
+
+fn show_run(args: ShowRun) -> Result<()> {
+    use guichet_core::action::{Answer, Request};
+    let request = Request {
+        link: args.link,
+        release: args.release,
+    };
+    let Some((_, id)) = request.target() else {
+        bail!("expected a GitHub Actions run URL and a valid optional release tag")
+    };
+    if !args.wait && (args.attempt.is_some() || args.timeout.is_some()) {
+        bail!("--attempt and --timeout require --wait");
+    }
+    let Some(minimum) = args
+        .attempt
+        .as_deref()
+        .unwrap_or("1")
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+    else {
+        bail!("--attempt needs a positive number")
+    };
+    let Some(timeout) = args
+        .timeout
+        .as_deref()
+        .unwrap_or(if args.wait { "30m" } else { "1m" })
+        .parse::<SignedDuration>()
+        .ok()
+        .and_then(|d| Duration::try_from(d).ok())
+    else {
+        bail!("--timeout needs a time like 30m or 2h")
+    };
+    let client = client()?;
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            bail!("timed out reading run {id} (minimum attempt {minimum})")
+        }
+        let answer: Option<Answer> = client.post_within("run", &request, left)?;
+        let Some(answer) = answer else {
+            std::thread::sleep(BUSY_PAUSE.min(timeout.saturating_sub(start.elapsed())));
+            continue;
+        };
+        let run = &answer.run;
+        let state = (
+            run.attempt,
+            run.status.clone(),
+            run.conclusion.clone(),
+            run.approval.clone(),
+            run.approval_unknown,
+            answer.published_at,
+            answer.release_unavailable,
+        );
+        if last.as_ref() != Some(&state) {
+            if args.json {
+                println!("{}", serde_json::to_string(&answer)?);
+            } else {
+                println!(
+                    "{} (attempt {}, read {})",
+                    answer.link, run.attempt, run.read_at
+                );
+                println!(
+                    "Workflow: {}{}",
+                    run.status,
+                    run.conclusion
+                        .as_ref()
+                        .map(|c| format!(" ({c})"))
+                        .unwrap_or_default()
+                );
+                if run.attempt < minimum {
+                    println!("Waiting for attempt {minimum} to start.");
+                }
+                if let Some(url) = &run.approval {
+                    println!("Waiting for approval: {url}");
+                }
+                if run.approval_unknown {
+                    println!("Could not read all approval details.");
+                }
+                match (&request.release, answer.published_at) {
+                    (Some(tag), Some(at)) => println!("GitHub Release {tag} published at {at}."),
+                    (Some(tag), None) if answer.release_unavailable => {
+                        println!("Cannot check GitHub Release {tag}.")
+                    }
+                    (Some(tag), None) => {
+                        println!("Publication of GitHub Release {tag} unconfirmed.")
+                    }
+                    _ => println!("Release publication not checked."),
+                }
+            }
+            last = Some(state);
+        }
+        if !args.wait || run.stop(minimum) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(30).min(timeout.saturating_sub(start.elapsed())));
+    }
+}
+
 /// Wait until the checks and reviews of a pull request are finished, and show it
 ///
 /// It waits for every check, for each review bot that usually reviews there, and until the newest
@@ -328,6 +451,7 @@ pub fn run() -> Result<()> {
             println!("Saved the change report in Ship.");
             Ok(())
         }
+        Commands::Run(args) => show_run(args),
         Commands::Start(args) => start(args),
         Commands::Stop(args) => stop(args),
         Commands::Wait(args) => wait_for_pull(args),

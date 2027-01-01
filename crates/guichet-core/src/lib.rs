@@ -1,5 +1,6 @@
 //! Types shared by the guichet crates.
 
+pub mod action;
 mod change;
 mod copy;
 mod deploys;
