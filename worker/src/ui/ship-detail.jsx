@@ -25,31 +25,57 @@ function Prose({ block }) {
 }
 
 function ReportBody({ report, stale }) {
-  const stamp = `Submitted ${report.submitted}${stale ? ` · Base ${report.base.slice(0, 8)} · Head ${report.head.slice(0, 8)}` : ""}`;
+  const lead = report.sections.filter((s) => s.key === "overview" || s.key === "decision");
+  const details = report.sections.filter((s) => s.key !== "overview" && s.key !== "decision");
   return (
     <>
-      <p class="note">{stamp}</p>
-      {report.sections.map((section) => (
-        <section key={section.key} class={section.key}>
+      {stale && (
+        <p class="report-stamp note">
+          Submitted {report.submitted} · Base {report.base.slice(0, 8)} · Head {report.head.slice(0, 8)}
+        </p>
+      )}
+      {lead.map((section) => (
+        <section key={section.key} class={`${section.key} report-lead`}>
           <h3>{section.label}</h3>
           <Prose block={section} />
         </section>
       ))}
+      {details.length > 0 && (
+        <div class="report-grid">
+          {details.map((section) => (
+            <section key={section.key} class={`${section.key} report-card`}>
+              <h3>{section.label}</h3>
+              <Prose block={section} />
+            </section>
+          ))}
+        </div>
+      )}
       {report.walkthrough?.length > 0 && (
         <section class="tour">
-          <h3>Code tour</h3>
+          <div class="tour-head">
+            <h3>Code tour</h3>
+            <span class="meta">
+              {report.walkthrough.length} {report.walkthrough.length === 1 ? "step" : "steps"}
+            </span>
+          </div>
           <ol>
             {report.walkthrough.map((step, i) => (
               <li key={i}>
-                <small>
-                  Step {i + 1} of {report.walkthrough.length}
-                </small>
-                <h3>{step.symbol}</h3>
-                <Prose block={step.why} />
-                <code class="location">
-                  {step.file} · {step.side} line {step.line}
-                  {step.end && step.end !== step.line ? `–${step.end}` : ""}
-                </code>
+                <div class="tour-step-head">
+                  <div class="tour-step-title">
+                    <small>
+                      Step {i + 1} of {report.walkthrough.length}
+                    </small>
+                    <h3>{step.symbol}</h3>
+                  </div>
+                  <code class="location">
+                    {step.file} · {step.side} line {step.line}
+                    {step.end && step.end !== step.line ? `–${step.end}` : ""}
+                  </code>
+                </div>
+                <div class="tour-why">
+                  <Prose block={step.why} />
+                </div>
                 {!stale && (
                   <div
                     class="excerpt"
@@ -70,7 +96,7 @@ function ReportBody({ report, stale }) {
                     <Prose block={note.body} />
                   </div>
                 ))}
-                <div class="note">
+                <div class="note tour-verify">
                   Verification · <Prose block={step.test} />
                 </div>
               </li>
@@ -658,13 +684,15 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         </a>
         <span class="repo-id">{name}</span>
         <a
-          class="icon-btn github"
+          class="btn ghost github"
           href={data?.url ?? `https://github.com/${repo}/pull/${number}`}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open ${name} on GitHub in a new tab`}
         >
-          <IconGitHub size={17} />
+          <IconGitHub size={15} />
+          <span>GitHub</span>
+          <IconExternal size={12} />
         </a>
       </div>
 
@@ -804,9 +832,17 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
           </section>
 
           <article id="report" ref={reportRef}>
-            <h2>Local agent report</h2>
+            <div class="report-header">
+              <h2>
+                <IconFileText size={14} />
+                <span>Local agent report</span>
+              </h2>
+              {data.report && !reportIsStale && (
+                <span class="meta">Submitted {data.report.submitted}</span>
+              )}
+            </div>
             {!data.report ? (
-              <p class="note">No agent report yet.</p>
+              <p class="empty">No agent report yet.</p>
             ) : reportIsStale ? (
               <details class="doubt">
                 <summary>
@@ -830,13 +866,12 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
             data-total={data.pull.changed_files}
           >
             <div class="diff-header">
-              <h2>
-                Files changed{" "}
-                <a href={`${data.url}/files`} target="_blank" rel="noopener noreferrer">
-                  Files on GitHub <IconExternal size={13} />
-                </a>
-              </h2>
+              <h2>Files changed</h2>
               <div class="diff-tools">
+                <a class="btn ghost" href={`${data.url}/files`} target="_blank" rel="noopener noreferrer">
+                  <span>Files on GitHub</span>
+                  <IconExternal size={13} />
+                </a>
                 {diffStatus.loaded > 1 && (
                   <button type="button" class="btn ghost" id="toggle-all-files" onClick={toggleExpandAll}>
                     <IconChevronsUpDown size={14} />
