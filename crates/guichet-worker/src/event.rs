@@ -757,4 +757,12 @@ fn only_newer_attempts_reopen_workflows() {
     assert_eq!(signals["runs"][0]["attempt"], 2);
     assert_eq!(signals["runs"][0]["phase"], 1);
     assert_eq!(signals["rings"][0]["what"], "abc");
+
+    let before = signals["rings"][0]["rung_at"].as_i64().unwrap();
+    let early = now - jiff::SignedDuration::from_secs(10);
+    ready(store.run_signal("example/widget", 4, "abc", 2, 3, early)).unwrap();
+    let after = ready(store.signals(now)).unwrap();
+    assert!(after["rings"][0]["rung_at"].as_i64().unwrap() > before);
+    ready(store.run_signal("example/widget", 4, "abc", 2, 3, now)).unwrap();
+    assert_eq!(ready(store.signals(now)).unwrap(), after);
 }

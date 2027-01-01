@@ -95,7 +95,7 @@ export function collect(routes, read = guichet, now = Date.now()) {
       results.push({ claim, session, reasons, previous: {
         route: digest([claim, session, key, dependency, release]), head: data.head,
         state, latest: latestFor(data.head),
-        checked: now, releases: [...seen].slice(-256),
+        checked: now, releases: [...seen].slice(-2000),
       } });
     } catch {
       results.push({ claim, session, error: "refresh_failed", reasons: [], previous });

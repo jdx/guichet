@@ -100,3 +100,14 @@ test("a dependency event cannot checkpoint a newly discovered head before its re
   pr.checks.push({ ended: true, state: "FAILURE" });
   assert.deepEqual(collect([route], read, 25000).results[0].reasons, ["failure"]);
 });
+
+test("a complete window of published releases stays acknowledged", () => {
+  const route = { item: "example/widget#4", claim: 3, session: "two", release: "example/lib" };
+  const owner = { ...route, repo: "example/widget", number: 4, agent: "codex", type: "Issue" };
+  const signals = { rings: Array.from({ length: 2000 }, (_, i) => ({
+    repo: route.release, what: "release:" + i, rung_at: 3000 - i,
+  })), runs: [] };
+  const read = cmd => cmd === "list" ? [owner] : cmd === "signals" ? signals : owner;
+  route.previous = collect([route], read, 20000).results[0].previous;
+  assert.deepEqual(collect([route], read, 340000).results[0].reasons, []);
+});

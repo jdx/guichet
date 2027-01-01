@@ -52,9 +52,12 @@ impl Store {
         self.db
             .batch(&[
                 sql!(
-                    "INSERT INTO run_signals VALUES(?1,?2,?3,?4,?5,?6)
+                    // A handler can start earlier and commit later. Advance beyond
+                    // the marker already visible for this head, even across runs.
+                    "INSERT INTO run_signals VALUES(?1,?2,?3,?4,?5,
+                     max(?6,coalesce((SELECT rung_at+1 FROM rings WHERE repo=?1 AND what=?3),?6)))
              ON CONFLICT(repo,run) DO UPDATE SET attempt=excluded.attempt,phase=excluded.phase,
-                seen=max(seen,excluded.seen)
+                seen=max(seen+1,excluded.seen)
              WHERE head=excluded.head AND (excluded.attempt,excluded.phase)>(attempt,phase)",
                     repo.to_ascii_lowercase(),
                     run,
@@ -68,12 +71,14 @@ impl Store {
                 sql!(
                     "INSERT INTO rings(repo,what,rung_at)
                   SELECT repo,head,seen FROM run_signals
-                  WHERE repo=?1 AND run=?2 AND seen=?3
+                  WHERE repo=?1 AND run=?2 AND head=?3 AND attempt=?4 AND phase=?5
                   ON CONFLICT(repo,what) DO UPDATE SET rung_at=excluded.rung_at
                   WHERE excluded.rung_at>rung_at",
                     repo.to_ascii_lowercase(),
                     run,
-                    now.as_millisecond()
+                    head,
+                    attempt,
+                    phase
                 ),
             ])
             .await?;

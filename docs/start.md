@@ -567,4 +567,4 @@ changed feedback or replies, clean merge state and dependency merge. A five
 minute refresh catches missed changes. Readiness is a hint, never authorization
 to merge. Missing events and runs older than the window can hide pending jobs.
 Release notices rely on published events within the window and remember the
-last 256 release IDs. Verify details independently before acting.
+last 2,000 release IDs. Verify details independently before acting.
