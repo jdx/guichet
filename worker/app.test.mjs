@@ -207,6 +207,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   });
   const sent = await submit();
   assert.equal(sent.code, 0, sent.stderr);
+  assert.equal(sent.stdout.trim(), `Saved the change report in Ship: ${url}/ship/example/widget/7`);
   const rawShip = await ship();
   assert.match(rawShip, /\\u003cscript\\u003ealert/);
   const detail = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(rawShip)[1]);

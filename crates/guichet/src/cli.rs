@@ -502,8 +502,18 @@ pub fn run() -> Result<()> {
                 base,
                 report: serde_json::from_slice(&bytes).wrap_err("invalid report JSON")?,
             };
-            let () = client()?.post("report", &submission)?;
-            println!("Saved the change report in Ship.");
+            let config = Config::load()?;
+            let () = Client::new(&config)?.post("report", &submission)?;
+            if let Some(parsed) = Link::parse(&submission.pull) {
+                println!(
+                    "Saved the change report in Ship: {}/ship/{}/{}",
+                    config.url.trim_end_matches('/'),
+                    parsed.repo,
+                    parsed.number
+                );
+            } else {
+                println!("Saved the change report in Ship.");
+            }
             Ok(())
         }
         Commands::Run(args) => show_run(args),
