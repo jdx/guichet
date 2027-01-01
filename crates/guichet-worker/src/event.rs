@@ -207,6 +207,7 @@ struct WorkflowEvent {
 
 #[derive(Deserialize)]
 struct WorkflowRun {
+    repository: Option<Repository>,
     id: u64,
     workflow_id: u64,
     name: Option<String>,
@@ -226,44 +227,60 @@ fn completion(body: &str) -> Result<Option<Completion>> {
         repository,
         workflow_run: run,
     } = serde_json::from_str(body).wrap_err("the workflow event is unreadable")?;
-    // A pull request can also have a head branch called main.
-    if action != "completed"
-        || run.status != "completed"
-        || repository.private
-        || run.head_branch.as_deref() != Some("main")
-        || !matches!(
-            run.event.as_str(),
-            "push" | "schedule" | "workflow_dispatch"
-        )
-        || run
-            .head_repository
-            .is_none_or(|head| head.id != repository.id)
-    {
+    if action != "completed" || !run.on_main(&repository) {
         return Ok(None);
     }
-    let Some(result) = run.conclusion else {
-        jdx_err::bail!("the completed workflow has no conclusion")
-    };
-    Ok(Some(Completion {
-        repo: repository.full_name.to_ascii_lowercase(),
-        repository_id: repository.id,
-        workflow: run.workflow_id,
-        number: run.run_number,
-        run: run.id,
-        attempt: run.run_attempt,
-        updated: run.updated_at,
-        name: run
-            .name
-            .map(|s| guichet_core::visible_line(&s))
-            .unwrap_or_else(|| format!("Workflow {}", run.workflow_id)),
-        failed: match result.as_str() {
-            "failure" | "timed_out" | "startup_failure" | "action_required" => true,
-            "success" | "neutral" | "skipped" | "cancelled" | "stale" => false,
-            _ => jdx_err::bail!("the workflow conclusion is unknown"),
-        },
-    }))
+    run.result(&repository)
 }
 
+pub mod workflows;
+
+impl WorkflowRun {
+    fn on_main(&self, repository: &Repository) -> bool {
+        // A pull request can also have a head branch called main.
+        !repository.private
+            && self.head_branch.as_deref() == Some("main")
+            && matches!(
+                self.event.as_str(),
+                "push" | "schedule" | "workflow_dispatch"
+            )
+            && self
+                .head_repository
+                .as_ref()
+                .is_some_and(|head| head.id == repository.id)
+    }
+
+    fn result(&self, repository: &Repository) -> Result<Option<Completion>> {
+        if self.status != "completed" {
+            return Ok(None);
+        }
+        let run = self;
+        let Some(result) = &run.conclusion else {
+            jdx_err::bail!("the completed workflow has no conclusion")
+        };
+        Ok(Some(Completion {
+            event: run.event.clone(),
+            repo: repository.full_name.to_ascii_lowercase(),
+            repository_id: repository.id,
+            workflow: run.workflow_id,
+            number: run.run_number,
+            run: run.id,
+            attempt: run.run_attempt,
+            updated: run.updated_at,
+            name: run
+                .name
+                .as_deref()
+                .map(guichet_core::visible_line)
+                .unwrap_or_else(|| format!("Workflow {}", run.workflow_id)),
+            failed: match result.as_str() {
+                "failure" | "timed_out" | "startup_failure" | "action_required" => true,
+                "success" => false,
+                "neutral" | "skipped" | "cancelled" | "stale" => return Ok(None),
+                _ => jdx_err::bail!("the workflow conclusion is unknown"),
+            },
+        }))
+    }
+}
 fn event(body: &str) -> Result<Event> {
     serde_json::from_str(body).wrap_err("the event is unreadable")
 }

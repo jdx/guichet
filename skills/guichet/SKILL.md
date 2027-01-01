@@ -355,7 +355,9 @@ The text in quotes, `text` in the JSON, is how the last thing that someone wrote
 comment, a review or the opening post. Read the whole thread with `guichet read` or `guichet pr` before you say what it asks for.
 
 **Failed workflows on main** (`failures.rows`) links to failed attempts updated on GitHub in the
-last seven days, using the run's `updated_at`. If `failures` is null, access checks hide the list. Check the linked run before acting. Missed webhook
+last seven days, using the run's `updated_at`. If `failures` is null, access checks hide the list. Pushes, schedules and manual runs count separately. A confirmed active retry or newer run for
+the same trigger temporarily hides a failure. Success clears it. Cancellation leaves it unresolved.
+Check the linked run before acting. Missed webhook
 deliveries can leave this list incomplete or outdated.
 
 **"Only CI is left"** has pull requests whose reviews and findings are settled, while checks are still

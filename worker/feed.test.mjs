@@ -23,6 +23,12 @@ test("a feed without a personal token uses the app and serves subsequent reads f
       });
       return [200, { total_count: 1000, repositories }];
     }
+    if (path === "/repos/example/widget/actions/workflows/5/runs") {
+      assert.equal(authorization, "Bearer feed-app");
+      return [200, { workflow_runs: [{ id: 987, workflow_id: 5, run_number: 11, run_attempt: 4,
+        repository: { id: 1000, full_name: "example/widget", private: false }, head_repository: { id: 1000 },
+        head_branch: "main", event: "push", status: "in_progress", updated_at: new Date() }] }];
+    }
     assert.equal(path, "/graphql");
     assert.equal(authorization, "Bearer feed-app");
     const { query } = await new Response(request).json();
@@ -251,4 +257,11 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.deepEqual(await timeline({ kind: "workflow" }), []);
   assert.equal((await inbox()).failures.count, 0);
   assert.equal(github.requests.length, 16);
+  github.down = false;
+  await complete(3, "failure");
+  assert.equal((await inbox()).failures.count, 1);
+  const refresh = await fetch(`${url}/__scheduled`);
+  assert.equal(refresh.status, 200, await refresh.text());
+  assert.equal((await inbox()).failures.count, 0);
+  assert.deepEqual(await timeline({ kind: "workflow" }), []);
 });

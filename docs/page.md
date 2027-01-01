@@ -220,9 +220,17 @@ It covers pushes, scheduled runs and manual runs. The list includes timeouts,
 startup failures and runs requiring action. In `guichet inbox --json`, see
 `failures.rows`. When a repository access check hides results, `failures` is `null`.
 
-For each workflow, guichet uses the highest completed run number it has seen
-and the highest completed attempt of that run. A successful retry of that run
-clears the failure. Retrying an older run does not. A newer cancelled or skipped run also replaces the old result.
+Pushes, schedules and manual runs count separately for each workflow. A successful
+retry or a newer success for the same trigger clears a failure. A newer failure
+replaces it. Cancellation, skipping and retries of older runs cannot clear it.
+
+With the app, guichet checks known failures against up to 100 recent runs on
+`main` per workflow, at most five lookups per check, normally every five minutes
+per failure. While a newer run or attempt for that trigger is queued or running,
+the inbox and feed hide the failure. If the lookup fails or the evidence is
+more than ten minutes old, the failure shows again. For failures saved before
+guichet tracked triggers, GitHub must first identify the original run.
+
 Failures disappear seven days after GitHub's update time for the run. This list relies on webhook deliveries
 after guichet discovers the repository. A missed event can leave a failure
 missing or out of date. Check GitHub Actions to confirm the current state.

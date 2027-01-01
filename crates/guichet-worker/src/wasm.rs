@@ -254,11 +254,13 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         let github = Lookups::new(Login::user(&host), app, clock());
         // It takes few requests, and someone may be waiting for the link.
         let deployed = deploys::run(&github, &store, &Asked::new(host), clock).await;
+        let workflows = event::workflows::refresh(&github, &store, clock).await;
         let looked = look::run(&github, &store, settings.machines, clock).await;
         // One thing that can't be read must not hold up everything else.
         pulls::run(&github, &store, &settings, clock).await?;
         looked?;
         deployed?;
+        workflows?;
         Ok(went_well)
     };
     run.await.map_err(thrown)
@@ -526,7 +528,12 @@ async fn scheduled(host: &Host, store: &Store, standalone: bool) -> Result<()> {
             bail!("the app could not log in. See the status page")
         }
     }
-    crate::feed::sync(&needed_app(host)?, store, clock()).await
+    let sync = crate::feed::sync(&needed_app(host)?, store, clock()).await;
+    if standalone {
+        let github = Lookups::new(Login::user(host), Some(needed_app(host)?), clock());
+        event::workflows::refresh(&github, store, clock).await?;
+    }
+    sync
 }
 
 /// Repository collection runs independently of notification checks.
