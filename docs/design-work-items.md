@@ -397,7 +397,7 @@ changes, and checks that this keeps up.
 
 [The page](page.md#deployments-to-approve) lists the workflow runs that wait until the user approves a
 deployment. guichet asks GitHub which runs of a repository have the status `waiting`, and for each of
-them, what it waits for. After an environment event, a release-site alert or a previous wait,
+them, what it waits for. At the first check and after an environment event, a release-site alert or a previous wait,
 it also checks runs still in progress. One job can need approval while another runs. For public repositories, this takes no permission beyond the one for metadata
 that [the app for lookups](design-catching.md#the-app-for-lookups) has.
 

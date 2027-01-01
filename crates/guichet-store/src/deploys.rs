@@ -175,7 +175,8 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET check_active = ?4 IS NOT NULL, repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
+                "UPDATE deploys SET check_active = (?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0),
+                   repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
                  WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
                 at.repo,
@@ -281,6 +282,29 @@ mod tests {
 
     fn due(store: &Store, second: i64) -> Vec<DueDeploys> {
         ready(store.due_deploys(at(second), 10)).unwrap()
+    }
+
+    #[test]
+    fn an_older_worker_clearing_waits_cannot_disable_the_active_scan() {
+        let store = Store::in_memory().unwrap();
+        ready(store.db.batch(&[sql!(
+            "INSERT INTO deploys (repo,seen_at,due_at) VALUES ('example/widget',1,1)"
+        )]))
+        .unwrap();
+        let first = due(&store, 1).remove(0);
+        assert!(first.check_active);
+        let found = Deployments {
+            waiting: vec![deployment(9, 1)],
+            ..Deployments::default()
+        };
+        ready(store.looked_at_deploys(&first, None, &found, at(1), at(10))).unwrap();
+        ready(
+            store
+                .db
+                .batch(&[sql!("UPDATE deploys SET waiting=NULL, others=0")]),
+        )
+        .unwrap();
+        assert!(due(&store, 10)[0].check_active);
     }
 
     #[test]

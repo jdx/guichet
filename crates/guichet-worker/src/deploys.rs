@@ -233,8 +233,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         }
         let mut gates = Vec::new();
         let mut checked = Vec::new();
-        let mut failed = Vec::new();
-        let truncated = waiting.len() > MOST_RUNS;
+        let mut unread: Vec<_> = waiting.iter().skip(MOST_RUNS).map(|r| r.id).collect();
         for run in waiting.into_iter().take(MOST_RUNS) {
             let path = format!(
                 "repos/{}/actions/runs/{}/pending_deployments",
@@ -250,12 +249,12 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                         "couldn't read what run {} waits for: {err:#}",
                         run.id
                     ));
-                    failed.push(run.id);
+                    unread.push(run.id);
                 }
             }
         }
         // Never guess a cross-commit link if an unread run could explain it.
-        self.is_all &= !incomplete && !truncated && failed.is_empty();
+        self.is_all &= !incomplete && unread.is_empty();
         // An unrelated CI run cannot explain a release for its commit.
         let commits: Vec<_> = gates
             .iter()
@@ -274,7 +273,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                     found
                         .error
                         .get_or_insert(format!("couldn't check run {}: {err:#}", run.id));
-                    failed.push(run.id);
+                    unread.push(run.id);
                 }
             }
         }
@@ -282,8 +281,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             self.known
                 .iter()
                 .filter(|d| {
-                    failed.contains(&d.run_id)
-                        || ((incomplete || truncated) && !checked.contains(&d.run_id))
+                    unread.contains(&d.run_id) || (incomplete && !checked.contains(&d.run_id))
                 })
                 .cloned(),
         );
@@ -1074,6 +1072,24 @@ pub(crate) mod tests {
         }
         world.github.set(ACTIVE, list(&[]));
         assert_eq!(world.look(&Fake::default(), 12).waiting.len(), 1);
+    }
+
+    #[test]
+    fn a_complete_listing_retires_finished_gates_even_when_busy() {
+        let world = World::new(github(pending(0, user("me"))));
+        assert_eq!(world.look(&Fake::default(), 0).waiting.len(), 1);
+        let mut busy = Vec::new();
+        for id in 2..=12 {
+            busy.push(workflow_run(id, "abc", "waiting"));
+            world.github.set(
+                &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
+                json!([]),
+            );
+        }
+        world.github.set(WAITING, list(&busy));
+        let found = world.look(&Fake::default(), 2);
+        assert!(found.waiting.is_empty());
+        assert_eq!(found.failed.len(), 1);
     }
 
     #[test]
