@@ -87,6 +87,7 @@ fn is_token(text: &str) -> bool {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FeedView {
+    pub rules: Vec<crate::triage::Rule>,
     pub unread: bool,
     pub repository: Option<String>,
     pub author: Option<String>,

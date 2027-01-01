@@ -9,8 +9,10 @@ List public issues and discussions by last update, including ones you never hear
 - **`[REPO]`** — A public repository such as example/widget. Omit for all indexed repositories
 
 ## Flags
+- **`--triage`** — Apply this saved view's rules, including marking matching updates read in guichet
+- **`--claim`** — Claim one open unread item from a saved view for the current agent session
 - **`--unread`** — Only activity not yet marked read in guichet
-- **`--mark-read`** — Mark the returned page as read in guichet, leaving GitHub untouched
+- **`--mark-read`** — Mark the displayed page (with --claim, only the claimed update) read in guichet
 - **`--repository <REPOSITORY>`** — Filter cached results by owner/repository. Prefix with ! to exclude
 - **`--author <AUTHOR>`** — Filter by author login. Prefix with ! to exclude
 - **`--assignee <ASSIGNEE>`** — Filter by assignee login. Prefix with ! to exclude

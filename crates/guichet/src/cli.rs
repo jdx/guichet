@@ -944,10 +944,16 @@ fn print_status(status: &Status, now: Timestamp) {
 /// List public issues and discussions by last update, including ones you never heard about
 #[derive(Debug, usage_rs::Args)]
 struct ShowFeed {
+    /// Apply this saved view's rules, including marking matching updates read in guichet
+    #[usage(long)]
+    triage: bool,
+    /// Claim one open unread item from a saved view for the current agent session
+    #[usage(long)]
+    claim: bool,
     /// Only activity not yet marked read in guichet
     #[usage(long)]
     unread: bool,
-    /// Mark the returned page as read in guichet, leaving GitHub untouched
+    /// Mark the displayed page (with --claim, only the claimed update) read in guichet
     #[usage(long)]
     mark_read: bool,
     /// Filter cached results by owner/repository. Prefix with ! to exclude
@@ -998,11 +1004,21 @@ struct ShowFeed {
 
 fn show_feed(mut args: ShowFeed) -> Result<()> {
     use guichet_core::feed::{Feed, FeedRequest};
+    if (args.claim || args.triage) && args.view.is_none() {
+        bail!("use --claim or --triage with --view NAME");
+    }
+    let mut rules = Vec::new();
     if let Some(name) = &args.view {
         if args.repo.is_some() {
             bail!("omit the repository when using --view");
         }
         let view = crate::config::FeedView::load(name)?;
+        if args.triage {
+            rules = view.rules;
+            if rules.is_empty() {
+                bail!("this view has no triage rules");
+            }
+        }
         args.kind = args.kind.or(view.kind);
         args.repository = args.repository.or(view.repository);
         args.author = args.author.or(view.author);
@@ -1025,6 +1041,16 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         Some(age) if age >= SignedDuration::ZERO => Some(Timestamp::now().checked_sub(age)?),
         _ => since(args.since)?,
     };
+    let agent = if args.claim {
+        args.unread = true;
+        args.open = true;
+        if args.kind.as_deref() == Some("workflow") {
+            bail!("a workflow cannot be claimed");
+        }
+        Some(worker(None)?)
+    } else {
+        None
+    };
     let request = FeedRequest {
         unread: args.unread,
         filters: guichet_core::feed::Filters {
@@ -1043,14 +1069,44 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         open: args.open,
         after: args.after,
     };
-    let feed: Feed = client()?.post("feed", &request)?;
-    if (args.unread || args.mark_read) && !feed.tracks_reads {
+    let api = client()?;
+    let mut feed: Feed = api.post("feed", &request)?;
+    if (args.unread || args.mark_read || args.triage) && !feed.tracks_reads {
         bail!("the Worker does not support activity read tracking");
     }
     if request.kind != feed.kind
         || (request.filters != Default::default() && feed.missing_metadata.is_none())
     {
         bail!("the Worker does not support this activity filter");
+    }
+    let active = agent
+        .as_ref()
+        .map(|by| crate::triage::available(&api, by))
+        .transpose()?;
+    if args.triage {
+        let sorted = crate::triage::sort(&mut feed, rules, args.claim)?;
+        let marks = sorted
+            .marked
+            .iter()
+            .filter_map(|e| e.receipt.as_ref())
+            .filter(|r| !r.read)
+            .collect::<Vec<_>>();
+        let n: usize = if marks.is_empty() {
+            0
+        } else {
+            api.post("feed-read", &marks)?
+        };
+        eprintln!(
+            "Triage on this page: {} prioritized, {} muted, {} set aside by mark-read ({} newly read), {} with unknown conditions.",
+            sorted.priority,
+            sorted.muted,
+            sorted.marked.len(),
+            n,
+            sorted.unknown
+        );
+    }
+    if let (Some(by), Some(active)) = (agent, active) {
+        return crate::triage::claim(&api, by, &active, &feed, args.mark_read, args.json);
     }
     if args.mark_read {
         let marks = feed
@@ -1060,7 +1116,7 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
             .filter(|r| !r.read)
             .collect::<Vec<_>>();
         if !marks.is_empty() {
-            let marked: usize = client()?.post("feed-read", &marks)?;
+            let marked: usize = api.post("feed-read", &marks)?;
             eprintln!(
                 "Marked {marked} of {} displayed updates read in guichet.",
                 marks.len()
