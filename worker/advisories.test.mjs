@@ -172,6 +172,21 @@ test("no open report is never the same as one that couldn't be read", async (t) 
   assert.match(why, /needs guichet's GitHub App/);
 });
 
+test("one slow repository doesn't hide the reports of the others", async (t) => {
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/slow", { id: 1 }), repository("example/widget", { id: 2 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+  });
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, options) =>
+    String(url).includes("/repos/example/slow/") ? new Promise(() => {}) : send(url, options));
+  const { read, open, unread } = await openReports(env, [asked("example/slow", 1), asked("example/widget", 2)], 1000);
+  assert.deepEqual([read, open.map(({ repo }) => repo)], [1, ["example/widget"]]);
+  assert.deepEqual(unread.map(({ repo, why }) => [repo, why]), [["example/slow", "GitHub is too slow"]]);
+});
+
 test("a slow failure doesn't replace what another request has read", async (t) => {
   const list = "/repos/example/widget/security-advisories";
   const { env, requests } = await github(t, {

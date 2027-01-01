@@ -18,7 +18,7 @@ const AT_ONCE = 6;
 const MAX_OWNERS = 10;
 const MAX_PAGES = 50;
 const OWNER = /^[a-z\d](?:-?[a-z\d]){0,38}$/i;
-/** The page can wait for so long. Then it says that it couldn't read them. */
+/** The page can wait for so long. Then it says which ones it couldn't read. */
 const LONGEST = 8_000;
 /** The page loads itself every minute. So long, guichet uses what it has read, in memory only. */
 const KEPT = 10 * 60_000;
@@ -104,14 +104,25 @@ export async function openReports(env, asked, longest = LONGEST) {
   const late = new Promise((_, fail) => {
     timer = setTimeout(() => fail(new Error("GitHub is too slow")), longest);
   });
-  let found;
+  // What is known about each of `asked` so far: its open `reports`, or `why` they couldn't be read.
+  const results = new Map();
+  let reason;
   try {
-    found = await Promise.race([readOpen(env, asked), late]);
+    await Promise.race([readOpen(env, asked, results), late]);
   } catch (error) {
-    const why = String(error?.message ?? error);
-    found = { read: 0, open: [], unread: asked.map((one) => ({ ...one, why })) };
+    reason = String(error?.message ?? error);
   } finally {
     clearTimeout(timer);
+  }
+  const found = { read: 0, open: [], unread: [] };
+  for (const one of asked) {
+    const { reports, why = reason } = results.get(one) ?? {};
+    if (reports) {
+      found.read++;
+      found.open.push(...reports);
+    } else {
+      found.unread.push({ ...one, why });
+    }
   }
   // Another request can have read more meanwhile. One that was slow or failed doesn't replace that.
   if (known()?.unread.length < found.unread.length) return known();
@@ -120,17 +131,16 @@ export async function openReports(env, asked, longest = LONGEST) {
   return found;
 }
 
-async function readOpen(env, asked) {
+async function readOpen(env, asked, results) {
   const github = env.GITHUB_API ?? GITHUB;
   const app = App.from(env, github);
   if (!app) throw new Error("reading them needs guichet's GitHub App");
-  const [open, unread] = [[], []];
   const attempt = async (which, read) => {
     try {
       await read();
     } catch (error) {
       const why = String(error?.message ?? error);
-      unread.push(...which.map((one) => ({ ...one, why })));
+      for (const one of which) results.set(one, { why });
     }
   };
   const ready = [];
@@ -151,19 +161,17 @@ async function readOpen(env, asked) {
       }
     });
   }
-  let read = 0;
   const waiting = ready.values();
   const work = async () => {
     for (const { one, repo, token } of waiting) {
       await attempt([one], async () => {
         const listed = await all(github, `repos/${repo}/security-advisories`, token, (body) => body);
-        open.push(...listed.filter(({ state }) => !OVER.includes(state)).map((advisory) => sketch(repo, advisory)));
-        read++;
+        const reports = listed.filter(({ state }) => !OVER.includes(state)).map((advisory) => sketch(repo, advisory));
+        results.set(one, { reports });
       });
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
-  return { read, open, unread };
 }
 
 /** All that the page may know about an open advisory. */
