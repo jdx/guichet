@@ -388,9 +388,9 @@ async function tap(form, path, body, mine, sent) {
  * Undo, because pressing the key again would take back something else.
  */
 function near(form) {
-  const isPull = !!form.closest("#ship, #hidden");
-  const rows = [...root().querySelectorAll(isPull ? "#stuck ~ .row, #more-stuck .row" : "#inbox .row")];
-  const at = rows.indexOf(form.closest(".row"));
+  const isPull = !!form.closest("#ship, #rest, #hidden");
+  const rows = [...root().querySelectorAll(isPull ? "#ship .row, #rest li[id]" : "#inbox .row")];
+  const at = rows.indexOf(form.closest(".row, #rest li[id]"));
   const folds = [...root().querySelectorAll(isPull ? "#hidden, #proof" : "#done, #unseen, #ignored, #proof")].map(({ id }) => id);
   if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
   const taken = isPull ? "hidden" : form.getAttribute("action") === "/ignore" ? "ignored" : "done";

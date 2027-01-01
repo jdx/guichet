@@ -287,9 +287,11 @@ function shipLinks(name, title, url, stack) {
   return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${badge}${escape(title)}</a>` + githubIcon(url, name);
 }
 
+const hidePull = (name, title) => form("/hide", "Hide", "pull", name, title);
+
 function readyRow({ title, name, url, meta, updated, stack }) {
   const details = inspect(title, "Ready to merge", { Pull: name, Updated: updated });
-  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url, stack)}<span class="meta">${escape(meta)}</span>${details}</div>`;
+  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url, stack)}<span class="meta">${escape(meta)}</span>${hidePull(name, title)}${details}</div>`;
 }
 
 /** One that isn't ready, or that GitHub merges by itself, with all the reasons. */
@@ -308,7 +310,7 @@ function restText(rest) {
 }
 
 function ciRow({ name, url, title, why, meta, updated, stack }) {
-  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url, stack)}<span class="meta">${escape(meta)}</span>${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
+  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url, stack)}<span class="meta">${escape(meta)}</span>${hidePull(name, title)}${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
 }
 
 function stuckView({ name, url, title, state, why, updated, auto_merge, stack }, now) {
@@ -316,7 +318,7 @@ function stuckView({ name, url, title, state, why, updated, auto_merge, stack },
 }
 
 function stuckRow({ name, url, title, why, updated, stack }) {
-  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url, stack)}<span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${form("/hide", "Hide", "pull", name, title)}${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
+  return `<div class="row" id="${pullId(name)}">${shipLinks(name, title, url, stack)}<span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${hidePull(name, title)}${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
 }
 
 const pullId = (name) => `pr-${escape(name)}`;
@@ -509,7 +511,7 @@ export function view(row, now, timeZone, settings = {}) {
     hidden: hidden.length
       ? {
           text: `${count(hidden.length, "pull request")} of yours hidden`,
-          note: "They aren't listed as stuck until another person writes there. Whoever does is waiting for you, as usual.",
+          note: "They stay hidden until another person writes there. Whoever does is waiting for you, as usual.",
           rows: hidden.map(({ name, url, title, state, why, updated, auto_merge, stack, hidden: since }) => ({ title, name, url, state, updated, auto_merge, stack, why, since, meta: [name, ...why, `hidden ${ago(seconds(since), now)}`].join(" · ") })),
         }
       : null,
@@ -593,7 +595,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   if (rest) {
     const rows = rest.rows.map((row) => {
       const { name, title, why, updated, merges_itself } = row;
-      return pullLinks(row) + inspect(title, merges_itself ? "Merges by itself" : "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
+      return pullLinks(row) + hidePull(name, title) + inspect(title, merges_itself ? "Merges by itself" : "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
     });
     pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));
   }

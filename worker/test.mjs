@@ -159,12 +159,39 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
   assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  const send = async (path, name, origin = signedIn) =>
+    (await fetch(signedIn + path, { method: "POST", body: new URLSearchParams({ pull: name }), headers: { origin }, redirect: "manual" })).status;
+  assert.equal(await send("/hide", "example/quiet#9"), 303);
+  const hiddenReady = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+  assert.equal(hiddenReady.ready.count, 0);
+  assert.equal(hiddenReady.hidden.rows[0].name, "example/quiet#9");
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  // Search has listed the pull, but the first full look is still due.
+  db.exec("UPDATE pulls SET facts = NULL, due_at = 0");
+  github.pages["/repos/example/quiet/issues/9"] = { html_url: "https://github.com/example/quiet/pull/9" };
+  github.pages["/repos/example/quiet"] = { id: 7, full_name: "example/quiet", private: false };
+  assert.equal(await send("/hide", "example/quiet#9"), 303);
+  const hidden = /1 pull request of yours hidden<.*Quiet &#60;fix&#62;/;
+  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  assert.equal(await check(), 200);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  // The search still lists the old name, but GitHub redirects it already.
+  db.exec("UPDATE pulls SET repo = 'example/old', facts = NULL");
+  github.pages["/repos/example/old/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
+  assert.equal(await send("/hide", "example/old#9"), 303);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  db.exec("UPDATE pulls SET repo = 'example/quiet'");
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  delete github.pages["/repos/example/old/issues/9"];
+  delete github.pages["/repos/example/quiet/issues/9"];
+  delete github.pages["/repos/example/quiet"];
   // It gets a conflict, which only its reviewers can do something about.
   Object.assign(pull, { mergeable: false, mergeable_state: "dirty" });
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
-  const send = async (path, name, origin = signedIn) =>
-    (await fetch(signedIn + path, { method: "POST", body: new URLSearchParams({ pull: name }), headers: { origin }, redirect: "manual" })).status;
   const hiding = async () => {
     const seen = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
     return [seen.stuck.count, seen.hidden?.rows.map(({ name }) => name)];
@@ -180,7 +207,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match((await guichet("one", "inbox")).stdout, /\n1 pull request of yours hidden\n/);
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
   assert.deepEqual(await hiding(), isStuck);
-  assert.match((await guichet("one", "hide", "https://github.com/example/quiet/pull/9")).stdout, /^Hidden: example\/quiet#9 isn't listed as stuck until another person writes there\./);
+  assert.match((await guichet("one", "hide", "https://github.com/example/quiet/pull/9")).stdout, /^Hidden: example\/quiet#9 stays hidden until another person writes there\./);
   assert.deepEqual(await hiding(), isHidden);
   assert.equal((await guichet("one", "hide", "--undo", "example/quiet#9")).stdout, "example/quiet#9 isn't hidden.\n");
   assert.deepEqual(await hiding(), isStuck);

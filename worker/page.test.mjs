@@ -191,19 +191,19 @@ test("what is ignored isn't counted, and is behind a line at the end", () => {
   assert.doesNotMatch(html(row()), /id="ignored"/);
 });
 
-test("what is hidden isn't stuck, but is counted and can be shown again", () => {
+test("any listed pull request can be hidden and shown again", () => {
   const stuck = pull(8, { title: "A <lever>", why: ["it has a conflict"] });
-  const listed = html(row({ pulls: pulls({ stuck: [stuck] }) }));
-  assert.match(listed, /action="\/hide"><input type="hidden" name="pull" value="example\/widget#8"><button aria-label="Hide: A &#60;lever&#62;">Hide</);
-  assert.doesNotMatch(listed, /id="hidden"/);
+  for (const group of ["ready", "ci", "stuck", "rest"]) {
+    const listed = html(row({ pulls: pulls({ [group]: [stuck] }) }));
+    assert.match(listed, /action="\/hide"><input type="hidden" name="pull" value="example\/widget#8"><button aria-label="Hide: A &#60;lever&#62;">Hide</);
+    assert.doesNotMatch(listed, /id="hidden"/);
+  }
   const hidden = { ...stuck, hidden: at(NOW - 7200) };
   const page = html(row({ pulls: pulls({ hidden: [hidden] }) }));
   assert.equal(headline(page), "Nothing needs you");
   assert.doesNotMatch(page, /action="\/hide"|No visible pull requests/);
   const fold = page.slice(page.indexOf('id="hidden"'), page.indexOf('id="proof"'));
   assert.match(fold, /<summary>1 pull request of yours hidden<.*ship\/example\/widget\/8">A &#60;lever&#62;<.*it has a conflict · hidden 2 h ago.*action="\/unhide".*value="example\/widget#8".*Show again</);
-  // Once it is ready, it is where it belongs, and a release is only counted.
-  assert.equal(headline(html(row({ pulls: pulls({ ready: [hidden] }) }))), "1 ready to merge");
   const release = html(row({ pulls: pulls({ hidden: [{ ...hidden, release: true }] }) }));
   assert.doesNotMatch(release, /id="hidden"/);
   assert.match(release, /1 release pull request of yours isn&#39;t listed/);

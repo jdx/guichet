@@ -329,7 +329,7 @@ when each update was saved and which repository, type and number it is about. It
 the database or GitHub's JSON. All it can change is who works on what, what is done,
 ignored or hidden, and the result of the independent check. So it can take items off the list of who
 is waiting: with a claim until that ends, with `guichet done` until someone writes again,
-and with `guichet ignore` for good. It can also hide one of your pull requests from the stuck ones.
+and with `guichet ignore` for good. It can also hide any of your listed pull requests.
 
 ### The status page
 

@@ -111,7 +111,23 @@ pub async fn hide(
     if name.is_none()
         && let Some(subject) = subject(github, &link).await?
     {
+        if subject.kind == "PullRequest" {
+            store
+                .remember_pull_repo(&subject.repo, subject.number, subject.repo_id)
+                .await?;
+        }
         name = change(&subject.repo, subject.number).await?;
+        // GitHub may already redirect the link while the search still lists the old name.
+        if name.is_none()
+            && subject.kind == "PullRequest"
+            && subject.number == link.number
+            && !subject.repo.eq_ignore_ascii_case(&link.repo)
+        {
+            store
+                .remember_pull_repo(&link.repo, link.number, subject.repo_id)
+                .await?;
+            name = change(&link.repo, link.number).await?;
+        }
         // It may be a draft now, or closed.
         if request.undo && name.is_none() {
             let Subject {

@@ -145,15 +145,12 @@ know. With a failed check, a conflict or an open finding, it is treated like any
 [sends events](start.md#events), guichet looks again within about two minutes of auto-merge being turned
 on or off, and otherwise at the next look, which can take half an hour.
 
-**Hide** takes a stuck one off its list until another person writes there. It is for one that only others
-can finish, such as one in someone else's project that gets a new conflict every few days. New
-conflicts, failed checks, findings of review bots, commits and days without work don't bring it back.
+**Hide** moves any of your listed pull requests to the hidden list, even one that is ready to
+merge or has auto-merge on. It stays there through new commits, check results, conflicts and
+bot reviews, even when it becomes ready to merge.
 
-- **Whoever writes there waits for you as usual,** in the list above. A comment, a reply or a review ends
-  the hiding, so if it is still stuck then, it is back in that list too. Machines and your own
-  comments don't count.
-- **It is still listed when it is ready, or has only CI left.** If it needs work again after that, it is
-  still hidden.
+- **Whoever writes there waits for you as usual.** When guichet sees a new unanswered comment,
+  reply or review from another person, it puts the pull request back in its current list.
 - **Nothing is hidden without a count.** A line below your pull requests has what is hidden, with the reasons
   and **Show again**. In `guichet inbox --json`, that is `hidden`.
 
