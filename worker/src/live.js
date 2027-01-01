@@ -100,7 +100,11 @@ function inFocus(change) {
   if (nth < 0 || document.activeElement === focused) return;
   const control = controls()[nth];
   // What is closed can't have the focus.
-  for (let fold = control?.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+  const filtering = Boolean(get("filter")?.value.trim());
+  for (let fold = control?.closest("details"); fold; fold = fold.parentElement.closest("details")) {
+    if (!fold.open && filtering) filterOpened.add(fold);
+    fold.open = true;
+  }
   control?.focus({ preventScroll: true });
 }
 
