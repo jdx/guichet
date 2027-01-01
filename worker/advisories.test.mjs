@@ -53,7 +53,7 @@ test("it lists what isn't published, of every account", async (t) => {
       if (url.searchParams.get("after")) return [advisory(1, "triage"), advisory(4, "someday")];
       const link = `<${url.origin}${url.pathname}?per_page=100&after=x>; rel="next"`;
       const reported = { description: "Made up", credits: [{ login: "reporter" }], vulnerabilities: [{ package: { name: "widget" }, patched_versions: "2", vulnerable_functions: [] }] };
-      return [200, [advisory(2, "draft", reported), advisory(3, "published"), advisory(5, "closed")], { link }];
+      return [200, [advisory(2, "draft", reported), advisory(3, "published"), advisory(5, "closed"), advisory(6, "withdrawn")], { link }];
     },
   });
   const one = await advisories(env, ["example"]);
@@ -114,7 +114,7 @@ test("the page only learns which reports are open", async (t) => {
     "/repos/example/renamed/security-advisories": [
       advisory(1, "triage", { ghsa_id: ghsa(1), severity: null, credits: [{ login: "reporter" }] }),
       advisory(2, "draft", { ghsa_id: ghsa(2), severity: "high", description: "How to break it" }),
-      advisory(3, "published"), advisory(4, "closed"),
+      advisory(3, "published"), advisory(4, "closed"), advisory(6, "withdrawn"),
       advisory(5, "someday", { ghsa_id: ghsa(5), severity: "low" }),
     ],
     "/repos/example/broken/security-advisories": [403, {}],

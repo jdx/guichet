@@ -26,7 +26,7 @@ const KEPT = 10 * 60_000;
 const KEPT_UNREAD = 2 * 60_000;
 const GHSA = /^GHSA(-[a-z\d]{4}){3}$/i;
 /** The states that need nothing anymore. A state that guichet doesn't know stays in the list. */
-const OVER = ["published", "closed"];
+const OVER = ["published", "closed", "withdrawn"];
 const UNREADABLE = "GitHub's answer has an unexpected form";
 
 /** The accounts in `text`, such as `octocat,octo-org`. Nothing if one of them can't be a name. */
