@@ -21,6 +21,7 @@ pub struct DueDeploys {
     pub repo_id: Option<i64>,
     pub repo: String,
     due_at: i64,
+    wake: i64,
     /// A recent environment event or a previous wait warrants checking parallel jobs.
     pub check_active: bool,
     /// What waited at the last look.
@@ -83,7 +84,7 @@ impl Store {
             .batch(&[sql!(
                 "INSERT INTO deploys (repo, seen_at, due_at, check_active) VALUES (?1, ?2, ?3, 1)
                  ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at,
-                   due_at = excluded.due_at, check_active = 1",
+                   due_at = excluded.due_at, check_active = deploys.check_active + 1",
                 repo,
                 now.as_second(),
                 (now + SETTLES).as_second(),
@@ -112,8 +113,10 @@ impl Store {
                     "INSERT INTO deploys (repo, seen_at, due_at, repo_id, check_active)
                  SELECT DISTINCT f.repo, ?2, ?2, f.github_id, 1
                  FROM json_each(?1) r JOIN feed_repositories f ON f.repo = lower(r.value)
-                 WHERE true ON CONFLICT (repo) DO UPDATE SET due_at = min(deploys.due_at, excluded.due_at),
-                   check_active = 1 WHERE deploys.check_active = 0 OR deploys.due_at > excluded.due_at",
+                 WHERE true ON CONFLICT (repo) DO UPDATE SET
+                   due_at = min(deploys.due_at, excluded.due_at),
+                   seen_at = max(deploys.seen_at, excluded.seen_at),
+                   check_active = deploys.check_active + 1",
                     serde_json::to_string(repos)?,
                     now.as_second(),
                 )])
@@ -148,6 +151,7 @@ impl Store {
                 repo_id: row.repo_id,
                 repo: row.repo,
                 due_at: row.due_at,
+                wake: row.check_active,
                 check_active: row.waiting.is_some() || row.others > 0 || row.check_active != 0,
                 waiting: waiting(row.waiting.as_deref()).unwrap_or_default(),
             })
@@ -173,7 +177,7 @@ impl Store {
             .batch(&[sql!(
                 "UPDATE deploys SET check_active = ?4 IS NOT NULL, repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
-                 WHERE repo = ?1 AND due_at = ?5",
+                 WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
                 at.repo,
                 waiting,
                 found.others as i64,
@@ -182,6 +186,7 @@ impl Store {
                 again.as_second(),
                 now.as_second(),
                 repo_id,
+                at.wake,
             )])
             .await?;
         Ok(())
@@ -196,11 +201,12 @@ impl Store {
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET error = ?2, due_at = ?4 WHERE repo = ?1 AND due_at = ?3",
+                "UPDATE deploys SET error = ?2, due_at = ?4 WHERE repo = ?1 AND due_at = ?3 AND check_active = ?5",
                 at.repo,
                 error,
                 at.due_at,
                 again.as_second(),
+                at.wake,
             )])
             .await?;
         Ok(())
@@ -275,6 +281,30 @@ mod tests {
 
     fn due(store: &Store, second: i64) -> Vec<DueDeploys> {
         ready(store.due_deploys(at(second), 10)).unwrap()
+    }
+
+    #[test]
+    fn a_site_signal_survives_cleanup_and_a_concurrent_lookup() {
+        let store = Store::in_memory().unwrap();
+        let repo = "example/widget";
+        ready(store.update_catalog(&[(repo.into(), 7)], &[], &[], at(1))).unwrap();
+        ready(store.deploy_changed(repo, at(1))).unwrap();
+        let first = due(&store, 11).remove(0);
+        ready(store.looked_at_deploys(&first, Some(7), &Deployments::default(), at(11), at(100)))
+            .unwrap();
+        let old = due(&store, 100).remove(0);
+        assert!(!old.check_active);
+        let now = at(100) + FORGOTTEN;
+        ready(store.release_waiting(&[repo, "example/unknown"], None, now)).unwrap();
+        ready(store.db.batch(&[forget(now)])).unwrap();
+        ready(store.deploys_failed(&old, "late failure", now + SETTLES)).unwrap();
+        ready(store.looked_at_deploys(&old, Some(7), &Deployments::default(), now, now + SETTLES))
+            .unwrap();
+        let pending = ready(store.due_deploys(now, 10)).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].repo, repo);
+        assert!(pending[0].check_active);
+        assert_eq!(pending[0].due_at, old.due_at);
     }
 
     #[test]
