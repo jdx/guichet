@@ -83,18 +83,26 @@ impl Store {
         nonpublic: &[u64],
         now: Timestamp,
     ) -> Result<()> {
+        let ids: Vec<_> = repos
+            .iter()
+            .chain(archived)
+            .map(|(_, id)| *id)
+            .chain(nonpublic.iter().copied())
+            .collect();
         let archived = serde_json::to_string(archived)?;
         let at = now.as_millisecond();
         let list = serde_json::to_string(repos)?;
         self.db
             .batch(&[
                 sql!(
-                    "UPDATE feed_catalog SET checked=?1,dirty=iif(dirty>=?1,dirty,NULL)
+                    "UPDATE feed_catalog SET checked=?1,listed_ids=?2,dirty=iif(dirty>=?1,dirty,NULL)
                   WHERE checked IS NULL OR checked<?1",
-                    at
+                    at, serde_json::to_string(&ids)?
                 ),
                 sql!(
                     "DELETE FROM archived WHERE (SELECT checked FROM feed_catalog)=?2
+                     AND NOT EXISTS (SELECT 1 FROM archive_checks c
+                       WHERE c.repo_id=archived.repo_id AND c.requested>?2)
                      AND repo_id IN (SELECT value->>1 FROM json_each(?1)
                                      UNION ALL SELECT value FROM json_each(?3))",
                     list,
@@ -104,9 +112,17 @@ impl Store {
                 sql!(
                     "INSERT OR IGNORE INTO archived(repo,repo_id)
                      SELECT value->>0,value->>1 FROM json_each(?1)
-                     WHERE (SELECT checked FROM feed_catalog)=?2",
+                     WHERE (SELECT checked FROM feed_catalog)=?2
+                       AND NOT EXISTS (SELECT 1 FROM archive_checks c
+                         WHERE c.repo_id=value->>1 AND c.requested>?2)",
                     archived,
                     at
+                ),
+                // A rename and archiving can be in the same refresh.
+                sql!(
+                    "INSERT OR IGNORE INTO archived(repo,repo_id)
+                     SELECT f.repo,f.github_id FROM archived a JOIN feed_repositories f
+                       ON f.github_id=a.repo_id WHERE (SELECT checked FROM feed_catalog)=?1", at
                 ),
                 sql!(
                     "DELETE FROM feed_repositories WHERE (SELECT checked FROM feed_catalog)=?2
@@ -122,6 +138,7 @@ impl Store {
                     "INSERT INTO feed_repositories(repo,github_id,seed_at,seed_rank)
                   SELECT value->>0,value->>1,?2+60000,key FROM json_each(?1)
                   WHERE (SELECT checked FROM feed_catalog)=?2
+                    AND value->>1 NOT IN (SELECT repo_id FROM archived)
                   ON CONFLICT(repo) DO UPDATE SET seed_rank=excluded.seed_rank
                   WHERE seed_at IS NOT NULL AND seed_rank IS NULL",
                     list,

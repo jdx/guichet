@@ -332,7 +332,8 @@ impl<G: GitHub> Catcher<'_, G> {
         number: i64,
         clock: &impl Fn() -> Timestamp,
     ) -> Result<Page> {
-        check.is_in_time(clock())?;
+        let requested = clock();
+        check.is_in_time(requested)?;
         let known = self.memory.pages.get(&number).cloned();
         let path = format!("notifications?all=true&per_page={PER_PAGE}&page={number}");
         let res = self
@@ -341,7 +342,10 @@ impl<G: GitHub> Catcher<'_, G> {
         match (res.status, known) {
             (304, Some((_, page))) => Ok(page),
             (200, _) => {
-                let page = self.store.save_page(check.id, &res.body, clock()).await?;
+                let page = self
+                    .store
+                    .save_requested_page(check.id, &res.body, requested, clock())
+                    .await?;
                 self.memory.pages.remove(&number);
                 if let Some(etag) = res.header("etag") {
                     let known = Page {

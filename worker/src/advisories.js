@@ -122,7 +122,8 @@ export async function openReports(env, asked, longest = LONGEST) {
   const others = known()?.reports;
   const reported = asked.map((one, at) => {
     const result = results.get(one);
-    return result?.archived ? null : result?.reports ?? others?.[at];
+    if (result?.archived || others?.[at] === null) return null;
+    return result?.reports ?? others?.[at];
   });
   for (const [at, one] of asked.entries()) {
     const reports = reported[at];

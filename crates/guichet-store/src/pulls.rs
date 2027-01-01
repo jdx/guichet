@@ -817,6 +817,11 @@ mod tests {
         assert_eq!(page(), (0, 0));
         ready(store.catalog(&renamed, at(NOW + 2))).unwrap();
         assert_eq!(page(), (2, 1));
+        // The rename and archive can also happen between two listings.
+        ready(store.catalog(&[("example/widget".into(), 5)], at(NOW + 3))).unwrap();
+        ready(store.update_catalog(&[], &renamed, &[], at(NOW + 4))).unwrap();
+        ready(store.catalog(&[], at(NOW + 5))).unwrap();
+        assert_eq!(page(), (0, 0));
     }
 
     #[test]

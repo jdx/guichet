@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn notifications_can_identify_an_archive_outside_the_app() {
         let store = Store::in_memory().unwrap();
-        let save = |archived| {
+        let save = |archived, second| {
             let check = ready(store.begin_check(Kind::Quick, at(100))).unwrap();
             let body = format!(
                 r#"[{{"id":"1","updated_at":"{}","reason":"subscribed",
@@ -1110,17 +1110,24 @@ mod tests {
               "repository":{{"id":5,"full_name":"example/widget","archived":{archived}}}}}]"#,
                 at(100)
             );
-            ready(store.save_page(check, &body, at(100))).unwrap();
+            ready(store.save_requested_page(check, &body, at(second), at(120))).unwrap();
         };
-        save(true);
+        save(true, 100);
         ready(store.catalog(&[], at(101))).unwrap();
         assert!(ready(store.waiting(at(102))).unwrap().security.is_empty());
         // Installing it as an active private repository clears the notification flag.
         ready(store.update_catalog(&[], &[], &[5], at(102))).unwrap();
         assert_eq!(ready(store.waiting(at(103))).unwrap().security.len(), 1);
-        save(true);
-        save(false);
-        assert_eq!(ready(store.waiting(at(104))).unwrap().security.len(), 1);
+        save(true, 101); // Older than the installation listing.
+        let visible = || !ready(store.waiting(at(120))).unwrap().security.is_empty();
+        assert!(visible());
+        save(true, 105);
+        save(false, 104);
+        ready(store.catalog(&[("example/widget".into(), 5)], at(103))).unwrap();
+        assert!(!visible());
+        save(false, 110);
+        ready(store.update_catalog(&[], &[("example/widget".into(), 5)], &[], at(109))).unwrap();
+        assert!(visible());
     }
 
     #[test]

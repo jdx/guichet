@@ -244,6 +244,32 @@ test("what two requests have read at the same time is put together", async (t) =
   assert.deepEqual((await openReports(env, repos)).unread, []);
 });
 
+test("a late advisory response cannot restore an archive", async (t) => {
+  const repo = repository("example/widget", { id: 1 });
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repo] },
+  });
+  const send = globalThis.fetch;
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (!String(url).includes("/security-advisories")) return send(url, options);
+    started.resolve();
+    return pending.promise;
+  });
+  const repos = [asked("example/widget", 1)];
+  const slow = openReports(env, repos);
+  await started.promise;
+  repo.archived = true;
+  const archived = await openReports(env, repos);
+  pending.resolve(Response.json([advisory(1, "triage")]));
+  for (const result of [archived, await slow, await openReports(env, repos)]) {
+    assert.deepEqual([result.read, result.open, result.unread], [0, [], []]);
+  }
+});
+
 test("a slow failure doesn't replace what another request has read", async (t) => {
   const list = "/repos/example/widget/security-advisories";
   const { env, requests } = await github(t, {
