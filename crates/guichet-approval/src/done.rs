@@ -651,8 +651,12 @@ fn checks(seen: &Seen, rules: &Rules, wait: &mut Vec<String>, late: &mut Vec<Str
     }
     // One that is required has to pass, also if it is from a review bot.
     let required = |c: &Check| rules.ci.contains(&format!("{}:{}", app(c), c.name));
-    let others =
-        || (seen.checks.iter()).filter(|c| !rules.reviewers.contains(&app(c)) || required(c));
+    // A completed review below the confidence threshold still blocks approval.
+    let others = || {
+        seen.checks
+            .iter()
+            .filter(|c| !rules.reviewers.contains(&app(c)) || required(c) || failed_score(c))
+    };
     for wanted in &rules.ci {
         if !others().any(|c| c.app.is_some() && format!("{}:{}", app(c), c.name) == *wanted) {
             wait.push(format!("the check {wanted} hasn't begun"));
@@ -670,6 +674,14 @@ fn checks(seen: &Seen, rules: &Rules, wait: &mut Vec<String>, late: &mut Vec<Str
     }
 }
 
+fn failed_score(check: &Check) -> bool {
+    check.conclusion.as_deref() == Some("failure")
+        && guichet_core::reviews::below_threshold(
+            check.app.as_deref().unwrap_or_default(),
+            &check.title,
+        )
+}
+
 /// Whether the check of a review bot means that it has reviewed the commit.
 ///
 /// The conclusion doesn't tell. CodeRabbit is `neutral` when it is rate-limited, and
@@ -677,6 +689,7 @@ fn checks(seen: &Seen, rules: &Rules, wait: &mut Vec<String>, late: &mut Vec<Str
 fn is_reviewed(check: &Check) -> bool {
     match check.conclusion.as_deref() {
         Some("success") => true,
+        Some("failure") => failed_score(check),
         // Bugbot. Its findings have threads.
         Some("neutral") => ["completed review", "no file changed since the last review"]
             .iter()

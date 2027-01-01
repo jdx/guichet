@@ -289,8 +289,14 @@ impl Context {
                 let reviewer = (app.as_ref()).is_some_and(|app| settings.reviewer(app).is_some());
                 // Without a result, nobody knows whether there was a review.
                 let result = conclusion.as_deref().unwrap_or("UNKNOWN").to_lowercase();
-                let unreviewed = (reviewer && ended)
-                    .then(|| pulls::unreviewed(&result, title.as_deref(), summary.as_deref()));
+                let unreviewed = (reviewer && ended).then(|| {
+                    pulls::unreviewed(
+                        app.as_deref().unwrap_or_default(),
+                        &result,
+                        title.as_deref(),
+                        summary.as_deref(),
+                    )
+                });
                 Check {
                     name: match run {
                         Some(run) => format!("{} / {name}", run.workflow.name),
@@ -1811,6 +1817,14 @@ mod tests {
         let why = "coderabbitai didn't finish: Review rate limited";
         assert_eq!(missing, [Some(why.to_string())]);
         assert!(pull.checks[0].passed() && pull.checks[0].reviewer);
+        let title = "Base review: Confidence 3/5 — below your required 4/5";
+        let (missing, pull) = read(json!([run("greptile-apps", Some("FAILURE"), title, 6)]));
+        assert_eq!(missing, [None]);
+        assert!(pull.checks[0].failed() && pull.checks[0].reviewer);
+        assert_eq!(
+            crate::needs::failed(&pull, APPROVAL_CHECK)[0].name,
+            "Review"
+        );
         // It is finished, still runs, or doesn't review.
         for (app, conclusion) in [
             (bot, Some("SUCCESS")),

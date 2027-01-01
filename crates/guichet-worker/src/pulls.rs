@@ -689,11 +689,13 @@ async fn checks(
             let (title, summary) = (output.title.as_deref(), output.summary.as_deref());
             let unfinished = match conclusion {
                 None => Some(Blocker::Reviewing(name.into())),
-                Some(conclusion) => unreviewed(conclusion, title, summary)
+                Some(conclusion) => unreviewed(slug, conclusion, title, summary)
                     .map(|why| Blocker::Unreviewed(name.into(), why)),
             };
             // GitHub's rules can require it too.
-            if unfinished.is_none() {
+            if unfinished.is_none() && conclusion == Some("failure") {
+                failed.push(run.name);
+            } else if unfinished.is_none() {
                 checks.passed.push(Named {
                     name: run.name,
                     app,
@@ -749,6 +751,7 @@ async fn checks(
 /// The conclusion doesn't tell. CodeRabbit is `neutral` when it is rate-limited, and
 /// Bugbot when it has findings. So only what is known to mean a review is one.
 pub(crate) fn unreviewed(
+    app: &str,
     conclusion: &str,
     title: Option<&str>,
     summary: Option<&str>,
@@ -757,6 +760,7 @@ pub(crate) fn unreviewed(
     let summary = summary.unwrap_or_default();
     let done = match conclusion {
         "success" => true,
+        "failure" => guichet_core::reviews::below_threshold(app, title),
         // Bugbot. Its findings have threads.
         "neutral" => ["completed review", "no file changed since the last review"]
             .iter()
@@ -1658,6 +1662,26 @@ pub(crate) mod tests {
         );
         let skipped = "Bugbot skipped this commit because no file changed since the last review.";
         assert_eq!(bugbot("neutral", skipped).0, Ready);
+
+        let title = "Base review: Confidence 3/5 — below your required 4/5";
+        let greptile = |title| {
+            with(run(
+                "greptile-apps",
+                "Greptile Review",
+                Some("failure"),
+                title,
+            ))
+        };
+        assert_eq!(greptile(title), (Settled, "failed: Greptile Review".into()));
+        assert_eq!(with(rabbit(Some("failure"), title)).0, Settling);
+        for unknown in [
+            "Base review: Confidence 3/5",
+            "Base review: Confidence 4/5 — below your required 4/5",
+            "Base review: Confidence 3/5 — below your required 6/5",
+            "Base review: Confidence 3/5 — below your required 4/5 (cancelled)",
+        ] {
+            assert_eq!(greptile(unknown).0, Settling);
+        }
     }
 
     #[test]

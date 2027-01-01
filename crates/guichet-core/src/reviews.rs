@@ -3,6 +3,22 @@
 //! The Worker's list and the approval programs go by the same rules. Taking a finding for
 //! none is much worse than the other way around, so whatever isn't known is a finding.
 
+/// Greptile finished the review but failed the check on its confidence threshold.
+pub fn below_threshold(app: &str, title: &str) -> bool {
+    if !app.eq_ignore_ascii_case("greptile-apps") {
+        return false;
+    }
+    let Some((score, required)) = title
+        .strip_prefix("Base review: Confidence ")
+        .and_then(|s| s.strip_suffix("/5"))
+        .and_then(|s| s.split_once("/5 — below your required "))
+    else {
+        return false;
+    };
+    matches!((score.as_bytes(), required.as_bytes()),
+        ([b'1'..=b'4'], [b'2'..=b'5']) if score < required)
+}
+
 /// How many findings CodeRabbit wrote into a thread, from the comment that began it. It puts
 /// those about the same lines into one thread.
 ///
