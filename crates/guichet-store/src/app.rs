@@ -37,18 +37,6 @@ impl Store {
         Ok(me.zip(at))
     }
 
-    /// The scheduler needs an owner even without an app. Leave the
-    /// identity cache cold for lookups and for a later app installation.
-    pub async fn save_owner(&self, me: &str) -> Result<()> {
-        self.db
-            .batch(&[sql!(
-                "UPDATE app_login SET me=?1, me_at=NULL WHERE me IS NOT ?1 OR me_at IS NOT NULL",
-                me,
-            )])
-            .await?;
-        Ok(())
-    }
-
     pub async fn save_me(&self, me: &str, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(

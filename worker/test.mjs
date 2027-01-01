@@ -134,9 +134,10 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     text: "It <fails> since today",
   });
   assert.match(html, /It \\u003cfails\\u003e since today/);
-  // No app here. Scheduling knows the owner without caching the login for lookups.
+  // No app here. Signed events can still check the owner and login age.
   const identity = db.prepare("SELECT me, me_at FROM app_login").get();
-  assert.deepEqual([identity.me, identity.me_at], ["me", null]);
+  assert.equal(identity.me, "me");
+  assert.ok(identity.me_at > 0);
   // The external pull by itself does not schedule deployment checks.
   assert.equal(db.prepare("SELECT count(*) AS n FROM deploys").get().n, 0);
   assert.ok(!github.requests.some((r) => r.path === "/repos/example/quiet/actions/runs"));
