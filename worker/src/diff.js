@@ -254,7 +254,8 @@ function illustrate(file, fold, code) {
       continue;
     }
     if (oldLine === undefined) continue;
-
+    // Git’s missing-newline marker belongs to the hunk but consumes no line.
+    if (text.startsWith("\\ ")) positions[index] = { hunk };
     if (text.startsWith(" ")) {
       positions[index] = { hunk, old: oldLine++, new: newLine++ };
       continue;
@@ -291,7 +292,7 @@ function illustrate(file, fold, code) {
       if (i === index) copy.classList.add("focus-line");
       excerpt.append(copy);
     }
-    const notes = step.parentElement.querySelectorAll(".annotation");
+    const notes = step.parentElement.querySelectorAll(".tour-note");
     notes.forEach((note, n) => {
       const button = note.querySelector("button");
       const { start, end } = note.dataset;

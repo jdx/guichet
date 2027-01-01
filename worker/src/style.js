@@ -132,9 +132,9 @@ dd { margin: 0; }
 .tour .note { margin-bottom: 0; }
 .tour .note > p, .tour .note > .prose > p:only-child { display: inline; }
 .tour .note > .prose:has(> p:only-child) { display: inline; }
-.annotation { display: flex; align-items: baseline; gap: .75rem; margin: .75rem 0; }
-.annotation button { flex: none; color: var(--act); }
-.annotation p { margin: 0; }
+.tour-note { display: flex; align-items: baseline; gap: .75rem; margin: .75rem 0; }
+.tour-note button { flex: none; color: var(--act); }
+.tour-note p { margin: 0; }
 .excerpt pre > span::before { content: attr(data-number); display: inline-block; min-width: 8ch; text-align: right; margin-right: 1em; color: var(--soft); }
 .excerpt pre > span[data-notes]::before { content: attr(data-notes) " · " attr(data-number); color: var(--act); font-weight: bold; }
 .change .excerpt .annotated { background: light-dark(#e8eaff, #393658); }

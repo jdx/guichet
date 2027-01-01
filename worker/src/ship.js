@@ -16,7 +16,7 @@ function walkthrough(steps, stale, prose) {
   const stops = steps.map(({ file, symbol, line, end, side, why, test, annotations = [] }, i) => {
     const path = escape(file);
     const notes = annotations.map(({ start, end, body }, n) =>
-      `<div class="annotation" data-start="${start}" data-end="${end}"><button disabled>${n + 1} · L${start}${start === end ? "" : "–" + end}</button>${prose(body)}</div>`
+      `<div class="tour-note" data-start="${start}" data-end="${end}"><button disabled>${n + 1} · L${start}${start === end ? "" : "–" + end}</button>${prose(body)}</div>`
     ).join("");
     const excerpt = stale ? "" : `<div class="excerpt" data-file="${path}" data-line="${line}" data-side="${side}" data-end="${end ?? ""}">Excerpt unavailable until the file loads.</div>`;
     return `<li><small>Step ${i + 1} of ${steps.length}</small><h3>${escape(symbol)}</h3>

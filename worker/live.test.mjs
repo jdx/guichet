@@ -311,7 +311,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     ];
     world.diff = () => Response.json({
       head: "abcdef123", base: "base1", total: 3, files: [
-        { filename: "Cargo.lock", status: "modified", additions: 3, deletions: 1, patch: "@@ -2,2 +2,3 @@\n+first\n context\n-old\n+last\n@@ -5 +6 @@\n+later" },
+        { filename: "Cargo.lock", status: "modified", additions: 3, deletions: 1, patch: "@@ -2,2 +2,3 @@\n+first\n context\n-old\n\\ No newline at end of file\n+last\n@@ -5 +6 @@\n+later" },
       ],
     });
     await run('location.pathname = "/ship/example/widget/7"');
@@ -321,10 +321,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector(".diff details").open'), false);
     assert.equal(await run('document.querySelector(".excerpt pre").textContent'), "+first\n context\n+last\n");
     assert.match(await run('document.querySelector(".tour li:last-child .excerpt").textContent'), /No matching/);
-    assert.equal(await run('document.querySelector(".annotation code").textContent'), "both");
+    assert.equal(await run('document.querySelector(".tour-note code").textContent'), "both");
     const background = () => run('getComputedStyle(document.querySelector(".excerpt .addition:last-child")).backgroundColor');
     const before = await background();
-    await run('document.querySelector(".annotation button").click()');
+    await run('document.querySelector(".tour-note button").click()');
     assert.notEqual(await background(), before);
     assert.deepEqual(await run('[...document.querySelectorAll(".annotated")].map(row => row.dataset.number)'), ["3", "4"]);
   });
@@ -337,7 +337,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.steps = [{ file: "view.js", side: "new", line: 2, symbol: "tag", why: "Keep text", test: "Browser" }];
     world.diff = () => Response.json({
       head: "abcdef123", base: "base1", total: 3, files: [
-        { filename: "notes.unknown", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+const n = 1" },
+        { filename: "Example.java", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+@Override" },
         { filename: "view.js", status: "modified", additions: 2, deletions: 3, patch },
         { filename: "lib.rs", status: "modified", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+pub fn run() {}" },
       ],
@@ -347,9 +347,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector(".tour .focus-line .string").textContent'), '"<script>"');
     assert.equal(await run('document.querySelector(".diff details:nth-child(2) pre").textContent'), patch + "\n");
     assert.deepEqual(await run('[...document.querySelectorAll(".diff .deletion .comment")].map(t => t.textContent)'), ["/* before", "*/"]);
+    assert.equal(await run('getComputedStyle(document.querySelector(".diff .token.annotation")).display'), "inline");
     assert.equal(await run('document.querySelector(".diff .keyword").textContent'), "const");
     assert.equal(await run('document.querySelector(".diff .function").textContent'), "old");
-    assert.equal(await run('document.querySelector(".diff script, .tour script, .hunk .token, .diff details:first-child .token, .diff details:last-child .token")'), null);
+    assert.equal(await run('document.querySelector(".diff script, .tour script, .hunk .token, .diff details:last-child .token")'), null);
     await run('document.querySelector(".tour button").click(); document.querySelector(".diff details:last-child").open = true');
     await until('!!document.querySelector(".diff details:last-child .keyword")');
     assert.equal(await run('getComputedStyle(document.querySelector(".diff .token")).display'), "inline");
