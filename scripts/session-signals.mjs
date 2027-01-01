@@ -10,6 +10,7 @@ function guichet(...args) {
   }));
 }
 
+const settleMs = 15000;
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const item = /^(?!\.)[\w.-]+\/[\w.-]+#[1-9]\d*$/;
 
@@ -51,7 +52,7 @@ export function collect(routes, read = guichet, now = Date.now()) {
     const latest = latestFor(previous?.head);
     const same = previous?.route === digest([claim, session, key, dependency, release]);
     if (same && now >= previous.checked && now - previous.checked < 300000 &&
-        (latest <= previous.latest || latest > now - 15000)) {
+        (latest <= previous.latest || latest > now - settleMs)) {
       results.push({ claim, session, previous, reasons: [] });
       continue;
     }
@@ -61,11 +62,11 @@ export function collect(routes, read = guichet, now = Date.now()) {
       if (data.repo.toLowerCase() !== repo || String(data.number) !== number || !!data.head !== pull)
         throw Error("item changed");
       // A shared copy may still be inside the minimum interval between reads.
-      // Leave this event pending if either copy predates its own signal.
+      // Leave this event pending if either copy was read before the change settled.
       const currentEnough = (copy, target) => rings.every(e => {
         if (e.repo + e.what !== target && !(e.repo === copy.repo?.toLowerCase() && e.what === copy.head))
           return true;
-        return Date.parse(copy.read_at) > e.rung_at;
+        return Date.parse(copy.read_at) >= e.rung_at + settleMs;
       });
       if (!currentEnough(data, key)) throw Error("item refresh pending");
       const matching = runs.filter(r => r.repo === repo && r.head === data.head);

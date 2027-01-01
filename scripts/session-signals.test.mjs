@@ -68,6 +68,8 @@ test("a stale shared copy cannot acknowledge a newer change", () => {
   const pending = collect([route], read, 20000).results[0];
   assert.equal(pending.error, "refresh_failed");
   assert.equal(pending.previous.latest, 0);
+  topic.read_at = new Date(8000).toISOString();
+  assert.equal(collect([route], read, 22000).results[0].error, "refresh_failed");
   topic.read_at = new Date(25000).toISOString();
   topic.comments.push({ body: "reply" });
   assert.deepEqual(collect([route], read, 30000).results[0].reasons, ["reply"]);
@@ -81,7 +83,7 @@ test("a dependency event cannot checkpoint a newly discovered head before its re
   const read = (cmd, key) => {
     if (cmd === "list") return [owner];
     if (cmd === "signals") return signals;
-    if (key === route.dependency) return { state: "OPEN", read_at: new Date(10000).toISOString() };
+    if (key === route.dependency) return { state: "OPEN", read_at: new Date(20000).toISOString() };
     return pr;
   };
   route.previous = collect([route], read, 2000).results[0].previous;
