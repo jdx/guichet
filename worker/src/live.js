@@ -160,7 +160,18 @@ function describe(button) {
     return element;
   };
   add("small", button.dataset.status);
-  add("h3", link.textContent);
+  const badge = link.querySelector(".check-badge");
+  if (badge) {
+    const title = link.cloneNode(true);
+    title.querySelector(".check-badge").remove();
+    add("h3", title.textContent.trim());
+    add("span", badge.title).className = "meta";
+    const bar = add("progress");
+    bar.max = Number(badge.dataset.total);
+    bar.value = Number(badge.dataset.done);
+    bar.className = badge.classList.contains("failed") ? "failed" : badge.classList.contains("pending") ? "pending" : "passed";
+    bar.setAttribute("aria-label", "Checks finished");
+  } else add("h3", link.textContent);
   const list = add("dl", "");
   for (const [label, value] of Object.entries(JSON.parse(button.dataset.fields))) {
     if (!value) continue;

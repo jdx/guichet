@@ -249,6 +249,23 @@ test("it says that a text is private instead of quoting it", () => {
 
 const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&#38;")}`;
 
+test("Ship labels check counts separately from readiness and leaves unknowns blank", () => {
+  const checked = (id, running, failed = 0, total = 8) => pull(id, { check_counts: { total, running, failed } });
+  const page = html(row({ pulls: pulls({
+    ready: [checked(1, 0)],
+    ci: [checked(2, 3)],
+    stuck: [checked(3, 2, 1)],
+    rest: [checked(4, 8), pull(5), checked(6, 0, 0, 0)],
+    hidden: [checked(7, 0, 2)],
+  }) }));
+  assert.match(page, /check-badge passed.*?8 of 8 checks finished, 0 failed, 0 pending/);
+  assert.match(page, /check-badge pending.*?5 of 8 checks finished, 0 failed, 3 pending/);
+  assert.match(page, /check-badge failed.*?6 of 8 checks finished, 1 failed, 2 pending/);
+  assert.match(page, /0 of 8 checks finished/);
+  assert.match(page, /8 of 8 checks finished, 2 failed/);
+  assert.equal(page.match(/class="check-badge /g).length, 5);
+});
+
 test("Ship marks current and outdated reports alongside stack badges", () => {
   const ready = [pull(1, { report_current: true, stack: { number: 8, position: 1, size: 2 } }), pull(2)];
   const page = html(row({ pulls: pulls({ ready, ci: [pull(3, { report_current: false })] }) }));

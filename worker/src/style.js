@@ -10,6 +10,7 @@ export const STYLE = `
   --act-ink: light-dark(#ffffff, #0d1b29);
   --doubt: light-dark(#7a4b00, #f0c168);
   --doubt-bg: light-dark(#fff3d6, #30260f);
+  --good: light-dark(#176536, #93e5a5);
   --bad: light-dark(#ae2121, #ff9389);
   font: 14px/1.45 system-ui, sans-serif;
   -webkit-text-size-adjust: 100%;
@@ -120,7 +121,15 @@ dd { margin: 0; }
 .change h1 { margin: 2rem 0 .75rem; font-size: clamp(1.35rem, 3vw, 2rem); }
 .change .links { gap: 1rem; }
 .change .links a { flex: none; }
-.change .plus { color: light-dark(#176536, #93e5a5); }
+.change .plus { color: var(--good); }
+.check-badge { display: inline-flex; align-items: center; gap: .32rem; vertical-align: .05em; margin-right: .3rem; padding: .1rem .55rem; border-radius: 99px; background: color-mix(in srgb, currentColor 10%, var(--page)); font-size: .8rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.check-badge b { font-size: 1rem; line-height: 1; }
+.check-badge.passed { color: var(--good); }
+.check-badge.pending { color: var(--doubt); }
+.check-badge.failed { color: var(--bad); }
+:is(#checks, #detail) progress { display: block; width: min(100%, 26rem); height: .85rem; margin-top: .45rem; accent-color: var(--good); }
+:is(#checks, #detail) progress.pending { accent-color: light-dark(#ac6900, #f0c168); }
+:is(#checks, #detail) progress.failed { accent-color: var(--bad); }
 .change article { margin-bottom: 2rem; }
 .change article section { max-width: 52rem; margin: 1.4rem auto; }
 .change article h3 { margin: 0 0 .4rem; font-size: 1.05rem; }

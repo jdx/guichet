@@ -242,6 +242,15 @@ pub fn is_commit(text: &str) -> bool {
 }
 
 impl PullCopy {
+    /// The same totals for the Ship list and an open diff.
+    pub fn check_counts(&self) -> crate::CheckCounts {
+        crate::CheckCounts {
+            total: self.checks.len(),
+            running: self.checks.iter().filter(|check| !check.ended).count(),
+            failed: self.checks.iter().filter(|check| check.failed()).count(),
+        }
+    }
+
     pub fn is_at(&self, commit: &str) -> bool {
         is_commit(commit) && self.head.starts_with(&commit.to_ascii_lowercase())
     }

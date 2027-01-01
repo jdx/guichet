@@ -156,9 +156,16 @@ async function showChecks() {
       return;
     }
     const { total, failed, running, open } = result;
-    const summary = total ? total + " checks · " + failed + " failed · " + running + " pending" : "No checks reported";
+    const summary = total ? (total - running) + " of " + total + " checks finished · " + failed + " failed · " + running + " pending" : "No checks reported";
     checks.textContent = summary + " · " + open + " open review threads · Read " + new Date(result.read).toLocaleString();
     lastCounts = checks.textContent + " · ";
+    if (total) {
+      const bar = add(checks, "progress");
+      bar.max = total;
+      bar.value = total - running;
+      bar.className = failed ? "failed" : running ? "pending" : "passed";
+      bar.setAttribute("aria-label", "Checks finished");
+    }
     checks.className = failed || open ? "doubt" : "note";
   } catch {
     checks.className = "doubt";
