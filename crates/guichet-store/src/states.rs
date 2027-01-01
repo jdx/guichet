@@ -283,12 +283,41 @@ impl Store {
                 )
             };
         }
-        let results = self.db.batch(&[due!("DESC"), due!("ASC")]).await?;
+        // Only retire a thread known solely through broad notifications.
+        // Keep unknown reasons and subjects without notifications (e.g. moves).
+        // Bound the work by the same two windows as the scheduler and take
+        // both snapshots in this transaction so a later mention always wins.
+        let retire = sql!(
+            "UPDATE states SET due_at=NULL, notified=0, waiting=0, hidden=0, error=NULL, etag=NULL, word_text=NULL
+             WHERE subject_id IN (
+               SELECT subject_id FROM (SELECT subject_id FROM states WHERE due_at<=?1 ORDER BY due_at LIMIT ?2)
+               UNION ALL
+               SELECT subject_id FROM (SELECT subject_id FROM states WHERE due_at<=?1 ORDER BY due_at DESC LIMIT ?2)
+             ) AND NOT coalesce(mine,0) AND NOT coalesce(answered,0)
+             AND EXISTS (
+               SELECT 1 FROM subjects s JOIN items i ON i.subject_id=s.id
+               WHERE s.id=states.subject_id AND i.moved_to IS NULL
+                 AND lower(substr(s.repo,1,instr(s.repo,'/')-1))<>(SELECT lower(me) FROM app_login)
+                 AND s.repo_id NOT IN (SELECT value FROM feed_catalog,json_each(listed_ids))
+                 AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id=i.id AND ended_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM pulls WHERE repo=s.repo COLLATE NOCASE
+                                 AND s.type='PullRequest' AND number=CAST(s.ref AS INTEGER))
+                 AND (SELECT max(a.reason NOT IN ('subscribed','ci_activity'))
+                      FROM threads t CROSS JOIN arrivals a ON a.source=t.source AND a.thread_key=t.key
+                      WHERE t.subject_id=s.id)=0
+             ) RETURNING subject_id",
+            now.as_second(),
+            most as i64,
+        );
+        let results = self.db.batch(&[due!("DESC"), due!("ASC"), retire]).await?;
+        let retired = &results[2];
         let mut due: Vec<Due> = Vec::new();
         for (new, old) in results[0].iter().zip(&results[1]) {
             for row in [new, old] {
                 let row: Due = parse(row)?;
-                if due.iter().all(|d| d.subject_id != row.subject_id) {
+                if !retired.iter().any(|r| r["subject_id"] == row.subject_id)
+                    && due.iter().all(|d| d.subject_id != row.subject_id)
+                {
                     due.push(row);
                 }
             }
@@ -901,6 +930,36 @@ mod tests {
             at(updated),
         );
         ready(store.save_page(check, &body, at(second))).unwrap();
+    }
+
+    #[test]
+    fn a_direct_notification_reactivates_only_its_external_conversation() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", at(0))).unwrap();
+        for number in 1..=3 {
+            notify(&store, number, 100);
+        }
+        ready(store.db.batch(&[
+            sql!("UPDATE arrivals SET reason='subscribed'"),
+            sql!("UPDATE states SET error='retry', waiting=1"),
+        ]))
+        .unwrap();
+        let due = || ready(store.due(at(300), 10)).unwrap();
+        assert!(due().is_empty());
+        let page = ready(store.waiting(at(300))).unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.failed, 0);
+        notify(&store, 2, 200);
+        let items = due();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].number, 2);
+        let history = ready(
+            store
+                .db
+                .batch(&[sql!("SELECT count(*) AS n FROM arrivals")]),
+        )
+        .unwrap();
+        assert_eq!(history[0][0]["n"], 4);
     }
 
     fn hidden() -> Look {

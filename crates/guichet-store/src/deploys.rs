@@ -49,12 +49,22 @@ pub struct Unread {
     pub why: String,
 }
 
-/// The user has open pull requests there, so something can be deployed there too.
+// Installation membership is explicit monitoring. An authored pull on its own
+// only warrants looking at that pull. Both tables use the column name repo.
+macro_rules! monitored {
+    () => {
+        "(lower(substr(repo, 1, instr(repo, '/') - 1)) = (SELECT lower(me) FROM app_login)
+          OR lower(repo) IN (SELECT repo FROM feed_repositories))"
+    };
+}
 pub(crate) fn seen(now: Timestamp) -> Statement {
     sql!(
-        "INSERT INTO deploys (repo, seen_at, due_at)
-         SELECT DISTINCT repo, ?1, ?1 FROM pulls WHERE true
-         ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < ?2",
+        concat!(
+            "INSERT INTO deploys (repo, seen_at, due_at)
+         SELECT DISTINCT repo, ?1, ?1 FROM pulls WHERE ",
+            monitored!(),
+            " ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < ?2"
+        ),
         now.as_second(),
         (now - NOTED).as_second(),
     )
@@ -64,7 +74,7 @@ pub(crate) fn seen(now: Timestamp) -> Statement {
 /// week, so that the page says it, but not forever: it may have been deleted.
 pub(crate) fn forget(now: Timestamp) -> Statement {
     sql!(
-        "DELETE FROM deploys WHERE seen_at < iif(error IS NULL, ?1, ?2)",
+        "DELETE FROM deploys WHERE waiting IS NULL AND seen_at < iif(error IS NULL, ?1, ?2)",
         (now - FORGOTTEN).as_second(),
         (now - FORGOTTEN * 2).as_second(),
     )
@@ -82,9 +92,9 @@ impl Store {
     pub async fn deploy_changed(&self, repo: &str, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "INSERT INTO deploys (repo, seen_at, due_at, check_active) VALUES (?1, ?2, ?3, 1)
+                "INSERT INTO deploys (repo, seen_at, due_at, check_active) VALUES (?1, ?2, ?3, 2)
                  ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at,
-                   due_at = excluded.due_at, check_active = deploys.check_active + 1",
+                   due_at = excluded.due_at, check_active = max(2, deploys.check_active + 1)",
                 repo,
                 now.as_second(),
                 (now + SETTLES).as_second(),
@@ -172,6 +182,14 @@ impl Store {
             others: usize,
             waiting: Option<String>,
         }
+        // Old Workers seeded every pull with check_active = 1. A new
+        // environment event reserves 2 or higher until a complete look.
+        // NULL login makes NOT monitored unknown, so startup loses nothing.
+        batch.push(sql!(concat!(
+            "DELETE FROM deploys WHERE waiting IS NULL AND site_signal IS NULL
+             AND check_active < 2 AND NOT ",
+            monitored!()
+        )));
         let index = batch.len();
         batch.push(sql!(
                 "SELECT repo_id, repo, due_at, check_active, others, waiting FROM deploys WHERE due_at <= ?1
@@ -212,7 +230,8 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET site_signal = NULL, check_active = (?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0),
+                "UPDATE deploys SET site_signal = NULL, check_active =
+                   iif(?4 IS NOT NULL, max(1, check_active), ?2 IS NOT NULL OR ?3 > 0),
                    repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
                  WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
@@ -465,8 +484,83 @@ mod tests {
     }
 
     #[test]
+    fn external_pulls_only_schedule_their_own_checks() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("Me", at(0))).unwrap();
+        ready(store.update_catalog(&[("team/widget".into(), 5)], &[], &[], at(1))).unwrap();
+        let search = |list: &[(&str, u64)], now| {
+            let pulls = list
+                .iter()
+                .map(|&(repo, number)| Found {
+                    repo: repo.into(),
+                    number,
+                    title: String::new(),
+                    updated_at: at(1),
+                })
+                .collect::<Vec<_>>();
+            ready(store.searched(&pulls, false, at(now), at(now))).unwrap();
+        };
+        let external = "else/widget";
+        let first = (external, 1);
+        let second = (external, 2);
+        search(&[first, second, ("me/widget", 3), ("TEAM/widget", 4)], 100);
+        let repos = due(&store, 100)
+            .into_iter()
+            .map(|r| r.repo)
+            .collect::<Vec<_>>();
+        assert_eq!(repos, ["me/widget", "TEAM/widget"]);
+        let pulls = || ready(store.due_pulls(at(1000), 10)).unwrap();
+        let failed = pulls().into_iter().find(|p| p.number == 2).unwrap();
+        ready(store.pull_failed(&failed, "retry", at(800))).unwrap();
+        search(&[second], 200);
+        assert_eq!(pulls().len(), 1);
+        search(&[], 300);
+        assert!(pulls().is_empty());
+        search(&[second], 400);
+        assert_eq!(pulls()[0].number, 2);
+        assert!(due(&store, 1000).iter().all(|r| r.repo != external));
+    }
+
+    #[test]
+    fn stale_external_errors_go_but_a_direct_approval_survives_failures() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", at(0))).unwrap();
+        ready(store.db.batch(&[sql!(
+            "INSERT INTO deploys(repo,seen_at,due_at,error) VALUES
+             ('me-too/widget',1,1,'stale'), ('me/widget',1,9999999,'incomplete')"
+        )]))
+        .unwrap();
+        assert!(due(&store, 2).is_empty());
+        let shown = || ready(store.deploys(at(2))).unwrap();
+        assert_eq!(shown().failed.len(), 1);
+        assert_eq!(shown().failed[0].repo, "me/widget");
+        ready(store.deploy_changed("me-too/widget", at(3))).unwrap();
+        let look = due(&store, 13).remove(0);
+        ready(store.deploys_failed(&look, "retry", at(14))).unwrap();
+        let found = Deployments {
+            waiting: vec![deployment(7, 10)],
+            ..Default::default()
+        };
+        ready(store.looked_at_deploys(&due(&store, 14)[0], None, &found, at(14), at(15))).unwrap();
+        ready(store.deploys_failed(&due(&store, 15)[0], "retry", at(16))).unwrap();
+        ready(store.db.batch(&[forget(at(16) + FORGOTTEN * 3)])).unwrap();
+        assert_eq!(shown().waiting.len(), 1);
+        ready(store.looked_at_deploys(
+            &due(&store, 16)[0],
+            None,
+            &Deployments::default(),
+            at(16),
+            at(17),
+        ))
+        .unwrap();
+        assert!(due(&store, 17).is_empty());
+        assert_eq!(shown(), Deploys::default());
+    }
+
+    #[test]
     fn repositories_come_from_the_search_and_go_after_a_week() {
         let store = Store::in_memory().unwrap();
+        ready(store.save_me("Example", at(0))).unwrap();
         let search_some = |repos: &[&str], partial, second| {
             let found = repos.iter().zip(1..).map(|(repo, number)| Found {
                 repo: repo.to_string(),
