@@ -1,17 +1,20 @@
 // One partition of the last complete owner search. The short action lists
 // remain independent, including work outside this owner.
-export function inventory(snapshot, lists, work, rest, hidden, now) {
+export function inventory(snapshot, replies, work, states, now) {
   const { owner, checked, attempted, failed, rows = {} } = snapshot ?? {};
   const groups = Object.fromEntries(
     ["Needs you", "Unclaimed", "In progress", "Waiting", "Deferred"].map((label) =>
       [label, { label, rows: [] }]),
   );
+  const { ready = [], stuck = [], ci = [], rest = [], hidden = [] } = states ?? {};
   const index = (items) => new Map(items.map((item) => [item.name.toLowerCase(), item]));
   const claims = index(work);
-  const waiting = index(lists.waiting.rows);
-  const ready = index(lists.ready.rows);
-  const stuck = index(lists.stuck.rows);
-  const ci = index(lists.ci.rows);
+  const waiting = index(replies);
+  const status = index([...ready, ...stuck, ...ci, ...rest, ...hidden]);
+  const readyByName = index(ready);
+  const stuckByName = index(stuck);
+  const running = index(ci);
+  const concealed = index(hidden);
   const others = index(rest);
   const links = new Map();
   for (const [pr, item] of Object.entries(rows)) {
@@ -35,20 +38,24 @@ export function inventory(snapshot, lists, work, rest, hidden, now) {
     const last = Math.max(Date.parse(item.updated), ...linked.map((key) => Date.parse(rows[key].updated)));
     const stale = now - last / 1000 >= 7 * 86400;
     const put = (group, why) => {
-      const meta = [name, item.draft && "Draft", item.author, why].filter(Boolean).join(" · ");
-      groups[group].rows.push({ ...item, name, url, meta, why, claim: claim ?? null, linked_pulls: linked });
+      const pull = status.get(name);
+      const meta = [name, pull?.release && "Release", item.draft && "Draft", item.author, why].filter(Boolean).join(" · ");
+      groups[group].rows.push({ ...item, name, url, meta, why, state: pull?.state ?? null, hidden: concealed.has(name), release: Boolean(pull?.release), claim: claim ?? null, linked_pulls: linked });
     };
-    if (ready.has(name)) put("Needs you", "Ready to merge");
-    else if (stuck.has(name)) put("Needs you", stuck.get(name).why);
+    if (readyByName.has(name)) put("Needs you", "Ready to merge");
+    else if (stuckByName.has(name)) put("Needs you", stuckByName.get(name).why.join(", ") || "Stuck");
     else if (waiting.has(name)) put("Needs you", "Waiting for your reply");
     else if (item.reminder > today) put("Deferred", `Reminder on ${item.reminder} UTC`);
     else if (item.reminder) put("Needs you", `Reminder due ${item.reminder}`);
     else if (claim) {
       const old = now - Date.parse(claim.since) / 1000 >= 86400;
       put(old ? "Needs you" : "In progress", `${old ? "Check stale claim by" : "Claimed by"} ${claim.by.agent}`);
+    } else if (concealed.has(name)) {
+      const pull = concealed.get(name);
+      put("Waiting", ["Hidden", pull.state, ...pull.why].join(" · "));
     } else if (stale) put("Needs you", "No update for a week");
     else if (other?.merges_itself) put("Waiting", "Auto-merge");
-    else if (ci.has(name)) put("Waiting", "Only CI is left");
+    else if (running.has(name)) put("Waiting", "Only CI is left");
     else if (linked.length) put("In progress", `Linked to ${linked.join(", ")}`);
     else if (other?.why?.length) put("Waiting", other.why.join(", "));
     else put("Unclaimed", "No next action recorded");
@@ -56,8 +63,8 @@ export function inventory(snapshot, lists, work, rest, hidden, now) {
   // Compare independent views. Never copy private or unverified titles
   // into this snapshot, even when a newly opened item is still indexing.
   const known = [
-    ...lists.waiting.rows.filter((r) => !r.private && !r.closed && !r.url.includes("/discussions/")),
-    ...lists.ready.rows, ...lists.stuck.rows, ...lists.ci.rows, ...rest, ...hidden,
+    ...replies.filter((r) => !r.private && !r.closed && /\/(issues|pull)\/\d+$/.test(r.url)),
+    ...status.values(),
   ];
   const missing = [...new Set(known.map((r) => r.name.toLowerCase())
     .filter((name) => owner && name.startsWith(owner + "/") && !rows[name]))];

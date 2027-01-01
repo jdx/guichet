@@ -200,7 +200,7 @@ open" without having checked the permission and that the app is installed there.
 
 The scheduled Worker uses the cached user login as owner and the metadata-only app for two
 public GitHub searches. It reads up to ten pages of 100 results each for issues and pull
-requests. Each result must belong to that owner and a public, unarchived repository. Labels
+requests, repeating multi-page searches once to compare identities. Each result must belong to that owner and a public, unarchived repository. Labels
 and closing links are hints from the first 20 labels and first 10 closing references per PR.
 Only links within the inventory owner are kept.
 

@@ -1086,10 +1086,10 @@ function App({ initial }) {
                 <h2>{data.inventory.text}</h2>
                 <p class="meta"><a href="/ship">{data.ready.count} ready · {data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
                 {filtered.inventory.map(({ label, rows }) => (
-                  <details class="fold" key={label}>
+                  <details class="fold" key={label} id={`inventory-${label.replaceAll(" ", "-")}`}>
                     <summary>{label} ({rows.length})</summary>
                     {rows.map((item) => (
-                      <div class="row" key={item.name}>
+                      <div class="row" key={item.name} id={`inventory-${item.name}`}>
                         <a class="title" href={item.url}>{item.title}</a>
                         <span class="meta">{item.meta}</span>
                       </div>
