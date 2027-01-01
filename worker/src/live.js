@@ -138,7 +138,7 @@ function rememberRemoved(page) {
 function select(row, remember = true) {
   get("lists").querySelector(".selected")?.classList.remove("selected");
   row?.classList.add("selected");
-  if (remember) preferred = row ? { id: row.id, url: row.querySelector("a")?.href } : undefined;
+  if (remember) preferred = row ? { id: row.id || undefined, url: row.querySelector("a")?.href } : undefined;
 }
 
 function fragmentId() {
@@ -216,7 +216,7 @@ function workspace(bookmarked = false) {
   }
   get("no-results").hidden = !query || matches > 0;
   if (bookmarked) {
-    preferred = /^(pr-|run-|failure-|claim-|w[0-9]|report-)/.test(fragment) ? { id: fragment } : undefined;
+    preferred = /^(pr-|run-|failure-|claim-|w[0-9]|report-)/.test(fragment) ? { id: fragment, bookmark: true } : undefined;
     pendingFold = fragment || undefined;
   }
   if (pendingFold) {
@@ -229,12 +229,13 @@ function workspace(bookmarked = false) {
   // A move can replace the local item or change the GitHub link. Refresh
   // both identifiers on a match so subsequent moves keep following it.
   const wanted = preferred && (
-    allRows.find((row) => row.id === preferred.id) ??
+    (preferred.id && allRows.find((row) => row.id === preferred.id)) ||
     (preferred.url && allRows.find((row) => row.querySelector("a")?.href === preferred.url))
   );
-  if (wanted) openAncestors(wanted);
+  if (wanted && preferred.bookmark) openAncestors(wanted);
   choices = collectChoices();
-  select(wanted ?? null, !!wanted);
+  if (wanted && !wanted.closest("details:not([open])")) select(wanted, true);
+  else select(null, Boolean(wanted && !query));
 }
 
 function navigate() {
@@ -413,7 +414,8 @@ function answered(form, next, mine) {
       // user may have it elsewhere.
       const isLost = [document.body, button].includes(document.activeElement);
       for (const id of isLost ? ids : []) {
-        const control = document.getElementById(id)?.querySelector("summary, button");
+        const element = document.getElementById(id);
+        const control = element?.querySelector("summary, button") ?? element?.querySelector("a.button, a.title");
         control?.focus({ preventScroll: true });
         // What is behind a closed line can't have it.
         if (control && document.activeElement === control) break;

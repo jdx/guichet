@@ -714,6 +714,48 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('location.pathname === "/sync"');
   });
 
+  test("id-less rows keep URL selection, closed folds stay closed and tap focus reaches buttonless rows", async (t) => {
+    const world = await visit(t, many(12));
+    const { run, until } = world.tab;
+    // Selecting a filter-opened match and clearing the filter re-closes the fold instead of reopening it.
+    await run(`{ const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    assert.equal(await run('document.querySelector(".selected")?.id'), "w12");
+    await run(`{ const input = document.getElementById("filter"); input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    assert.equal(await run('document.getElementById("more-waiting").open'), false);
+    assert.equal(await run('document.querySelector(".selected")'), null);
+
+    // Manually collapsing a fold around a selected row stays closed across refreshes.
+    await run(`document.getElementById("more-waiting").open = true;
+      for (let i = 0; i < 7; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));`);
+    assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
+    await run(`document.getElementById("more-waiting").open = false`);
+    world.items = [item(200), ...world.items];
+    await until('!!document.getElementById("w200")');
+    assert.equal(await run('document.getElementById("more-waiting").open'), false);
+
+    // Id-less rows in #hidden follow their URL instead of jumping to the first id-less row.
+    world.hidden = [pull(10, { why: ["conflict"], hidden: at(NOW) }), pull(11, { why: ["conflict"], hidden: at(NOW) })];
+    await run('location.hash = "ship"');
+    await until('document.querySelectorAll("#hidden li").length === 2');
+    await run(`document.getElementById("hidden").open = true;
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));`);
+    assert.match(await run('document.querySelector(".selected a").href'), /\/ship\/example\/widget\/11$/);
+    world.ready = [pull(99)];
+    await until('!!document.getElementById("pr-example/widget#99")');
+    assert.match(await run('document.querySelector(".selected a").href'), /\/ship\/example\/widget\/11$/);
+
+    // Tapping the last waiting row moves focus to a remaining buttonless failure row.
+    world.items = many(1);
+    world.failures = [{ run: 55, name: "Build", repo: "example/widget", attempt: 1, updated: NOW }];
+    await run('location.hash = "inbox"');
+    await until('!!document.getElementById("failure-55") && document.querySelectorAll("#inbox .wait").length === 1');
+    await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
+    await until('!document.getElementById("w1")');
+    assert.equal(await run('document.activeElement.closest(".row")?.id'), "failure-55");
+  });
+
   test("an update keeps what is open and where the user is", async (t) => {
     const world = await visit(t, many(20));
     const { run, until } = world.tab;
