@@ -171,6 +171,7 @@ export function Toolbar({ view, data, query, onQuery, filterRef, onJump }) {
     if (data.failures?.count) parts.push({ id: "failures", label: `${num(data.failures.count)} failed ${data.failures.count === 1 ? "workflow" : "workflows"}` });
     if (data.security?.count) parts.push({ id: "security", label: `${num(data.security.count)} security ${data.security.count === 1 ? "report" : "reports"}`, bad: true });
     if (data.waiting?.count) parts.push({ id: "waiting", label: `${num(data.waiting.count)} waiting` });
+    if (data.inventory?.total) parts.push({ id: "inventory", label: `${num(data.inventory.total)} open` });
   } else if (view === "ship") {
     if (data.ready?.count) parts.push({ id: "ready", label: `${num(data.ready.count)} ready`, good: true });
     if (data.ci?.count) parts.push({ id: "ci", label: `${num(data.ci.count)} CI only` });

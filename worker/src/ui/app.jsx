@@ -690,6 +690,7 @@ function App({ initial }) {
         ...(data.failures?.rows ?? []),
         ...(data.security?.rows ?? []),
         ...(data.waiting?.rows ?? []),
+        ...(data.inventory?.groups.flatMap((g) => g.rows) ?? []),
       ]);
     }
     if (view === "ship") {
@@ -721,6 +722,7 @@ function App({ initial }) {
       deployments: f(data.deployments?.rows),
       failures: f(data.failures?.rows),
       security: f(data.security?.rows),
+      inventory: data.inventory?.groups.map((group) => ({ ...group, rows: f(group.rows) })),
       waiting: f(data.waiting?.rows),
       ready: f(data.ready?.rows),
       ci: f(data.ci?.rows),
@@ -1079,7 +1081,24 @@ function App({ initial }) {
                 />
               </Section>
             )}
-            {!hasInboxItems && (
+            {data.inventory && (
+              <section id="inventory">
+                <h2>{data.inventory.text}</h2>
+                <p class="meta"><a href="/ship">{data.ready.count} ready · {data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
+                {filtered.inventory.map(({ label, rows }) => (
+                  <details class="fold" key={label}>
+                    <summary>{label} ({rows.length})</summary>
+                    {rows.map((item) => (
+                      <div class="row" key={item.name}>
+                        <a class="title" href={item.url}>{item.title}</a>
+                        <span class="meta">{item.meta}</span>
+                      </div>
+                    ))}
+                  </details>
+                ))}
+              </section>
+            )}
+            {!hasInboxItems && !filtered.inventory?.some((group) => group.rows.length) && (
               <p class="empty" id={filtering ? "no-results" : undefined}>
                 {filtering
                   ? "No matches in this view."

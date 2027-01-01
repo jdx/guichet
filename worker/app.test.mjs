@@ -37,6 +37,7 @@ test("a query has one time limit, together with the login", async (t) => {
 test("lookups use the app's login", { skip: !url }, async (t) => {
   const github = new GitHub(3);
   github.pages["/user"] = { login: "me", type: "User" };
+  github.pages["/graphql"] = { data: { search: { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } };
   const key = createPublicKey(await readFile(process.env.GUICHET_TEST_APP_KEY));
   const app = { tokens: 0, lasts: 60 * MINUTE, installed: [{ id: 5 }], refuses: false, ended: undefined };
   github.app = ({ method, path, authorization }, request) => {
@@ -80,7 +81,9 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.equal(seen.logins, 3);
   assert.ok(seen.app.includes("/search/issues") && seen.app.includes("/repos/example/widget/issues/1"), seen.app);
   const others = github.requests.filter((r) => r.method !== "GET").map((r) => r.path);
-  assert.deepEqual(others, [LOGIN[1]]);
+  assert.deepEqual(others, [LOGIN[1], "/graphql", "/graphql"]);
+  assert.equal(seen.app.filter((path) => path === "/graphql").length, 2);
+  assert.deepEqual(JSON.parse(db.prepare("SELECT snapshot FROM inventory").get().snapshot), {});
 
   const path = "/repos/example/widget/pulls/7";
   const file = { filename: "example", additions: 1, deletions: 0, status: "added", patch: "+hello" };

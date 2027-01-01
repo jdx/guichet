@@ -9,6 +9,7 @@ use serde_json::Value;
 #[derive(Deserialize)]
 struct Inbox {
     headline: String,
+    inventory: Option<Inventory>,
     state: String,
     doubt: Option<Doubt>,
     problems: Vec<String>,
@@ -32,6 +33,12 @@ struct Inbox {
     rest: Option<Fold>,
     work: Option<Fold>,
     proof: Proof,
+}
+
+#[derive(Deserialize)]
+struct Inventory {
+    text: String,
+    groups: Vec<Fold>,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +261,21 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
 
     out.blank();
     let parked = inbox.parked.as_ref().or(inbox.hidden.as_ref());
+    if let Some(open) = &inbox.inventory {
+        out.heading(&open.text);
+        for group in &open.groups {
+            out.line(2, &group.text);
+            if all {
+                for row in &group.rows {
+                    out.line(4, &row.title);
+                    out.line(6, row.meta());
+                    out.line(6, &row.url);
+                }
+            } else if !group.rows.is_empty() {
+                out.is_folded = true;
+            }
+        }
+    }
     let folds = [
         inbox.done.as_ref(),
         inbox.unseen.as_ref(),
@@ -383,6 +405,25 @@ mod tests {
             "done": {"text": "1 just taken off the list", "note": "Each is here for 10 minutes.", "rows": [row(3)]},
             "proof": {"overdue": false, "facts": [{"text": "All are saved", "bad": false}]},
         })
+    }
+
+    #[test]
+    fn open_work_is_counted_and_expandable() {
+        let mut input = answer();
+        input["inventory"] = json!({
+            "text":"1 open · 1 issue · 0 PRs",
+            "groups":[{"text":"Unclaimed (1)", "rows":[{
+                "name":"example/widget#7", "title":"A quiet issue",
+                "url":"https://github.com/example/widget/issues/7",
+                "meta":"example/widget#7 · No next action recorded"
+            }]}]
+        });
+        let short = text(input.clone(), false).unwrap();
+        assert!(short.contains("Unclaimed (1)"));
+        assert!(!short.contains("A quiet issue"));
+        let expanded = text(input, true).unwrap();
+        assert!(expanded.contains("A quiet issue"));
+        assert!(expanded.contains("No next action recorded"));
     }
 
     #[test]

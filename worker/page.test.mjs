@@ -599,3 +599,47 @@ test("favicon indicators distinguish inbox items and pull requests ready to ship
   assert.equal(await iconHref(row({ waiting: waiting([item(1)]), pulls: pulls({ ready: [pull(2)] }) })), "/favicon.svg?badge=both");
   assert.equal(faviconHref(null), "/favicon.svg");
 });
+
+test("open work is partitioned once even without a notification", () => {
+  const issue = { title: "Plan", kind: "issue", author: "example", updated: at(NOW), linked: [] };
+  const draft = { ...issue, kind: "pr", draft: true, author: "visitor", linked: ["example/widget#1"] };
+  const snapshot = { owner: "example", checked: NOW, rows: {
+    "example/widget#1": issue,
+    "example/widget#2": draft,
+    "example/widget#3": { ...issue, reminder: "2099-04-12" },
+    "example/widget#4": { ...issue, updated: at(NOW - 8 * 86400) },
+    "example/widget#5": { ...issue, reminder: "2020-01-01" },
+    "example/widget#6": issue,
+    "example/widget#7": issue,
+  } };
+  const work = [6, 7].map((n) => ({
+    name: `example/widget#${n}`, by: { agent: "helper" }, since: at(NOW - (n === 6 ? 10 : 90000)),
+  }));
+  const input = row({ inventory: snapshot, work });
+  const result = data(input).inventory;
+  assert.deepEqual(result, JSON.parse(JSON.stringify(inbox(input, "UTC", {}, NOW).inventory)));
+  assert.deepEqual([result.total, result.issues, result.pulls], [7, 6, 1]);
+  assert.deepEqual(result.groups.map((g) => g.count), [3, 1, 2, 0, 1]);
+  assert.match(result.groups[1].rows[0].meta, /Draft · visitor · No next action/);
+  assert.equal(new Set(result.groups.flatMap((g) => g.rows.map((r) => r.name))).size, 7);
+  for (const change of [{ failed: 1 }, { checked: NOW - 901 }]) {
+    const page = data(row({ inventory: { ...snapshot, ...change } }));
+    assert.equal(page.sure, false);
+    assert.equal(page.inventory.complete, false);
+    assert.equal(page.inventory.total, 7);
+    assert.ok(page.doubt.reasons.includes(page.inventory.warning));
+  }
+});
+
+test("open inventory warns about disagreements and leaves auto-merge folded", () => {
+  const rows = { "example/widget#9": { kind: "pr", linked: [], updated: at(NOW), title: "Fix" } };
+  const seen = data(row({
+    inventory: { owner: "example", checked: NOW, rows },
+    pulls: pulls({ rest: [pull(9, { merges_itself: true })], ready: [pull(10)] }),
+    waiting: waiting([item(11, { private: true })]),
+  }));
+  assert.deepEqual(seen.inventory.missing, ["example/widget#10"]);
+  assert.equal(seen.inventory.complete, false);
+  assert.equal(seen.inventory.groups[3].rows[0].why, "Auto-merge");
+  assert.equal(seen.ready.count, 1);
+});
