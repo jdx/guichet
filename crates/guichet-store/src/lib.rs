@@ -9,6 +9,7 @@ mod events;
 pub mod feed;
 mod items;
 mod jobs;
+pub mod provider;
 mod pulls;
 mod states;
 mod status;
@@ -50,7 +51,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 35] = [
+const MIGRATIONS: [&str; 36] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -86,6 +87,7 @@ const MIGRATIONS: [&str; 35] = [
     include_str!("release_site.sql"),
     include_str!("jobs.sql"),
     include_str!("ownership.sql"),
+    include_str!("provider.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without
@@ -394,6 +396,7 @@ impl Store {
             .db
             .batch(&[sql!(
                 "SELECT
+                   EXISTS(SELECT 1 FROM provider_history) AS has_incidents,
                    (SELECT report FROM reports) AS report,
                    (SELECT check_id FROM reports) = (SELECT max(check_id) FROM lists) AS current,
                    (SELECT max(finished_at) FROM checks WHERE result = 'ok') AS last_check,
@@ -410,6 +413,9 @@ impl Store {
             json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since })
         });
         row.insert("work".into(), work.collect());
+        if row["has_incidents"] == 1 {
+            row.insert("incidents".into(), json!(self.incidents(now).await?));
+        }
         let waiting = serde_json::to_value(self.waiting(now).await?)?;
         row.insert("waiting".into(), waiting);
         let pulls = serde_json::to_value(self.pulls(stuck_after, now).await?)?;
