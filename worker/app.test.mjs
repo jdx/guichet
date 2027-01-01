@@ -349,8 +349,13 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.match(slow.stderr, /^A check failed: lint {2}https:\/\/ci\.example\/lint\nWaiting for test/);
   const fast = await wait("--fail-fast");
   assert.equal(fast.code, 0, fast.stderr);
-  assert.match(fast.stderr, /^A check failed: lint .*\nNot finished yet: test; a review by reviewer\n$/);
+  assert.match(fast.stderr, /^A check failed: lint .*\nNot finished yet: test; a review by reviewer\nIt ended early for a failed check\..* --since \S+ --shown v1,\S+\n$/);
   assert.match(fast.stdout, /1 running, 1 failed/);
+  const resume = fast.stderr.match(/(--since \S+ --shown \S+)\n$/)[1].split(" ");
+  const resumed = await wait("--timeout", "4s", "--fail-fast", ...resume);
+  assert.equal(resumed.code, 1, resumed.stderr);
+  assert.doesNotMatch(resumed.stderr, /A check failed/);
+  assert.match(resumed.stderr, /Still waiting for test; a review by reviewer/);
   assert.equal((await wait("--timeout", "4s", "--fail-fast", "--except", "lint")).code, 1);
   // The review bot is finished and has found something, and a check still runs.
   lint.checkSuite.app.slug = "reviewer";
@@ -359,16 +364,18 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const found = await wait();
   assert.equal(found.code, 0, found.stderr);
   assert.match(found.stderr, /reviewer may have written findings {2}https:\S+7#1\nNot finished yet: test\nIt ended early for these findings\./);
-  const again = found.stderr.match(/start it again with (--since \S+)\n$/)?.[1].split(" ");
+  const again = found.stderr.match(/start it again with (--since \S+ --shown v1,\S+)\n$/)?.[1].split(" ");
   assert.ok(again, found.stderr);
   const rest = await wait("--timeout", "4s", ...again);
   assert.equal(rest.code, 1, rest.stderr);
-  assert.match(rest.stderr, /^Findings from before --since that may still be open: 1\. .*Still waiting for test\n$/s);
+  assert.doesNotMatch(rest.stderr, /findings|A check failed/i);
+  assert.match(rest.stderr, /Still waiting for test\n$/);
   state(true, "ci");
   assert.match((await wait("--timeout", "4s")).stderr, /Still waiting for a review by reviewer\n$/);
   state(true, "reviewer");
   const ended = await wait();
-  assert.deepEqual([ended.code, ended.stderr], [0, ""]);
+  assert.equal(ended.code, 0, ended.stderr);
+  assert.match(ended.stderr, /^A check failed: lint.*\nA check failed: test.*\n$/);
   assert.match(ended.stdout, /0 running/);
   // A review bot was at its limit, and another one has replied in a thread that is resolved.
   {
@@ -383,7 +390,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     comments.totalCount = 3;
     db.exec("DELETE FROM copies; DELETE FROM reviewers");
     const unreviewed = await wait();
-    assert.deepEqual([unreviewed.code, unreviewed.stderr], [0, "coderabbitai didn't finish: Review rate limited. So its review is missing\n"]);
+    assert.deepEqual([unreviewed.code, unreviewed.stderr], [0, "A check failed: test  https://example.com/1\ncoderabbitai didn't finish: Review rate limited. So its review is missing\n"]);
     assert.match(unreviewed.stdout, /, 1 ended without a review\n/);
     assert.match(unreviewed.stdout, /0 open, 1 resolved \(1 with a reply after the user's last answer\)/);
     Object.assign(comments, before);
