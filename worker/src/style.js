@@ -224,9 +224,9 @@ kbd { font: .72rem ui-monospace, monospace; border: 1px solid var(--line); paddi
 .activity .kind { grid-area: auto; font-weight: 600; }
 .activity .closed { color: var(--soft); }
 @media (hover: hover) and (min-width: 801px) {
-  .wait .does, :is(#ship, #rest) .ship-end > form { opacity: 0; transition: opacity .12s ease; }
-  :is(.row, li):is(:hover, :focus-within, .selected) > .does,
-  :is(.row, li):is(:hover, :focus-within, .selected) .ship-end > form { opacity: 1; }
+  .wait .does, :is(#ship, #rest) .ship-end > form { opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+  .wait:is(:hover, :focus-within, .selected) > .does,
+  :is(#ship, #rest) :is(.row, li):is(:hover, :focus-within, .selected) .ship-end > form { opacity: 1; pointer-events: auto; }
 }
 @media (max-width: 600px) {
   #save-view label { flex-basis: 100%; }

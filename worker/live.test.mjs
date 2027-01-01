@@ -718,6 +718,22 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('location.pathname === "/sync"');
   });
 
+  test("Ship Hide reveals on hover and keyboard selection on desktop", async (t) => {
+    const world = await visit(t, [], { width: 1280, height: 800 });
+    const { run, until, point } = world.tab;
+    world.ready = [pull(1)];
+    await run('location.hash = "ship"');
+    await until('!!document.querySelector("#ship .ship-end form")');
+    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "0"');
+    const box = await run('document.querySelector("#ship .row").getBoundingClientRect().toJSON()');
+    await point(box.left + 20, box.top + 10);
+    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "1"');
+    await point(0, 0);
+    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "0"');
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "1"');
+  });
+
   test("id-less rows keep URL selection, closed folds stay closed and tap focus reaches buttonless rows", async (t) => {
     const world = await visit(t, many(12));
     const { run, until } = world.tab;
