@@ -220,7 +220,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         let mut found = Deployments::default();
         let (mut waiting, others): (Vec<_>, Vec<_>) =
             (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
-        let going = |run: &&Run| !run.previous && run.status.as_deref() != Some("completed");
+        let going = |run: &&Run| run.status.as_deref() != Some("completed");
         found.running = others.iter().filter(going).count();
         // A sibling job can keep the workflow in progress while signing waits.
         // Check waiting runs first so busy CI cannot crowd them out.
@@ -1592,6 +1592,18 @@ pub(crate) mod tests {
         assert_eq!((found.waiting.len(), found.running), (1, 1));
         assert_eq!(found.waiting[0].pull.as_ref().unwrap().title, "Mine");
         assert_eq!(found.error, None);
+        // A commit filter includes all statuses. A missing run has not
+        // necessarily completed, but a fresh status for the same ID wins.
+        world.github.first.borrow_mut().insert(
+            OF_MERGE.into(),
+            short(&[
+                workflow_run(3, "abc", "in_progress"),
+                workflow_run(4, "abc", "queued"),
+            ]),
+        );
+        let rechecked = of_merge(Some("abc"));
+        assert_eq!(rechecked.running, 2);
+        assert_eq!(rechecked.error, None);
         let mut long = list(&runs);
         long["total_count"] = 101.into();
         world.github.set(OF_MERGE, long);
