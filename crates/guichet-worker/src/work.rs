@@ -111,6 +111,11 @@ pub async fn hide(
     if name.is_none()
         && let Some(subject) = subject(github, &link).await?
     {
+        if subject.kind == "PullRequest" {
+            store
+                .remember_pull_repo(&subject.repo, subject.number, subject.repo_id)
+                .await?;
+        }
         name = change(&subject.repo, subject.number).await?;
         // It may be a draft now, or closed.
         if request.undo && name.is_none() {

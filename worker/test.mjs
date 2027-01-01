@@ -167,6 +167,19 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.equal(hiddenReady.hidden.rows[0].name, "example/quiet#9");
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
   assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  // Search has listed the pull, but the first full look is still due.
+  db.exec("UPDATE pulls SET facts = NULL, due_at = 0");
+  github.pages["/repos/example/quiet/issues/9"] = { html_url: "https://github.com/example/quiet/pull/9" };
+  github.pages["/repos/example/quiet"] = { id: 7, full_name: "example/quiet", private: false };
+  assert.equal(await send("/hide", "example/quiet#9"), 303);
+  const hidden = /1 pull request of yours hidden<.*Quiet &#60;fix&#62;/;
+  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  assert.equal(await check(), 200);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  delete github.pages["/repos/example/quiet/issues/9"];
+  delete github.pages["/repos/example/quiet"];
   // It gets a conflict, which only its reviewers can do something about.
   Object.assign(pull, { mergeable: false, mergeable_state: "dirty" });
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");

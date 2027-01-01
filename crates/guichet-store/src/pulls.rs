@@ -222,7 +222,7 @@ fn hide(pulls: &mut [Placed]) {
     }
 }
 
-/// Facts from another version of guichet may be unreadable. Then it has to look again.
+/// A repository ID alone, or facts from another version, still need a full look.
 fn facts(text: Option<&str>) -> Option<Facts> {
     serde_json::from_str(text?).ok()
 }
@@ -450,10 +450,26 @@ impl Store {
         Ok(())
     }
 
+    /// A search can list a pull before its first successful look. Save just the ID
+    /// from a link lookup so Hide and Show again work in the meantime. A concurrent
+    /// full look wins, and the pull stays due for its normal refresh.
+    pub async fn remember_pull_repo(&self, repo: &str, number: u64, repo_id: i64) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE pulls SET facts = json_object('repo_id', ?3)
+                 WHERE lower(repo) = lower(?1) AND number = ?2 AND facts IS NULL",
+                repo,
+                number as i64,
+                repo_id,
+            )])
+            .await?;
+        Ok(())
+    }
+
     /// Hide one of the user's pull requests until another person writes there. Who
     /// waits for the user stays as it is. If it is hidden already, what was written until `now`
     /// doesn't count anymore either. Returns its name, or `None` if guichet doesn't know it as
-    /// an open pull request of the user, or hasn't looked at it yet.
+    /// an open pull request of the user, or doesn't know the repository ID yet.
     pub async fn hide_pull(
         &self,
         repo: &str,
@@ -545,8 +561,6 @@ impl Store {
         let results = self
             .db
             .batch(&[
-                // The repository's number is only known after a look. A pull request that
-                // nobody has looked at is neither ready nor stuck anyway.
                 sql!(
                     "SELECT p.repo, p.number, p.title, p.updated_at, p.due_at, p.facts, p.error,
                        EXISTS (SELECT 1 FROM subjects s JOIN items i ON i.subject_id = s.id
