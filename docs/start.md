@@ -557,7 +557,9 @@ The first pass establishes a baseline. The host can run one pass per minute
 for up to 32 routes. Save each returned `previous` object locally after
 processing and pass it back in the same route. Missing results mean stop
 routing and inspect ownership. Retry errors without advancing the checkpoint.
-The host must check session liveness again before delivery. The script never
+A reason ending in `_cleared` withdraws an earlier hint, for example when a
+check recovers or a pull request stops being ready. The host must check session
+liveness again before delivery. The script never
 sends anything, starts work or executes event text.
 
 Allow 15 seconds for bursts. Cached reads must start at least 10 seconds after the event. A fresh read through guichet checks for failure,

@@ -83,6 +83,13 @@ export function collect(routes, read = guichet, now = Date.now()) {
       // A draft can be published after a newer release. IDs are identities, not clocks.
       const seen = new Set(same ? previous.releases : []);
       const reasons = same ? Object.keys(state).filter(k => state[k] !== previous.state[k]) : [];
+      // Withdraw previously actionable hints explicitly. A cleared failure
+      // must not look like a newly failed check to the host.
+      if (same) {
+        for (const reason of ["failure", "review", "reply", "ready", "dependency"])
+          if (Object.hasOwn(previous.state, reason) && !Object.hasOwn(state, reason))
+            reasons.push(reason + "_cleared");
+      }
       if (same && releases.some(e => !seen.has(e.what))) reasons.push("release");
       for (const e of releases.reverse()) seen.add(e.what);
       results.push({ claim, session, reasons, previous: {

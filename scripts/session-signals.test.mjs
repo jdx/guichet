@@ -31,11 +31,14 @@ test("coalesce, reconcile, suppress old attempts and stop on transfer", () => {
   signals.rings[0].rung_at = 22000;
   assert.deepEqual(pass(40000), []);
   pr.checks = [];
-  assert.deepEqual(pass(350000), []);
+  assert.deepEqual(pass(350000), ["failure_cleared"]);
   signals.runs[0].phase = 3;
   assert.deepEqual(pass(700000), ["ready"]);
+  pr.draft = true;
+  pr.comments = [];
+  assert.deepEqual(pass(1010000), ["review_cleared", "ready_cleared"]);
   owner.session = "another";
-  assert.equal(pass(800000), undefined);
+  assert.equal(pass(1100000), undefined);
 });
 
 test("discussion replies stay local and a stale session gets nothing", () => {
