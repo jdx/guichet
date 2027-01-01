@@ -38,6 +38,68 @@ fn hour(at: Timestamp) -> i64 {
 }
 
 impl Store {
+    /// An attempt advances from requested to in progress to completed.
+    /// A retry can supersede a completion, never the reverse.
+    pub async fn run_signal(
+        &self,
+        repo: &str,
+        run: u64,
+        head: &str,
+        attempt: u64,
+        phase: u8,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.db
+            .batch(&[
+                sql!(
+                    // A handler can start earlier and commit later. Advance beyond
+                    // the marker already visible for this head, even across runs.
+                    "INSERT INTO run_signals VALUES(?1,?2,?3,?4,?5,
+                     max(?6, CAST(round(unixepoch('subsec')*1000) AS INTEGER),
+                         coalesce((SELECT rung_at+1 FROM rings WHERE repo=?1 AND what=?3),?6)))
+             ON CONFLICT(repo,run) DO UPDATE SET attempt=excluded.attempt,phase=excluded.phase,
+                seen=max(seen+1,excluded.seen)
+             WHERE head=excluded.head AND (excluded.attempt,excluded.phase)>(attempt,phase)",
+                    repo.to_ascii_lowercase(),
+                    run,
+                    head,
+                    attempt,
+                    phase,
+                    now.as_millisecond()
+                ),
+                // Invalidate the shared copy in the same transaction. A delayed
+                // delivery for an older attempt must not postpone a fresh read.
+                sql!(
+                    "INSERT INTO rings(repo,what,rung_at)
+                  SELECT repo,head,seen FROM run_signals
+                  WHERE repo=?1 AND run=?2 AND head=?3 AND attempt=?4 AND phase=?5
+                  ON CONFLICT(repo,what) DO UPDATE SET rung_at=excluded.rung_at
+                  WHERE excluded.rung_at>rung_at",
+                    repo.to_ascii_lowercase(),
+                    run,
+                    head,
+                    attempt,
+                    phase
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn signals(&self, now: Timestamp) -> Result<serde_json::Value> {
+        let mut rows = self.db.batch(&[
+            sql!("SELECT repo,what,rung_at FROM rings WHERE rung_at>=?1 ORDER BY rung_at DESC LIMIT 2001",
+                 (now-RUNG).as_millisecond()),
+            sql!("SELECT repo,run,head,attempt,phase,seen FROM run_signals
+                  WHERE seen>=?1 ORDER BY seen DESC LIMIT 2001",
+                 (now-RUNG).as_millisecond()),
+        ]).await?;
+        let truncated = rows.iter().any(|r| r.len() > 2000);
+        for page in &mut rows {
+            page.truncate(2000)
+        }
+        Ok(serde_json::json!({"rings":rows[0],"runs":rows[1],"truncated":truncated}))
+    }
     /// Count an event, and remember what it is about. `None` is one that guichet
     /// didn't understand.
     pub async fn event(&self, name: &str, rings: Option<&[Ring]>, now: Timestamp) -> Result<()> {
@@ -91,6 +153,7 @@ impl Store {
         self.db
             .batch(&[
                 sql!("DELETE FROM job_samples WHERE rowid IN (SELECT rowid FROM job_samples WHERE finished < ?1 ORDER BY finished LIMIT 500)",(now-KEPT).as_second()),
+                sql!("DELETE FROM run_signals WHERE (repo,run) IN (SELECT repo,run FROM run_signals WHERE seen<?1 LIMIT 500)",(now-KEPT).as_millisecond()),
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
                 sql!(
                     "DELETE FROM activity_comments WHERE reviewed=0 AND updated < ?1",

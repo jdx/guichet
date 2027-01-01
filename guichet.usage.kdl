@@ -184,6 +184,9 @@ cmd run help="Show a public GitHub Actions run, including a release workflow" {
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <LINK> help="https://github.com/OWNER/REPO/actions/runs/ID"
 }
+cmd signals help="Export recent public change hints and workflow attempts as JSON" {
+    flag "-h --help" help="Print help" action=help builtin=#true
+}
 cmd start help="Claim an issue, pull request or discussion before working on it" {
     long_help #"""
 Claim an issue, pull request or discussion before working on it

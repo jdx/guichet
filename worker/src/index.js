@@ -31,7 +31,7 @@ import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
-const API = ["POST /report-revision", "POST /report", "POST /feed", "POST /feed-read", "GET /status", "GET /owners", "POST /activity", "GET /jobs", "GET /list", "POST /run", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["POST /report-revision", "POST /report", "POST /feed", "POST /feed-read", "GET /status", "GET /signals", "GET /owners", "POST /activity", "GET /jobs", "GET /list", "POST /run", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 
 const INBOX = "GET /inbox";
 
