@@ -84,7 +84,7 @@ database if GitHub doesn't show the link, or can't be reached. A link that isn't
 there can't be claimed then.
 
 The Worker asks with [the login for lookups](design-catching.md#the-app-for-lookups), which can't
-read private repositories. So what is private can only be claimed once a notification
+read private repositories, also where the app may. So what is private can only be claimed once a notification
 about it has arrived.
 
 ## Who is waiting
@@ -119,7 +119,7 @@ the user. No AI is involved:
   doesn't make the page unsure, because nobody waits for the user there. It has no
   effect on the lists of the user's pull requests.
 
-For each item on the list, guichet saves how the last word begins, at most 280 characters. It
+For each item on the list in a public repository, guichet saves how the last word begins, at most 280 characters. It
 gets that in the same answer from GitHub that says who wrote, so it takes no more requests. When
 it sees that the user has answered or closed the item, it removes that text. An item that is
 marked as done keeps it until something changes there.
@@ -141,15 +141,15 @@ details. What is new and what has waited longest take turns. After the first sta
 take some hours to go through everything.
 
 The page isn't sure while items are overdue for a look, or a look has failed, which is tried
-again after half an hour. What the Worker can't see, such as items in private repositories,
-is listed apart, because that doesn't change by waiting. While there is any, the page says
+again after half an hour. What the Worker can't see, such as items in private repositories where the app
+isn't installed, is listed apart with the reason, because that doesn't change by waiting. While there is any, the page says
 "Nothing needs you that guichet can see" at most.
 
-GitHub answers 404 for a private repository. If [the app](design-catching.md#the-app-for-lookups) is
-installed there, it answers 403, because the token for lookups can't read issues in it. guichet counts
-a 403 as "can't see" only if GitHub says that the resource isn't accessible, and the repository is
-private when guichet asks. A 403 or 429 because of a limit, a suspended app or anything in a public
-repository is a look that has failed.
+**In a private repository,** guichet needs [an app that may read it](design-catching.md#private-repositories).
+It then looks as it does anywhere else, but saves no text. Without access, GitHub answers 404 or 403.
+guichet counts a 403 as "can't see" only if GitHub says that the resource isn't accessible, and the
+repository is private when guichet asks. A 403 or 429 because of a limit, a suspended app or anything in a
+public repository is a look that has failed.
 
 ### Events and the list
 
@@ -248,7 +248,8 @@ the label after its first look, so a new one can be behind the line for some min
 The user's own pull requests often send no notification. So the Worker searches for the
 open ones every five minutes, by author. What isn't found anymore leaves the list, unless
 GitHub says that the search was incomplete. The search shows the Worker only what its login
-can see, so pull requests in private repositories are missing.
+can see, so pull requests in private repositories are missing, also those that the app
+[may look at](design-catching.md#private-repositories).
 
 ### CI and merging
 

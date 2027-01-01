@@ -13,6 +13,10 @@ how notifications are read or stored, and
   `crates/guichet-github` for lookups. `worker/src/host.js` is the only code that
   may use the user's GitHub token, and only with `GET`. `worker/src/app.js`
   requests metadata-only tokens for lookups. Never print or store a token.
+- **Private text stays on GitHub.** Only the look at who had the last word
+  (`crates/guichet-worker/src/look.rs`) may read private issues, pull requests and discussions,
+  with a token for only that repository. Never save, log or show what is written there: only who
+  wrote last, when, and whether it is closed.
 - **Security advisories that aren't published stay on GitHub.** `worker/src/advisories.js` reads
   them for one request, and passes them on only to the key that is for them. Never save or log
   them. If one can't be read, the answer has to say so. Only this code gets a token with

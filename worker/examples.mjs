@@ -140,7 +140,7 @@ const SECURITY = [
   { repo: "example/lathe", url: "https://github.com/example/lathe/security/advisories", count: 12, newest: at(NOW - 2 * DAY) },
   { repo: "example/widget", url: "https://github.com/example/widget/security/advisories", count: 1, newest: at(NOW - 9 * DAY) },
 ];
-const UNSEEN = [{ name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private" }];
+const UNSEEN = [{ name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private", why: "it is private, and the app isn't installed there" }];
 const IGNORED = [{ id: 70, name: "example/lathe#70", url: "https://github.com/example/lathe/issues/70", title: "Yet another <idea>", since: at(NOW - 3 * DAY) }];
 const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list[i % list.length], ...change(i) }));
 

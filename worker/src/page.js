@@ -170,7 +170,7 @@ function waitingView(item, now) {
   const { id, name, url, by, since, closed, claim } = item;
   const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
   const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
-  return { id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, closed, claim: claim ?? null, meta };
+  return { id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, private: Boolean(item.private), closed, claim: claim ?? null, meta };
 }
 
 const form = (path, label, field, value, title, more = "") =>
@@ -181,8 +181,8 @@ function inspect(title, status, fields) {
   return `<button type="button" class="inspect" aria-label="Details: ${escape(title)}" data-status="${escape(status)}" data-fields="${escape(JSON.stringify(fields))}">›</button>`;
 }
 
-function waitingRow({ id, why, title, url, since, meta, name, by, claim, text }) {
-  const said = text ? `<q class="said">${escape(text)}</q>` : "";
+function waitingRow({ id, why, title, url, since, meta, name, by, claim, text, private: hidden }) {
+  const said = text ? `<q class="said">${escape(text)}</q>` : hidden ? `<span class="meta">The text is private, so it is only on GitHub.</span>` : "";
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
   const does = (path, label, more) => form(path, label, "item", id, title, more);
   const details = inspect(title, why, { Item: name, From: by, Since: since, Agent: claim?.by.agent, Session: claim?.by.session });
@@ -392,7 +392,7 @@ function proof(row, now, time, releases, others) {
   }
   fact(row.last_check ? `The last successful check was ${ago(row.last_check, now)}` : "No check was successful yet");
   if (row.error) fact(`The latest check failed: ${row.error}`, true);
-  fact("guichet can't see your pull requests in private repositories");
+  fact("guichet can't find your own pull requests in private repositories");
   if (releases) fact(`${count(releases, "release pull request")} of yours ${releases === 1 ? "isn't" : "aren't"} listed`);
   if (others) fact(`${count(others, "waiting deployment")} ${others === 1 ? "isn't" : "aren't"} listed, because you can't approve ${others === 1 ? "it" : "them"} as far as guichet can tell`);
   return { facts, overdue };
@@ -480,8 +480,8 @@ export function view(row, now, timeZone, settings = {}) {
     unseen: unseen.length
       ? {
           text: `${number(unseen.length)} that guichet can't look into`,
-          note: "They are in private repositories or gone, so guichet doesn't know if someone waits for you there.",
-          rows: unseen.map(({ name, url, title }) => ({ title: title ?? name, name, url, meta: name })),
+          note: "guichet doesn't know if someone waits for you there. If you give its GitHub App more access, it looks again within 6 hours, or at once if GitHub sends it events.",
+          rows: unseen.map(({ name, url, title, why }) => ({ title: title ?? name, name, url, why: why ?? null, meta: why ? `${name} · ${why}` : name })),
         }
       : null,
     hidden: hidden.length

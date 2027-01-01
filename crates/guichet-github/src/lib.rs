@@ -1,7 +1,9 @@
 //! How guichet reads from GitHub.
 //!
 //! This crate only reads GitHub. `worker/src/host.js` sends the requests. It
-//! has the user's token, and only sends `GET` with it. It gets a metadata-only app token from `worker/src/app.js`. [`GitHub::query`] is only for that one.
+//! has the user's token, and only sends `GET` with it. It gets a metadata-only app token from
+//! `worker/src/app.js`. [`GitHub::query`] is only for that one. [`GitHub::get_private`] has another
+//! one, which can read one private repository.
 
 use jdx_err::{Result, bail};
 use serde::Deserialize;
@@ -27,6 +29,26 @@ pub trait GitHub {
         bail!("listing repositories requires the app")
     }
 
+    /// Why the app can't read things of this kind, such as `Issue`, in a private repository.
+    /// `None` if it can.
+    async fn no_access(&self, _repo_id: i64, _kind: &str) -> Result<Option<String>> {
+        Ok(Some(
+            "private repositories need guichet's GitHub App".into(),
+        ))
+    }
+
+    /// [`GitHub::get`] for an issue, pull request or discussion in a private repository. Only
+    /// the look at who had the last word may ask this. Nothing private in the answer may be
+    /// saved, logged or shown.
+    async fn get_private(
+        &self,
+        _repo_id: i64,
+        _path: &str,
+        _etag: Option<&str>,
+    ) -> Result<Response> {
+        bail!("only guichet's GitHub App may ask this")
+    }
+
     /// Give GitHub time to work something out.
     async fn pause(&self, _time: Duration) -> Result<()> {
         Ok(())
@@ -46,6 +68,14 @@ impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
         (**self).repositories().await
     }
 
+    async fn no_access(&self, repo_id: i64, kind: &str) -> Result<Option<String>> {
+        (**self).no_access(repo_id, kind).await
+    }
+
+    async fn get_private(&self, repo_id: i64, path: &str, etag: Option<&str>) -> Result<Response> {
+        (**self).get_private(repo_id, path, etag).await
+    }
+
     async fn pause(&self, time: Duration) -> Result<()> {
         (**self).pause(time).await
     }
@@ -62,6 +92,14 @@ impl<T: GitHub + ?Sized> GitHub for &T {
 
     async fn repositories(&self) -> Result<Vec<(String, u64)>> {
         (**self).repositories().await
+    }
+
+    async fn no_access(&self, repo_id: i64, kind: &str) -> Result<Option<String>> {
+        (**self).no_access(repo_id, kind).await
+    }
+
+    async fn get_private(&self, repo_id: i64, path: &str, etag: Option<&str>) -> Result<Response> {
+        (**self).get_private(repo_id, path, etag).await
     }
 
     async fn pause(&self, time: Duration) -> Result<()> {

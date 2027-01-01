@@ -28,6 +28,8 @@ pub struct Due {
     /// Who had the last word, as of the last look.
     pub word_by: Option<String>,
     pub repo: String,
+    pub repo_id: i64,
+    private: i64,
     #[serde(rename = "type")]
     pub kind: String,
     pub number: u64,
@@ -43,8 +45,13 @@ impl Due {
             _ if self.ignored != 0 => false,
             Look::Seen(state) => state.waiting && !self.is_done(state),
             Look::Unchanged => self.waiting != 0,
-            Look::Hidden | Look::Failed(_) => false,
+            Look::Hidden { .. } | Look::Failed(_) => false,
         }
+    }
+
+    /// Its repository was private at the last notification or look.
+    pub fn was_private(&self) -> bool {
+        self.private != 0
     }
 
     /// The user has said that there is nothing to do, and nobody wrote since.
@@ -80,7 +87,12 @@ pub enum Look {
     /// The same as last time.
     Unchanged,
     /// GitHub doesn't show it to guichet, it is gone, or it has too much from machines.
-    Hidden,
+    Hidden {
+        /// For the page: which of these, and what to do about it.
+        why: String,
+        /// The user can change that, and GitHub sends no notification then.
+        can_change: bool,
+    },
     Seen(State),
     Failed(String),
 }
@@ -95,8 +107,10 @@ pub struct State {
     pub answered: Option<bool>,
     /// Who had the last word, and when. Machines don't count.
     pub word: Option<(String, Timestamp)>,
-    /// How that begins, if someone waits.
+    /// How that begins, if someone waits. Never saved if it is `private`.
     pub text: Option<String>,
+    /// The repository is private.
+    pub private: bool,
     /// The latest time at which it is known to have been open.
     pub open_at: Option<Timestamp>,
     /// The user opened it.
@@ -130,6 +144,8 @@ pub struct Unseen {
     pub name: String,
     pub url: String,
     pub title: Option<String>,
+    /// `None` until guichet has looked with a version that says so.
+    pub why: Option<String>,
 }
 
 /// The private security reports in a repository that sent a notification. That says
@@ -171,6 +187,8 @@ pub struct WaitingItem {
     /// How the last word begins, also written by anyone. `None` if it has no text, or if guichet
     /// hasn't read it since it saves that.
     pub text: Option<String>,
+    /// Its repository is private, so guichet doesn't save that text.
+    pub private: bool,
     pub closed: bool,
     pub answered: Option<bool>,
     pub mine: Option<bool>,
@@ -206,7 +224,7 @@ macro_rules! places {
 macro_rules! soon {
     () => {
         "UPDATE states SET notified = notified + 2,
-           due_at = iif(due_at <= ?2 OR (due_at IS NOT NULL AND error IS NOT NULL), due_at, ?2)
+           due_at = iif(due_at <= ?2 OR (due_at IS NOT NULL AND error IS NOT NULL AND NOT hidden), due_at, ?2)
          WHERE subject_id IN "
     };
 }
@@ -236,7 +254,7 @@ impl Store {
                 sql!(
                     concat!(
                         "SELECT st.subject_id, st.due_at, st.waiting, st.notified, st.word_by, st.open_at, st.done_until, st.etag,
-                           s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                           s.repo, s.repo_id, s.private, s.type, CAST(s.ref AS INTEGER) AS number,
                            here.ignored_at IS NOT NULL AS ignored, c.id AS claim_id, c.started_at AS claimed_at
                          FROM states st JOIN subjects s ON s.id = st.subject_id
                            LEFT JOIN items i ON i.subject_id = s.id
@@ -290,6 +308,40 @@ impl Store {
         Ok(())
     }
 
+    /// Look once more at what an older version of guichet couldn't see, because this one may be
+    /// able to. That version didn't say why. Now each [`Look::Hidden`] does, so this finds
+    /// nothing afterwards.
+    pub async fn look_at_unexplained(&self, now: Timestamp) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE states SET due_at = ?1
+                 WHERE (hidden OR error IS NOT NULL) AND hidden AND error IS NULL AND due_at IS NULL",
+                now.as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// The app may see more now, so look at what it couldn't see before.
+    pub async fn access_changed(&self, now: Timestamp) -> Result<()> {
+        // A look that is under way may still find that there is no access. With another time here,
+        // `looked` doesn't save that.
+        self.db
+            .batch(&[
+                sql!(
+                    "UPDATE states SET due_at = due_at - 1 WHERE due_at <= ?1",
+                    now.as_second(),
+                ),
+                sql!(
+                    "UPDATE states SET due_at = ?1
+                     WHERE (hidden OR error IS NOT NULL) AND hidden AND due_at > ?1",
+                    now.as_second(),
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
     /// Save what a look found, and when to look again. This does nothing if there was a
     /// notification or another look meanwhile, because then this one may be outdated.
     ///
@@ -328,15 +380,16 @@ impl Store {
                 error,
                 at.notified,
             ),
-            Look::Hidden => sql!(
+            Look::Hidden { why, .. } => sql!(
                 "UPDATE states SET due_at = iif(notified = ?4, ?3, ?5), notified = iif(notified = ?4, 0, 2),
-                   etag = NULL, error = NULL, hidden = 1, waiting = 0
+                   etag = NULL, error = ?6, hidden = 1, waiting = 0, word_text = NULL
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
                 again,
                 at.notified,
                 soon,
+                why,
             ),
             Look::Seen(state) => sql!(
                 "UPDATE states SET due_at = iif(notified = ?13, ?3, ?14),
@@ -358,12 +411,23 @@ impl Store {
                 i64::from(state.waiting),
                 state.open_at.map(Timestamp::as_second),
                 i64::from(state.mine),
-                state.text.clone(),
+                state.text.clone().filter(|_| !state.private),
                 at.notified,
                 soon,
             ),
         };
         let mut statements = Vec::new();
+        if let Look::Seen(state) = look
+            && state.private != at.was_private()
+        {
+            statements.push(sql!(
+                "UPDATE subjects SET private = ?3 WHERE id = ?1
+                   AND EXISTS (SELECT 1 FROM states WHERE subject_id = ?1 AND due_at = ?2)",
+                id,
+                at.due_at,
+                i64::from(state.private),
+            ));
+        }
         if let Look::Seen(state) = look
             && state.closed
         {
@@ -412,7 +476,7 @@ impl Store {
             ));
         }
         statements.push(save);
-        if again.is_none() && !matches!(look, Look::Hidden) {
+        if again.is_none() && !matches!(look, Look::Hidden { .. }) {
             statements.push(sql!(
                 "UPDATE states SET due_at = ?2 WHERE subject_id = ?1 AND due_at IS NULL
                    AND EXISTS (SELECT 1 FROM claims WHERE ended_at IS NULL AND item_id =
@@ -552,6 +616,7 @@ impl Store {
             word_by: String,
             word_at: i64,
             word_text: Option<String>,
+            private: i64,
             closed: i64,
             answered: Option<i64>,
             mine: Option<i64>,
@@ -580,6 +645,7 @@ impl Store {
             kind: String,
             number: u64,
             title: Option<String>,
+            error: Option<String>,
         }
         #[derive(Deserialize)]
         struct ReportsRow {
@@ -592,7 +658,7 @@ impl Store {
             .batch(&[
                 sql!(
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-                       st.word_by, max(st.word_at) AS word_at, st.word_text, st.closed, st.answered,
+                       st.word_by, max(st.word_at) AS word_at, st.word_text, s.private, st.closed, st.answered,
                        st.mine, NOT st.waiting AS done,
                        c.agent, c.session, c.started_at,
                        (SELECT a.payload ->> '$.subject.title'
@@ -636,7 +702,7 @@ impl Store {
                 ),
                 sql!(concat!(
                     "SELECT s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-                       a.payload ->> '$.subject.title' AS title
+                       a.payload ->> '$.subject.title' AS title, st.error
                      FROM states st JOIN subjects s ON s.id = st.subject_id
                        LEFT JOIN arrivals a ON a.id = (SELECT max(a.id)
                          FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
@@ -691,7 +757,9 @@ impl Store {
                 title: row.title,
                 by: row.word_by,
                 since: Timestamp::from_second(row.word_at)?,
-                text: row.word_text,
+                // It can be from a time when the repository was public.
+                text: row.word_text.filter(|_| row.private == 0),
+                private: row.private != 0,
                 closed: row.closed != 0,
                 answered: row.answered.map(|answered| answered != 0),
                 mine: row.mine.map(|mine| mine != 0),
@@ -710,6 +778,7 @@ impl Store {
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
+                why: row.error,
             })
         };
         let ignored = |row| -> Result<IgnoredItem> {
@@ -775,6 +844,13 @@ mod tests {
             at(updated),
         );
         ready(store.save_page(check, &body, at(second))).unwrap();
+    }
+
+    fn hidden() -> Look {
+        Look::Hidden {
+            why: "it is gone".into(),
+            can_change: false,
+        }
     }
 
     fn waits(since: i64) -> Look {
@@ -877,7 +953,7 @@ mod tests {
             let slow = due(now).remove(0);
             event(now);
             now += 1;
-            let look = [waits(word), Look::Hidden, Look::Unchanged][word as usize % 3].clone();
+            let look = [waits(word), hidden(), Look::Unchanged][word as usize % 3].clone();
             ready(store.looked(&slow, &look, None, at(now))).unwrap();
             assert!(due(now + 9).is_empty());
             let next = due(now + 10);
@@ -908,6 +984,16 @@ mod tests {
         ready(store.look_soon(5, 7, at(200))).unwrap();
         assert!(due(1899).is_empty());
         assert!(due(1900)[0].has_changed());
+    }
+
+    #[test]
+    fn an_event_repeats_a_look_that_had_no_access_sooner() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 7, 100);
+        let due = |second| ready(store.due(at(second), 9)).unwrap();
+        ready(store.looked(&due(100)[0], &hidden(), Some(at(9000)), at(101))).unwrap();
+        ready(store.look_soon(5, 7, at(200))).unwrap();
+        assert_eq!((due(209).len(), due(210).len()), (0, 1));
     }
 
     #[test]
@@ -1081,7 +1167,7 @@ mod tests {
 
     #[test]
     fn what_is_ignored_doesnt_make_the_page_unsure() {
-        for look in [Look::Failed("GitHub answered 500".into()), Look::Hidden] {
+        for look in [Look::Failed("GitHub answered 500".into()), hidden()] {
             let store = Store::in_memory().unwrap();
             for number in [1, 2, 3] {
                 notify(&store, number, 100);
@@ -1136,7 +1222,7 @@ mod tests {
         assert!(names(waiting(900)).is_empty());
         // The old place counts again too.
         for due in ready(store.due(at(900), 2)).unwrap() {
-            ready(store.looked(&due, &Look::Hidden, None, at(900))).unwrap();
+            ready(store.looked(&due, &hidden(), None, at(900))).unwrap();
         }
         assert_eq!(waiting(900).unseen.len(), 2);
     }
@@ -1201,13 +1287,13 @@ mod tests {
         ready(store.looked(&due(100), &waits(50), Some(at(200)), at(1000))).unwrap();
         let id = ready(store.waiting(at(200))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
-        ready(store.looked(&due(200), &Look::Hidden, None, at(1000))).unwrap();
+        ready(store.looked(&due(200), &hidden(), None, at(1000))).unwrap();
         assert!(listed(&store, 201).is_empty());
     }
 
     #[test]
     fn undo_doesnt_bring_back_a_word_that_is_gone() {
-        for gone in [Look::Seen(State::default()), Look::Hidden] {
+        for gone in [Look::Seen(State::default()), hidden()] {
             let store = Store::in_memory().unwrap();
             notify(&store, 1, 100);
             let due = |now| ready(store.due(at(now), 1)).unwrap().remove(0);
@@ -1516,7 +1602,7 @@ mod tests {
         for (look, failed, unseen) in [
             (Look::Failed("GitHub answered 500".into()), 1, 0),
             (Look::Unchanged, 0, 0),
-            (Look::Hidden, 0, 1),
+            (hidden(), 0, 1),
         ] {
             let due = ready(store.due(at(900), 1)).unwrap().remove(0);
             ready(store.looked(&due, &look, Some(at(900)), at(1000))).unwrap();
@@ -1558,5 +1644,78 @@ mod tests {
             ready(store.claims_of(item)).unwrap(),
             [Some(301), Some(401)]
         );
+    }
+
+    #[test]
+    fn a_private_text_is_neither_saved_nor_shown() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let see = |private, second| {
+            let due = ready(store.due(at(second), 1)).unwrap().remove(0);
+            let look = Look::Seen(State {
+                word: Some(("someone".into(), at(50))),
+                text: Some("Said".into()),
+                waiting: true,
+                private,
+                ..State::default()
+            });
+            ready(store.looked(&due, &look, Some(at(second + 1)), at(1000))).unwrap();
+            let item = ready(store.waiting(at(900))).unwrap().items.remove(0);
+            (item.private, item.text)
+        };
+        let saved = || {
+            let ask = sql!("SELECT word_text FROM states");
+            ready(store.db.batch(&[ask])).unwrap()[0][0]["word_text"].clone()
+        };
+        assert_eq!(see(false, 100), (false, Some("Said".into())));
+        // It became private, and then public again. No notification said so.
+        assert_eq!((see(true, 101), saved()), ((true, None), Value::Null));
+        assert!(ready(store.due(at(102), 1)).unwrap()[0].was_private());
+        assert_eq!(see(false, 102), (false, Some("Said".into())));
+        // What was saved before is removed once guichet can't see it anymore.
+        let due = ready(store.due(at(103), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &hidden(), None, at(1000))).unwrap();
+        assert_eq!(saved(), Value::Null);
+    }
+
+    #[test]
+    fn a_look_from_before_the_access_changed_doesnt_count() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let under_way = ready(store.due(at(100), 1)).unwrap().remove(0);
+        ready(store.access_changed(at(101))).unwrap();
+        ready(store.looked(&under_way, &hidden(), Some(at(5000)), at(102))).unwrap();
+        let again = ready(store.due(at(102), 1)).unwrap().remove(0);
+        ready(store.looked(&again, &hidden(), Some(at(5000)), at(103))).unwrap();
+        assert!(ready(store.due(at(103), 1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_guichet_couldnt_see_is_looked_at_again() {
+        let store = Store::in_memory().unwrap();
+        for number in [1, 2, 3] {
+            notify(&store, number, 100 + i64::from(number));
+        }
+        // 3 is gone, 2 needs a permission, and an older version saw 1.
+        for again in [None, Some(at(5000)), None] {
+            let due = ready(store.due(at(103), 1)).unwrap().remove(0);
+            ready(store.looked(&due, &hidden(), again, at(103))).unwrap();
+        }
+        let old = "UPDATE states SET error = NULL WHERE subject_id =
+            (SELECT id FROM subjects WHERE ref = '1')";
+        ready(store.db.batch(&[sql!(old)])).unwrap();
+        let due = |second| {
+            let mut due = ready(store.due(at(second), 9)).unwrap();
+            due.sort_by_key(|due| due.number);
+            due.iter().map(|due| due.number).collect::<Vec<_>>()
+        };
+        assert!(due(200).is_empty());
+        ready(store.look_at_unexplained(at(200))).unwrap();
+        assert_eq!(due(200), [1]);
+        ready(store.access_changed(at(300))).unwrap();
+        assert_eq!(due(300), [1, 2]);
+        let unseen = ready(store.waiting(at(300))).unwrap().unseen;
+        let whys: Vec<_> = unseen.iter().map(|one| one.why.as_deref()).collect();
+        assert_eq!(whys, [Some("it is gone"), Some("it is gone"), None]);
     }
 }

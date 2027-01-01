@@ -97,8 +97,12 @@ your pull request, or they wrote after it was closed.
 
 **Security reports** come first, but guichet can't see them: GitHub's notification doesn't
 say which report it is about, and the token for notifications can't read reports. So the
-page only says how many there were, and links to the reports of each repository. What is in
-private repositories is behind a line of its own, for the same reason.
+page only says how many there were, and links to the reports of each repository.
+
+**Something in a private repository** is listed like anything else if guichet's app
+[may look there](start.md#private-repositories). The page then says that the text is private, because
+guichet doesn't save it. What guichet can't look into is behind a line of its own, with the reason and what
+you can do about it.
 
 ## Your pull requests
 

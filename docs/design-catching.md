@@ -221,9 +221,10 @@ installation token without any permissions:
 | [Whole pull requests](design-work-items.md#a-copy-for-everyone), with GraphQL | The app's. GraphQL has a limit of its own too |
 | The search for the user's pull requests | The app's. Searches have a limit of their own, also with the user's login |
 
-- **Its token can only read what is public,** also where it isn't installed. guichet asks for a token
-  that can read metadata and nothing else, even if the app may do more. So it sees as much as
-  the token for notifications, which can't read private repositories either.
+- **The token for lookups can only read what is public,** also where the app isn't installed. guichet asks
+  for a token that can read metadata and nothing else, even if the app may do more. So it sees as much as
+  the token for notifications, which can't read private repositories either. The one exception is
+  [who waits in a private repository](#private-repositories).
 - **Its token isn't saved.** It lasts for an hour. The Worker gets one from the app's key when it
   needs one, and keeps it in memory until 5 minutes before the end. Cloudflare can remove the
   Worker from memory earlier, and then it gets another one.
@@ -244,6 +245,30 @@ installation token without any permissions:
 GraphQL takes only `POST` too. `worker/src/host.js` sends it nothing but queries, and only with the
 app's token, which couldn't change anything anyway. Without an app, everything else
 is read with the user's token, and `guichet pr` and `guichet read` say that they need one.
+
+### Private repositories
+
+A notification about something private says that it exists, but not whether someone still waits there.
+If the app [may read it](start.md#private-repositories), guichet looks, with another token than for
+everything else:
+
+- **It is for one repository,** by its ID, and can only read metadata, issues, pull requests and
+  discussions. It never has more than the app, and never may write. It ends within an hour, and stays
+  in memory like the other one.
+- **It is for one question:** who had the last word, and is it closed? `worker/src/host.js` lets it read
+  only an issue, pull request or discussion with its comments and reviews.
+- **It is asked for last.** guichet first tries the token that can only read what is public. If that can read
+  the item, it isn't private. Otherwise guichet asks GitHub whether the repository is private now,
+  because what the notification said can be outdated.
+- **No text is saved.** guichet keeps who wrote last and when, whether the user has written there, whether they
+  opened it and whether it is closed. The page and `guichet inbox` say that the text is private. The
+  title is from the notification, as before.
+- **Nothing else sees more.** `guichet pr`, `guichet read`, the feed and Ship use the token that can only
+  read what is public, and refuse what is private.
+
+If the app has no access, the item is listed under "can't look into" with what to do about it. guichet looks
+again after 6 hours, or right after GitHub sends an event about the app's installation. If it can't tell,
+such as after a rate limit, the look has failed.
 
 ### Events
 
@@ -293,7 +318,8 @@ command asks the Worker, which has one address for each command.
 The key for [security advisories](#security-advisories) opens only those, and not the database.
 
 The token shows the status, who works on what, and [what is on the page](page.md), with
-titles, names and the beginning of comments. That includes titles and names from private repositories. For the independent check, it shows
+titles, names and the beginning of comments. That includes titles and names from private repositories, but
+not the comments there. For the independent check, it shows
 when each update was saved and which repository, type and number it is about. It doesn't open
 the database or GitHub's JSON. All it can change is who works on what, what is done,
 ignored or hidden, and the result of the independent check. So it can take items off the list of who

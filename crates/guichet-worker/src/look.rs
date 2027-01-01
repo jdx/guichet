@@ -5,7 +5,7 @@
 
 use crate::budget::{Lookups, MOST_REQUESTS};
 use crate::over;
-use crate::work::{follow, follow_to};
+use crate::work::{follow, follow_to, is_inaccessible};
 use guichet_core::{Link, beginning};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Due, Look, State, Store};
@@ -19,6 +19,8 @@ const AGAIN: SignedDuration = SignedDuration::from_mins(10);
 /// For some seconds after a review, GitHub can still answer as if nothing changed.
 const SETTLED: SignedDuration = SignedDuration::from_mins(2);
 const AFTER_FAILURE: SignedDuration = SignedDuration::from_mins(30);
+/// The user may have given the app more access. GitHub only says so if it sends events.
+const WITHOUT_ACCESS: SignedDuration = SignedDuration::from_hours(6);
 const PER_PAGE: i64 = 100;
 /// So many pages with nothing but machines are read for one item.
 const MOST_PAGES: i64 = 10;
@@ -33,6 +35,9 @@ pub async fn run(
     machines: &str,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
+    if github.has_app() {
+        store.look_at_unexplained(clock()).await?;
+    }
     let due = store.due(clock(), MOST_REQUESTS as usize).await?;
     if due.is_empty() {
         return Ok(());
@@ -55,7 +60,12 @@ pub async fn run(
                     _ if at.has_changed() => Some(now + SETTLED),
                     _ if at.waits(&look) => Some(now + AGAIN),
                     true => Some(now + SETTLED),
-                    false => None,
+                    false => match look {
+                        Look::Hidden {
+                            can_change: true, ..
+                        } => Some(now + WITHOUT_ACCESS),
+                        _ => None,
+                    },
                 };
                 store.looked(at, &look, again, now).await?;
             }
@@ -177,6 +187,36 @@ fn mark(res: &Response, changes_token: bool, now: Timestamp) -> Option<String> {
     modified.or(res.header("etag")).map(Into::into)
 }
 
+/// Comes before the mark of a private look. That one saved no text, so if the repository becomes
+/// public, "nothing has changed" would be the wrong answer.
+const PRIVATE: &str = "private ";
+
+/// GitHub for one private repository.
+struct Private<'a, G> {
+    github: &'a G,
+    repo_id: i64,
+}
+
+impl<G: GitHub> GitHub for Private<'_, G> {
+    async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
+        self.github.get_private(self.repo_id, path, etag).await
+    }
+}
+
+fn only_machines() -> Look {
+    Look::Hidden {
+        why: "it has too many comments from machines".into(),
+        can_change: false,
+    }
+}
+
+fn gone() -> Look {
+    Look::Hidden {
+        why: "it is gone, or was moved to where guichet can't see it".into(),
+        can_change: false,
+    }
+}
+
 async fn look(
     github: &Lookups<impl GitHub>,
     at: &Due,
@@ -187,7 +227,6 @@ async fn look(
         "Discussion" => "discussions",
         _ => "issues",
     };
-    let path = format!("repos/{}/{kind}/{}", at.repo, at.number);
     // If the last word was from someone who counts as a machine now, it has to be read
     // again, even if nothing changed.
     let outdated = at
@@ -196,22 +235,101 @@ async fn look(
         .is_some_and(|who| people.is_machine(who));
     let may_be_over = over::may_be(at, now);
     let etag = at.etag.as_deref().filter(|_| !outdated && !may_be_over);
-    let (res, place) = follow_to(github, &path, etag).await?;
+    // A notification can have said something else since the last look. Then it is read again in
+    // full, because "nothing has changed" doesn't correct that.
+    let was_private = etag.and_then(|etag| etag.strip_prefix(PRIVATE));
+    let (mut public, mut private) = match (was_private, at.was_private()) {
+        (None, false) => (etag, None),
+        (Some(etag), true) => (None, Some(etag)),
+        _ => (None, None),
+    };
+    let mut path = format!("repos/{}/{kind}/{}", at.repo, at.number);
+    let mut repo_id = at.repo_id;
+    for _ in 0..3 {
+        // This login can only read what is public. So whatever it can read isn't private now.
+        let (res, place) = follow_to(github, &path, public).await?;
+        let is_private = match res.status {
+            404 => is_private(github, &place).await?,
+            403 if is_inaccessible(&res) => is_private(github, &place).await?,
+            _ => false,
+        };
+        if !is_private {
+            let state = State {
+                etag: mark(&res, github.has_app(), now),
+                ..State::default()
+            };
+            return understand(github, res, &place, at, people, state, now).await;
+        }
+        // An issue can have been moved since its notification. GitHub redirects to the new
+        // repository's ID.
+        repo_id = repo_of(&place).unwrap_or(repo_id);
+        if let Some(why) = github.no_access(repo_id, &at.kind).await? {
+            let can_change = true;
+            return Ok(Look::Hidden { why, can_change });
+        }
+        let login = Private { github, repo_id };
+        let (res, place) = follow_to(&login, &place, private).await?;
+        // Only who can read the old repository is redirected from there. This login is for that one
+        // alone, and the new one can be public, so start again there.
+        if repo_of(&place).is_some_and(|new| new != repo_id) {
+            (path, public, private) = (place, None, None);
+            continue;
+        }
+        let state = State {
+            etag: mark(&res, true, now).map(|mark| format!("{PRIVATE}{mark}")),
+            private: true,
+            ..State::default()
+        };
+        return understand(&login, res, &place, at, people, state, now).await;
+    }
+    bail!("GitHub redirected too often");
+}
+
+/// The repository in a path that GitHub redirected to, such as `repositories/5/issues/7`.
+fn repo_of(place: &str) -> Option<i64> {
+    let (id, _) = place.strip_prefix("repositories/")?.split_once('/')?;
+    id.parse().ok()
+}
+
+/// Whether the repository of `place` is private now, or gone. What a notification said about it
+/// can be outdated.
+async fn is_private(github: &impl GitHub, place: &str) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Repository {
+        private: bool,
+    }
+    // `repos/OWNER/NAME/issues/7`, or `repositories/5/issues/7` after a redirect.
+    let Some(repo) = place.rsplitn(3, '/').nth(2) else {
+        bail!("GitHub redirected to something else");
+    };
+    let repo = follow(github, repo, None).await?;
+    match repo.status {
+        404 | 410 | 451 => Ok(true),
+        _ => Ok(read::<Repository>(&repo)?.private),
+    }
+}
+
+/// `res` is GitHub's answer for `path`, and `github` can read the rest of it. `state` has what
+/// is known about the answer so far.
+async fn understand(
+    github: &impl GitHub,
+    res: Response,
+    path: &str,
+    at: &Due,
+    people: &People<'_>,
+    mut state: State,
+    now: Timestamp,
+) -> Result<Look> {
     let thing: Thing = match res.status {
         304 => return Ok(Look::Unchanged),
-        404 | 410 | 451 => return Ok(Look::Hidden),
-        403 if is_private(github, &place, &res).await? => return Ok(Look::Hidden),
+        404 | 410 | 451 => return Ok(gone()),
         _ => read(&res)?,
     };
-    let mut state = State {
-        etag: mark(&res, github.has_app(), now),
-        closed: thing.state != "open",
-        mine: thing
-            .user
-            .as_ref()
-            .is_some_and(|user| people.is_my_name(&user.login)),
-        ..State::default()
-    };
+    state.closed = thing.state != "open";
+    state.mine = thing
+        .user
+        .as_ref()
+        .is_some_and(|user| people.is_my_name(&user.login));
     state.closed_at = thing.closed_at.filter(|_| state.closed);
     let opening = thing.created_at;
     // GitHub doesn't say when a discussion was closed, only that it was after this.
@@ -228,7 +346,7 @@ async fn look(
     let mut words = Vec::from_iter(people.word(post));
     let last = (thing.comments + PER_PAGE - 1) / PER_PAGE;
     let Some(comments) = newest(github, people, &format!("{path}/comments"), last).await? else {
-        return Ok(Look::Hidden);
+        return Ok(only_machines());
     };
     let place = thing.html_url.as_deref().and_then(Link::parse);
     let repo = place.map_or_else(|| at.repo.clone(), |place| place.repo);
@@ -238,9 +356,10 @@ async fn look(
     let mut all = all;
     if at.kind == "PullRequest" {
         // GitHub lists each comment on the code as a review too, also replies.
-        let path = format!("repos/{}/pulls/{}/reviews", at.repo, at.number);
+        // Where it is now, like the comments.
+        let path = reviews_of(path);
         let Some(reviews) = newest(github, people, &path, 1).await? else {
-            return Ok(Look::Hidden);
+            return Ok(only_machines());
         };
         words.extend(reviews.words);
         all &= reviews.all;
@@ -258,47 +377,12 @@ async fn look(
                 // If this can't tell, it is better to show too much.
                 None => !state.closed || word.at > state.open_at.unwrap_or(opening),
             };
-        // Nobody reads the others.
-        let text = word.text.filter(|_| state.waiting);
+        // Nobody reads the others, and a private one stays on GitHub.
+        let text = word.text.filter(|_| state.waiting && !state.private);
         state.text = text.as_deref().and_then(beginning);
         state.word = Some((word.who, word.at));
     }
     Ok(Look::Seen(state))
-}
-
-/// Whether GitHub refuses because guichet has no access to what is private. If the app is
-/// installed on a private repository, that is 403. Anywhere else, it is 404.
-///
-/// A rate limit and a suspended app are 403 too. Those have another message, and GitHub
-/// wouldn't show the repository then either. That is asked now, because what a notification
-/// said about it can be outdated.
-///
-/// `place` is where GitHub refused, which isn't the old repository of an issue that was moved.
-async fn is_private(github: &impl GitHub, place: &str, refusal: &Response) -> Result<bool> {
-    #[derive(Deserialize)]
-    struct Refusal {
-        message: String,
-    }
-    #[derive(Deserialize)]
-    struct Repository {
-        private: bool,
-    }
-    let is_limit = refusal.header("retry-after").is_some()
-        || refusal.number("x-ratelimit-remaining") == Some(0);
-    let message = serde_json::from_str(&refusal.body).map(|Refusal { message }| message);
-    if is_limit || !message.is_ok_and(|text| text.starts_with("Resource not accessible")) {
-        return Ok(false);
-    }
-    // `repos/OWNER/NAME/issues/7`, or `repositories/5/issues/7` after a redirect.
-    let mut parts = place.rsplitn(3, '/');
-    let Some(repo) = parts.nth(2) else {
-        return Ok(false);
-    };
-    let repo = follow(github, repo, None).await?;
-    match repo.status {
-        404 | 410 | 451 => Ok(true),
-        _ => Ok(read::<Repository>(&repo)?.private),
-    }
 }
 
 struct Newest {
@@ -353,6 +437,15 @@ pub(crate) fn read<T: DeserializeOwned>(res: &Response) -> Result<T> {
     serde_json::from_str(&res.body).wrap_err("GitHub's answer is unreadable")
 }
 
+/// Where GitHub has the reviews of a pull request that was read as an issue.
+/// Only the last part says what it is: a repository can be called `issues` too.
+fn reviews_of(path: &str) -> String {
+    match path.rsplit_once("/issues/") {
+        Some((repo, number)) => format!("{repo}/pulls/{number}/reviews"),
+        None => format!("{path}/reviews"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,9 +461,38 @@ mod tests {
         pages: RefCell<HashMap<String, String>>,
         requests: RefCell<Vec<String>>,
         left: Cell<i64>,
+        /// The app can read these pages in private repositories.
+        secret: RefCell<HashMap<String, String>>,
+        /// Why it can't.
+        refuses: Cell<Option<&'static str>>,
+        etags: RefCell<Vec<Option<String>>>,
     }
 
     impl GitHub for Fake {
+        async fn no_access(&self, repo_id: i64, _: &str) -> Result<Option<String>> {
+            assert!([5, 6].contains(&repo_id));
+            Ok(self.refuses.get().map(Into::into))
+        }
+
+        async fn get_private(&self, id: i64, path: &str, etag: Option<&str>) -> Result<Response> {
+            assert!([5, 6].contains(&id) && self.refuses.get().is_none());
+            // A token for one repository can't read another.
+            let is_other = (id == 6) != path.starts_with("repositories/6/");
+            self.requests.borrow_mut().push(format!("private {path}"));
+            self.etags.borrow_mut().push(etag.map(Into::into));
+            let body = self.secret.borrow().get(path).cloned();
+            let (status, body) = match body.filter(|_| !is_other) {
+                Some(to) if to.starts_with("https:") => {
+                    return Ok(Response::new(301, &[("location", to)], "{}".into()));
+                }
+                Some(body) if etag == Some(&body) => (304, body),
+                Some(body) if body.starts_with(r#"{"message""#) => (403, body),
+                Some(body) => (200, body),
+                None => (404, "{}".into()),
+            };
+            Ok(Response::new(status, &[("etag", body.clone())], body))
+        }
+
         async fn get(&self, path: &str, etag: Option<&str>) -> Result<Response> {
             self.requests.borrow_mut().push(path.into());
             let body = self.pages.borrow().get(path).cloned();
@@ -510,8 +632,31 @@ mod tests {
 
         /// Run once, and say what was asked for.
         fn run(&self, second: i64) -> Result<Vec<String>> {
+            self.run_as(None, second)
+        }
+
+        /// The same with an app.
+        fn run_app(&self, second: i64) -> Result<Vec<String>> {
+            self.run_as(Some(&self.fake), second)
+        }
+
+        /// The repository is private from now on, or public.
+        fn turn(&self, private: bool) {
+            let repo = "repos/example/widget";
+            let mut pages = self.fake.pages.borrow_mut();
+            let mut secret = self.fake.secret.borrow_mut();
+            let (from, to) = match private {
+                true => (&mut *pages, &mut *secret),
+                false => (&mut *secret, &mut *pages),
+            };
+            let found = from.extract_if(|path, _| path.starts_with("repos/"));
+            to.extend(found);
+            pages.insert(repo.into(), format!(r#"{{"private":{private}}}"#));
+        }
+
+        fn run_as(&self, app: Option<&Fake>, second: i64) -> Result<Vec<String>> {
             self.fake.requests.borrow_mut().clear();
-            let github = Lookups::new(&self.fake, None, time(second));
+            let github = Lookups::new(&self.fake, app, time(second));
             ready(run(&github, &self.store, self.machines.get(), || {
                 time(second)
             }))?;
@@ -549,6 +694,22 @@ mod tests {
             )
         });
         format!("[{}]", posts.collect::<Vec<_>>().join(","))
+    }
+
+    #[test]
+    fn reviews_are_found_in_a_repository_called_issues() {
+        for (path, reviews) in [
+            (
+                "repos/example/widget/issues/7",
+                "repos/example/widget/pulls/7/reviews",
+            ),
+            (
+                "repos/issues/issues/issues/7",
+                "repos/issues/issues/pulls/7/reviews",
+            ),
+        ] {
+            assert_eq!(super::reviews_of(path), reviews);
+        }
     }
 
     #[test]
@@ -1347,6 +1508,209 @@ mod tests {
         assert_eq!(counts, (0, 1, 1));
         world.run(2920).unwrap();
         assert!(world.run(99_999).unwrap().iter().all(|p| !p.contains("/7")));
+    }
+
+    /// A private pull request with an answer to the user in it.
+    fn private_pull() -> World {
+        let world = World::new();
+        world.thing("issues/7", "me", None, &[("someone", 200)]);
+        let path = "pulls/7/reviews?per_page=100&page=1";
+        world.answer(path, posts(&[("other", 300)], "submitted_at"));
+        world.turn(true);
+        world.notify("PullRequest", 7, 1000);
+        world
+    }
+
+    #[test]
+    fn the_app_sees_who_waits_in_a_private_repository_but_keeps_no_text() {
+        let world = private_pull();
+        let asked = world.run_app(1000).unwrap();
+        let own = "repos/example/widget";
+        let page = "per_page=100&page=1";
+        assert_eq!(
+            asked[1..],
+            [
+                format!("{own}/issues/7"),
+                own.to_string(),
+                format!("private {own}/issues/7"),
+                format!("private {own}/issues/7/comments?{page}"),
+                format!("private {own}/pulls/7/reviews?{page}"),
+            ]
+        );
+        assert_eq!(world.waiting(), [("other".into(), 300, Some(true))]);
+        assert_eq!(world.text(), None);
+        let item = ready(world.store.waiting(time(0))).unwrap().items.remove(0);
+        assert!(item.private && item.mine == Some(true));
+        // Once it is closed, nobody waits anymore. Nothing says so, so guichet looks again.
+        world.turn(false);
+        world.thing("issues/7", "me", Some(1500), &[("someone", 200)]);
+        world.turn(true);
+        world.run_app(1600).unwrap();
+        assert_eq!((world.waiting(), world.unknown()), (vec![], 0));
+    }
+
+    #[test]
+    fn a_private_repository_has_a_mark_of_its_own() {
+        let world = World::new();
+        world.thing("issues/7", "someone", None, &[]);
+        world.notify("Issue", 7, 1000);
+        world.run_app(1000).unwrap();
+        assert_eq!(world.text().as_deref(), Some("Opened"));
+        // It becomes private, and is read again in full. The text is gone then.
+        world.turn(true);
+        world.run_app(1600).unwrap();
+        assert_eq!((world.waiting().len(), world.text()), (1, None));
+        world.run_app(2200).unwrap();
+        let sent: Vec<_> = world
+            .fake
+            .etags
+            .borrow()
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        assert_eq!(sent, [false, true]);
+        // And public again. A notification can say so before guichet looks.
+        world.turn(false);
+        world.notify("Issue", 7, 2800);
+        world.run_app(2800).unwrap();
+        assert_eq!(world.text().as_deref(), Some("Opened"));
+    }
+
+    #[test]
+    fn a_pull_request_in_a_renamed_repository_has_its_reviews_from_there() {
+        let world = private_pull();
+        let new = "repositories/6";
+        let mut secret = world.fake.secret.borrow_mut();
+        let moved = secret.drain().map(|(path, body)| {
+            let path = path.replace("repos/example/widget", new);
+            (path, body)
+        });
+        *secret = moved.collect::<Vec<_>>().into_iter().collect();
+        drop(secret);
+        world.answer("issues/7", format!("https://api.github.com/{new}/issues/7"));
+        let mut pages = world.fake.pages.borrow_mut();
+        pages.insert(format!("{new}/issues/7"), NO_ACCESS.into());
+        pages.insert(new.into(), r#"{"private":true}"#.into());
+        drop(pages);
+        world.run_app(1000).unwrap();
+        // That is the review. The comment is older.
+        assert_eq!(world.waiting(), [("other".into(), 300, Some(true))]);
+    }
+
+    #[test]
+    fn an_issue_that_was_moved_is_read_in_its_new_private_repository() {
+        let world = World::new();
+        let new = "repositories/6";
+        world.answer("issues/7", format!("https://api.github.com/{new}/issues/2"));
+        let refusals = [
+            (format!("{new}/issues/2"), NO_ACCESS.into()),
+            (new.to_string(), r#"{"private":true}"#.into()),
+        ];
+        world.fake.pages.borrow_mut().extend(refusals);
+        let issue = serde_json::json!({ "user": { "login": "someone", "type": "User" },
+            "state": "open", "comments": 0, "created_at": time(100), "body": "Opened" });
+        let mut secret = world.fake.secret.borrow_mut();
+        secret.insert(format!("{new}/issues/2"), issue.to_string());
+        drop(secret);
+        world.notify("Issue", 7, 1000);
+        world.run_app(1000).unwrap();
+        assert_eq!(world.waiting(), [("someone".into(), 100, Some(false))]);
+        assert_eq!(world.text(), None);
+    }
+
+    #[test]
+    fn an_issue_that_was_moved_out_of_a_private_repository_is_found() {
+        for is_public in [false, true] {
+            let world = World::new();
+            world.thing("issues/7", "someone", None, &[]);
+            world.turn(true);
+            let (old, new) = ("repos/example/widget/issues/7", "repositories/6/issues/2");
+            let mut secret = world.fake.secret.borrow_mut();
+            let issue = secret.remove(old).unwrap();
+            secret.insert(old.into(), format!("https://api.github.com/{new}"));
+            if is_public {
+                world.fake.pages.borrow_mut().insert(new.into(), issue);
+            } else {
+                secret.insert(new.into(), issue);
+            }
+            drop(secret);
+            world.notify("Issue", 7, 1000);
+            world.run_app(1000).unwrap();
+            assert_eq!(world.waiting(), [("someone".into(), 100, Some(false))]);
+            assert_eq!(world.text().is_some(), is_public);
+            let waiting = ready(world.store.waiting(time(1000))).unwrap();
+            assert_eq!(waiting.items[0].private, !is_public);
+        }
+    }
+
+    #[test]
+    fn a_wrong_notification_about_privacy_is_corrected() {
+        let world = World::new();
+        world.thing("issues/7", "someone", None, &[]);
+        world.turn(true);
+        world.notify("Issue", 7, 1000);
+        world.run_app(1000).unwrap();
+        // This says that the repository is public, but it isn't, or not anymore.
+        world.notify("Issue", 7, 2000);
+        world.run_app(2000).unwrap();
+        let item = ready(world.store.waiting(time(2000)))
+            .unwrap()
+            .items
+            .remove(0);
+        assert!(item.private);
+    }
+
+    #[test]
+    fn without_access_it_says_why_and_looks_again_later() {
+        let world = private_pull();
+        let whys = || {
+            let unseen = ready(world.store.waiting(time(0))).unwrap().unseen;
+            unseen
+                .into_iter()
+                .map(|one| one.why.unwrap())
+                .collect::<Vec<_>>()
+        };
+        world
+            .fake
+            .refuses
+            .set(Some("the app isn't installed there"));
+        world.run_app(1000).unwrap();
+        world.run_app(1120).unwrap();
+        assert_eq!(whys(), ["the app isn't installed there"]);
+        assert!(world.run_app(1120 + 6 * HOUR - 1).unwrap().is_empty());
+        world.fake.refuses.set(None);
+        world.run_app(1120 + 6 * HOUR).unwrap();
+        assert_eq!((whys().len(), world.waiting().len()), (0, 1));
+
+        // A refusal that isn't about access is a failure.
+        world.turn(false);
+        let suspended = r#"{"message":"This installation has been suspended"}"#;
+        world.answer("issues/7", suspended.into());
+        world.turn(true);
+        world.notify("PullRequest", 7, 50_000);
+        assert!(world.run_app(50_000).is_err());
+
+        // It is deleted there, so there is nothing to change about that.
+        let world = World::new();
+        world.turn(true);
+        world.notify("Issue", 7, 1000);
+        world.run_app(1000).unwrap();
+        world.run_app(1120).unwrap();
+        assert!(world.run_app(999_999).unwrap().is_empty());
+        assert_eq!(world.unknown(), 1);
+    }
+
+    #[test]
+    fn links_in_a_private_thread_are_read_with_the_same_login() {
+        for (closed, held) in [(None, true), (Some(3000), false)] {
+            let it = Claimed::new();
+            it.write("me", 2000, "#8 adds this.");
+            it.pull(8, closed);
+            it.world.turn(true);
+            it.world.run_app(2 * DAY).unwrap();
+            let claims = ready(it.world.store.in_progress()).unwrap();
+            assert_eq!(!claims.is_empty(), held, "{closed:?}");
+        }
     }
 
     #[test]

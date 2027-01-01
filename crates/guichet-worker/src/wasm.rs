@@ -32,6 +32,17 @@ extern "C" {
         as_app: bool,
     ) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = noAccess)]
+    async fn no_access(this: &Host, repo_id: f64, kind: String) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = getPrivate)]
+    async fn get_private(
+        this: &Host,
+        repo_id: f64,
+        path: String,
+        etag: Option<String>,
+    ) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(method, catch)]
     async fn repositories(this: &Host) -> Result<JsValue, JsValue>;
 
@@ -136,6 +147,25 @@ impl GitHub for Login {
             bail!("only guichet's GitHub App may ask this");
         }
         answer(self.host.query(body.into()).await).wrap_err("no answer from GitHub")
+    }
+
+    async fn no_access(&self, repo_id: i64, kind: &str) -> Result<Option<String>> {
+        if !self.as_app {
+            return Ok(Some(
+                "private repositories need guichet's GitHub App".into(),
+            ));
+        }
+        let why = self.host.no_access(repo_id as f64, kind.into()).await;
+        Ok(why.map_err(|err| err!("{}", reason(&err)))?.as_string())
+    }
+
+    async fn get_private(&self, repo_id: i64, path: &str, etag: Option<&str>) -> Result<Response> {
+        if !self.as_app {
+            bail!("only guichet's GitHub App may ask this");
+        }
+        let etag = etag.map(Into::into);
+        let res = self.host.get_private(repo_id as f64, path.into(), etag);
+        answer(res.await).wrap_err("no answer from GitHub")
     }
 
     async fn pause(&self, time: Duration) -> Result<()> {
