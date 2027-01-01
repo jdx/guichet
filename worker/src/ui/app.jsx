@@ -997,7 +997,7 @@ function App({ initial }) {
                   onToggle={() => toggleFold("incidents")}
                   filtering={filtering}
                   renderRow={(item) => (
-                    <div class="row" key={item.item}>
+                    <div class="row" id={`incident-${item.item}`} key={item.item}>
                       <span class="title">{item.title}</span>
                       <span class="meta">{item.meta}</span>
                     </div>

@@ -470,6 +470,7 @@ pub async fn api(
                 }
                 json(&report)
             }
+            "/signals" => json(&store.signals(clock()).await?),
             "/owners" => json(&store.owners(clock()).await?),
             "/activity" => json(&store.activity(&request(&body)?, clock()).await?),
             "/jobs" => json(&store.jobs(clock()).await?),

@@ -520,7 +520,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector(".merge-actions button").click()');
     world.checks = () => status("another");
     await until('document.querySelector("#checks").textContent.includes("another revision")');
-    assert.equal(await run('document.querySelector(".merge-actions button")'), null);
+    assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
+    assert.match(await run('document.querySelector("#merge-bottom").textContent'), /Reload to review/);
     assert.match(await run('document.querySelector("#report summary").textContent'), /Outdated/);
     assert.equal(await run('document.querySelector("#checks progress")'), null);
     const stopped = world.statusReads;
@@ -600,6 +601,28 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelector("#merge").textContent.includes("Auto-merge enabled.")');
     assert.deepEqual(world.sent, [["/merge/auto", { pull: "example/widget#7", id: "PR_7", head: "abcdef123", base: "base1", revision: "reviewed" }]]);
     assert.equal(await run("location.pathname"), "/ship/example/widget/7");
+  });
+
+  test("Ship confirms merge and auto-merge from the bottom panel without losing sync", async (t) => {
+    const world = await visit(t, [], { width: 390 });
+    const { run, until } = world.tab;
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!!document.querySelector("#merge-bottom .merge-actions button")');
+    assert.equal(await run('document.querySelector("#merge-bottom .layers-bar a:last-child").pathname'), "/ship/example/widget/8");
+    assert.equal(await run("document.documentElement.scrollWidth <= innerWidth"), true);
+    await run('document.querySelector("#merge-bottom .merge-actions button").click()');
+    await until('document.activeElement === document.querySelector("#merge-bottom .merge-confirm-btns button:last-child")');
+    await run('document.querySelector("#merge-bottom .merge-confirm-btns button:last-child").click()');
+    await until('document.activeElement === document.querySelector("#merge-bottom .merge-actions button")');
+    assert.deepEqual(world.sent, []);
+    await run('document.querySelector("#merge-bottom .merge-actions button:nth-child(2)").click()');
+    await until('!!document.querySelector("#merge-bottom .merge-confirm")');
+    await run('document.querySelector("#merge-bottom .merge-actions .main").click()');
+    await until('document.querySelector("#merge-bottom").textContent.includes("Auto-merge enabled.")');
+    assert.match(await run('document.querySelector("#merge").textContent'), /Auto-merge enabled\./);
+    assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
+    assert.deepEqual(world.sent, [["/merge/auto", { pull: "example/widget#7", id: "PR_7", head: "abcdef123", base: "base1", revision: "reviewed" }]]);
   });
 
   test("returning or opening Ship refreshes an older page before the next minute", async (t) => {
@@ -771,7 +794,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { run, until } = world.tab;
     const incident = { item: 1, resource: "oak", kind: "disk-pressure", external_id: "disk/1", provider: "fleet", title: "Low disk space", updated: NOW };
     world.incidents = [incident];
-    await until('document.querySelector("#s-incidents .title")?.textContent === "Low disk space"');
+    await until('document.querySelector("#incident-1 .title")?.textContent === "Low disk space"');
     world.incidents = [];
     world.history = [{ ...incident, event: 2, received: NOW, state: "cancelled", title: "Space recovered" }];
     await until('!document.getElementById("s-incidents")');

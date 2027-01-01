@@ -108,6 +108,117 @@ function ReportBody({ report, stale }) {
   );
 }
 
+function MergePanel({
+  id,
+  dataId,
+  slot,
+  repo,
+  number,
+  plan,
+  stale,
+  mergeMode,
+  mergeMessage,
+  scope,
+  confirmList,
+  mergeBtnRef,
+  cancelBtnRef,
+  onStartMerge,
+  onConfirmMerge,
+  onCancelMerge,
+  onStackClick,
+}) {
+  const isTop = slot === "top";
+  return (
+    <div id={id} class="merge-panel" data-id={dataId}>
+      {plan?.stack && (
+        <div id={isTop ? "layers" : undefined} class="layers-bar">
+          <small>
+            <IconLayers size={13} />
+            <span>Stack #{plan.stack}</span>
+          </small>
+          {plan.members.map((member, idx) => (
+            <span key={member.number} class="layer-step">
+              <a
+                href={`/ship/${repo}/${member.number}`}
+                aria-current={member.number === number ? "page" : undefined}
+                onClick={onStackClick(repo, member.number)}
+              >
+                #{member.number} · {member.head.slice(0, 8)}
+              </a>
+              {idx + 1 < plan.members.length && <span class="meta">→</span>}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div class="merge-actions">
+        {!stale && plan && !plan.blocked && mergeMode === "idle" && (
+          <>
+            <button
+              ref={mergeBtnRef}
+              type="button"
+              class="btn primary main"
+              onClick={() => onStartMerge("confirm-now", slot)}
+            >
+              <IconGitMerge size={14} />
+              <span>Merge{scope}…</span>
+            </button>
+            {plan.automatic ? (
+              <span class="meta">Auto-merge on</span>
+            ) : plan.canEnable ? (
+              <button type="button" class="btn" onClick={() => onStartMerge("confirm-auto", slot)}>
+                <span>Auto-merge{scope}…</span>
+              </button>
+            ) : (
+              <span class="meta">Auto-merge unavailable</span>
+            )}
+            <span class="meta">
+              {plan.stack ? "One squash per PR" : "Squash"} into {plan.branch}
+            </span>
+          </>
+        )}
+
+        {!stale && plan && (mergeMode === "confirm-now" || mergeMode === "confirm-auto") && (
+          <div class="merge-confirm">
+            <p>
+              {mergeMode === "confirm-auto" ? "Enable auto-merge for " : "Squash and merge "}
+              {confirmList} into {plan.branch}?
+            </p>
+            {mergeMode === "confirm-auto" && (
+              <div class="note">
+                GitHub waits for its merge rules. Later pushes can still merge automatically.
+              </div>
+            )}
+            <div class="merge-confirm-btns">
+              <button
+                type="button"
+                class="btn primary main"
+                onClick={() => onConfirmMerge(mergeMode === "confirm-auto" ? "auto" : "now")}
+              >
+                {mergeMode === "confirm-auto" ? "Enable auto-merge" : "Confirm merge"}
+              </button>
+              <button
+                ref={cancelBtnRef}
+                type="button"
+                class="btn"
+                onClick={() => onCancelMerge(slot)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {mergeMessage.text && (
+        <p class={mergeMessage.error ? "doubt" : "note"} role={isTop ? "status" : undefined}>
+          {mergeMessage.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   const name = `${repo}#${number}`;
   const matchesInitial = initial?.view === "ship-detail" && initial.name === name;
@@ -116,6 +227,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   const [stale, setStale] = useState(false);
   const [plan, setPlan] = useState(null);
   const [mergeMode, setMergeMode] = useState("idle"); // idle | confirm-now | confirm-auto | submitted
+  const [mergeSource, setMergeSource] = useState("top"); // top | bottom
   const [mergeMessage, setMergeMessage] = useState({ text: "", error: false });
   const [checks, setChecks] = useState({ text: "Reading checks and review threads…", tone: "note", bar: null });
   const [diffStatus, setDiffStatus] = useState({ text: "Loading changes…", tone: "note", loaded: 0, more: false, retry: false });
@@ -127,8 +239,8 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   const initialRef = useRef(initial);
   const staleRef = useRef(false);
   const submittedRef = useRef(false);
-  const cancelBtnRef = useRef(null);
-  const mergeBtnRef = useRef(null);
+  const cancelBtnRefs = useRef({ top: null, bottom: null });
+  const mergeBtnRefs = useRef({ top: null, bottom: null });
   const diffCtrlRef = useRef({ page: 1, loading: false, load: null, highlighter: null, jobs: Promise.resolve(), excerpts: new WeakMap() });
 
   useEffect(() => () => {
@@ -142,6 +254,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     setStale(false);
     setPlan(null);
     setMergeMode("idle");
+    setMergeSource("top");
     setMergeMessage({ text: "", error: false });
     setChecks({ text: "Reading checks and review threads…", tone: "note", bar: null });
     setDiffStatus({ text: "Loading changes…", tone: "note", loaded: 0, more: false, retry: false });
@@ -627,12 +740,22 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   // Focus cancel button when entering merge confirmation.
   useEffect(() => {
     if (mergeMode === "confirm-now" || mergeMode === "confirm-auto") {
-      cancelBtnRef.current?.focus({ preventScroll: true });
+      cancelBtnRefs.current[mergeSource]?.focus({ preventScroll: true });
     }
-  }, [mergeMode]);
+  }, [mergeMode, mergeSource]);
+
+  const startMerge = (mode, slot) => {
+    setMergeSource(slot);
+    setMergeMode(mode);
+  };
+
+  const cancelMerge = (slot) => {
+    setMergeMode("idle");
+    requestAnimationFrame(() => mergeBtnRefs.current[slot]?.focus({ preventScroll: true }));
+  };
 
   const executeMerge = async (action) => {
-    if (staleRef.current || !plan) return;
+    if (staleRef.current || submittedRef.current || !plan) return;
     submittedRef.current = true;
     setMergeMode("submitted");
     setMergeMessage({ text: "Sending request to GitHub…", error: false });
@@ -727,96 +850,29 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
               </a>
             </div>
 
-            <div id="merge" data-id={data.pull.node_id}>
-              {plan?.stack && (
-                <div id="layers" class="layers-bar">
-                  <small>
-                    <IconLayers size={13} />
-                    <span>Stack #{plan.stack}</span>
-                  </small>
-                  {plan.members.map((member, idx) => (
-                    <span key={member.number} class="layer-step">
-                      <a
-                        href={`/ship/${repo}/${member.number}`}
-                        aria-current={member.number === number ? "page" : undefined}
-                        onClick={handleStackClick(repo, member.number)}
-                      >
-                        #{member.number} · {member.head.slice(0, 8)}
-                      </a>
-                      {idx + 1 < plan.members.length && <span class="meta">→</span>}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div class="merge-actions">
-                {!stale && plan && !plan.blocked && mergeMode === "idle" && (
-                  <>
-                    <button
-                      ref={mergeBtnRef}
-                      type="button"
-                      class="btn primary main"
-                      onClick={() => setMergeMode("confirm-now")}
-                    >
-                      <IconGitMerge size={14} />
-                      <span>Merge{scope}…</span>
-                    </button>
-                    {plan.automatic ? (
-                      <span class="meta">Auto-merge on</span>
-                    ) : plan.canEnable ? (
-                      <button type="button" class="btn" onClick={() => setMergeMode("confirm-auto")}>
-                        <span>Auto-merge{scope}…</span>
-                      </button>
-                    ) : (
-                      <span class="meta">Auto-merge unavailable</span>
-                    )}
-                    <span class="meta">
-                      {plan.stack ? "One squash per PR" : "Squash"} into {plan.branch}
-                    </span>
-                  </>
-                )}
-
-                {!stale && plan && (mergeMode === "confirm-now" || mergeMode === "confirm-auto") && (
-                  <div class="merge-confirm">
-                    <p>
-                      {mergeMode === "confirm-auto" ? "Enable auto-merge for " : "Squash and merge "}
-                      {confirmList} into {plan.branch}?
-                    </p>
-                    {mergeMode === "confirm-auto" && (
-                      <div class="note">
-                        GitHub waits for its merge rules. Later pushes can still merge automatically.
-                      </div>
-                    )}
-                    <div class="merge-confirm-btns">
-                      <button
-                        type="button"
-                        class="btn primary main"
-                        onClick={() => executeMerge(mergeMode === "confirm-auto" ? "auto" : "now")}
-                      >
-                        {mergeMode === "confirm-auto" ? "Enable auto-merge" : "Confirm merge"}
-                      </button>
-                      <button
-                        ref={cancelBtnRef}
-                        type="button"
-                        class="btn"
-                        onClick={() => {
-                          setMergeMode("idle");
-                          requestAnimationFrame(() => mergeBtnRef.current?.focus());
-                        }}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {mergeMessage.text && (
-                <p class={mergeMessage.error ? "doubt" : "note"} role="status">
-                  {mergeMessage.text}
-                </p>
-              )}
-            </div>
+            <MergePanel
+              id="merge"
+              dataId={data.pull.node_id}
+              slot="top"
+              repo={repo}
+              number={number}
+              plan={plan}
+              stale={stale}
+              mergeMode={mergeMode}
+              mergeMessage={mergeMessage}
+              scope={scope}
+              confirmList={confirmList}
+              mergeBtnRef={(el) => {
+                mergeBtnRefs.current.top = el;
+              }}
+              cancelBtnRef={(el) => {
+                cancelBtnRefs.current.top = el;
+              }}
+              onStartMerge={startMerge}
+              onConfirmMerge={executeMerge}
+              onCancelMerge={cancelMerge}
+              onStackClick={handleStackClick}
+            />
 
             <p id="checks" class={checks.tone} role="status">
               <span>{checks.text}</span>
@@ -888,6 +944,32 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
               </button>
             )}
           </div>
+
+          {(plan || mergeMessage.text) && (
+            <section id="merge-bottom" class="pr-card pr-card-bottom">
+              <MergePanel
+                slot="bottom"
+                repo={repo}
+                number={number}
+                plan={plan}
+                stale={stale}
+                mergeMode={mergeMode}
+                mergeMessage={mergeMessage}
+                scope={scope}
+                confirmList={confirmList}
+                mergeBtnRef={(el) => {
+                  mergeBtnRefs.current.bottom = el;
+                }}
+                cancelBtnRef={(el) => {
+                  cancelBtnRefs.current.bottom = el;
+                }}
+                onStartMerge={startMerge}
+                onConfirmMerge={executeMerge}
+                onCancelMerge={cancelMerge}
+                onStackClick={handleStackClick}
+              />
+            </section>
+          )}
         </div>
       ) : null}
     </div>
