@@ -136,6 +136,9 @@ struct List {
 /// Record activity or hand your claim to another session of the same agent
 #[derive(Debug, usage_rs::Args)]
 struct Activity {
+    /// Same agent name used when starting the claim
+    #[usage(long, value_name = "NAME")]
+    agent: Option<String>,
     /// Claim ID from guichet list --json
     claim: i64,
     /// ci, review, reply, dependency, release or user. Omit to clear
@@ -462,7 +465,7 @@ pub fn run() -> Result<()> {
         Commands::Activity(args) => {
             let change = guichet_core::Activity {
                 claim: args.claim,
-                by: worker(None)?,
+                by: worker(args.agent)?,
                 waiting: args.waiting,
                 to: args.to,
             };

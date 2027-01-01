@@ -9,6 +9,9 @@ subcommand_required #true
 flag "-h --help" help="Print help" action=help builtin=#true
 flag "-V --version" help="Print version" action=version builtin=#true
 cmd activity help="Record activity or hand your claim to another session of the same agent" {
+    flag --agent help="Same agent name used when starting the claim" {
+        arg <NAME>
+    }
     flag --waiting help="ci, review, reply, dependency, release or user. Omit to clear" {
         arg <WAITING>
     }
