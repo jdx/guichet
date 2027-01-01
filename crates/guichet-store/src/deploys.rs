@@ -21,6 +21,9 @@ pub struct DueDeploys {
     pub repo_id: Option<i64>,
     pub repo: String,
     due_at: i64,
+    wake: i64,
+    /// A recent environment event or a previous wait warrants checking parallel jobs.
+    pub check_active: bool,
     /// What waited at the last look.
     pub waiting: Vec<Deployment>,
 }
@@ -28,6 +31,8 @@ pub struct DueDeploys {
 /// For the page.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Deploys {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_error: Option<String>,
     /// What the user can approve, the oldest first.
     pub waiting: Vec<Deployment>,
     /// So many wait for something or someone else.
@@ -77,9 +82,9 @@ impl Store {
     pub async fn deploy_changed(&self, repo: &str, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "INSERT INTO deploys (repo, seen_at, due_at) VALUES (?1, ?2, ?3)
+                "INSERT INTO deploys (repo, seen_at, due_at, check_active) VALUES (?1, ?2, ?3, 1)
                  ON CONFLICT (repo) DO UPDATE SET seen_at = excluded.seen_at,
-                   due_at = excluded.due_at",
+                   due_at = excluded.due_at, check_active = deploys.check_active + 1",
                 repo,
                 now.as_second(),
                 (now + SETTLES).as_second(),
@@ -88,34 +93,107 @@ impl Store {
         Ok(())
     }
 
+    /// Reserve a unique sequence before requesting the site, even for checks
+    /// starting in the same millisecond.
+    pub async fn begin_site_check(&self) -> Result<i64> {
+        #[derive(Deserialize)]
+        struct Check {
+            site_check: i64,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "UPDATE app_login SET site_check = site_check + 1 RETURNING site_check"
+            )])
+            .await?;
+        Ok(crate::one::<Check>(&results[0])?.site_check)
+    }
+
+    /// A site can see a gate before the check event arrives. Only wake repositories
+    /// already known to be public from the installation catalog.
+    /// Take the due rows in the same batch as the site signal. A check with
+    /// an older response must never pick up the newer check's wake counter.
+    pub async fn release_waiting(
+        &self,
+        releases: &[(&str, &str)],
+        error: Option<&str>,
+        check: i64,
+        now: Timestamp,
+        most: usize,
+    ) -> Result<Vec<DueDeploys>> {
+        let mut batch = vec![sql!(
+            "UPDATE app_login SET site_error = ?1 WHERE site_check = ?2 AND site_error IS NOT ?1",
+            error,
+            check
+        )];
+        if !releases.is_empty() {
+            let mut repos = std::collections::BTreeMap::new();
+            for &(repo, url) in releases {
+                repos
+                    .entry(repo.to_ascii_lowercase())
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(url);
+            }
+            batch.push(sql!(
+                    "INSERT INTO deploys (repo, seen_at, due_at, repo_id, check_active, site_signal)
+                 SELECT f.repo, ?2, ?2, f.github_id, 1, r.value
+                 FROM json_each(?1) r JOIN feed_repositories f ON f.repo = r.key
+                 WHERE (SELECT site_check FROM app_login) = ?3 ON CONFLICT (repo) DO UPDATE SET
+                   due_at = min(deploys.due_at, excluded.due_at),
+                   seen_at = max(deploys.seen_at, excluded.seen_at),
+                   site_signal = excluded.site_signal,
+                   check_active = deploys.check_active + (deploys.site_signal IS NOT excluded.site_signal)",
+                    serde_json::to_string(&repos)?,
+                    now.as_second(),
+                    check,
+                ));
+        }
+        self.due_with(batch, Some(check), now, most).await
+    }
+
     /// The repositories to look at now, at most `most`.
     pub async fn due_deploys(&self, now: Timestamp, most: usize) -> Result<Vec<DueDeploys>> {
+        self.due_with(Vec::new(), None, now, most).await
+    }
+
+    async fn due_with(
+        &self,
+        mut batch: Vec<Statement>,
+        check: Option<i64>,
+        now: Timestamp,
+        most: usize,
+    ) -> Result<Vec<DueDeploys>> {
         #[derive(Deserialize)]
         struct DueRow {
             repo_id: Option<i64>,
             repo: String,
             due_at: i64,
+            check_active: i64,
+            others: usize,
             waiting: Option<String>,
         }
-        let results = self
-            .db
-            .batch(&[sql!(
-                "SELECT repo_id, repo, due_at, waiting FROM deploys WHERE due_at <= ?1
+        let index = batch.len();
+        batch.push(sql!(
+                "SELECT repo_id, repo, due_at, check_active, others, waiting FROM deploys WHERE due_at <= ?1
+                 AND (?3 IS NULL OR (SELECT site_check FROM app_login) = ?3)
                  ORDER BY due_at, repo LIMIT ?2",
                 now.as_second(),
                 most as i64,
-            )])
-            .await?;
+                check,
+            ));
+        let results = self.db.batch(&batch).await?;
         let due = |row| -> Result<DueDeploys> {
             let row: DueRow = parse(row)?;
             Ok(DueDeploys {
                 repo_id: row.repo_id,
                 repo: row.repo,
                 due_at: row.due_at,
+                wake: row.check_active,
+                check_active: row.waiting.is_some() || row.others > 0 || row.check_active != 0,
                 waiting: waiting(row.waiting.as_deref()).unwrap_or_default(),
             })
         };
-        results[0].iter().map(due).collect()
+        results[index].iter().map(due).collect()
     }
 
     /// Save what a look found, and when to look again. If GitHub has said meanwhile that something
@@ -134,9 +212,10 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
+                "UPDATE deploys SET site_signal = NULL, check_active = (?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0),
+                   repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
-                 WHERE repo = ?1 AND due_at = ?5",
+                 WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
                 at.repo,
                 waiting,
                 found.others as i64,
@@ -145,6 +224,7 @@ impl Store {
                 again.as_second(),
                 now.as_second(),
                 repo_id,
+                at.wake,
             )])
             .await?;
         Ok(())
@@ -159,11 +239,12 @@ impl Store {
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET error = ?2, due_at = ?4 WHERE repo = ?1 AND due_at = ?3",
+                "UPDATE deploys SET error = ?2, due_at = ?4 WHERE repo = ?1 AND due_at = ?3 AND check_active = ?5",
                 at.repo,
                 error,
                 at.due_at,
                 again.as_second(),
+                at.wake,
             )])
             .await?;
         Ok(())
@@ -180,15 +261,21 @@ impl Store {
         }
         let results = self
             .db
-            .batch(&[sql!(
-                "SELECT repo, due_at, waiting, others, error FROM deploys
+            .batch(&[
+                sql!(
+                    "SELECT repo, due_at, waiting, others, error FROM deploys
                  WHERE CASE WHEN repo_id IS NULL
                    THEN repo NOT IN (SELECT repo FROM archived_names)
                    ELSE repo_id NOT IN (SELECT repo_id FROM archived) END
                  ORDER BY repo"
-            )])
+                ),
+                sql!("SELECT site_error FROM app_login"),
+            ])
             .await?;
-        let mut deploys = Deploys::default();
+        let mut deploys = Deploys {
+            site_error: results[1][0]["site_error"].as_str().map(String::from),
+            ..Deploys::default()
+        };
         for row in &results[0] {
             let row: DeployRow = parse(row)?;
             let found = waiting(row.waiting.as_deref());
@@ -232,6 +319,84 @@ mod tests {
 
     fn due(store: &Store, second: i64) -> Vec<DueDeploys> {
         ready(store.due_deploys(at(second), 10)).unwrap()
+    }
+
+    #[test]
+    fn an_older_worker_clearing_waits_cannot_disable_the_active_scan() {
+        let store = Store::in_memory().unwrap();
+        ready(store.db.batch(&[sql!(
+            "INSERT INTO deploys (repo,seen_at,due_at) VALUES ('example/widget',1,1)"
+        )]))
+        .unwrap();
+        let first = due(&store, 1).remove(0);
+        assert!(first.check_active);
+        let found = Deployments {
+            waiting: vec![deployment(9, 1)],
+            ..Deployments::default()
+        };
+        ready(store.looked_at_deploys(&first, None, &found, at(1), at(10))).unwrap();
+        ready(
+            store
+                .db
+                .batch(&[sql!("UPDATE deploys SET waiting=NULL, others=0")]),
+        )
+        .unwrap();
+        assert!(due(&store, 10)[0].check_active);
+    }
+
+    #[test]
+    fn a_site_signal_survives_cleanup_and_a_concurrent_lookup() {
+        let store = Store::in_memory().unwrap();
+        let repo = "example/widget";
+        ready(store.update_catalog(&[(repo.into(), 7)], &[], &[], at(1))).unwrap();
+        ready(store.deploy_changed(repo, at(1))).unwrap();
+        let first = due(&store, 11).remove(0);
+        ready(store.looked_at_deploys(&first, Some(7), &Deployments::default(), at(11), at(100)))
+            .unwrap();
+        let old = due(&store, 100).remove(0);
+        assert!(!old.check_active);
+        let now = at(100) + FORGOTTEN;
+        let first_check = ready(store.begin_site_check()).unwrap();
+        ready(store.release_waiting(
+            &[(repo, "one"), ("example/unknown", "two")],
+            None,
+            first_check,
+            now,
+            10,
+        ))
+        .unwrap();
+        ready(store.db.batch(&[forget(now)])).unwrap();
+        ready(store.deploys_failed(&old, "late failure", now + SETTLES)).unwrap();
+        ready(store.looked_at_deploys(&old, Some(7), &Deployments::default(), now, now + SETTLES))
+            .unwrap();
+        let pending = ready(store.due_deploys(now, 10)).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].repo, repo);
+        assert!(pending[0].check_active);
+        assert_eq!(pending[0].due_at, old.due_at);
+        // A different release supersedes an already active look.
+        let check = ready(store.begin_site_check()).unwrap();
+        ready(store.release_waiting(&[(repo, "two")], None, check, now, 10)).unwrap();
+        ready(store.deploys_failed(&pending[0], "late failure", now + SETTLES)).unwrap();
+        let pending = ready(store.due_deploys(now, 10)).unwrap();
+        // A delayed answer from the previous check cannot claim this newer wake.
+        assert!(
+            ready(store.release_waiting(&[(repo, "one")], None, first_check, now, 10))
+                .unwrap()
+                .is_empty()
+        );
+        // A second poll still sees the release. The active look can finish.
+        let check = ready(store.begin_site_check()).unwrap();
+        ready(store.release_waiting(&[(repo, "two")], None, check, now, 10)).unwrap();
+        ready(store.looked_at_deploys(
+            &pending[0],
+            Some(7),
+            &Deployments::default(),
+            now,
+            now + SETTLES,
+        ))
+        .unwrap();
+        assert!(ready(store.due_deploys(now, 10)).unwrap().is_empty());
     }
 
     #[test]

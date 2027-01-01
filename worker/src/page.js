@@ -107,6 +107,7 @@ export function holes(row, now) {
   if (late) found.push(`guichet still has to look at ${count(late, "pull request")}.`);
   if (row.failures === null) found.push("Failed workflows are hidden until guichet checks repository access again.");
   const { failed: unread = [], behind: unchecked = 0 } = row.deploys ?? {};
+  if (row.deploys?.site_error) found.push(`Release approvals may be missing because guichet couldn't read the deployment site: ${row.deploys.site_error}.`);
   for (const { repo, why } of unread) found.push(`Deployments that wait for you in ${repo} may be missing: ${why}.`);
   if (unchecked) found.push(`guichet still has to look for waiting deployments in ${count(unchecked, "repository", "repositories")}.`);
   return found;

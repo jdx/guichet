@@ -397,7 +397,8 @@ changes, and checks that this keeps up.
 
 [The page](page.md#deployments-to-approve) lists the workflow runs that wait until the user approves a
 deployment. guichet asks GitHub which runs of a repository have the status `waiting`, and for each of
-them, what it waits for. For public repositories, this takes no permission beyond the one for metadata
+them, what it waits for. At the first check and after an environment event, a release-site alert or a previous wait,
+it also checks runs still in progress. One job can need approval while another runs. For public repositories, this takes no permission beyond the one for metadata
 that [the app for lookups](design-catching.md#the-app-for-lookups) has.
 
 **Which repositories?** Those where the user has an open pull request, and those where GitHub has
@@ -417,9 +418,10 @@ another one for the pull request that a commit is from. After a quarter of
 - If the reviewers of the environment include the user, they do, on the page of the run. If they have
   started it themselves, guichet also reads if the environment allows that.
 - GitHub shows a rule of a GitHub App as a run that waits for nobody. If the setting `DEPLOYMENTS`
-  names a site, guichet asks that what waits for the user. The site is asked only while such a run
-  waits, and its answer is what counts: what isn't in there isn't listed. guichet finds the page by
-  the run, if the page is only for that one, and otherwise by the commit. If the run releases another
+  names a site, guichet asks it once per scheduled check. Its list prompts an immediate check of
+  public repositories in the installation catalog, even without an event. A site entry specific
+  to the run and attempt can identify a gate even if GitHub lists no pending environments.
+  Otherwise guichet looks for a release by commit when GitHub shows an App rule. If the run releases another
   commit, it can only guess, so the button is **Look**. It leads to the only release of that
   repository that no other run explains, or to the site's first page.
 - Anything else is counted, but not listed. That includes a run that still has to wait for a time.
@@ -427,8 +429,8 @@ another one for the pull request that a commit is from. After a quarter of
   shows the reviewer, so it is counted here until they have approved.
 
 **What if it can't be read?** Then the page isn't sure, names the repository, and still lists what
-waited before. guichet tries again after 5 minutes. It reads at most 10 waiting runs of a repository,
-and says so if there are more.
+waited before. guichet tries again after 5 minutes. It checks at most 10 runs per repository, waiting runs first,
+and says so if there are more. A failed site lookup gets its own warning even if GitHub lists no gates.
 
 **It can't approve anything.** It never sends anything but `GET` to either, the key for the site can only
 read, and the site's page takes the user's sign-in and passkey.
