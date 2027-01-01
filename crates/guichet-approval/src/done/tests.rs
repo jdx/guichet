@@ -821,6 +821,25 @@ fn a_finding_in_the_newest_commit_is_not_fixed_yet() {
 }
 
 #[test]
+fn a_low_score_is_a_finished_review_and_a_failed_check() {
+    let (go, mut seen) = world();
+    let mut rules = rules();
+    rules.reviewers.push("greptile-apps".into());
+    let mut check = seen.checks[3].clone();
+    check.app = Some("greptile-apps".into());
+    check.name = "Greptile Review".into();
+    check.conclusion = Some("failure".into());
+    assert!(!is_reviewed(&check));
+    check.title = "Base review: Confidence 3/5 — below your required 4/5".into();
+    assert!(is_reviewed(&check));
+    seen.checks.push(check);
+    let blocked = Verdict::Wait(vec!["Greptile Review hasn't passed".into()]);
+    assert_eq!(judge(&go, &seen, &rules), blocked);
+    rules.ci.push("greptile-apps:Greptile Review".into());
+    assert_eq!(judge(&go, &seen, &rules), blocked);
+}
+
+#[test]
 fn a_required_check_can_be_from_a_review_bot() {
     let judge = |conclusion: &str| {
         let (go, mut seen) = world();
