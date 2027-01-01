@@ -77,6 +77,15 @@ impl Again {
             since,
             shown: (known.iter().filter(is_new).map(id))
                 .chain(open.iter().cloned())
+                // It was finished while guichet read.
+                .chain(
+                    (reviews(pull, &[]).iter()).filter_map(|(app, review)| match review {
+                        Review::Finished(check) if check.ended_at > Some(since) => {
+                            Some(review_id(app, check))
+                        }
+                        _ => None,
+                    }),
+                )
                 .collect(),
         }
     }
@@ -137,6 +146,13 @@ fn reviews<'a>(pull: &'a PullCopy, except: &[String]) -> BTreeMap<&'a str, Revie
         }
     }
     reviews
+}
+
+/// The same as [`id`] for a review that is finished.
+fn review_id(app: &str, check: &Check) -> String {
+    let mut hash = DefaultHasher::new();
+    ("review", app, &check.name, check.ended_at).hash(&mut hash);
+    format!("{:016x}", hash.finish())
 }
 
 pub struct Watched {
@@ -247,8 +263,12 @@ pub fn watch(
                         Review::Finished(check) => {
                             // Unlike a text, GitHub shows it right away. So whoever read the pull
                             // request after that has seen it.
-                            let is_new =
-                                (check.ended_at).is_some_and(|at| at > since.unwrap_or(first));
+                            let is_later = |than| check.ended_at.is_some_and(|at| at > than);
+                            let is_new = match (&seen, since) {
+                                (Some(_), since) => is_later(since.unwrap_or(first)),
+                                (None, Some(since)) => is_later(since),
+                                (None, None) => false,
+                            } && !start.shown.contains(&review_id(app, check));
                             if reviewed.insert(app.into()) && is_new {
                                 came.push(Reason {
                                     what: "review",
@@ -813,5 +833,20 @@ mod tests {
         assert_eq!(since(-25).0, OVER);
         let again = watched.again.since.as_second() - START;
         assert_eq!(since(again).0, OVER);
+        // It was finished while guichet read.
+        let during = || vec![review(0, &[("Review", Some(1), None)])];
+        assert_eq!(run(during()), (OVER, vec![]));
+        let (fake, watched) = run_since(Some(-60), during());
+        assert_eq!(fake.waited, 0);
+        let again = watched.unwrap().again;
+        let start = |shown| Start {
+            since: Some(again.since),
+            shown,
+        };
+        assert_eq!(
+            run_from(&start(again.shown.clone()), during()).0.waited,
+            OVER
+        );
+        assert_eq!(run_from(&start(Vec::new()), during()).0.waited, 0);
     }
 }

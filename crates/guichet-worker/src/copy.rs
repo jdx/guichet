@@ -865,7 +865,7 @@ pub async fn answer(
     } = &mut answer
     {
         // Most of the time, nobody has to know the user's name.
-        let me = match request.needs || needs::depends_on_name(pull, settings.machines) {
+        let me = match request.needs || needs::depends_on_name(pull) {
             true => store.me().await?.map(|(me, _)| me),
             false => None,
         };
