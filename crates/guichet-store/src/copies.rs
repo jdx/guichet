@@ -40,6 +40,12 @@ impl Shared for PullCopy {
     }
 }
 
+impl Shared for guichet_core::action::Run {
+    fn read_at(&self) -> Timestamp {
+        self.read_at
+    }
+}
+
 impl Shared for TopicCopy {
     fn read_at(&self) -> Timestamp {
         self.read_at

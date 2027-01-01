@@ -434,6 +434,19 @@ pub async fn api(
                 )
                 .await?,
             ),
+            "/run" => {
+                let app = needed_app(&host)?;
+                json(
+                    &crate::action::answer(
+                        &app,
+                        &store,
+                        &Asked::new(host),
+                        &request(&body)?,
+                        clock,
+                    )
+                    .await?,
+                )
+            }
             "/pr" => {
                 let app = needed_app(&host)?;
                 let settings = settings_in(&env);

@@ -67,6 +67,31 @@ pub struct Asked<S> {
 }
 
 impl<S: Site> Asked<S> {
+    /// A commit can have several runs and attempts. Only link an exact match.
+    pub(crate) async fn approval_for(
+        &self,
+        repo: &str,
+        id: u64,
+        attempt: u64,
+    ) -> Result<Option<String>> {
+        let Some(address) = self.site.address() else {
+            return Ok(None);
+        };
+        let Ok(releases) = self.releases(&address).await else {
+            bail!("cannot read deployment site")
+        };
+        let suffix = format!("%22{id}%2F{attempt}%22%5D");
+        let mut matches = releases.iter().filter(|release| {
+            release.repository.eq_ignore_ascii_case(repo)
+                && release.url.ends_with(&suffix)
+                && !release.url.chars().any(char::is_control)
+        });
+        Ok(match (matches.next(), matches.next()) {
+            (Some(one), None) => Some(one.url.clone()),
+            _ => None,
+        })
+    }
+
     pub fn new(site: S) -> Self {
         let releases = OnceCell::new();
         Self { site, releases }

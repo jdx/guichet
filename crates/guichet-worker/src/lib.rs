@@ -1,6 +1,7 @@
 //! The part of guichet that runs on Cloudflare. `worker/src/index.js` starts it,
 //! and lends it the database and the way to GitHub.
 
+pub mod action;
 pub mod approval;
 pub mod budget;
 pub mod catch;
