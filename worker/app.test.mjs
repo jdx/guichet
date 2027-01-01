@@ -264,6 +264,16 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.equal(timeout.code, 1);
   assert.match(timeout.stderr, /timed out/);
   assert.deepEqual(asked(), [`GET ${runPath} Bearer app-token-4`, "GET /repositories/77/actions/runs/7 Bearer app-token-4", "GET /repos/example/renamed/releases/tags/v1 Bearer app-token-4"]);
+  const renamed = "https://github.com/example/renamed/actions/runs/8";
+  github.pages["/repos/example/widget/actions/runs/8"] = "https://api.github.com/repositories/77/actions/runs/8";
+  github.pages["/repositories/77/actions/runs/8"] = {
+    id: 8, run_attempt: 2, status: "waiting",
+    repository: { id: 77, full_name: "example/renamed", private: false },
+  };
+  github.pages["/repos/example/renamed/actions/runs/8/pending_deployments"] = [{ reviewers: [{ type: "User" }] }];
+  const waiting = await cliResult("run", "https://github.com/example/widget/actions/runs/8", "--wait", "--json", "--timeout", "10s");
+  assert.equal(waiting.code, 0, waiting.stderr);
+  assert.partialDeepStrictEqual(JSON.parse(waiting.stdout), { link: renamed, run: { approval: renamed, approval_unknown: false } });
   answers(false, 500);
   const both = await Promise.all([guichet(), guichet("--commit", "abcdef0")]);
   for (const { code, stdout, stderr } of both) {

@@ -96,7 +96,7 @@ async fn read(
         }
         if run.approval.is_none() {
             let pending = github
-                .get(&format!("{path}/pending_deployments"), None)
+                .get(&format!("{by_name}/pending_deployments"), None)
                 .await;
             match pending
                 .ok()
