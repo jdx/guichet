@@ -55,6 +55,11 @@ fn is_replaced(old: &Check, checks: &[Check]) -> bool {
 
 /// What people and bots wrote. The texts have to be as GitHub has them, with what bots hide there.
 pub(crate) fn written(pull: &PullCopy, people: &People<'_>) -> Vec<Need> {
+    written_by(pull, people, Some(people))
+}
+
+/// The same. `known` is `None` if `people` doesn't have the user's name.
+fn written_by(pull: &PullCopy, people: &People<'_>, known: Option<&People<'_>>) -> Vec<Need> {
     let mut needs = Vec::new();
     let mut add = |post: &Post, may_be_finding: bool| {
         let what = match who(post, people) {
@@ -66,7 +71,7 @@ pub(crate) fn written(pull: &PullCopy, people: &People<'_>) -> Vec<Need> {
     };
     for thread in &pull.threads {
         let open = match thread.resolved {
-            true => unanswered(thread, Some(people)),
+            true => unanswered(thread, known),
             // Whoever answered there, it is for the bots to agree.
             false => {
                 let posts = said(thread);
@@ -111,9 +116,9 @@ fn need(what: NeedKind, post: &Post) -> Need {
 /// resolved. Only the latter depends on the user's name.
 pub(crate) fn findings(pull: &PullCopy, me: Option<&str>, machines: &str) -> Vec<Need> {
     let people = People::new(me.unwrap_or_default(), machines);
-    let mut needs = written(pull, &people);
-    needs.retain(|need| need.what == NeedKind::Findings);
     let known = me.map(|_| &people);
+    let mut needs = written_by(pull, &people, known);
+    needs.retain(|need| need.what == NeedKind::Findings);
     for thread in pull.threads.iter().filter(|thread| thread.resolved) {
         let posts = unanswered(thread, known).into_iter();
         let persons = posts.filter(|post| matches!(who(post, &people), Who::Person));
@@ -175,9 +180,10 @@ fn last_words<'a>(posts: &[&'a Post], from: usize) -> Vec<&'a Post> {
     let is_last = |n: usize| !later[n + 1..].iter().any(|post| is_by_same(post, later[n]));
     // A bot can also settle it with an edit of what it wrote first.
     let is_open = |last: &Post| {
-        let own = posts.iter().filter(|post| is_by_same(post, last));
-        !own.filter(|post| post.changed_at() >= last.changed_at())
-            .any(|post| is_settled(post))
+        let mut own = posts.iter().filter(|post| is_by_same(post, last));
+        // Nothing of the same author comes after it, so only an edit can be newer.
+        let is_newer = |post: &Post| post.changed_at() > last.changed_at();
+        !is_settled(last) && !own.any(|post| is_newer(post) && is_settled(post))
     };
     let last = later.iter().enumerate().filter(|(n, _)| is_last(*n));
     last.map(|(_, post)| *post)
@@ -537,7 +543,9 @@ mod tests {
         };
         let posts = |minute| json!([marked(minute), at(mine(), 10), at(no(), 20)]);
         assert_eq!(replies(Some("me"), posts(30)), [""; 0]);
-        assert_eq!(replies(Some("me"), posts(15)), ["bot"]);
+        for before in [15, 20] {
+            assert_eq!(replies(Some("me"), posts(before)), ["bot"]);
+        }
         // A program with an account of a person has answered.
         let by = json!({ "by": { "name": "robot", "kind": "User" } });
         let program = json!([finding(), with(post("robot", "Fixed"), by), no()]);
@@ -579,7 +587,9 @@ mod tests {
         let robot = || with(post("robot", "Rebased"), by.clone());
         let last = json!([finding(), mine(), post("bot", "No"), robot()]);
         assert!(depends(true, last.clone()));
-        assert_eq!(replies(Some("me"), last), ["bot", "robot"]);
+        for me in [Some("me"), None] {
+            assert_eq!(replies(me, last.clone()), ["bot", "robot"]);
+        }
         let last = json!([finding(), robot(), mine()]);
         assert!(depends(true, last.clone()));
         assert_eq!(replies(Some("me"), last), [""; 0]);

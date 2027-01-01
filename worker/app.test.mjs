@@ -355,23 +355,25 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.deepEqual([ended.code, ended.stderr], [0, ""]);
   assert.match(ended.stdout, /0 running/);
   // A review bot was at its limit, and another one has replied in a thread that is resolved.
-  const late = github.pages["/graphql"].data.repository.pullRequest;
-  const review = late.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.find((node) => node.name === "lint");
-  Object.assign(review, { conclusion: "NEUTRAL", title: "Review rate limited" });
-  review.checkSuite.app.slug = "coderabbitai";
-  const { comments } = late.reviewThreads.nodes[0];
-  const before = { ...comments };
-  const said = (login, __typename, body) => ({ ...comments.nodes[0], author: { login, __typename }, body });
-  comments.nodes = [said("reviewer", "Bot", "Wrong"), said("someone", "User", "Fixed"), said("reviewer", "Bot", "Not yet")];
-  comments.totalCount = 3;
-  db.exec("DELETE FROM copies; DELETE FROM reviewers");
-  const unreviewed = await wait();
-  assert.deepEqual([unreviewed.code, unreviewed.stderr], [0, "coderabbitai didn't finish: Review rate limited. So its review is missing\n"]);
-  assert.match(unreviewed.stdout, /, 1 ended without a review\n/);
-  assert.match(unreviewed.stdout, /0 open, 1 resolved \(1 with a reply after the user's last answer\)/);
-  Object.assign(comments, before);
-  review.checkSuite.app.slug = "reviewer";
-  db.exec(`INSERT INTO reviewers VALUES (77, 'reviewer', ${Math.floor(Date.now() / 1000)})`);
+  {
+    const late = github.pages["/graphql"].data.repository.pullRequest;
+    const review = late.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.find((node) => node.name === "lint");
+    Object.assign(review, { conclusion: "NEUTRAL", title: "Review rate limited" });
+    review.checkSuite.app.slug = "coderabbitai";
+    const { comments } = late.reviewThreads.nodes[0];
+    const before = { ...comments };
+    const said = (login, __typename, body) => ({ ...comments.nodes[0], author: { login, __typename }, body });
+    comments.nodes = [said("reviewer", "Bot", "Wrong"), said("someone", "User", "Fixed"), said("reviewer", "Bot", "Not yet")];
+    comments.totalCount = 3;
+    db.exec("DELETE FROM copies; DELETE FROM reviewers");
+    const unreviewed = await wait();
+    assert.deepEqual([unreviewed.code, unreviewed.stderr], [0, "coderabbitai didn't finish: Review rate limited. So its review is missing\n"]);
+    assert.match(unreviewed.stdout, /, 1 ended without a review\n/);
+    assert.match(unreviewed.stdout, /0 open, 1 resolved \(1 with a reply after the user's last answer\)/);
+    Object.assign(comments, before);
+    review.checkSuite.app.slug = "reviewer";
+    db.exec(`INSERT INTO reviewers VALUES (77, 'reviewer', ${Math.floor(Date.now() / 1000)})`);
+  }
 
   // Only the user's approval is missing. `guichet pr` and `guichet wait` have the same link.
   const change = (fields) => {
