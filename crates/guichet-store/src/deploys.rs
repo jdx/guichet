@@ -70,13 +70,16 @@ pub(crate) fn seen(now: Timestamp) -> Statement {
     )
 }
 
-/// A look that finds something waiting counts as seen. One that can't be read stays for another
-/// week, so that the page says it, but not forever: it may have been deleted.
+/// Keep known approvals beyond GitHub's 35-day workflow lifetime, even
+/// through failed reads. A deleted repository must eventually expire too.
+/// https://docs.github.com/en/actions/reference/limits
 pub(crate) fn forget(now: Timestamp) -> Statement {
     sql!(
-        "DELETE FROM deploys WHERE waiting IS NULL AND seen_at < iif(error IS NULL, ?1, ?2)",
+        "DELETE FROM deploys WHERE seen_at < CASE
+           WHEN waiting IS NOT NULL THEN ?3 WHEN error IS NULL THEN ?1 ELSE ?2 END",
         (now - FORGOTTEN).as_second(),
         (now - FORGOTTEN * 2).as_second(),
+        (now - FORGOTTEN * 6).as_second(),
     )
 }
 
@@ -146,13 +149,13 @@ impl Store {
             }
             batch.push(sql!(
                     "INSERT INTO deploys (repo, seen_at, due_at, repo_id, check_active, site_signal)
-                 SELECT f.repo, ?2, ?2, f.github_id, 1, r.value
+                 SELECT f.repo, ?2, ?2, f.github_id, 2, r.value
                  FROM json_each(?1) r JOIN feed_repositories f ON f.repo = r.key
                  WHERE (SELECT site_check FROM app_login) = ?3 ON CONFLICT (repo) DO UPDATE SET
                    due_at = min(deploys.due_at, excluded.due_at),
                    seen_at = max(deploys.seen_at, excluded.seen_at),
                    site_signal = excluded.site_signal,
-                   check_active = deploys.check_active + (deploys.site_signal IS NOT excluded.site_signal)",
+                   check_active = max(2, deploys.check_active + (deploys.site_signal IS NOT excluded.site_signal))",
                     serde_json::to_string(&repos)?,
                     now.as_second(),
                     check,
@@ -183,14 +186,14 @@ impl Store {
             waiting: Option<String>,
         }
         // Old Workers seeded every pull with check_active = 1. A new
-        // environment event reserves 2 or higher until a complete look.
+        // environment event reserves 2 or higher until nothing waits.
         // NULL login makes NOT monitored unknown, so startup loses nothing.
         // During rollout an older Worker can still read a new event and
         // write 1 on a partial result. Leave time for its five-minute retry.
         batch.push(sql!(
             concat!(
                 "DELETE FROM deploys WHERE waiting IS NULL AND site_signal IS NULL
-             AND (check_active = 0 OR (check_active = 1 AND seen_at < ?1)) AND NOT ",
+             AND (check_active = 0 OR (check_active = 1 AND (seen_at < ?1 OR (others > 0 AND error IS NULL)))) AND NOT ",
                 monitored!()
             ),
             (now - SignedDuration::from_mins(10)).as_second()
@@ -236,9 +239,10 @@ impl Store {
         self.db
             .batch(&[sql!(
                 "UPDATE deploys SET site_signal = iif(?4 IS NULL, NULL, site_signal), check_active =
-                   iif(?4 IS NOT NULL, max(1, check_active), ?2 IS NOT NULL OR ?3 > 0),
+                   iif(?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0, max(1, check_active), 0),
                    repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
-                   seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
+                   seen_at = iif((?4 IS NOT NULL AND ?2 IS waiting) OR (?2 IS NULL AND ?3 = 0),
+                                 seen_at, max(seen_at, ?7))
                  WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
                 at.repo,
                 waiting,
@@ -565,6 +569,30 @@ mod tests {
         .unwrap();
         assert!(due(&store, 311)[0].check_active);
         assert!(due(&store, 650).is_empty());
+    }
+
+    #[test]
+    fn a_timer_can_give_way_to_an_approval_that_eventually_expires() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", at(0))).unwrap();
+        ready(store.deploy_changed("else/widget", at(1))).unwrap();
+        let timer = Deployments {
+            others: 1,
+            ..Default::default()
+        };
+        ready(store.looked_at_deploys(&due(&store, 11)[0], None, &timer, at(11), at(611))).unwrap();
+        let found = Deployments {
+            waiting: vec![deployment(7, 10)],
+            ..Default::default()
+        };
+        ready(store.looked_at_deploys(&due(&store, 650)[0], None, &found, at(650), at(700)))
+            .unwrap();
+        ready(store.deploys_failed(&due(&store, 700)[0], "gone", at(800))).unwrap();
+        for (weeks, count) in [(5, 1), (7, 0)] {
+            let now = at(700) + FORGOTTEN * weeks;
+            ready(store.db.batch(&[forget(now)])).unwrap();
+            assert_eq!(ready(store.deploys(now)).unwrap().waiting.len(), count);
+        }
     }
 
     #[test]

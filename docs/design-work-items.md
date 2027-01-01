@@ -416,8 +416,10 @@ GitHub login or in a public repository in the lookup app's installation catalog.
 on a shared project to include it. These checks continue for a week after the last pull request
 or environment activity, two weeks if a check fails.
 
-An environment event can also start a check. A known approval stays visible through failures
-until a successful check clears it. Outside the monitored repositories, the next scheduling pass
+An environment event can also start checks that continue while a timer or another reviewer
+could give way to the user's approval. A known approval stays visible through failures until a
+successful check clears it or six weeks pass without activity. That allows a week beyond
+[GitHub's workflow lifetime](https://docs.github.com/en/actions/reference/limits). Outside the monitored repositories, the next scheduling pass
 drops old pull-request scans and their errors, keeping pending approvals and outstanding signals.
 Older versions stored a first environment event and a new pull request the same way. Outside
 the catalog, guichet gives these ambiguous entries ten minutes from the last activity for a
