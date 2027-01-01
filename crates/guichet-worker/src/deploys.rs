@@ -126,6 +126,9 @@ impl<S: Site> Asked<S> {
 /// A run of a workflow, as GitHub's REST API lists it.
 #[derive(Debug, Deserialize)]
 struct Run {
+    /// Seen only before the recheck.
+    #[serde(skip)]
+    previous: bool,
     id: u64,
     repository: Option<Repository>,
     name: Option<String>,
@@ -212,7 +215,8 @@ struct Look<'a, G, S> {
 }
 
 impl<G: GitHub, S: Site> Look<'_, G, S> {
-    async fn at(mut self, runs: Vec<Run>, incomplete: bool) -> Deployments {
+    async fn at(mut self, runs: Vec<Run>, mut problems: Vec<String>) -> Deployments {
+        let incomplete = !problems.is_empty();
         let mut found = Deployments::default();
         let (mut waiting, others): (Vec<_>, Vec<_>) =
             (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
@@ -225,6 +229,8 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 .into_iter()
                 .filter(|r| r.status.as_deref() == Some("in_progress")),
         );
+        // Older candidates must not crowd out either current list.
+        waiting.sort_by_key(|run| run.previous);
         if waiting.len() > MOST_RUNS {
             found.error = Some(format!(
                 "{} waiting or active workflow runs there, and guichet only checks {MOST_RUNS}",
@@ -285,6 +291,10 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 })
                 .cloned(),
         );
+        if !problems.is_empty() {
+            problems.extend(found.error);
+            found.error = Some(problems.join(". "));
+        }
         found
     }
 
@@ -513,9 +523,60 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
     }
 }
 
-async fn runs(github: &impl GitHub, repo: &str, filter: &str) -> Result<Runs> {
-    let path = format!("repos/{repo}/actions/runs?{filter}&per_page=100");
-    read(&follow(github, &path, None).await?).wrap_err("guichet couldn't read the workflow runs")
+const PAGE_SIZE: usize = 100;
+
+async fn runs(
+    github: &impl GitHub,
+    repo: &str,
+    filter: &str,
+    label: &str,
+    can_retry: impl FnOnce() -> bool,
+    problems: &mut Vec<String>,
+) -> Result<Vec<Run>> {
+    let path = format!("repos/{repo}/actions/runs?{filter}&per_page={PAGE_SIZE}");
+    let fetch = async || -> Result<_> {
+        let response = follow(github, &path, None).await?;
+        let page: Runs = read(&response).wrap_err("guichet couldn't read the workflow runs")?;
+        let more = response
+            .header("link")
+            .is_some_and(|link| link.contains(r#"rel="next""#))
+            || response.last_page().is_some_and(|last| last > 1);
+        Ok((page, more))
+    };
+    let (mut page, mut more) = fetch().await?;
+    let mut previous = Vec::new();
+    let n = page.workflow_runs.len();
+    // A status can change between GitHub counting the runs and listing them.
+    if !more && n < PAGE_SIZE && n != page.total_count && can_retry() {
+        match fetch().await {
+            Ok(next) => {
+                previous = page.workflow_runs;
+                (page, more) = next;
+            }
+            Err(err) => problems.push(format!("Couldn't recheck {label} workflow runs: {err:#}")),
+        }
+    }
+    let Runs {
+        total_count,
+        mut workflow_runs,
+    } = page;
+    let n = workflow_runs.len();
+    if more || (n == PAGE_SIZE && total_count > n) {
+        problems.push(format!("GitHub lists more pages of {label} workflow runs. guichet reads only the first page ({n} returned, {total_count} reported)"));
+    } else if total_count != n {
+        problems.push(format!(
+            "GitHub reported {total_count} {label} workflow runs but returned {n}"
+        ));
+    }
+    // A run can leave in_progress for waiting after we listed waiting runs.
+    // Even a consistent recheck cannot tell us whether it needs approval.
+    for mut run in previous {
+        if !workflow_runs.iter().any(|r| r.id == run.id) {
+            run.previous = true;
+            workflow_runs.push(run);
+        }
+    }
+    Ok(workflow_runs)
 }
 
 /// When to look again if GitHub sends no event.
@@ -571,26 +632,47 @@ pub async fn run(
             is_all: true,
             now,
         };
-        let found = match runs(github, &at.repo, "status=waiting").await {
+        let mut problems = Vec::new();
+        let can_retry = || !github.is_quarter_spent(clock());
+        let found = match runs(
+            github,
+            &at.repo,
+            "status=waiting",
+            "waiting",
+            can_retry,
+            &mut problems,
+        )
+        .await
+        {
             Ok(mut listed) => {
-                let mut incomplete = listed.total_count > listed.workflow_runs.len();
-                let mut problem = None;
                 if at.check_active
                     || repos
                         .iter()
                         .any(|(repo, _)| repo.eq_ignore_ascii_case(&at.repo))
                 {
-                    match runs(github, &at.repo, "status=in_progress").await {
+                    match runs(
+                        github,
+                        &at.repo,
+                        "status=in_progress",
+                        "in_progress",
+                        can_retry,
+                        &mut problems,
+                    )
+                    .await
+                    {
                         Ok(active) => {
-                            incomplete |= active.total_count > active.workflow_runs.len();
-                            for run in active.workflow_runs {
-                                if !listed.workflow_runs.iter().any(|r| r.id == run.id) {
-                                    listed.workflow_runs.push(run);
+                            listed.retain(|old| {
+                                !old.previous
+                                    || !active.iter().any(|run| !run.previous && run.id == old.id)
+                            });
+                            for run in active {
+                                if !listed.iter().any(|r| r.id == run.id) {
+                                    listed.push(run);
                                 }
                             }
                         }
                         Err(err) => {
-                            problem = Some(format!("couldn't check active workflows: {err:#}"))
+                            problems.push(format!("couldn't check active workflows: {err:#}"))
                         }
                     }
                 }
@@ -598,7 +680,6 @@ pub async fn run(
                 // All runs are from this repository. Its number distinguishes a
                 // replacement from an archive, even after the pull has closed.
                 let id = listed
-                    .workflow_runs
                     .iter()
                     .find_map(|run| run.repository.as_ref().map(|r| r.id))
                     .or(at.repo_id);
@@ -607,15 +688,7 @@ pub async fn run(
                 if at.repo_id.is_some() && id != at.repo_id {
                     look.known = &[];
                 }
-                let mut found = look
-                    .at(listed.workflow_runs, incomplete || problem.is_some())
-                    .await;
-                if incomplete {
-                    found
-                        .error
-                        .get_or_insert("more workflow runs than guichet reads".into());
-                }
-                found.error = found.error.or(problem);
+                let found = look.at(listed, problems).await;
                 Ok((id, found))
             }
             Err(err) => Err(err),
@@ -656,11 +729,16 @@ pub async fn of_merge(
         let Some((me, _)) = store.me().await? else {
             bail!("guichet doesn't know your name on GitHub yet");
         };
-        let Runs {
-            total_count,
-            workflow_runs,
-        } = runs(github, repo, &format!("head_sha={commit}")).await?;
-        let missing = total_count > workflow_runs.len();
+        let mut problems = Vec::new();
+        let workflow_runs = runs(
+            github,
+            repo,
+            &format!("head_sha={commit}"),
+            "merge commit",
+            || true,
+            &mut problems,
+        )
+        .await?;
         let look = Look {
             github,
             site,
@@ -671,12 +749,7 @@ pub async fn of_merge(
             is_all: false,
             now,
         };
-        let mut found = look.at(workflow_runs, missing).await;
-        if missing {
-            let why = "the commit has more workflow runs than guichet reads";
-            found.error.get_or_insert(why.into());
-        }
-        Ok(found)
+        Ok(look.at(workflow_runs, problems).await)
     };
     found.await.unwrap_or_else(|err| Deployments {
         error: Some(format!("{err:#}")),
@@ -708,6 +781,7 @@ pub(crate) mod tests {
     pub struct Pages {
         pub pages: RefCell<HashMap<String, Value>>,
         pub requests: RefCell<Vec<String>>,
+        first: RefCell<HashMap<String, Value>>,
     }
 
     impl Pages {
@@ -719,7 +793,11 @@ pub(crate) mod tests {
     impl GitHub for Pages {
         async fn get(&self, path: &str, _: Option<&str>) -> Result<Response> {
             self.requests.borrow_mut().push(path.into());
-            let page = self.pages.borrow().get(path).cloned();
+            let page = self
+                .first
+                .borrow_mut()
+                .remove(path)
+                .or_else(|| self.pages.borrow().get(path).cloned());
             let status = if page.is_some() { 200 } else { 404 };
             let body = page.unwrap_or_default().to_string();
             Ok(Response::new(status, &[], body))
@@ -1058,6 +1136,204 @@ pub(crate) mod tests {
         assert!(found.waiting[0].url.ends_with(key));
     }
 
+    fn short(runs: &[Value]) -> Value {
+        json!({"total_count": runs.len()+1, "workflow_runs": runs})
+    }
+
+    #[test]
+    fn a_consistent_recheck_clears_the_warning_for_either_status() {
+        for (path, status) in [(WAITING, "waiting"), (ACTIVE, "in_progress")] {
+            let world = World::new(github(pending(0, user("me"))));
+            world.github.set(WAITING, list(&[]));
+            world
+                .github
+                .first
+                .borrow_mut()
+                .insert(path.into(), short(&[]));
+            world
+                .github
+                .set(path, list(&[workflow_run(1, "abc", status)]));
+            let found = world.look(&Fake::default(), 0);
+            assert!(found.failed.is_empty());
+            assert_eq!(found.waiting.len(), 1);
+            assert_eq!(
+                world
+                    .github
+                    .requests
+                    .borrow()
+                    .iter()
+                    .filter(|p| *p == path)
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_can_start_waiting_between_active_lists() {
+        let world = World::new(github(pending(0, user("me"))));
+        assert_eq!(world.look(&Fake::default(), 0).waiting.len(), 1);
+        world.github.set(WAITING, list(&[]));
+        world.github.first.borrow_mut().insert(
+            ACTIVE.into(),
+            short(&[workflow_run(1, "abc", "in_progress")]),
+        );
+        world.github.requests.borrow_mut().clear();
+        let found = world.look(&Fake::default(), 10);
+        assert!(found.failed.is_empty());
+        assert_eq!(found.waiting.len(), 1);
+        assert!(world.github.requests.borrow().iter().any(|p| p == PENDING));
+    }
+
+    #[test]
+    fn current_active_runs_take_priority_over_first_only_waits() {
+        let world = World::new(github(pending(0, user("me"))));
+        let old: Vec<_> = (2..=12)
+            .map(|id| workflow_run(id, "abc", "waiting"))
+            .collect();
+        world
+            .github
+            .first
+            .borrow_mut()
+            .insert(WAITING.into(), short(&old));
+        world.github.set(WAITING, list(&[]));
+        world.github.set(
+            ACTIVE,
+            list(&[
+                workflow_run(1, "abc", "in_progress"),
+                workflow_run(12, "abc", "in_progress"),
+            ]),
+        );
+        for id in 2..=12 {
+            world.github.set(
+                &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
+                json!([]),
+            );
+        }
+        let found = world.look(&Fake::default(), 0);
+        assert_eq!(found.waiting.len(), 1);
+        assert!(found.failed[0].why.contains("12 waiting or active"));
+        let requests = world.github.requests.borrow();
+        let checked: Vec<_> = requests
+            .iter()
+            .filter(|p| p.ends_with("/pending_deployments"))
+            .collect();
+        assert_eq!(checked.len(), MOST_RUNS);
+        assert_eq!(checked[0], PENDING);
+        assert!(checked[1].ends_with("/12/pending_deployments"));
+    }
+
+    #[test]
+    fn inconsistent_lists_keep_known_approvals_and_check_both_snapshots() {
+        let world = World::new(github(pending(0, user("me"))));
+        assert_eq!(world.look(&Fake::default(), 0).waiting.len(), 1);
+        world.github.set(WAITING, list(&[]));
+        let active = |id| short(&[workflow_run(id, "abc", "in_progress")]);
+        world
+            .github
+            .first
+            .borrow_mut()
+            .insert(ACTIVE.into(), active(2));
+        world.github.set(ACTIVE, active(3));
+        for id in [2, 3] {
+            world.github.set(
+                &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
+                json!([]),
+            );
+        }
+        world.github.requests.borrow_mut().clear();
+        let exact = site(&[
+            ("abc", "%5B7%2C%222%2F1%22%5D"),
+            ("abc", "%5B7%2C%223%2F1%22%5D"),
+        ]);
+        let found = world.look(&exact, 10);
+        assert_eq!(found.waiting.len(), 3);
+        assert_eq!(exact.asked.get(), 1);
+        assert!(
+            found.failed[0]
+                .why
+                .contains("2 in_progress workflow runs but returned 1")
+        );
+        assert_eq!(
+            world
+                .github
+                .requests
+                .borrow()
+                .iter()
+                .filter(|p| *p == ACTIVE)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn failed_recheck_keeps_the_first_page() {
+        let world = World::new(github(pending(0, user("me"))));
+        world
+            .github
+            .first
+            .borrow_mut()
+            .insert(WAITING.into(), short(&[workflow_run(1, "abc", "waiting")]));
+        world.github.pages.borrow_mut().remove(WAITING);
+        let found = world.look(&Fake::default(), 0);
+        assert_eq!(found.waiting.len(), 1);
+        let why = &found.failed[0].why;
+        assert!(why.contains("404") && why.contains("2 waiting workflow runs but returned 1"));
+    }
+
+    #[test]
+    fn no_retry_budget_leaves_the_warning() {
+        let github = Pages::default();
+        github.set(WAITING, short(&[]));
+        let mut problems = Vec::new();
+        ready(runs(
+            &github,
+            "me/widget",
+            "status=waiting",
+            "waiting",
+            || false,
+            &mut problems,
+        ))
+        .unwrap();
+        assert_eq!(github.requests.borrow().len(), 1);
+        assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn pagination_and_the_inspection_limit_are_separate() {
+        for n in [11, 100] {
+            let world = World::new(github(pending(0, user("me"))));
+            let runs: Vec<_> = (1..=n)
+                .map(|id| workflow_run(id, "abc", "waiting"))
+                .collect();
+            world
+                .github
+                .set(WAITING, if n == 100 { short(&runs) } else { list(&runs) });
+            for id in 2..=10 {
+                world.github.set(
+                    &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
+                    json!([]),
+                );
+            }
+            let found = world.look(&Fake::default(), 0);
+            let why = &found.failed[0].why;
+            assert!(
+                why.contains(&format!("{n} waiting or active")) && why.contains("only checks 10")
+            );
+            assert_eq!(why.contains("100 returned, 101 reported"), n == 100);
+            assert_eq!(found.waiting.len(), 1);
+            let requests = world.github.requests.borrow();
+            assert_eq!(requests.iter().filter(|p| *p == WAITING).count(), 1);
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|p| p.ends_with("/pending_deployments"))
+                    .count(),
+                10
+            );
+        }
+    }
+
     #[test]
     fn a_failed_active_listing_warns_without_hiding_waiting_runs() {
         let world = World::new(github(pending(0, user("me"))));
@@ -1316,6 +1592,18 @@ pub(crate) mod tests {
         assert_eq!((found.waiting.len(), found.running), (1, 1));
         assert_eq!(found.waiting[0].pull.as_ref().unwrap().title, "Mine");
         assert_eq!(found.error, None);
+        // A commit filter includes all statuses. A missing run has not
+        // necessarily completed, but a fresh status for the same ID wins.
+        world.github.first.borrow_mut().insert(
+            OF_MERGE.into(),
+            short(&[
+                workflow_run(3, "abc", "in_progress"),
+                workflow_run(4, "abc", "queued"),
+            ]),
+        );
+        let rechecked = of_merge(Some("abc"));
+        assert_eq!(rechecked.running, 2);
+        assert_eq!(rechecked.error, None);
         let mut long = list(&runs);
         long["total_count"] = 101.into();
         world.github.set(OF_MERGE, long);
@@ -1323,7 +1611,7 @@ pub(crate) mod tests {
             of_merge(Some("abc"))
                 .error
                 .unwrap()
-                .contains("more workflow runs")
+                .contains("101 merge commit workflow runs but returned 3")
         );
         // The release there can be the one of another run that waits, which isn't read here.
         world.github.set(PENDING, pending(0, json!([])));
