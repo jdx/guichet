@@ -271,19 +271,19 @@ summary:hover { color: var(--ink); }
 .report-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding-bottom: .55rem; border-bottom: 1px solid var(--line); margin-bottom: .85rem; }
 .report-header h2 { margin: 0; padding: 0; border: 0; display: inline-flex; align-items: center; gap: .45rem; }
 .report-stamp { margin: 0 0 1rem; font-size: .84rem; }
-.report-lead { padding: 1.05rem 1.25rem; margin-bottom: 1rem; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--act); border-radius: 0 12px 12px 0; }
+.report-lead { padding: 1.05rem 1.25rem; margin: 0 0 1rem; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--act); border-radius: 0 12px 12px 0; }
 .report-lead h3, .report-card h3 { margin: 0 0 .45rem; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .055em; color: var(--soft); }
 .report-lead h3 { color: var(--act); }
 .report-lead p, .report-card p { margin: 0; white-space: pre-wrap; line-height: 1.6; max-width: 72ch; }
 .report-lead .prose > p:first-child, .report-card .prose > p:first-child { margin-top: 0; }
 .report-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-bottom: 1.25rem; }
 @media (max-width: 760px) { .report-grid { grid-template-columns: 1fr; } }
-.report-card { padding: 1rem 1.15rem; background: var(--page); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; }
+.report-card { margin: 0; padding: 1rem 1.15rem; background: var(--page); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; }
 .report-card:has(pre, table, img), .report-grid > .report-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .report-card.risks h3 { color: light-dark(#9a5b00, #f0c168); }
 .report-card.tests h3 { color: var(--good); }
 .report-card.findings h3 { color: var(--act); }
-.tour { margin-top: 1.4rem; }
+.tour { margin: 1.4rem 0 0; }
 .tour-head { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; margin-bottom: .75rem; }
 .tour-head h3 { margin: 0; font-size: .82rem; font-weight: 700; text-transform: uppercase; letter-spacing: .055em; color: var(--soft); }
 .tour > ol { list-style: none; padding: 0; margin: 0; display: grid; gap: .9rem; }
