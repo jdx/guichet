@@ -235,7 +235,7 @@ function workspace(bookmarked = false) {
   if (wanted && preferred.bookmark) openAncestors(wanted);
   choices = collectChoices();
   if (wanted && !wanted.closest("details:not([open])")) select(wanted, true);
-  else select(null, Boolean(wanted && !query));
+  else select(null, false);
 }
 
 function navigate() {
@@ -268,7 +268,9 @@ document.addEventListener("click", (event) => {
   if (shipRow) shipRow.querySelector(".title")?.click();
 });
 document.addEventListener("toggle", (event) => {
-  if (event.target.nodeName === "DETAILS") choices = collectChoices();
+  if (event.target.nodeName !== "DETAILS") return;
+  choices = collectChoices();
+  if (!event.target.open && event.target.querySelector(".selected")) select(null, false);
 }, true);
 document.addEventListener("keydown", (event) => {
   const filter = get("filter");
@@ -309,11 +311,13 @@ if (location.hash) navigate();
 else workspace(true);
 
 function show({ page, title, at }) {
-  inPlace(() => inFocus(() => {
-    rememberRemoved(page);
-    match(root(), page);
+  inPlace(() => {
+    inFocus(() => {
+      rememberRemoved(page);
+      match(root(), page);
+    });
     workspace();
-  }));
+  });
   document.title = title;
   updated = at;
   age();

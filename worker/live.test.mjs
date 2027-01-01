@@ -725,7 +725,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.getElementById("more-waiting").open'), false);
     assert.equal(await run('document.querySelector(".selected")'), null);
 
-    // Manually collapsing a fold around a selected row stays closed across refreshes.
+    // Manually collapsing a fold around a selected row stays closed across refreshes,
+    // and keeps the remembered subject if list changes bring it back out of the fold.
     await run(`document.getElementById("more-waiting").open = true;
       for (let i = 0; i < 7; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));`);
     assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
@@ -733,6 +734,22 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.items = [item(200), ...world.items];
     await until('!!document.getElementById("w200")');
     assert.equal(await run('document.getElementById("more-waiting").open'), false);
+    world.items = world.items.filter(({ id }) => id >= 7 && id <= 12);
+    await until('!document.getElementById("w200") && !document.getElementById("more-waiting")');
+    assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
+
+    // When a refresh pushes the focused & selected row into a closed fold, inFocus opens the fold
+    // and selection stays aligned so the next j moves to the following row.
+    world.items = many(12);
+    await until('!!document.getElementById("more-waiting") && !!document.getElementById("w6")');
+    await run(`for (let i = 0; i < 6; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    assert.equal(await run('document.querySelector(".selected")?.id'), "w6");
+    world.items = [item(201), ...world.items];
+    await until('!!document.querySelector("#more-waiting #w6")');
+    assert.equal(await run('document.getElementById("more-waiting").open'), true);
+    assert.equal(await run('document.querySelector(".selected")?.id'), "w6");
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
 
     // Id-less rows in #hidden follow their URL instead of jumping to the first id-less row.
     world.hidden = [pull(10, { why: ["conflict"], hidden: at(NOW) }), pull(11, { why: ["conflict"], hidden: at(NOW) })];
