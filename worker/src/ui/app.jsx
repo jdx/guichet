@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { faviconHref } from "../brand.js";
 import { ActivityView } from "./activity.jsx";
 import { EVERY, ON_RETURN, UNTOUCHED, fetchInbox, readInitialData, repoOf, seconds, sendTap } from "./api.js";
 import {
@@ -265,6 +266,20 @@ function App({ initial }) {
     else if (data?.headline) document.title = `${data.headline} · guichet`;
   }, [data?.headline, route.number, route.repo, view]);
 
+  // Keep favicon notification indicators in sync with inbox and ready-to-ship state.
+  const iconHref = data ? faviconHref(data) : null;
+  useEffect(() => {
+    if (!iconHref) return;
+    const existing = document.querySelector('link[rel="icon"]');
+    if (existing?.getAttribute("href") === iconHref) return;
+    const link = document.createElement("link");
+    link.rel = "icon";
+    link.type = "image/svg+xml";
+    link.href = iconHref;
+    if (existing) existing.replaceWith(link);
+    else document.head.append(link);
+  }, [iconHref]);
+
   // Show a temporary floating Undo toast.
   const showToast = useCallback((next) => {
     clearTimeout(toastTimerRef.current);
@@ -293,8 +308,7 @@ function App({ initial }) {
       if (force) s.pendingForce = true;
       return;
     }
-    if (!force && (document.hidden || s.refreshing)) return;
-    if (force && s.refreshing) return;
+    if (s.refreshing) return;
     if (!force) {
       const wait = s.touched + UNTOUCHED - Date.now();
       if (wait > 0) {
@@ -381,6 +395,9 @@ function App({ initial }) {
     resetAging();
     if (!dataRef.current) {
       runUpdate(true);
+    } else if (document.hidden) {
+      if (Date.now() - s.updated > 2 * EVERY) setStale(true);
+      scheduleUpdate(Math.max(0, EVERY - (Date.now() - s.updated)), () => runUpdate(false));
     } else {
       if (Date.now() - s.updated > 2 * EVERY) setStale(true);
       resume();
@@ -417,7 +434,7 @@ function App({ initial }) {
       removeEventListener("pageshow", onVisibility);
       removeEventListener("focus", resume);
     };
-  }, [isDashboard, resetAging, resume, runUpdate]);
+  }, [isDashboard, resetAging, resume, runUpdate, scheduleUpdate]);
 
   // Handle popstate / hashchange navigation and deep-linked bookmarks.
   const expandBookmarkFold = useCallback((fragment, currentData) => {
