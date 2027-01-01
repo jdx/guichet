@@ -326,7 +326,8 @@ impl Store {
                        updated_at = max(updated_at, excluded.updated_at),
                        due_at = iif(excluded.updated_at > updated_at,
                          min(due_at, excluded.due_at), due_at)
-                     WHERE excluded.updated_at > updated_at OR excluded.title <> title",
+                     WHERE excluded.updated_at > updated_at
+                        OR (excluded.updated_at = updated_at AND excluded.title <> title)",
                     list,
                     now.as_second(),
                     CHANGE_SETTLES.as_secs(),
@@ -773,6 +774,7 @@ mod tests {
         ready(store.pull_opened("alex", &reopened, at(NOW))).unwrap();
         ready(store.forget_pull(checking)).unwrap();
         ready(store.looked_at_pull(checking, &facts, at(NOW + 600))).unwrap();
+        search(&store, &[1], old, NOW);
         search(&store, &[], NOW, NOW + 1);
         let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(NOW + 1))).unwrap();
         assert_eq!(pulls.rest[0].title, "Open again");
