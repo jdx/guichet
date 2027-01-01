@@ -59,7 +59,13 @@ pub(super) async fn take(store: &Store, body: &str, now: Timestamp) -> Result<bo
             .take(8)
             .map(|s| short(s))
             .collect::<Vec<_>>();
-        let sample = json!({"repo":repo.full_name,"job":j.id,"run":j.run_id,"attempt":j.run_attempt,"workload":[j.workflow_name.as_deref().map(short),short(&j.name)],"profile":profile,"created":created,"assigned":assigned,"start":start,"finished":finished,"queue":start.map(|s|s-created),"execution":start.map(|s|finished-s),"conclusion":j.conclusion});
+        let sample = json!({
+            "repo": repo.full_name, "job": j.id, "run": j.run_id, "attempt": j.run_attempt,
+            "workload": [j.workflow_name.as_deref().map(short), short(&j.name)],
+            "profile": profile, "created": created, "assigned": assigned,
+            "start": start, "finished": finished, "queue": start.map(|s| s-created),
+            "execution": start.map(|s| finished-s), "conclusion": j.conclusion
+        });
         store
             .sample_job(repo.id, j.id, j.completed_at, &sample)
             .await?;

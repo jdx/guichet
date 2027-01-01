@@ -24,7 +24,15 @@ impl Store {
     }
 
     pub async fn jobs(&self, now: Timestamp) -> Result<Value> {
-        let mut rows=self.db.batch(&[sql!("SELECT sample FROM job_samples WHERE finished>=?1 ORDER BY finished DESC,rowid DESC LIMIT 1001",now.as_second()-604800)]).await?.remove(0);
+        let mut rows = self
+            .db
+            .batch(&[sql!(
+                "SELECT sample FROM job_samples WHERE finished>=?1
+             ORDER BY finished DESC,rowid DESC LIMIT 1001",
+                now.as_second() - 604800
+            )])
+            .await?
+            .remove(0);
         let truncated = rows.len() > 1000;
         rows.truncate(1000);
         let jobs = rows

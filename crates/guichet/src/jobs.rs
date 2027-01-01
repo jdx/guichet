@@ -17,12 +17,22 @@ pub fn groups(jobs: &Value) -> Value {
             .or_default()
             .push(job);
     }
-    Value::Array(groups.values().map(|rows|{
- let first=rows[0];
- let metric=|key:&str|percentiles(rows.iter().filter_map(|j|j[key].as_i64()).collect());
- let cancelled=|assigned:bool|rows.iter().filter(|j|j["assigned"]==assigned && j["conclusion"]=="cancelled").count();
- json!({"repo":first["repo"],"profile":first["profile"],"workload":first["workload"],"total":rows.len(),"queue":metric("queue"),"execution":metric("execution"),"cancelled_before_assignment":cancelled(false),"cancelled_after_assignment":cancelled(true)})
- }).collect())
+    let summaries = groups.values().map(|rows| {
+        let first = rows[0];
+        let metric = |key: &str| percentiles(rows.iter().filter_map(|j| j[key].as_i64()).collect());
+        let cancelled = |assigned: bool| {
+            rows.iter()
+                .filter(|j| j["assigned"] == assigned && j["conclusion"] == "cancelled")
+                .count()
+        };
+        json!({
+            "repo": first["repo"], "profile": first["profile"], "workload": first["workload"],
+            "total": rows.len(), "queue": metric("queue"), "execution": metric("execution"),
+            "cancelled_before_assignment": cancelled(false),
+            "cancelled_after_assignment": cancelled(true)
+        })
+    });
+    Value::Array(summaries.collect())
 }
 
 #[test]
