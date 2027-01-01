@@ -30,12 +30,14 @@ pub struct Completion {
 }
 
 impl Store {
+    // Keep the pre-upgrade ordering until the old row has a known trigger.
+    // Otherwise a delayed failure can undo a recovery recorded before the upgrade.
     pub async fn workflow_completed(&self, run: &Completion) -> Result<()> {
         self.db.batch(&[sql!(
             "INSERT INTO workflow_results(repo,workflow,number,run,attempt,updated,name,failed,event)
              SELECT repo,?3,?4,?5,?6,?7,?8,?9,?10 FROM feed_repositories WHERE repo=?1 AND github_id=?2
                AND NOT EXISTS(SELECT 1 FROM workflow_results WHERE repo=?1 AND workflow=?3
-                 AND event='' AND run=?5 AND attempt>?6)
+                 AND event='' AND (number,attempt)>(?4,?6))
              ON CONFLICT(repo,workflow,event) DO UPDATE SET
                number=excluded.number, run=excluded.run, attempt=excluded.attempt, updated=excluded.updated,
                name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL
@@ -143,6 +145,14 @@ fn old_failures_keep_their_identity_until_the_trigger_is_known() {
     ready(store.workflow_completed(&result)).unwrap();
     assert_eq!(due().len(), 1);
     assert_eq!(due()[0].attempt, 2);
+    result.number = 1;
+    result.run = 11;
+    result.attempt = 9;
+    ready(store.workflow_completed(&result)).unwrap();
+    assert_eq!(due().len(), 1);
+    assert_eq!(due()[0].run, 22);
+    result.number = 2;
+    result.run = 22;
     result.attempt = 2;
     ready(store.workflow_completed(&result)).unwrap();
     assert_eq!(due().len(), 1);

@@ -82,7 +82,8 @@ async fn reconcile(
     }
     let mut latest = (due.number, due.attempt);
     let mut active = false;
-    let mut result = None;
+    let mut result: Option<Completion> = None;
+    let mut uncertain = None;
     for run in runs.iter().filter(|r| r.event == due.event) {
         let position = (run.run_number, run.run_attempt);
         if position <= (due.number, due.attempt)
@@ -98,15 +99,25 @@ async fn reconcile(
                     "queued" | "in_progress" | "pending" | "requested" | "waiting"
                 );
         }
-        if let Ok(Some(completed)) = run.result(run.repository.as_ref().unwrap())
-            && result
-                .as_ref()
-                .is_none_or(|old: &Completion| position > (old.number, old.attempt))
-        {
-            result = Some(completed);
+        match run.result(run.repository.as_ref().unwrap()) {
+            Ok(Some(completed)) => {
+                if result
+                    .as_ref()
+                    .is_none_or(|old| position > (old.number, old.attempt))
+                {
+                    result = Some(completed);
+                }
+            }
+            // The list shows only the latest attempt. A cancelled retry can
+            // conceal a missed failure, so an intervening success isn't proof
+            // of recovery. Keep the known failure until a later result.
+            Ok(None) if run.run_attempt == 1 => {}
+            _ => uncertain = uncertain.max(Some(position)),
         }
     }
-    if let Some(result) = result {
+    if let Some(result) = result
+        && (result.failed || uncertain < Some((result.number, result.attempt)))
+    {
         store.workflow_completed(&result).await?;
         due.run = result.run;
         due.attempt = result.attempt;
@@ -230,6 +241,24 @@ mod tests {
         assert_eq!(visible(&store, 600), [json!([104, 2])]);
         send(&store, run(5, 1, "completed", Some("success")));
         assert!(visible(&store, 600).is_empty());
+    }
+
+    #[test]
+    fn an_intervening_success_does_not_clear_an_unknown_retry_history() {
+        let store = failed();
+        let retry = run(4, 2, "completed", Some("cancelled"));
+        check(
+            &store,
+            0,
+            Some(json!([retry, run(3, 1, "completed", Some("success"))])),
+        );
+        assert_eq!(visible(&store, 0), [json!([102, 1])]);
+        check(
+            &store,
+            300,
+            Some(json!([run(5, 1, "completed", Some("success")), retry])),
+        );
+        assert!(visible(&store, 300).is_empty());
     }
 
     #[test]
