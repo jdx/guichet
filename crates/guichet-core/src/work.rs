@@ -301,3 +301,12 @@ mod tests {
         }
     }
 }
+
+/// A heartbeat or explicit transfer from a known session.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Activity {
+    pub claim: i64,
+    pub by: Worker,
+    pub waiting: Option<String>,
+    pub to: Option<String>,
+}

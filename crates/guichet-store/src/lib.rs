@@ -85,6 +85,7 @@ const MIGRATIONS: [&str; 34] = [
     include_str!("workflow_events.sql"),
     include_str!("release_site.sql"),
     include_str!("jobs.sql"),
+    include_str!("ownership.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without

@@ -8,6 +8,16 @@ arg_required_else_help #true
 subcommand_required #true
 flag "-h --help" help="Print help" action=help builtin=#true
 flag "-V --version" help="Print version" action=version builtin=#true
+cmd activity help="Record activity or hand your claim to another session of the same agent" {
+    flag --waiting help="ci, review, reply, dependency, release or user. Omit to clear" {
+        arg <WAITING>
+    }
+    flag --to help="Transfer to this session ID" {
+        arg <TO>
+    }
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <CLAIM> help="Claim ID from guichet list --json"
+}
 cmd done help="Take something off the list of who is waiting for you" {
     long_help #"""
 Take something off the list of who is waiting for you
@@ -89,6 +99,7 @@ cmd jobs help="Export recent public workflow job samples and runner statistics a
     flag "-h --help" help="Print help" action=help builtin=#true
 }
 cmd list help="Show what is being worked on, and by whom" {
+    flag --json help="Include claim IDs, session links, last activity, stale flags and waiting reasons"
     flag "-h --help" help="Print help" action=help builtin=#true
 }
 cmd park help="Park one of your own pull requests until another person writes there" {

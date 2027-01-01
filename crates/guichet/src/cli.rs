@@ -34,6 +34,7 @@ pub struct Cli {
 
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
+    Activity(Activity),
     Done(MarkDone),
     Feed(ShowFeed),
     Ignore(IgnoreItem),
@@ -126,7 +127,24 @@ struct Jobs {}
 
 /// Show what is being worked on, and by whom
 #[derive(Debug, usage_rs::Args)]
-struct List {}
+struct List {
+    /// Include claim IDs, session links, last activity, stale flags and waiting reasons
+    #[usage(long)]
+    json: bool,
+}
+
+/// Record activity or hand your claim to another session of the same agent
+#[derive(Debug, usage_rs::Args)]
+struct Activity {
+    /// Claim ID from guichet list --json
+    claim: i64,
+    /// ci, review, reply, dependency, release or user. Omit to clear
+    #[usage(long)]
+    waiting: Option<String>,
+    /// Transfer to this session ID
+    #[usage(long)]
+    to: Option<String>,
+}
 
 /// Show a pull request: its checks, open review threads, reviews and comments
 ///
@@ -435,6 +453,23 @@ pub fn run() -> Result<()> {
             let mut report = client()?.get::<serde_json::Value>("jobs")?;
             report["groups"] = crate::jobs::groups(&report["jobs"]);
             println!("{report}");
+            Ok(())
+        }
+        Commands::List(args) if args.json => {
+            println!("{}", client()?.get::<serde_json::Value>("owners")?);
+            Ok(())
+        }
+        Commands::Activity(args) => {
+            let change = guichet_core::Activity {
+                claim: args.claim,
+                by: worker(None)?,
+                waiting: args.waiting,
+                to: args.to,
+            };
+            let updated: bool = client()?.post("activity", &change)?;
+            if !updated {
+                bail!("this session does not own the claim")
+            }
             Ok(())
         }
         Commands::List(_) => list(),
