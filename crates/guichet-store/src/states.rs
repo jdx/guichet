@@ -1092,7 +1092,7 @@ mod tests {
         let before = listed();
         assert_eq!(before, (1, 1, 1, 3));
         let renamed = [("example/renamed".into(), 5)];
-        ready(store.update_catalog(&[], &renamed, at(300))).unwrap();
+        ready(store.update_catalog(&[], &renamed, &[], at(300))).unwrap();
         ready(store.catalog(&renamed, at(299))).unwrap();
         assert_eq!(listed(), (0, 0, 0, 0));
         ready(store.catalog(&renamed, at(301))).unwrap();
@@ -1115,8 +1115,12 @@ mod tests {
         save(true);
         ready(store.catalog(&[], at(101))).unwrap();
         assert!(ready(store.waiting(at(102))).unwrap().security.is_empty());
-        save(false);
+        // Installing it as an active private repository clears the notification flag.
+        ready(store.update_catalog(&[], &[], &[5], at(102))).unwrap();
         assert_eq!(ready(store.waiting(at(103))).unwrap().security.len(), 1);
+        save(true);
+        save(false);
+        assert_eq!(ready(store.waiting(at(104))).unwrap().security.len(), 1);
     }
 
     #[test]

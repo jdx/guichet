@@ -14,6 +14,8 @@ use std::time::Duration;
 pub struct Repositories {
     pub active: Vec<(String, u64)>,
     pub archived: Vec<(String, u64)>,
+    /// Active but outside the public feed. Only IDs are needed to clear archives.
+    pub nonpublic: Vec<u64>,
 }
 
 #[allow(async_fn_in_trait)] // nothing here moves between threads

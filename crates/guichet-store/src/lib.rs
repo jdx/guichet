@@ -600,15 +600,13 @@ impl Store {
                     now.as_second(),
                 ),
                 sql!(
-                    "DELETE FROM archived WHERE installed=0 AND repo_id IN
+                    "DELETE FROM archived WHERE repo_id IN
                        (SELECT value->>0 FROM json_each(?1) WHERE value->>2=0)",
                     archives
                 ),
                 sql!(
-                    "INSERT INTO archived(repo_id, repo, installed)
-                     SELECT value->>0, value->>1, 0 FROM json_each(?1) WHERE value->>2=1
-                     ON CONFLICT(repo_id) DO UPDATE SET repo=excluded.repo
-                     WHERE installed=0 AND repo<>excluded.repo",
+                    "INSERT OR IGNORE INTO archived(repo_id, repo)
+                     SELECT value->>0, value->>1 FROM json_each(?1) WHERE value->>2=1",
                     archives
                 ),
             ])

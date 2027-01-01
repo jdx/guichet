@@ -385,7 +385,7 @@ pub async fn drain(
         match github.repositories().await {
             Ok(repos) => {
                 store
-                    .update_catalog(&repos.active, &repos.archived, now)
+                    .update_catalog(&repos.active, &repos.archived, &repos.nonpublic, now)
                     .await?
             }
             // Keep working from the last complete listing while it's still fresh.
@@ -454,6 +454,7 @@ mod tests {
             Ok(guichet_github::Repositories {
                 active: vec![(REPO.to_owned(), 1)],
                 archived: vec![],
+                nonpublic: vec![],
             })
         }
         async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {

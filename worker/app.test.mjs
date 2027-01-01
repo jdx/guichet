@@ -623,6 +623,7 @@ test("catalog puts recent public activity first across pages with no extra reque
   assert.deepEqual(JSON.parse(await host.repositories()), {
     active: [102, 101, 2, 1, 103].map(id => ["example/r" + id, id]),
     archived: [["example/r3", 3]],
+    nonpublic: first.slice(3).map(({ id }) => id),
   });
   assert.equal(requests.mock.callCount(), 4);
 });

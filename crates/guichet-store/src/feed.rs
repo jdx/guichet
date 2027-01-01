@@ -72,7 +72,7 @@ impl Store {
 
     #[cfg(feature = "sqlite")]
     pub async fn catalog(&self, repos: &[(String, u64)], now: Timestamp) -> Result<()> {
-        self.update_catalog(repos, &[], now).await
+        self.update_catalog(repos, &[], &[], now).await
     }
 
     /// Replace membership atomically. A reused repository name starts with no history.
@@ -80,6 +80,7 @@ impl Store {
         &self,
         repos: &[(String, u64)],
         archived: &[(String, u64)],
+        nonpublic: &[u64],
         now: Timestamp,
     ) -> Result<()> {
         let archived = serde_json::to_string(archived)?;
@@ -94,18 +95,16 @@ impl Store {
                 ),
                 sql!(
                     "DELETE FROM archived WHERE (SELECT checked FROM feed_catalog)=?2
-                     AND (installed OR repo_id IN (SELECT value->>1 FROM json_each(?3)))
-                     AND repo_id NOT IN (SELECT value->>1 FROM json_each(?1))",
-                    archived,
+                     AND repo_id IN (SELECT value->>1 FROM json_each(?1)
+                                     UNION ALL SELECT value FROM json_each(?3))",
+                    list,
                     at,
-                    list
+                    serde_json::to_string(nonpublic)?
                 ),
                 sql!(
-                    "INSERT INTO archived(repo,repo_id,installed)
-                     SELECT value->>0,value->>1,1 FROM json_each(?1)
-                     WHERE (SELECT checked FROM feed_catalog)=?2
-                     ON CONFLICT(repo_id) DO UPDATE SET repo=excluded.repo,installed=1
-                     WHERE repo<>excluded.repo OR NOT installed",
+                    "INSERT OR IGNORE INTO archived(repo,repo_id)
+                     SELECT value->>0,value->>1 FROM json_each(?1)
+                     WHERE (SELECT checked FROM feed_catalog)=?2",
                     archived,
                     at
                 ),

@@ -631,9 +631,9 @@ impl Store {
                      FROM pulls p LEFT JOIN hidden_pulls h
                        ON h.repo_id = p.facts ->> '$.repo_id' AND h.number = p.number
                      LEFT JOIN change_reports r ON r.node = p.facts ->> '$.node_id'
-                     WHERE NOT EXISTS (SELECT 1 FROM archived a
-                       WHERE a.repo_id = p.facts ->> '$.repo_id'
-                         OR (p.facts ->> '$.repo_id' IS NULL AND a.repo = p.repo))
+                     WHERE CASE WHEN p.facts ->> '$.repo_id' IS NULL
+                       THEN p.repo COLLATE NOCASE NOT IN (SELECT repo FROM archived_names)
+                       ELSE p.facts ->> '$.repo_id' NOT IN (SELECT repo_id FROM archived) END
                      ORDER BY p.updated_at DESC, p.repo, p.number"
                 ),
                 sql!("SELECT found_at, partial FROM pull_search"),
@@ -810,8 +810,13 @@ mod tests {
             (pulls.behind, deploys.behind)
         };
         assert_eq!(page(), (2, 1));
-        ready(store.update_catalog(&[], &[("example/widget".into(), 5)], at(NOW))).unwrap();
+        ready(store.update_catalog(&[], &[("example/widget".into(), 5)], &[], at(NOW))).unwrap();
         assert_eq!(page(), (0, 0));
+        let renamed = [("example/renamed".into(), 5)];
+        ready(store.update_catalog(&[], &renamed, &[], at(NOW + 1))).unwrap();
+        assert_eq!(page(), (0, 0));
+        ready(store.catalog(&renamed, at(NOW + 2))).unwrap();
+        assert_eq!(page(), (2, 1));
     }
 
     #[test]

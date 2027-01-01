@@ -108,6 +108,7 @@ export class Host {
   async repositories() {
     const repos = new Map();
     const archived = [];
+    const nonpublic = [];
     const timestamp = (value) => typeof value === "string" ? Date.parse(value) || 0 : 0;
     for await (const token of this.#app.installations()) {
       const seen = new Set();
@@ -134,7 +135,7 @@ export class Host {
             // come from the feed queries, and webhooks can jump the queue.
             const activity = Math.max(timestamp(updated_at), timestamp(pushed_at));
             repos.set(full_name.toLowerCase(), { id, activity });
-          }
+          } else nonpublic.push(id);
         }
         if (seen.size === total) break;
         if (seen.size > total || repositories.length !== 100) throw new Error("incomplete repository list");
@@ -143,7 +144,7 @@ export class Host {
     // Sort across all pages and installations before dropping the timestamps.
     const ordered = [...repos].sort(([a, x], [b, y]) =>
       y.activity - x.activity || a.localeCompare(b, "en"));
-    return JSON.stringify({ active: ordered.map(([name, { id }]) => [name, id]), archived });
+    return JSON.stringify({ active: ordered.map(([name, { id }]) => [name, id]), archived, nonpublic });
   }
 
   /** Ask GitHub's GraphQL API, which only takes POST. This is always with the app's token. It
