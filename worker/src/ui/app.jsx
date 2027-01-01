@@ -102,6 +102,7 @@ function findFoldForKey(data, key) {
     check("ready", data.ready?.rows, 7, (it) => `pr-${it.name}`) ??
     check("ci", data.ci?.rows, 7, (it) => `pr-${it.name}`) ??
     check("stuck", data.stuck?.rows, 6, (it) => `pr-${it.name}`) ??
+    ((data.work?.rows ?? []).some((it) => `claim-${it.name}` === key) ? "visible" : null) ??
     ((data.rest?.rows ?? []).some((it) => `pr-${it.name}` === key) ? "rest" : null)
   );
 }
@@ -131,6 +132,7 @@ function App({ initial }) {
   const [toast, setToast] = useState(null);
 
   const filterRef = useRef(null);
+  const filteringRef = useRef(false);
   const toastTimerRef = useRef(null);
   const anchorRef = useRef(null);
   const focusAfterRef = useRef(null);
@@ -186,6 +188,7 @@ function App({ initial }) {
 
   /** Keep a focused row rendered if an incoming snapshot would push it behind a collapsed fold. */
   const keepFocusedRowVisible = useCallback((nextData) => {
+    if (filteringRef.current) return;
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
     if (!active?.id) return;
     const fold = findFoldForKey(nextData, active.id);
@@ -401,6 +404,7 @@ function App({ initial }) {
   useEffect(() => {
     applyFragmentTarget(decodeHash());
     const onRoute = () => {
+      pendingBookmarkRef.current = null;
       setView(viewFromLocation());
       setQuery("");
       setSelectedRepo("");
@@ -418,6 +422,7 @@ function App({ initial }) {
   }, [applyFragmentTarget, resume]);
 
   const navigate = useCallback((nextView) => {
+    pendingBookmarkRef.current = null;
     const path = VIEW_PATHS[nextView] ?? "/";
     if (location.pathname !== path || location.hash) {
       history.pushState(null, "", path);
@@ -425,10 +430,10 @@ function App({ initial }) {
     setView(nextView);
     setQuery("");
     setSelectedRepo("");
-    setSelectedKey(null);
+    setSelectedKey(null, null);
     scrollTo(0, 0);
     resume();
-  }, [resume]);
+  }, [resume, setSelectedKey]);
 
   // Serialized mutation helper with Undo toast, scroll anchoring, touch deferral, and focus recovery.
   const mutate = useCallback((path, fields, toastSpec, dismissedKey = null) => {
@@ -568,6 +573,7 @@ function App({ initial }) {
 
   const q = query.trim().toLowerCase();
   const filtering = Boolean(q || selectedRepo);
+  filteringRef.current = filtering;
 
   // Compute repo pills for the active view (before repo filtering, so all repos remain clickable).
   const activeRepos = useMemo(() => {
@@ -662,7 +668,7 @@ function App({ initial }) {
     return items;
   }, [data, expandedFolds, filtered, filtering, restOpen, view]);
 
-  // Follow the selected item across refreshes even if its row id changed (matching by URL).
+  // Follow the selected waiting item across refreshes even if its row id changed (matching by URL).
   useEffect(() => {
     if (!selectedKeyRef.current) return;
     const byKey = visibleItems.find((x) => x.key === selectedKeyRef.current);
@@ -670,11 +676,11 @@ function App({ initial }) {
       selectedUrlRef.current = byKey.url;
       return;
     }
-    if (selectedUrlRef.current) {
-      const byUrl = visibleItems.find((x) => x.url === selectedUrlRef.current);
+    if (selectedUrlRef.current && selectedKeyRef.current.startsWith("w")) {
+      const byUrl = visibleItems.find((x) => x.type === "waiting" && x.url === selectedUrlRef.current);
       if (byUrl) setSelectedKey(byUrl.key, byUrl.url);
     }
-  }, [setSelectedKey, visibleItems]);
+  }, [selectedKey, setSelectedKey, visibleItems]);
 
   // Global keyboard shortcuts.
   useEffect(() => {
