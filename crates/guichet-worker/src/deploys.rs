@@ -100,6 +100,7 @@ impl<S: Site> Asked<S> {
 #[derive(Debug, Deserialize)]
 struct Run {
     id: u64,
+    repository: Option<Repository>,
     name: Option<String>,
     html_url: String,
     head_sha: String,
@@ -108,6 +109,11 @@ struct Run {
     triggering_actor: Option<Account>,
     /// A run that waits doesn't change.
     updated_at: Timestamp,
+}
+
+#[derive(Debug, Deserialize)]
+struct Repository {
+    id: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -412,7 +418,7 @@ pub async fn run(
         if github.is_spent(now) || (i > 0 && github.is_quarter_spent(now)) {
             break;
         }
-        let look = Look {
+        let mut look = Look {
             github,
             site,
             repo: &at.repo,
@@ -423,22 +429,28 @@ pub async fn run(
             now,
         };
         let found = match runs(github, &at.repo, "status=waiting").await {
-            Ok(runs) => look.at(runs.workflow_runs).await,
+            Ok(runs) => {
+                // All runs are from this repository. Its number distinguishes a
+                // replacement from an archive, even after the pull has closed.
+                let id = runs
+                    .workflow_runs
+                    .iter()
+                    .find_map(|run| run.repository.as_ref().map(|r| r.id));
+                if id != at.repo_id {
+                    look.known = &[];
+                }
+                look.at(runs.workflow_runs).await.map(|found| (id, found))
+            }
             Err(err) => Err(err),
         };
         match found {
-            Ok(Deployments {
-                waiting,
-                others,
-                error,
-                ..
-            }) => {
-                let next = match error {
+            Ok((id, found)) => {
+                let next = match found.error {
                     Some(_) => AFTER_FAILURE,
-                    None => again(&waiting, others, now),
+                    None => again(&found.waiting, found.others, now),
                 };
                 store
-                    .looked_at_deploys(at, &waiting, others, error.as_deref(), now, now + next)
+                    .looked_at_deploys(at, id, &found, now, now + next)
                     .await?;
             }
             Err(err) => {
@@ -618,6 +630,42 @@ pub(crate) mod tests {
             ready(run(&lookups, &self.store, &Asked::new(site), clock)).unwrap();
             ready(self.store.deploys(time(minute))).unwrap()
         }
+    }
+
+    #[test]
+    fn deployments_follow_the_repository_id_when_a_name_is_reused() {
+        let world = World::new(github(pending(0, user("Me"))));
+        let repo = "me/widget";
+        ready(
+            world
+                .store
+                .update_catalog(&[], &[(repo.into(), 5)], &[], time(-1)),
+        )
+        .unwrap();
+        let set = |id| {
+            let mut run = workflow_run(1, "abc", "waiting");
+            run["repository"] = json!({ "id": id });
+            world.github.set(WAITING, list(&[run]));
+        };
+        set(5);
+        assert!(world.look(&Fake::default(), 0).waiting.is_empty());
+        // A different repository uses the name without joining the installation
+        // or having an open pull request.
+        set(6);
+        ready(world.store.deploy_changed(repo, time(1))).unwrap();
+        assert_eq!(world.look(&Fake::default(), 2).waiting.len(), 1);
+        ready(
+            world
+                .store
+                .update_catalog(&[], &[("me/new".into(), 6)], &[], time(3)),
+        )
+        .unwrap();
+        assert!(
+            ready(world.store.deploys(time(3)))
+                .unwrap()
+                .waiting
+                .is_empty()
+        );
     }
 
     #[test]

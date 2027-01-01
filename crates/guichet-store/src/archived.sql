@@ -3,7 +3,6 @@
 CREATE TABLE archived (
   repo_id INTEGER NOT NULL,
   repo TEXT NOT NULL COLLATE NOCASE,
-  renamed INTEGER, -- When this became a former name, in milliseconds.
   PRIMARY KEY(repo_id,repo)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX archived_name ON archived(repo);
@@ -11,6 +10,9 @@ CREATE INDEX archived_name ON archived(repo);
 -- Keep old names through renames unless another active repository takes the name.
 CREATE VIEW archived_names AS SELECT repo FROM archived
 WHERE NOT EXISTS (SELECT 1 FROM feed_repositories f WHERE f.repo=lower(archived.repo));
+
+-- GitHub returns this identity on workflow runs, including outside the installation.
+ALTER TABLE deploys ADD COLUMN repo_id INTEGER;
 
 -- An old subject can still have a waiting state after an issue moves.
 CREATE VIEW moved_to_archive AS

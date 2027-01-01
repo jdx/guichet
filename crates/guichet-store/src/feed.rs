@@ -110,27 +110,18 @@ impl Store {
                     serde_json::to_string(nonpublic)?
                 ),
                 sql!(
-                    "UPDATE archived SET renamed=?2 FROM json_each(?1) j
-                     WHERE repo_id=j.value->>1 AND repo<>j.value->>0 AND renamed IS NULL
-                       AND (SELECT checked FROM feed_catalog)=?2
-                       AND NOT EXISTS (SELECT 1 FROM archive_checks c
-                         WHERE c.repo_id=archived.repo_id AND c.requested>?2)",
-                    archived, at
-                ),
-                sql!(
-                    "INSERT INTO archived(repo,repo_id)
+                    "INSERT OR IGNORE INTO archived(repo,repo_id)
                      SELECT value->>0,value->>1 FROM json_each(?1)
                      WHERE (SELECT checked FROM feed_catalog)=?2
                        AND NOT EXISTS (SELECT 1 FROM archive_checks c
-                         WHERE c.repo_id=value->>1 AND c.requested>?2)
-                     ON CONFLICT(repo_id,repo) DO UPDATE SET renamed=NULL WHERE renamed IS NOT NULL",
+                         WHERE c.repo_id=value->>1 AND c.requested>?2)",
                     archived,
                     at
                 ),
                 // A rename and archiving can be in the same refresh.
                 sql!(
-                    "INSERT OR IGNORE INTO archived(repo,repo_id,renamed)
-                     SELECT f.repo,f.github_id,?1 FROM archived a JOIN feed_repositories f
+                    "INSERT OR IGNORE INTO archived(repo,repo_id)
+                     SELECT f.repo,f.github_id FROM archived a JOIN feed_repositories f
                        ON f.github_id=a.repo_id WHERE (SELECT checked FROM feed_catalog)=?1", at
                 ),
                 sql!(
