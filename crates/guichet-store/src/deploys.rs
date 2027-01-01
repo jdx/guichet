@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn repositories_come_from_the_search_and_go_after_a_week() {
         let store = Store::in_memory().unwrap();
-        ready(store.save_me("Example", at(0))).unwrap();
+        ready(store.save_owner("Example")).unwrap();
         let search_some = |repos: &[&str], partial, second| {
             let found = repos.iter().zip(1..).map(|(repo, number)| Found {
                 repo: repo.to_string(),

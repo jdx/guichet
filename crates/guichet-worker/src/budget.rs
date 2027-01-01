@@ -228,6 +228,8 @@ impl<G: GitHub> Lookups<G> {
                 (Ok(me), _) => {
                     if self.has_app() {
                         store.save_me(&me, now).await?;
+                    } else {
+                        store.save_owner(&me).await?;
                     }
                     me
                 }
