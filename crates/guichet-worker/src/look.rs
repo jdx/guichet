@@ -38,7 +38,9 @@ pub async fn run(
     if github.has_app() {
         store.look_at_unexplained(clock()).await?;
     }
-    let due = store.due(clock(), MOST_REQUESTS as usize).await?;
+    let due = store
+        .due_conversations(clock(), MOST_REQUESTS as usize, github.has_app())
+        .await?;
     if due.is_empty() {
         return Ok(());
     }

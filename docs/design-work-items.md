@@ -420,7 +420,8 @@ An environment event can also start a check. A known approval stays visible thro
 until a successful check clears it. Outside the monitored repositories, the next scheduling pass
 drops old pull-request scans and their errors, keeping pending approvals and outstanding signals.
 Older versions stored a first environment event and a new pull request the same way. Outside
-the catalog a lone old event with no recorded approval can therefore expire with the old scans.
+the catalog, guichet gives these ambiguous entries ten minutes from the last activity for a
+retry during upgrades. A lone old event with no recorded approval can then expire with the old scans.
 
 **When?** The event `check_run`, which [guichet gets already](start.md#events), says if a job uses an
 environment. GitHub sends it when the job begins to wait and when it ends, so guichet looks within

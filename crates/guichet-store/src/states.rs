@@ -263,6 +263,16 @@ impl Store {
     /// What to look at now, at most `most`: in turns the newest and what has waited
     /// longest, so that neither keeps the other out.
     pub async fn due(&self, now: Timestamp, most: usize) -> Result<Vec<Due>> {
+        self.due_conversations(now, most, true).await
+    }
+
+    /// Without an app there is no installation catalog to wait for.
+    pub async fn due_conversations(
+        &self,
+        now: Timestamp,
+        most: usize,
+        has_app: bool,
+    ) -> Result<Vec<Due>> {
         macro_rules! due {
             ($order:literal) => {
                 sql!(
@@ -298,6 +308,7 @@ impl Store {
                SELECT 1 FROM subjects s JOIN items i ON i.subject_id=s.id
                WHERE s.id=states.subject_id AND i.moved_to IS NULL
                  AND lower(substr(s.repo,1,instr(s.repo,'/')-1))<>(SELECT lower(me) FROM app_login)
+                 AND (NOT ?3 OR EXISTS (SELECT 1 FROM feed_catalog WHERE listed_ids IS NOT NULL AND dirty IS NULL))
                  AND s.repo_id NOT IN (SELECT value FROM feed_catalog,json_each(listed_ids))
                  AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id=i.id AND ended_at IS NULL)
                  AND NOT EXISTS (SELECT 1 FROM pulls WHERE repo=s.repo COLLATE NOCASE
@@ -308,6 +319,7 @@ impl Store {
              ) RETURNING subject_id",
             now.as_second(),
             most as i64,
+            i64::from(has_app),
         );
         let results = self.db.batch(&[due!("DESC"), due!("ASC"), retire]).await?;
         let retired = &results[2];
@@ -945,6 +957,8 @@ mod tests {
         ]))
         .unwrap();
         let due = || ready(store.due(at(300), 10)).unwrap();
+        assert_eq!(due().len(), 3);
+        ready(store.update_catalog(&[], &[], &[], at(101))).unwrap();
         assert!(due().is_empty());
         let page = ready(store.waiting(at(300))).unwrap();
         assert!(page.items.is_empty());

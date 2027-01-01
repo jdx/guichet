@@ -185,11 +185,16 @@ impl Store {
         // Old Workers seeded every pull with check_active = 1. A new
         // environment event reserves 2 or higher until a complete look.
         // NULL login makes NOT monitored unknown, so startup loses nothing.
-        batch.push(sql!(concat!(
-            "DELETE FROM deploys WHERE waiting IS NULL AND site_signal IS NULL
-             AND check_active < 2 AND NOT ",
-            monitored!()
-        )));
+        // During rollout an older Worker can still read a new event and
+        // write 1 on a partial result. Leave time for its five-minute retry.
+        batch.push(sql!(
+            concat!(
+                "DELETE FROM deploys WHERE waiting IS NULL AND site_signal IS NULL
+             AND (check_active = 0 OR (check_active = 1 AND seen_at < ?1)) AND NOT ",
+                monitored!()
+            ),
+            (now - SignedDuration::from_mins(10)).as_second()
+        ));
         let index = batch.len();
         batch.push(sql!(
                 "SELECT repo_id, repo, due_at, check_active, others, waiting FROM deploys WHERE due_at <= ?1
@@ -522,12 +527,25 @@ mod tests {
     }
 
     #[test]
+    fn an_old_worker_can_still_retry_a_recent_environment_event() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", at(0))).unwrap();
+        ready(store.deploy_changed("else/widget", at(1))).unwrap();
+        ready(store.db.batch(&[sql!(
+            "UPDATE deploys SET check_active=1, error='partial', due_at=311"
+        )]))
+        .unwrap();
+        assert!(due(&store, 311)[0].check_active);
+        assert!(due(&store, 650).is_empty());
+    }
+
+    #[test]
     fn stale_external_errors_go_but_a_direct_approval_survives_failures() {
         let store = Store::in_memory().unwrap();
         ready(store.save_me("me", at(0))).unwrap();
         ready(store.db.batch(&[sql!(
             "INSERT INTO deploys(repo,seen_at,due_at,error) VALUES
-             ('me-too/widget',1,1,'stale'), ('me/widget',1,9999999,'incomplete')"
+             ('me-too/widget',-1000,1,'stale'), ('me/widget',1,9999999,'incomplete')"
         )]))
         .unwrap();
         assert!(due(&store, 2).is_empty());
