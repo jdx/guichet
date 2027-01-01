@@ -276,13 +276,18 @@ such as after a rate limit, the look has failed.
 can send something there, so guichet checks GitHub's signature first, with a secret that only the app
 and the Worker have. Without a secret, it takes no events.
 
-Of an event, guichet stores only its kind, as a number for each hour. If it is about a
+Guichet counts each kind of event by hour. If it is about a
 pull request in a public repository, guichet also keeps its
 name and number and the time, for about an hour, to know which
 [copies](design-work-items.md#a-copy-for-everyone) are old. A check doesn't always name its pull
 request, such as one from a fork, so for checks guichet keeps the commit too. If auto-merge was turned
 on or off, guichet also [looks at that pull request](design-work-items.md#auto-merge) again soon. Catching
 doesn't use events, because GitHub sends none for notifications and doesn't repeat one that failed.
+
+Public workflow transitions also invalidate copies by commit. The latest
+attempt and phase of each run expire after seven days. Published release IDs
+are change hints for one hour. [Optional job samples](start.md#optional-runner-telemetry)
+keep public timing and workload fields for seven days. No raw payload is saved.
 
 ### Security advisories
 

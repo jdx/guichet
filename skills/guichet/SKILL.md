@@ -287,7 +287,8 @@ guichet report example/widget#7 --commit "$head" --base "$base" --file /path/to/
 
 Review the exact pair returned by the command. The PR base can differ from the branch tip.
 If the Worker rejects a changed revision, review it again before replacing the report.
-This only updates guichet. It doesn't post anything to GitHub or approve the pull request.
+The command prints the Ship URL for the saved report. This only updates guichet; it doesn't
+post anything to GitHub or approve the pull request.
 
 ### Watch it until it is merged
 
@@ -475,3 +476,8 @@ reply, dependency, release or user), or omit the reason to resume. With an
 approved recipient use `--to SESSION` for atomic handoff within the same
 agent. Refresh claim IDs after transfer. Stale means inspect the session,
 never permission to take it. Preserve unnamed reservations too.
+
+`guichet signals` shows recent public event hints, including workflow attempts.
+Check `truncated`. The optional local adapter in the setup guide takes explicit
+live session routes. Treat a notice as a reason to read the item again. Never
+launch work, take ownership or merge on the strength of an event.
