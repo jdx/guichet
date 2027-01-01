@@ -277,8 +277,8 @@ impl Store {
         Ok(!results[0].is_empty())
     }
 
-    /// Show a fresh signed event while GitHub indexes the pull request. Never
-    /// replace a previous look or move its deadline on a duplicate delivery.
+    /// A reopen can arrive while a look at the closed pull is in flight.
+    /// Reset the old assessment and deadline only for a newer event.
     pub async fn pull_opened(&self, author: &str, pull: &Found, now: Timestamp) -> Result<()> {
         let due = pull.updated_at + CHANGE_SETTLES;
         if due <= now {
@@ -289,7 +289,10 @@ impl Store {
                 "INSERT INTO pulls (repo, number, title, updated_at, due_at)
                  SELECT ?1, ?2, ?3, ?4, ?5 FROM app_login
                  WHERE me = ?6 COLLATE NOCASE AND me_at > ?7
-                 ON CONFLICT (repo, number) DO NOTHING",
+                 ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
+                   updated_at = excluded.updated_at, due_at = excluded.due_at,
+                   facts = NULL, error = NULL
+                 WHERE excluded.updated_at > pulls.updated_at",
                 pull.repo,
                 pull.number,
                 pull.title,
@@ -438,14 +441,16 @@ impl Store {
     }
 
     /// Look at it again soon, because GitHub said that something has changed that doesn't count as an
-    /// update there. This always changes `due_at`, so that a look that has already begun doesn't count.
+    /// update there. Invalidate a look in progress, but let a new pull settle first.
     pub async fn look_again(&self, repo: &str, number: u64, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE pulls SET due_at = ?3 WHERE repo = ?1 AND number = ?2",
+                "UPDATE pulls SET due_at = iif(facts IS NULL, max(?3, updated_at + ?4), ?3)
+                 WHERE repo = ?1 AND number = ?2",
                 repo,
                 number as i64,
                 (now + EVENT_SETTLES).as_second(),
+                CHANGE_SETTLES.as_secs(),
             )])
             .await?;
         Ok(())
@@ -747,6 +752,34 @@ mod tests {
 
     fn names(list: &[Pull]) -> Vec<&str> {
         list.iter().map(|pull| &*pull.name).collect()
+    }
+
+    #[test]
+    fn a_reopen_supersedes_a_look_already_in_progress() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("alex", at(NOW))).unwrap();
+        let old = NOW - 3600;
+        search(&store, &[1], old, NOW - 60);
+        let first = &due(&store, NOW - 60)[0];
+        let facts = seen(NOW - 60, old, vec![]);
+        ready(store.looked_at_pull(first, &facts, at(NOW))).unwrap();
+        let checking = &due(&store, NOW)[0];
+        let reopened = Found {
+            repo: checking.repo.clone(),
+            number: checking.number,
+            title: "Open again".into(),
+            updated_at: at(NOW),
+        };
+        ready(store.pull_opened("alex", &reopened, at(NOW))).unwrap();
+        ready(store.forget_pull(checking)).unwrap();
+        ready(store.looked_at_pull(checking, &facts, at(NOW + 600))).unwrap();
+        search(&store, &[], NOW, NOW + 1);
+        let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(NOW + 1))).unwrap();
+        assert_eq!(pulls.rest[0].title, "Open again");
+        assert!(due(&store, NOW).is_empty());
+        ready(store.look_again(&checking.repo, checking.number, at(NOW + 20))).unwrap();
+        assert!(due(&store, NOW + 119).is_empty());
+        assert!(due(&store, NOW + 120)[0].facts.is_none());
     }
 
     #[test]
