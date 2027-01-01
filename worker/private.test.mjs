@@ -110,12 +110,13 @@ test("access that was given later counts in the next run", async (t) => {
   installation.permissions.discussions = "read";
   assert.match(await second.noAccess(7, "Discussion"), /permission "Discussions"/);
   assert.equal(requests.length, 3);
-  // The token still lasts, and is enough for this.
   const third = next();
   assert.equal(await third.noAccess(7, "Issue"), undefined);
-  assert.equal(requests.length, 3);
   assert.equal(await third.noAccess(7, "Discussion"), undefined);
   assert.equal(requests.length, 5);
+  // And it can be taken away, although the token would still last.
+  delete answers[INSTALLATION];
+  assert.match(await next().noAccess(7, "Issue"), /isn't installed/);
 });
 
 test("a token that GitHub ended early is replaced once", async (t) => {

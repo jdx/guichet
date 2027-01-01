@@ -372,7 +372,9 @@ impl Store {
                 soon,
             ),
             Look::Failed(error) => sql!(
-                "UPDATE states SET due_at = ?3, notified = iif(notified = ?5, 0, 2), error = ?4, hidden = 0
+                "UPDATE states SET due_at = ?3, notified = iif(notified = ?5, 0, 2), error = ?4,
+                   -- There is nothing to bring back of what guichet couldn't see.
+                   done_at = iif(hidden, NULL, done_at), hidden = 0
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -1294,8 +1296,14 @@ mod tests {
         ready(store.looked(&due(100), &waits(50), Some(at(200)), at(1000))).unwrap();
         let id = ready(store.waiting(at(200))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
-        ready(store.looked(&due(200), &hidden(), None, at(1000))).unwrap();
+        ready(store.looked(&due(200), &hidden(), Some(at(210)), at(1000))).unwrap();
         assert!(listed(&store, 201).is_empty());
+        // Also if the next look fails.
+        let failed = Look::Failed("made up".into());
+        ready(store.looked(&due(210), &failed, Some(at(900)), at(1000))).unwrap();
+        assert!(listed(&store, 211).is_empty());
+        ready(store.undo(id, at(211))).unwrap();
+        assert!(listed(&store, 211).is_empty());
     }
 
     #[test]

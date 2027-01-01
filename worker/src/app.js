@@ -12,8 +12,6 @@ const SPARE = 5 * 60_000;
 // One token for all requests while Cloudflare keeps the Worker in memory. It is never saved.
 let known;
 
-/** The same for one private repository each, by the app's and the repository's ID. */
-const readers = new Map();
 /** What the app has to be allowed to read. GitHub has a pull request's comments with the issues. */
 const READS = { Issue: ["issues"], PullRequest: ["issues", "pull_requests"], Discussion: ["discussions"] };
 const NAMES = { issues: "Issues", pull_requests: "Pull requests", discussions: "Discussions" };
@@ -29,8 +27,8 @@ export class App {
   #id;
   #key;
   #github;
-  /** What this run has asked GitHub about private repositories, by ID. Only here it is remembered that
-   * the app has no access, because the user can change that at any time. */
+  /** What this run has asked GitHub about private repositories, by ID, with the token. The next run
+   * asks again, because the user can change the access at any time. */
   #asked = new Map();
 
   /** The app from the settings, or nothing if there is none. */
@@ -59,15 +57,10 @@ export class App {
   /** Why the app can't read things of this kind in a private repository, such as `Issue`. Nothing if
    * it can. The reason is shown on the page. */
   async noAccess(repo, kind) {
-    const missing = ({ permissions }) => (READS[kind] ?? [kind]).filter((one) => !canRead(permissions[one]));
-    let reader = await this.#reader(repo);
-    // The token can be from before the user gave the app this permission.
-    if (!reader.why && missing(reader).length && !this.#asked.has(repo)) {
-      this.forgetPrivate(repo);
-      reader = await this.#reader(repo);
-    }
-    if (reader.why) return reader.why;
-    const names = missing(reader).map((one) => `"${NAMES[one] ?? one}"`);
+    const { why, permissions } = await this.#reader(repo);
+    if (why) return why;
+    const missing = (READS[kind] ?? [kind]).filter((one) => !canRead(permissions[one]));
+    const names = missing.map((one) => `"${NAMES[one] ?? one}"`);
     if (!names.length) return undefined;
     return `the app may not read this. Set its permission${names.length > 1 ? "s" : ""} ${names.join(" and ")} to read-only, and accept that in the settings of its installation`;
   }
@@ -83,20 +76,14 @@ export class App {
   /** The access to this repository may have changed. */
   forgetPrivate(repo) {
     this.#asked.delete(repo);
-    readers.delete(`${this.#id} ${repo}`);
   }
 
   async #reader(repo) {
     if (!Number.isSafeInteger(repo) || repo <= 0) throw new Error(UNREADABLE);
-    for (const [name, { until }] of readers) if (until <= Date.now()) readers.delete(name);
-    const name = `${this.#id} ${repo}`;
     const asked = this.#asked.get(repo);
     if (asked && !(asked.until <= Date.now())) return asked;
-    const kept = readers.get(name);
-    if (kept?.key === this.#key) return kept;
-    const found = { key: this.#key, ...(await this.#newReader(repo)) };
+    const found = await this.#newReader(repo);
     this.#asked.set(repo, found);
-    if (found.token) readers.set(name, found);
     return found;
   }
 
