@@ -237,6 +237,7 @@ summary:hover { color: var(--ink); }
 .ship-crumb .repo-id { font-weight: 600; font-size: .92rem; color: var(--soft); font-family: ui-monospace, monospace; }
 .ship-crumb .github { margin-left: auto; }
 .pr-card { padding: 1.3rem 1.45rem; margin: .45rem 0 1.6rem; background: var(--raised); border: 1px solid var(--line); border-radius: 14px; }
+.pr-card-bottom { margin: 1.6rem 0 0; padding: 1rem 1.35rem; }
 .pr-card h1 { margin: 0 0 .85rem; font-size: clamp(1.32rem, 2.5vw, 1.7rem); font-weight: 680; line-height: 1.24; letter-spacing: -.025em; }
 .change .links { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .95rem; }
 .pr-stat { font-size: .88rem; font-weight: 600; padding: .24rem .6rem; background: var(--page); border: 1px solid var(--line); border-radius: 99px; font-variant-numeric: tabular-nums; }
@@ -248,8 +249,9 @@ summary:hover { color: var(--ink); }
 .layers-bar a { color: var(--ink); font-variant-numeric: tabular-nums; padding: .16rem .48rem; border-radius: 6px; border: 1px solid var(--line); text-decoration: none; font-size: .84rem; }
 .layers-bar a:hover { border-color: var(--act); color: var(--act); }
 .layers-bar a[aria-current] { background: var(--act); border-color: var(--act); color: var(--act-ink); font-weight: 600; }
-#merge { margin-block: .55rem; }
-#merge .note:empty { display: none; }
+.merge-panel { margin-block: .55rem; }
+.pr-card-bottom .merge-panel { margin-block: 0; }
+.merge-panel .note:empty { display: none; }
 .merge-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
 .merge-confirm { width: 100%; padding: .85rem 1rem; background: var(--page); border: 1px solid var(--act); border-radius: 10px; }
 .merge-confirm p { margin: 0 0 .4rem; font-weight: 600; }

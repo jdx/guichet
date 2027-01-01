@@ -287,7 +287,8 @@ guichet report example/widget#7 --commit "$head" --base "$base" --file /path/to/
 
 Review the exact pair returned by the command. The PR base can differ from the branch tip.
 If the Worker rejects a changed revision, review it again before replacing the report.
-This only updates guichet. It doesn't post anything to GitHub or approve the pull request.
+The command prints the Ship URL for the saved report. This only updates guichet; it doesn't
+post anything to GitHub or approve the pull request.
 
 ### Watch it until it is merged
 
