@@ -46,6 +46,8 @@ async function visit(t, items, size) {
   const currentRow = () =>
     row({
       failures: world.failures,
+      incidents: world.incidents,
+      has_incidents: Boolean(world.history),
       inventory: world.inventory,
       waiting: waiting(world.items, { ignored: world.ignored, unseen: world.unseen, ignored_repositories: world.repositories }),
       work: world.work,
@@ -60,6 +62,7 @@ async function visit(t, items, size) {
     pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
   });
   const answer = async (request, body) => {
+    if (request.url === "/ui/incidents") return Response.json(world.history);
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, shipRead);
     }
@@ -798,6 +801,37 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelectorAll("#parked li").length === 0');
     await run('document.querySelector("#unseen button").click()');
     await until('document.querySelectorAll("#unseen li").length === 0 && document.querySelectorAll("#ignored li").length === 1');
+  });
+
+  test("withdrawn incidents leave the inbox but remain in history", async (t) => {
+    const world = await visit(t, [item(1), item(2, { repo: "example/gadget" })]);
+    const { run, until } = world.tab;
+    const incident = { item: 1, resource: "oak", kind: "disk-pressure", external_id: "disk/1", provider: "fleet", title: "Low disk space", updated: NOW };
+    world.incidents = Array.from({ length: 9 }, (_, i) => ({ ...incident, item: i + 1 }));
+    await until('document.querySelector("#incident-1 .title")?.textContent === "Low disk space"');
+    await run(`document.querySelector('.repo-pills button[title="example/gadget"]').click()`);
+    assert.equal(await run('document.querySelectorAll(".wait").length'), 1);
+    assert.equal(await run('document.querySelector("#incident-1 .title")?.textContent'), "Low disk space");
+    assert.equal(await run('document.getElementById("incident-9")'), null);
+    const search = (q) => run(`{ const input = document.getElementById("filter"); input.value = ${JSON.stringify(q)}; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    await search("unrelated");
+    assert.equal(await run('document.getElementById("incident-1")'), null);
+    await search("disk");
+    await until('!!document.getElementById("incident-1")');
+    await search("");
+    await run(`document.querySelector('nav a[href="/settings"]').click()`);
+    await until('location.pathname === "/settings"');
+    await run('location.hash = "incident-9"');
+    await until('!!document.getElementById("incident-9")');
+    world.incidents = [];
+    world.history = [{ ...incident, event: 2, received: NOW, state: "cancelled", title: "Space recovered" }];
+    await until('!document.getElementById("s-incidents")');
+    await run(`document.querySelector('nav a[href="/settings"]').click()`);
+    await until('!!document.querySelector("#incident-history button")');
+    assert.equal(await run('document.querySelector("#incident-history li")'), null);
+    await run('document.querySelector("#incident-history button").click()');
+    await until('document.querySelector("#incident-history .meta")?.textContent.includes("cancelled")');
+    assert.equal(await run('document.querySelector("#incident-history .title").textContent'), "Space recovered");
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {

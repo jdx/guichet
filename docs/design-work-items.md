@@ -22,6 +22,23 @@ read adds what is missing. `guichet status` isn't sure while there is any.
 `guichet start` creates an item too, when it gets a link that never sent a
 notification.
 
+## Standalone incidents
+
+A [provider](start.md#report-incidents-from-another-tool) can report work about
+a machine or another resource without a GitHub subject. Its name and incident ID
+identify one item. The resource and kind stay fixed. Use a new ID each time a
+problem recurs.
+
+The first report sets the deadline using the configured delay. Subsequent
+updates cannot postpone it. The page and `guichet inbox` list only open incidents
+whose deadline has passed, oldest deadline first. They warn if more than 100 are
+due. A cancellation or resolution is final, even when it arrives before the
+first open report. Every accepted change stays in history.
+
+An unreachable provider never clears work. The notification coverage check
+only measures GitHub. It cannot tell whether a monitor missed a change.
+Incidents have no agent assignment or automatic actions.
+
 ## Claims
 
 A claim says that an agent works on an item. It has a start and, once the work

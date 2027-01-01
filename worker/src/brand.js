@@ -44,7 +44,8 @@ export const FAVICON_SVG = /* @__PURE__ */ faviconSvg();
 /** Whether a dashboard snapshot has Inbox items and/or pull requests ready to ship. */
 export function faviconState(data) {
   const inbox =
-    (data?.deployments?.count ?? 0) +
+    (data?.incidents?.count ?? 0) +
+      (data?.deployments?.count ?? 0) +
       (data?.failures?.count ?? 0) +
       (data?.security?.count ?? 0) +
       (data?.waiting?.count ?? 0) >

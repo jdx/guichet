@@ -17,7 +17,7 @@ const NOTIFICATIONS = "https://github.com/notifications";
 /** So many pull requests fit in one confirmation of `guichet-approve`. */
 const MOST_APPROVALS = 50;
 /** So many rows of a list are shown. The others are behind a line with their number. */
-const ROWS = { failures: 6, deployments: 6, security: 6, waiting: 6, ready: 7, ci: 7, stuck: 6 };
+const ROWS = { incidents: 6, failures: 6, deployments: 6, security: 6, waiting: 6, ready: 7, ci: 7, stuck: 6 };
 /** With more to look at, guichet has just started, and not just fallen behind. */
 const FIRST_START = 100;
 /**
@@ -89,6 +89,8 @@ export function doubts(row, now) {
 export function holes(row, now) {
   const { behind = 0, total, failed = 0 } = row.waiting ?? {};
   const found = [];
+  if (row.provider_error) found.push(row.provider_error);
+  if (row.incidents?.length > 100) found.push("Only the first 100 incidents are shown.");
   if (row.app_error) {
     found.push(`guichet's GitHub App can't log in, so guichet can't look at anything new on GitHub. It failed first ${ago(row.app_failed_since, now)}, and the last reason was: ${row.app_error}.`);
   }
@@ -357,8 +359,9 @@ function proof(row, now, time, releases, others) {
 }
 
 /** "At least 1 deployment to approve, 5 waiting for you, 2 ready to merge, 3 with only CI left and 1 stuck". `link` can lead to the lists. */
-function headline({ failures, deployments, security, waiting, ready, ci, stuck, sure, blind }, link = (text) => text) {
+function headline({ incidents, failures, deployments, security, waiting, ready, ci, stuck, sure, blind }, link = (text) => text) {
   const parts = [
+    [incidents.count, incidents.count === 1 ? "incident" : "incidents", "incidents"],
     [deployments.count, `${deployments.count === 1 ? "deployment" : "deployments"} to approve`, "deployments"],
     [failures.count, `${failures.count === 1 ? "failed workflow" : "failed workflows"} on main`, "failures"],
     [security.count, `open security ${security.count === 1 ? "report" : "reports"}`, "security"],
@@ -404,6 +407,9 @@ export function view(row, now, timeZone, settings = {}) {
   const oldest = Math.min(...items.map(({ since }) => seconds(since)));
   const { waiting: deploys = [], others = 0 } = row.deploys ?? {};
   const lists = {
+    incidents: listView((row.incidents ?? []).slice(0, 100).map(it => ({
+      ...it, meta: `${it.provider} · ${it.resource} · ${it.kind} · ${ago(it.updated, now)}`,
+    })), ROWS.incidents, more),
     failures: listView((row.failures ?? []).map(({ repo, name, run, attempt, updated }) => ({
       title: name, name: repo, runId: run, attempt, updated,
       url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`,
@@ -426,7 +432,7 @@ export function view(row, now, timeZone, settings = {}) {
     ci: listView(ci.map(unreadyView), ROWS.ci, more),
     stuck: listView(stuck.map((pull) => stuckView(pull, now)), ROWS.stuck, more),
   };
-  const isEmpty = !lists.failures.count && !lists.deployments.count && !lists.security.count && !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
+  const isEmpty = !lists.incidents.count && !lists.failures.count && !lists.deployments.count && !lists.security.count && !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
   const { facts, overdue } = proof(row, now, time, releases, others);
   if (read) facts.push({ text: `guichet read the security reports of ${count(read, "repository", "repositories")} ${ago(seconds(readAt), now)}. It only looks where a notification about one came from`, bad: false });
   const open = row.inventory === undefined ? null : inventory(row.inventory, {
@@ -448,6 +454,7 @@ export function view(row, now, timeZone, settings = {}) {
     inventory: open,
     inventory_unavailable: row.inventory_unavailable,
     headline: open?.total ? `${isEmpty && sure ? "" : headline(said) + " · "}${open.total} open in public projects` : headline(said),
+    hasIncidents: Boolean(row.has_incidents),
     state: sure
       ? `Nothing missed, ${ago(row.last_check, now)}`
       : row.last_check

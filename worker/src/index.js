@@ -243,6 +243,7 @@ async function lists(env) {
     delete row.inventory;
     row.inventory_unavailable = "Open work is unavailable without a GitHub App.";
   }
+  if (!providers(env)) row.provider_error = "Check the WORK_PROVIDERS setting.";
   const { security } = row.waiting;
   if (security.length) row.advisories = await openReports(env, security);
   return row;
