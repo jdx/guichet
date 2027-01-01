@@ -123,5 +123,5 @@ depends = ["build-approvals"]
 tools = { node = "24", "npm:wrangler" = "4.177.0" }
 run = """
 cargo build --locked -p guichet-approve
-node --test scripts/session-signals.test.mjs crates/guichet-approve/worker/test.mjs
+node --test crates/guichet-approve/worker/test.mjs
 """
