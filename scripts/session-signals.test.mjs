@@ -72,3 +72,26 @@ test("a stale shared copy cannot acknowledge a newer change", () => {
   topic.comments.push({ body: "reply" });
   assert.deepEqual(collect([route], read, 30000).results[0].reasons, ["reply"]);
 });
+
+test("a dependency event cannot checkpoint a newly discovered head before its read", () => {
+  const route = { item: "example/widget#4", claim: 3, session: "two", dependency: "example/lib#5" };
+  const owner = { repo: "example/widget", number: 4, agent: "codex", type: "PullRequest", claim: 3, session: "two" };
+  const pr = { ...owner, head: "old", checks: [], read_at: new Date(2000).toISOString() };
+  const signals = { rings: [], runs: [] };
+  const read = (cmd, key) => {
+    if (cmd === "list") return [owner];
+    if (cmd === "signals") return signals;
+    if (key === route.dependency) return { state: "OPEN", read_at: new Date(10000).toISOString() };
+    return pr;
+  };
+  route.previous = collect([route], read, 2000).results[0].previous;
+  pr.head = "new";
+  signals.rings.push({ repo: owner.repo, what: "new", rung_at: 3000 },
+    { repo: "example/lib", what: "#5", rung_at: 4000 });
+  const stale = collect([route], read, 20000).results[0];
+  assert.equal(stale.error, "refresh_failed");
+  assert.equal(stale.previous.head, "old");
+  pr.read_at = new Date(23000).toISOString();
+  pr.checks.push({ ended: true, state: "FAILURE" });
+  assert.deepEqual(collect([route], read, 25000).results[0].reasons, ["failure"]);
+});

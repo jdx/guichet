@@ -45,9 +45,10 @@ export function collect(routes, read = guichet, now = Date.now()) {
     const owner = owns(current, route);
     if (!owner) continue;
     const [repo, number] = key.split("#");
-    const relevant = rings.filter(e => (e.repo === repo && (e.what === "#" + number || e.what === previous?.head)) ||
+    const relevantFor = head => rings.filter(e => (e.repo === repo && (e.what === "#" + number || e.what === head)) ||
       (dependency && e.repo + e.what === dependency) || (e.repo === release && e.what.startsWith("release:")));
-    const latest = Math.max(0, ...relevant.map(e => e.rung_at));
+    const latestFor = head => Math.max(0, ...relevantFor(head).map(e => e.rung_at));
+    const latest = latestFor(previous?.head);
     const same = previous?.route === digest([claim, session, key, dependency, release]);
     if (same && now >= previous.checked && now - previous.checked < 300000 &&
         (latest <= previous.latest || latest > now - 15000)) {
@@ -61,7 +62,7 @@ export function collect(routes, read = guichet, now = Date.now()) {
         throw Error("item changed");
       // A shared copy may still be inside the minimum interval between reads.
       // Leave this event pending if either copy predates its own signal.
-      const currentEnough = (copy, target) => relevant.every(e => {
+      const currentEnough = (copy, target) => rings.every(e => {
         if (e.repo + e.what !== target && !(e.repo === copy.repo?.toLowerCase() && e.what === copy.head))
           return true;
         return Date.parse(copy.read_at) > e.rung_at;
@@ -74,7 +75,7 @@ export function collect(routes, read = guichet, now = Date.now()) {
         if (!currentEnough(base, dependency)) throw Error("dependency refresh pending");
         if (base.state === "MERGED") state.dependency = true;
       }
-      const releases = relevant.filter(e => release && e.repo === release && /^release:\d+$/.test(e.what));
+      const releases = relevantFor(data.head).filter(e => release && e.repo === release && /^release:\d+$/.test(e.what));
       // A draft can be published after a newer release. IDs are identities, not clocks.
       const seen = new Set(same ? previous.releases : []);
       const reasons = same ? Object.keys(state).filter(k => state[k] !== previous.state[k]) : [];
@@ -82,7 +83,8 @@ export function collect(routes, read = guichet, now = Date.now()) {
       for (const e of releases.reverse()) seen.add(e.what);
       results.push({ claim, session, reasons, previous: {
         route: digest([claim, session, key, dependency, release]), head: data.head,
-        state, latest, checked: now, releases: [...seen].slice(-256),
+        state, latest: latestFor(data.head),
+        checked: now, releases: [...seen].slice(-256),
       } });
     } catch {
       results.push({ claim, session, error: "refresh_failed", reasons: [], previous });
