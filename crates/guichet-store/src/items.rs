@@ -87,31 +87,35 @@ impl Store {
         {
             jdx_err::bail!("invalid session or waiting reason")
         }
-        let mut statements = Vec::new();
-        if change.to.is_some() {
-            // Preserve the old owner's interval. No gap in the unique reservation.
-            statements.push(sql!(
-                "INSERT INTO claims(item_id,agent,session,started_at,ended_at,active_at,waiting)
-            SELECT item_id,agent,session,started_at,?4,active_at,waiting FROM claims
-            WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL",
-                change.claim,
-                by.agent,
-                by.session,
-                now.as_second()
-            ));
-        }
-        statements.push(sql!(
-            "UPDATE claims SET active_at=max(?4,coalesce(active_at,started_at)),waiting=?5,
-            id=CASE WHEN ?6 IS NULL THEN id ELSE (SELECT max(id)+1 FROM claims) END,
-            session=coalesce(?6,session),started_at=CASE WHEN ?6 IS NULL THEN started_at ELSE ?4 END
-            WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL RETURNING id",
-            change.claim,
-            by.agent,
-            by.session,
-            now.as_second(),
-            change.waiting,
-            change.to
-        ));
+        let statements =
+            if let Some(to) = &change.to {
+                // A reply can be lost. Keep a single successor and acknowledge a
+                // retry only while that successor still owns the reservation.
+                vec![
+                sql!("UPDATE claims SET ended_at=?4,handed_to=?5
+                      WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL",
+                      change.claim,by.agent,by.session,now.as_second(),to),
+                sql!("INSERT INTO claims(item_id,agent,session,started_at,previous_claim,waiting)
+                      SELECT item_id,agent,handed_to,ended_at,id,?5 FROM claims
+                      WHERE id=?1 AND agent=?2 AND session=?3 AND handed_to=?4
+                        AND NOT EXISTS (SELECT 1 FROM claims WHERE previous_claim=?1)",
+                      change.claim,by.agent,by.session,to,change.waiting),
+                sql!("SELECT c.id FROM claims p JOIN claims c ON c.previous_claim=p.id
+                      WHERE p.id=?1 AND p.agent=?2 AND p.session=?3
+                        AND c.session=?4 AND c.ended_at IS NULL",
+                      change.claim,by.agent,by.session,to)
+            ]
+            } else {
+                vec![sql!(
+                    "UPDATE claims SET active_at=max(?4,coalesce(active_at,started_at)),waiting=?5
+                       WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL RETURNING id",
+                    change.claim,
+                    by.agent,
+                    by.session,
+                    now.as_second(),
+                    change.waiting
+                )]
+            };
         Ok(self
             .db
             .batch(&statements)
@@ -460,6 +464,8 @@ mod tests {
         change.by = one;
         change.to = Some("two".into());
         assert!(ready(store.activity(&change, at(20002))).unwrap());
+        assert!(ready(store.activity(&change, at(20003))).unwrap());
+        change.to = Some("three".into());
         assert!(!ready(store.activity(&change, at(20003))).unwrap());
         let owner = ready(store.owners(at(20004))).unwrap().remove(0);
         assert_eq!(owner["session_url"], "codex://threads/two");

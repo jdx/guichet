@@ -517,6 +517,7 @@ test("two sessions don't get the same work", { skip: !url }, async (t) => {
   const next = await owner();
   assert.equal(next.waiting, "review");
   assert.equal(next.session, "three");
+  assert.equal((await guichet("one", "activity", id, "--to", "three", "--waiting", "review")).code, 0);
   assert.notEqual(next.claim, Number(id));
   assert.equal((await guichet("three", "activity", String(next.claim), "--to", "one")).code, 0);
 
