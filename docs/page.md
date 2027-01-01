@@ -15,13 +15,14 @@ claims, so they can appear again if you unarchive the repository.
 The toolbar summarizes the active view with jump links to each section, a text filter,
 and repository filter pills when a view spans multiple repositories. Long lists in Inbox
 and Ship show their first rows with a button to reveal the rest (Agents shows all active
-claims directly). The page updates itself every minute, including in background tabs so the
-browser tab favicon stays current: a red dot at the top-left marks items waiting in Inbox
-and a green dot at the top-right marks pull requests ready to ship. The page leaves open
-what you have opened. If the page is at least ten seconds old, returning to the tab or
-switching between Inbox, Ship, Agents and Settings also triggers a refresh once you stop
-scrolling or typing. You can also click the status pill in the header or press **r** to
-refresh right away.
+claims directly). A WebSocket pushes updates as soon as checks, webhooks, CLI commands or
+actions in another tab change the data, including in background tabs so the browser tab
+favicon stays current: a red dot at the top-left marks items waiting in Inbox and a green
+dot at the top-right marks pull requests ready to ship. If the socket is unavailable, the
+page falls back to refreshing every minute. The page leaves open what you have opened. If
+the page is at least ten seconds old, returning to the tab or switching between Inbox, Ship,
+Agents and Settings also triggers a refresh once you stop scrolling or typing. You can also
+click the status pill in the header or press **r** to refresh right away.
 
 Keyboard shortcuts **1**–**6** switch between all six views (Inbox, Ship, Agents, Activity,
 Sync and Settings). Across the dashboard views (Inbox, Ship, Agents and Settings), press
@@ -164,7 +165,8 @@ On **Ship**, **Agent report** marks a pull request with a report for the head an
 commits guichet last saw. **Outdated report** means either commit has changed.
 Select a row to open its [agent report](pull-requests.md#change-reports)
 and diff. The check and open thread counts come from the same copy as `guichet pr`
-and show when guichet read it. They refresh every minute while the diff is visible.
+and show when guichet read it. While the diff is visible, they refresh when webhook events
+arrive over the live connection (or every minute if it falls back to polling).
 If the newest commit changes, Ship stops refreshing and asks you to reload before
 merging. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
 a time, up to GitHub's limit of 3,000. Expand a file to read its patch, or use **Expand all** /
@@ -194,8 +196,8 @@ the bottom. The confirmation names each pull request and commit. Check all
 of them. The checks and report below it describe only the selected pull request.
 
 With [events](start.md#events), Ship can pick up a finished check, a resolved
-review thread or a closed pull request on the next scheduled run after GitHub has
-had ten seconds to catch up. The page refreshes every minute. Busy runs can take longer.
+review thread or a closed pull request after GitHub has had ten seconds to catch up,
+and pushes the update to open tabs as soon as the refresh finishes. Busy runs can take longer.
 
 **Only CI is left** has those whose reviews and findings are settled, and that become ready by
 themselves once the checks that are left pass: those that are still running, and required ones

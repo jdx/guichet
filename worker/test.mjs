@@ -14,6 +14,7 @@ import { NOW, SETTINGS, STATES } from "./examples.mjs";
 import { GitHub } from "./github.mjs";
 import { FAVICON_SVG, faviconSvg } from "./src/brand.js";
 import { render, view } from "./src/page.js";
+import { connectWs } from "./ws-client.mjs";
 
 const at = (seconds) => new Date(seconds * 1000).toISOString();
 
@@ -653,6 +654,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
     assert.equal(await get(url, "/agents", headers), 401);
     assert.equal(await get(url, "/settings", headers), 401);
     assert.equal(await get(url, "/ui/inbox", headers), 401);
+    assert.equal(await get(url, "/ui/ws", headers), 401);
     assert.equal(await get(url, "/app.js", headers), 401);
     assert.equal(await get(url, "/preview/report", headers), 401);
     assert.equal(await get(url, "/ship/example/widget/7", headers), 401);
@@ -671,6 +673,13 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   const preview = (origin, body) => fetch(signedIn + "/activity/preview", { method: "POST", headers: { origin }, body });
   assert.equal((await preview("https://example.org", "https://github.com/example/app/issues/1")).status, 403);
   assert.equal((await preview(signedIn, "https://example.org/example/app/issues/1")).status, 400);
+  // WebSocket upgrades require Cloudflare Access, same-origin and an upgrade header.
+  assert.equal((await connectWs(`${url}/ui/ws`, { origin: new URL(url).origin })).status, 401);
+  assert.equal((await connectWs(`${signedIn}/ui/ws`, { origin: "https://example.org" })).status, 403);
+  assert.equal(
+    (await fetch(`${signedIn}/ui/ws`, { headers: { origin: new URL(signedIn).origin, "sec-fetch-site": "same-origin" } })).status,
+    426,
+  );
   assert.equal(await get(signedIn, "/syntax.js"), 200);
   const favicon = await fetch(`${signedIn}/favicon.svg`);
   assert.equal(favicon.status, 200);
@@ -726,6 +735,45 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   assert.equal(claimed.work.rows[0].name, "example/widget#8");
   assert.match(claimed.work.rows[0].meta, /^claude/);
   await guichet("one", "stop", "example/widget#8");
+});
+
+test("WebSocket pushes live updates for CLI mutations and taps", { skip: !signedIn }, async (t) => {
+  const ws = await connectWs(`${signedIn}/ui/ws`, { origin: new URL(signedIn).origin });
+  assert.equal(ws.status, 101);
+  t.after(() => ws.close());
+
+  // Cloudflare WebSocket Hibernation auto-responds to ping frames.
+  ws.send("ping");
+  assert.equal(await ws.next(), "pong");
+
+  // Mutating CLI command pushes inbox invalidation immediately.
+  const start = await guichetAt(signedIn, "ws-one", "start", "https://github.com/example/widget/issues/7");
+  assert.equal(start.code, 0, start.stderr);
+  const fromStart = JSON.parse(await ws.next());
+  assert.equal(fromStart.type, "changed");
+  assert.deepEqual(fromStart.topics, ["inbox"]);
+
+  const stop = await guichetAt(signedIn, "ws-one", "stop", "https://github.com/example/widget/issues/7");
+  assert.equal(stop.code, 0, stop.stderr);
+  const fromStop = JSON.parse(await ws.next());
+  assert.deepEqual(fromStop.topics, ["inbox"]);
+
+  // Browser tap includes x-guichet-tab so the initiating tab skips a redundant fetch.
+  const tap = await fetch(`${signedIn}/undo`, {
+    method: "POST",
+    headers: {
+      origin: new URL(signedIn).origin,
+      "sec-fetch-site": "same-origin",
+      "x-guichet-tab": "tab-self-1",
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+    },
+    body: "item=999999",
+  });
+  assert.equal(tap.status, 200);
+  const fromTap = JSON.parse(await ws.next());
+  assert.deepEqual(fromTap.topics, ["inbox"]);
+  assert.equal(fromTap.source, "tab-self-1");
 });
 
 const program = findBrowser();

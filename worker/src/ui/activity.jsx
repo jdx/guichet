@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fetchActivity, markActivityRead } from "./api.js";
+import { FALLBACK_EVERY, isLiveConnected, onLiveStatus, subscribeLive } from "./live.js";
 import {
   IconAlertTriangle,
   IconBookmark,
@@ -151,7 +152,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     countAdvanced(initial?.view === "activity" ? initial.filters : filtersFromSearch(search)) > 0,
   );
   const [paused, setPaused] = useState(false);
-  const [liveStatus, setLiveStatus] = useState("Updates every minute");
+  const [liveStatus, setLiveStatus] = useState(() => (isLiveConnected() ? "Live updates" : "Updates every minute"));
   const [pending, setPending] = useState(null);
   const [savedViews, setSavedViews] = useState(loadSavedViews);
   const [viewName, setViewName] = useState("");
@@ -185,6 +186,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
   const liveRef = useRef({
     paused: false,
     pending: null,
+    pendingPush: false,
     timer: null,
     request: null,
     delay: INTERVAL,
@@ -230,7 +232,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
         setData(next);
         if (searchChanged && next.filters) setDraft({ ...emptyFilters(), ...next.filters });
         setLoading(false);
-        setLiveStatus(liveRef.current.paused ? "Updates paused" : "Updates every minute");
+        setLiveStatus(liveRef.current.paused ? "Updates paused" : isLiveConnected() ? "Live updates" : "Updates every minute");
         liveRef.current.delay = INTERVAL;
         liveRef.current.last = Date.now();
       })
@@ -306,6 +308,8 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
       }
     };
 
+    const nextInterval = () => (s.delay > INTERVAL ? s.delay : isLiveConnected() ? FALLBACK_EVERY : INTERVAL);
+
     const schedule = (ms) => {
       clearTimeout(s.timer);
       if (!s.paused && !document.hidden) s.timer = setTimeout(refresh, ms);
@@ -332,13 +336,19 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
         clearTimeout(timeout);
         if (s.request === controller) {
           s.request = null;
-          schedule(s.delay);
+          if (s.pendingPush && !s.paused && !document.hidden) {
+            s.pendingPush = false;
+            refresh();
+          } else {
+            schedule(nextInterval());
+          }
         }
       }
     };
 
     const stop = () => {
       s.pressed.clear();
+      s.pendingPush = false;
       clearTimeout(s.timer);
       s.request?.abort();
       s.request = null;
@@ -360,9 +370,30 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
       if (document.hidden) stop();
       else if (!s.paused) {
         if (s.deferred) reconcile();
-        schedule(Math.max(0, s.last + s.delay - Date.now()));
+        schedule(Math.max(0, s.last + nextInterval() - Date.now()));
       }
     };
+    const unsubLive = subscribeLive(["activity"], () => {
+      if (s.paused || document.hidden) return;
+      if (s.request) {
+        s.pendingPush = true;
+        return;
+      }
+      refresh();
+    });
+    const unsubStatus = onLiveStatus((connected) => {
+      if (s.paused || document.hidden || s.request) return;
+      if (s.delay === INTERVAL) {
+        setLiveStatus((prev) =>
+          prev === "Updates every minute" || prev === "Live updates"
+            ? connected
+              ? "Live updates"
+              : "Updates every minute"
+            : prev,
+        );
+      }
+      schedule(Math.max(0, s.last + nextInterval() - Date.now()));
+    });
 
     s.refresh = refresh;
     s.schedule = schedule;
@@ -374,10 +405,12 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     document.addEventListener("pointercancel", released, true);
     document.addEventListener("pointermove", onPointerMove, true);
     document.addEventListener("visibilitychange", onVisibility);
-    schedule(INTERVAL);
+    schedule(nextInterval());
 
     return () => {
       stop();
+      unsubLive();
+      unsubStatus();
       clearTimeout(s.release);
       s.release = undefined;
       s.refresh = null;

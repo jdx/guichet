@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { fetchShipDetail } from "./api.js";
+import { FALLBACK_EVERY, TAB_ID, isLiveConnected, onLiveStatus, subscribeLive } from "./live.js";
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -302,7 +303,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       if (!data?.pull) throw new Error("Pull request not loaded.");
       const response = await fetch(`/merge/${action}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-guichet-tab": TAB_ID },
         body: JSON.stringify({
           pull: data.name,
           id: data.pull.node_id,
@@ -342,17 +343,22 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     };
   }, [data?.pull, requestMerge]);
 
-  // Poll /ship-status while visible, stopping if the head changes.
+  // Refresh /ship-status on push updates or fallback poll while visible, stopping if the head changes.
   useEffect(() => {
     if (!data?.pull) return;
     const pullName = data.name;
     const expectedHead = data.pull.head;
     let cancelled = false;
     let nextRead = 0;
+    let lastStart = 0;
     let reading = false;
+    let pendingPush = false;
     let timer;
     let busyReads = 0;
     let lastCounts = "";
+    const PUSH_COOLDOWN = 2_000;
+
+    const baseInterval = () => (isLiveConnected() ? FALLBACK_EVERY : CHECK_INTERVAL);
 
     const showChecks = async () => {
       clearTimeout(timer);
@@ -363,7 +369,9 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         return;
       }
       reading = true;
-      let delay = CHECK_INTERVAL;
+      lastStart = Date.now();
+      let delay = baseInterval();
+      let wasBusy = false;
       try {
         const response = await fetch("/ship-status", {
           method: "POST",
@@ -375,6 +383,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         const result = await response.json();
         if (cancelled || staleRef.current) return;
         if (result.busy) {
+          wasBusy = true;
           if (++busyReads <= 3) delay = 3000;
           else {
             setChecks({ text: lastCounts + "Still waiting for updated checks and review threads…", tone: "doubt", bar: null });
@@ -399,23 +408,49 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         });
       } catch {
         if (cancelled) return;
+        delay = CHECK_INTERVAL;
         lastCounts = "";
         setChecks({ text: "Checks and review threads unavailable. Check GitHub.", tone: "doubt", bar: null });
       } finally {
         reading = false;
-        if (delay === CHECK_INTERVAL) busyReads = 0;
-        nextRead = Date.now() + delay;
-        if (!cancelled && !staleRef.current && !document.hidden) {
-          timer = setTimeout(showChecks, delay);
+        if (!wasBusy) busyReads = 0;
+        if (pendingPush && !cancelled && !staleRef.current && !document.hidden) {
+          pendingPush = false;
+          nextRead = Math.max(Date.now(), lastStart + PUSH_COOLDOWN);
+          timer = setTimeout(showChecks, Math.max(0, nextRead - Date.now()));
+        } else {
+          nextRead = Date.now() + delay;
+          if (!cancelled && !staleRef.current && !document.hidden) {
+            timer = setTimeout(showChecks, delay);
+          }
         }
       }
     };
+
+    const unsubLive = subscribeLive(["ship"], () => {
+      if (cancelled || staleRef.current || document.hidden) return;
+      if (reading) {
+        pendingPush = true;
+        return;
+      }
+      nextRead = Math.min(nextRead, lastStart + PUSH_COOLDOWN);
+      showChecks();
+    });
+    const unsubStatus = onLiveStatus((connected) => {
+      if (cancelled || staleRef.current || document.hidden || reading) return;
+      const interval = connected ? FALLBACK_EVERY : CHECK_INTERVAL;
+      nextRead = Math.min(nextRead, lastStart + interval);
+      clearTimeout(timer);
+      timer = setTimeout(showChecks, Math.max(0, nextRead - Date.now()));
+    });
 
     document.addEventListener("visibilitychange", showChecks);
     addEventListener("pageshow", showChecks);
     showChecks();
     return () => {
       cancelled = true;
+      unsubLive();
+      unsubStatus();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", showChecks);
       removeEventListener("pageshow", showChecks);

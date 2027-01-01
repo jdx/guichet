@@ -22,6 +22,7 @@ import { advisories, openReports, owners } from "./advisories.js";
 import { incident, providers } from "./providers.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
+import { LiveHub, connectLive, notifyLive, tabId } from "./live-hub.js";
 import { shipMerge } from "./merge.js";
 import { shipData, shipPage } from "./ship.js";
 import APP from "../build/app.txt";
@@ -34,6 +35,26 @@ import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 initSync({ module: wasm });
 
 const API = ["GET /agent-inbox", "POST /incident", "POST /report-revision", "POST /report", "POST /feed", "POST /feed-read", "GET /status", "GET /signals", "GET /owners", "POST /activity", "GET /jobs", "GET /list", "POST /run", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API_TOPICS = {
+  "/incident": ["inbox"],
+  "/start": ["inbox"],
+  "/stop": ["inbox"],
+  "/done": ["inbox"],
+  "/ignore": ["inbox"],
+  "/activity": ["inbox"],
+  "/compared": ["inbox"],
+  "/report": ["inbox", "ship"],
+  "/feed-read": ["activity"],
+};
+const SHIP_EVENTS = new Set([
+  "pull_request",
+  "check_run",
+  "check_suite",
+  "status",
+  "pull_request_review",
+  "pull_request_review_thread",
+  "pull_request_review_comment",
+]);
 
 const INBOX = "GET /inbox";
 
@@ -46,27 +67,47 @@ const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 const SCRIPTS = { "GET /app.js": APP, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
 const SPA_ROUTES = new Set(["GET /", "GET /ship", "GET /agents", "GET /settings"]);
 
+export { LiveHub };
+
 export default {
-  async scheduled(_controller, env) {
+  async scheduled(_controller, env, ctx) {
     // What went wrong with the check is in the database. This marks the run in
     // Cloudflare too.
     const host = new Host(env);
-    if (!host.hasUser()) return collect(host, true);
+    if (!host.hasUser()) {
+      try {
+        return await collect(host, true);
+      } finally {
+        notifyLive(env, ctx, ["inbox", "activity", "sync"]);
+      }
+    }
     try {
       if (!(await check(host, settings(env)))) throw new Error("the check failed; see the status page");
     } finally {
-      if (host.hasApp()) await collect(host, false);
+      try {
+        if (host.hasApp()) await collect(host, false);
+      } finally {
+        notifyLive(env, ctx, host.hasApp() ? ["inbox", "activity", "sync"] : ["inbox"]);
+      }
     }
   },
 
-  async queue(_batch, env) {
-    await refresh(new Host(env));
+  async queue(_batch, env, ctx) {
+    try {
+      await refresh(new Host(env));
+    } finally {
+      notifyLive(env, ctx, ["inbox", "activity", "sync", "ship"]);
+    }
   },
 
   async fetch(request, env, ctx) {
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
+      if (route === "GET /ui/ws" && (await isSignedIn(ctx))) {
+        if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
+        return connectLive(request, env);
+      }
       if (route === "GET /sync" && (await isSignedIn(ctx))) {
         return syncPage(JSON.parse(await api(new Host(env), "/sync", "", settings(env))));
       }
@@ -91,6 +132,7 @@ export default {
         const marks = form.get("marks");
         if (!marks || marks.length > 65536) return answer(400, { error: "invalid read request" });
         await api(new Host(env), "/feed-read", marks, settings(env));
+        notifyLive(env, ctx, ["activity"], tabId(request));
         if (request.headers.get("accept")?.includes("application/json")) {
           return answer(200, { ok: true });
         }
@@ -107,7 +149,13 @@ export default {
         );
         return answer(status, data);
       }
-      if (pathname.startsWith("/merge/")) return shipMerge(request, env, ctx);
+      if (pathname.startsWith("/merge/")) {
+        const response = await shipMerge(request, env, ctx);
+        if ((pathname === "/merge/now" || pathname === "/merge/auto") && response.ok) {
+          notifyLive(env, ctx, ["inbox", "ship"], tabId(request));
+        }
+        return response;
+      }
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
       if (ship && (await isSignedIn(ctx))) {
         return shipPage(ship[1], ship[2], async (name) =>
@@ -167,6 +215,7 @@ export default {
           return answer(400, { error: "the request is unreadable" });
         }
         await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, repo, pull }));
+        notifyLive(env, ctx, ["inbox"], tabId(request));
         if (request.headers.get("accept")?.includes("application/json")) {
           return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
         }
@@ -183,6 +232,7 @@ export default {
         const { delay, dispatch } = connection.routes.get(report.kind) ?? connection;
         const body = JSON.stringify({ provider: name, delay, dispatch, report });
         const accepted = JSON.parse(await api(new Host(env), "/provider-work", body, settings(env)));
+        if (accepted) notifyLive(env, ctx, ["inbox"]);
         return accepted ? answer(200, { accepted }) : answer(409, { error: "stale or conflicting report" });
       }
       if ((route === "GET /integrations/v1/history" && (await hasToken(request, env.TOKEN_SHA256))) ||
@@ -197,6 +247,7 @@ export default {
       if (API.includes(route) && (await hasToken(request, env.TOKEN_SHA256))) {
         const found = JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env)));
         if (pathname === "/feed" && !found.coverage && found.checked === null && env.FEED_REFRESH) ctx.waitUntil(env.FEED_REFRESH.send("refresh"));
+        if (Object.hasOwn(API_TOPICS, pathname)) notifyLive(env, ctx, API_TOPICS[pathname]);
         return answer(200, pathname === "/pr" ? withLink(found, env) : found);
       }
       if (route === ADVISORIES && (await hasToken(request, env.ADVISORIES_TOKEN_SHA256))) {
@@ -215,6 +266,16 @@ export default {
           // scan still sees the durable wake recorded above.
           if (wake && env.FEED_REFRESH && host.hasApp()) {
             ctx.waitUntil(env.FEED_REFRESH.send("refresh", { delaySeconds: 11 }));
+          }
+          if (host.hasWrites()) {
+            const topics = event.name === "workflow_run"
+              ? ["inbox", "activity"]
+              : event.name === "pull_request"
+                ? ["activity", "ship"]
+                : SHIP_EVENTS.has(event.name)
+                  ? ["ship"]
+                  : [];
+            if (topics.length) notifyLive(env, ctx, topics);
           }
           return new Response(null, { status: 204 });
         }

@@ -1,6 +1,7 @@
 // Browser tests for the dashboard SPA, Activity, Sync and Ship pages, where a minute takes a second.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
@@ -200,9 +201,70 @@ async function visit(t, items, size) {
     response.end(content ? Buffer.from(await new Response(content).arrayBuffer()) : undefined);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => (server.closeAllConnections(), server.close()));
+  const wsClients = new Set();
+  const wsSend = (socket, text) => {
+    const payload = Buffer.from(text, "utf8");
+    const header =
+      payload.length < 126
+        ? Buffer.from([0x81, payload.length])
+        : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
+    try {
+      socket.write(Buffer.concat([header, payload]));
+    } catch {}
+  };
+  if (size?.ws) {
+    server.on("upgrade", (req, socket) => {
+      if (req.url !== "/ui/ws" || world.wsDown) {
+        socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+        return;
+      }
+      const key = req.headers["sec-websocket-key"];
+      const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      wsClients.add(socket);
+      let buf = Buffer.alloc(0);
+      socket.on("data", (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          const opcode = buf[0] & 0x0f;
+          const masked = (buf[1] & 0x80) !== 0;
+          let len = buf[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            off = 4;
+          }
+          const maskLen = masked ? 4 : 0;
+          if (buf.length < off + maskLen + len) return;
+          const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
+          if (masked) {
+            const mask = buf.subarray(off, off + 4);
+            for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+          }
+          buf = buf.subarray(off + maskLen + len);
+          if (opcode === 1 && payload.toString("utf8") === "ping") wsSend(socket, "pong");
+          else if (opcode === 8) socket.end();
+        }
+      });
+      socket.on("close", () => wsClients.delete(socket));
+      socket.on("error", () => wsClients.delete(socket));
+    });
+  }
+  world.wsClients = wsClients;
+  world.push = (topics, source) => {
+    const frame = JSON.stringify({ type: "changed", topics, ...(source ? { source } : {}), at: Date.now() });
+    for (const socket of wsClients) wsSend(socket, frame);
+  };
+  world.dropWs = () => {
+    for (const socket of [...wsClients]) socket.destroy();
+  };
+  t.after(() => (world.dropWs(), server.closeAllConnections(), server.close()));
   world.origin = `http://127.0.0.1:${server.address().port}`;
-  world.tab = await browser.tab(world.origin, { script: FASTER, ...size });
+  world.tab = await browser.tab(world.origin, { script: size?.script ?? FASTER, ...size });
   // It would be gone after a reload.
   await world.tab.run("window.same = true");
   return world;
@@ -1292,5 +1354,55 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await world.tab.until(`document.querySelector("h1").textContent === "guichet can't show your lists"`);
     world.down = false;
     await world.tab.until(`document.querySelectorAll(".wait").length === 2`);
+  });
+
+  test("WebSocket push updates dashboard, Activity, Sync and Ship detail immediately and falls back when disconnected", async (t) => {
+    // Use real wall-clock timers (no FASTER) so a 60s poll could never fire during this test.
+    const world = await visit(t, many(2), { ws: true, script: "" });
+    const { run, until } = world.tab;
+    await until(`document.getElementById("state")?.dataset.live === "true"`);
+
+    // Push updates Inbox right away without waiting for a poll.
+    world.items = many(3);
+    world.push(["inbox"]);
+    await until(`!!document.getElementById("w3")`);
+
+    // Activity updates on push and stays quiet on unrelated topics.
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Initial", updated: at(NOW) }];
+    await run(`document.querySelector('nav a[href="/activity"]').click()`);
+    await until(`document.querySelector("#activity-results")?.textContent.includes("Initial")`);
+    world.activity = [{ repo: "example/widget", kind: "issue", number: 2, title: "Pushed issue", updated: at(NOW) }];
+    world.push(["activity"]);
+    await until(`document.querySelector("#activity-results")?.textContent.includes("Pushed issue")`);
+
+    // Sync shows Live updates and updates on sync push.
+    world.indexed = 2;
+    await run(`document.querySelector('nav a[href="/sync"]').click()`);
+    await until(`document.querySelector("#sync-status")?.textContent.includes("Live updates")`);
+    world.indexed = 5;
+    world.push(["sync"]);
+    await until(`document.querySelector("#sync-status")?.textContent.includes("3 more indexed")`);
+
+    // Ship detail refreshes checks immediately when a ship push arrives.
+    world.statusReads = 0;
+    let checkPass = 0;
+    world.checks = () => {
+      checkPass++;
+      return Response.json({ head: "abcdef123", total: 4, failed: 0, running: checkPass === 1 ? 2 : 0, open: 0, read: at(NOW) });
+    };
+    const shipTab = await browser.tab(world.origin + "/ship/example/widget/7", { script: "" });
+    await shipTab.until(`document.body.textContent.includes("2 of 4 checks finished")`);
+    await eventually(() => world.wsClients.size >= 1, "ship tab websocket connected");
+    // Wait out the 2s burst cooldown before pushing the check update.
+    await sleep(2100);
+    world.push(["ship"]);
+    await shipTab.until(`document.body.textContent.includes("4 of 4 checks finished")`);
+
+    // Dropping the WebSocket switches back to disconnected status cleanly.
+    const fallbackTab = await browser.tab(world.origin, { script: "" });
+    await fallbackTab.until(`document.getElementById("state")?.dataset.live === "true"`);
+    world.wsDown = true;
+    world.dropWs();
+    await fallbackTab.until(`document.getElementById("state")?.dataset.live === "false"`);
   });
 });
