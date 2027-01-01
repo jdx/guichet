@@ -196,21 +196,21 @@ test("what is ignored isn't counted, and is listed for Settings", () => {
   assert.equal(data(row()).ignored, null);
 });
 
-test("any listed pull request can be hidden and shown again", () => {
+test("any listed pull request can be parked and unparked", () => {
   const stuck = pull(8, { title: "A <lever>", why: ["it has a conflict"] });
   for (const group of ["ready", "ci", "stuck", "rest"]) {
     const listed = data(row({ pulls: pulls({ [group]: [stuck] }) }));
-    assert.equal(listed.hidden, null);
+    assert.equal(listed.parked, null);
     assert.equal((listed[group].rows ?? []).length, 1);
   }
-  const hidden = { ...stuck, hidden: at(NOW - 7200) };
-  const seen = data(row({ pulls: pulls({ hidden: [hidden] }) }));
+  const parked = { ...stuck, parked: at(NOW - 7200) };
+  const seen = data(row({ pulls: pulls({ parked: [parked] }) }));
   assert.equal(seen.headline, "Nothing needs you");
-  assert.equal(seen.hidden.text, "1 pull request of yours hidden");
-  assert.equal(seen.hidden.rows[0].name, "example/widget#8");
-  assert.match(seen.hidden.rows[0].meta, /it has a conflict · hidden 2 h ago/);
-  const release = data(row({ pulls: pulls({ hidden: [{ ...hidden, release: true }] }) }));
-  assert.equal(release.hidden, null);
+  assert.equal(seen.parked.text, "1 pull request of yours parked");
+  assert.equal(seen.parked.rows[0].name, "example/widget#8");
+  assert.match(seen.parked.rows[0].meta, /it has a conflict · parked 2 h ago/);
+  const release = data(row({ pulls: pulls({ parked: [{ ...parked, release: true }] }) }));
+  assert.equal(release.parked, null);
   assert.ok(release.proof.facts.some((f) => /1 release pull request of yours isn't listed/.test(f.text)));
 });
 
@@ -260,14 +260,14 @@ test("Ship labels check counts separately from readiness and leaves unknowns bla
     ci: [checked(2, 3)],
     stuck: [checked(3, 2, 1)],
     rest: [checked(4, 8), pull(5), checked(6, 0, 0, 0)],
-    hidden: [checked(7, 0, 2)],
+    parked: [checked(7, 0, 2)],
   }) }));
   assert.deepEqual(seen.ready.rows[0].check_counts, { total: 8, running: 0, failed: 0 });
   assert.deepEqual(seen.ci.rows[0].check_counts, { total: 8, running: 3, failed: 0 });
   assert.deepEqual(seen.stuck.rows[0].check_counts, { total: 8, running: 2, failed: 1 });
   assert.deepEqual(seen.rest.rows[0].check_counts, { total: 8, running: 8, failed: 0 });
   assert.equal(seen.rest.rows[1].check_counts, undefined);
-  assert.deepEqual(seen.hidden.rows[0].check_counts, { total: 8, running: 0, failed: 2 });
+  assert.deepEqual(seen.parked.rows[0].check_counts, { total: 8, running: 0, failed: 2 });
 });
 
 test("Ship marks current and outdated reports alongside stack badges", () => {

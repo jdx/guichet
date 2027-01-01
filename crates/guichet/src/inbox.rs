@@ -25,8 +25,9 @@ struct Inbox {
     unseen: Option<Fold>,
     done: Option<Fold>,
     ignored: Option<Fold>,
-    /// An older Worker doesn't have it.
-    hidden: Option<Fold>,
+    /// An older Worker doesn't have it, or calls it `hidden`.
+    #[serde(alias = "hidden")]
+    parked: Option<Fold>,
     rest: Option<Fold>,
     work: Option<Fold>,
     proof: Proof,
@@ -255,7 +256,7 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         &inbox.done,
         &inbox.unseen,
         &inbox.rest,
-        &inbox.hidden,
+        &inbox.parked,
         &inbox.work,
         &inbox.ignored,
     ];

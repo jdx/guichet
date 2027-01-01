@@ -766,10 +766,10 @@ mod tests {
         .unwrap();
         let looked = world.store.looked_at_pull(&due[0], &facts, time(90_000));
         ready(looked).unwrap();
-        ready(world.store.hide_pull("example/widget", 7, time(2000))).unwrap();
+        ready(world.store.park_pull("example/widget", 7, time(2000))).unwrap();
         let lists = |second| {
             let pulls = ready(world.store.pulls(stuck, time(second))).unwrap();
-            (pulls.stuck.len(), pulls.hidden.len())
+            (pulls.stuck.len(), pulls.parked.len())
         };
         let mut comments = vec![("someone", 1500)];
         let mut write = |by, second| {
@@ -787,8 +787,8 @@ mod tests {
             write(by, 20_000);
             assert_eq!((lists(20_200), world.waiting().len()), ((0, 1), 0), "{by}");
         }
-        // The user has read this before guichet sees it, and hides it again.
-        ready(world.store.hide_pull("example/widget", 7, time(20_600))).unwrap();
+        // The user has read this before guichet sees it, and parks it again.
+        ready(world.store.park_pull("example/widget", 7, time(20_600))).unwrap();
         write("someone", 20_500);
         assert_eq!((lists(20_700), world.waiting().len()), ((0, 1), 1));
         // A look that another one has overtaken says nothing about now.
@@ -805,7 +805,7 @@ mod tests {
         write("someone", 21_000);
         assert_eq!(world.waiting(), [("someone".into(), 21_000, Some(true))]);
         assert_eq!(lists(21_200), (1, 0));
-        // An answer doesn't hide it again.
+        // An answer doesn't park it again.
         write("me", 22_000);
         assert_eq!((lists(22_200), world.waiting().len()), ((1, 0), 0));
     }

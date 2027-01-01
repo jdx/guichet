@@ -7,7 +7,7 @@
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
 // page. It, `/feed`, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do, and
-// `/ignore` also what "Hide" does.
+// `/ignore` also what "Park" does.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
 // nothing else, and the token doesn't open it. The page and `INBOX` only show which ones are open.
 // `POST /events` is for GitHub, which signs what it sends. guichet only takes from it that a
@@ -41,8 +41,8 @@ const INBOX = "GET /inbox";
 
 const ADVISORIES = "GET /advisories";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /hide": "hide", "POST /unhide": "unhide" };
-/** The name of a pull request, as "Hide" on the page sends it. */
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark" };
+/** The name of a pull request, as "Park" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
 const SCRIPTS = { "GET /app.js": APP, "GET /sync-live.js": SYNC_LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
@@ -142,7 +142,7 @@ export default {
         const form = new URLSearchParams(await request.text());
         const [item, until, repo] = ["item", "until", "repo"].map((name) => Number(form.get(name) || NaN));
         const pull = form.get("pull");
-        const names = ["POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
+        const names = ["POST /park", "POST /unpark"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
         if (!names || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
           return answer(400, { error: "the request is unreadable" });
         }

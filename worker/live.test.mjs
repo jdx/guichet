@@ -40,13 +40,13 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], rest: [], work: [], ignored: [], unseen: [], repositories: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], parked: [], rest: [], work: [], ignored: [], unseen: [], repositories: [] };
   const currentRow = () =>
     row({
       failures: world.failures,
       waiting: waiting(world.items, { ignored: world.ignored, unseen: world.unseen, ignored_repositories: world.repositories }),
       work: world.work,
-      pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden, rest: world.rest }),
+      pulls: pulls({ ready: world.ready, stuck: world.stuck, parked: world.parked, rest: world.rest }),
     });
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
@@ -124,12 +124,12 @@ async function visit(t, items, size) {
           : new Response(null, { status: 303, headers: { location: "/" } });
       };
       if (name) {
-        const [from, to] = request.url === "/hide" ? ["stuck", "hidden"] : ["hidden", "stuck"];
-        if (request.url === "/hide" && world.ready.some((p) => p.name === name)) {
-          world.hidden = [...world.hidden, ...world.ready.filter((p) => p.name === name).map((p) => ({ ...p, hidden: at(NOW) }))];
+        const [from, to] = request.url === "/park" ? ["stuck", "parked"] : ["parked", "stuck"];
+        if (request.url === "/park" && world.ready.some((p) => p.name === name)) {
+          world.parked = [...world.parked, ...world.ready.filter((p) => p.name === name).map((p) => ({ ...p, parked: at(NOW) }))];
           world.ready = world.ready.filter((p) => p.name !== name);
         } else {
-          world[to] = [...world[to], ...world[from].filter((p) => p.name === name).map((p) => request.url === "/hide" ? { ...p, hidden: at(NOW) } : p)];
+          world[to] = [...world[to], ...world[from].filter((p) => p.name === name).map((p) => request.url === "/park" ? { ...p, parked: at(NOW) } : p)];
           world[from] = world[from].filter((p) => p.name !== name);
         }
         return reply();
@@ -701,7 +701,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('location.pathname === "/" && document.querySelectorAll(".wait").length === 3');
   });
 
-  test("Settings shows ignored repositories, hidden PRs, unseen items and coverage checks", async (t) => {
+  test("Settings shows ignored repositories, parked PRs, unseen items and coverage checks", async (t) => {
     const world = await visit(t, [item(1)]);
     world.unseen = [{ id: 9, repo_id: 6, name: "example/private#9", url: "https://github.com/example/private/issues/9", title: "Private thread", why: "private" }];
     world.stuck = [pull(4, { why: ["it has a conflict"] })];
@@ -711,23 +711,23 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Ignore repository from Inbox.
     await run(`document.querySelector('#w1 button[aria-label^="Ignore repository"]').click()`);
     await until('!document.getElementById("w1") && !!document.querySelector(".toast-undo")');
-    // Navigate to Ship and hide the stuck PR with 'h'.
+    // Navigate to Ship and park the stuck PR with 'p'.
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }))`);
     await until('!!document.getElementById("pr-example/widget#4")');
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }))`);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true }))`);
     await until('!document.getElementById("pr-example/widget#4") && !!document.querySelector(".toast-undo")');
     // Open Settings and verify every card is populated and restorable.
     await run(`document.querySelector('nav a[href="/settings"]').click()`);
     await until('location.pathname === "/settings" && !!document.querySelector("#ignored-repositories li")');
     assert.equal(await run('document.querySelectorAll("#ignored-repositories li").length'), 1);
-    assert.equal(await run('document.querySelectorAll("#hidden li").length'), 1);
+    assert.equal(await run('document.querySelectorAll("#parked li").length'), 1);
     assert.equal(await run('document.querySelectorAll("#unseen li").length'), 1);
     assert.ok(await run('document.querySelectorAll("#proof li").length > 0'));
     await run('document.querySelector("#ignored-repositories button").click()');
     await until('document.querySelectorAll("#ignored-repositories li").length === 0');
-    await run('document.querySelector("#hidden button").click()');
-    await until('document.querySelectorAll("#hidden li").length === 0');
+    await run('document.querySelector("#parked button").click()');
+    await until('document.querySelectorAll("#parked li").length === 0');
     await run('document.querySelector("#unseen button").click()');
     await until('document.querySelectorAll("#unseen li").length === 0 && document.querySelectorAll("#ignored li").length === 1');
   });
@@ -792,20 +792,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('location.pathname === "/sync"');
   });
 
-  test("Ship Hide brightens on hover and keyboard selection on desktop", async (t) => {
+  test("Ship Park brightens on hover and keyboard selection on desktop", async (t) => {
     const world = await visit(t, [], { width: 1280, height: 800 });
     const { run, until, point } = world.tab;
     world.ready = [pull(1)];
     await run('location.hash = "ship"');
-    await until('!!document.querySelector("#ship .hide-btn")');
-    await until('Number(getComputedStyle(document.querySelector("#ship .hide-btn")).opacity) < 0.6');
+    await until('!!document.querySelector("#ship .park-btn")');
+    await until('Number(getComputedStyle(document.querySelector("#ship .park-btn")).opacity) < 0.6');
     const box = await run('document.querySelector("#ship .row").getBoundingClientRect().toJSON()');
     await point(box.left + 20, box.top + 10);
-    await until('getComputedStyle(document.querySelector("#ship .hide-btn")).opacity === "1"');
+    await until('getComputedStyle(document.querySelector("#ship .park-btn")).opacity === "1"');
     await point(0, 0);
-    await until('Number(getComputedStyle(document.querySelector("#ship .hide-btn")).opacity) < 0.6');
+    await until('Number(getComputedStyle(document.querySelector("#ship .park-btn")).opacity) < 0.6');
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
-    await until('getComputedStyle(document.querySelector("#ship .hide-btn")).opacity === "1"');
+    await until('getComputedStyle(document.querySelector("#ship .park-btn")).opacity === "1"');
   });
 
   test("an update keeps what is open and where the user is", async (t) => {

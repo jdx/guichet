@@ -5,7 +5,7 @@ use crate::budget::Lookups;
 use crate::deploys::{Asked, Site};
 use crate::pulls::Settings;
 use crate::{approval, catch, copy, deploys, event, look, pulls, topic, work};
-use guichet_core::{Hidden, HideRequest, IgnoreRequest, Outcome, PullAnswer};
+use guichet_core::{IgnoreRequest, Outcome, ParkRequest, Parked, PullAnswer};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
@@ -302,20 +302,37 @@ enum Tap {
         repo: i64,
     },
     /// `pull` is a name such as `example/widget#7`.
-    Hide {
+    Park {
         pull: String,
     },
-    Unhide {
+    Unpark {
         pull: String,
     },
 }
 
-/// What `/ignore` takes. `guichet hide` uses that address too, so that a proxy that only lets known
-/// addresses through needs no change.
+/// Legacy request from older `guichet hide` CLI binaries.
+#[derive(Deserialize)]
+struct LegacyHideRequest {
+    hide: String,
+    undo: bool,
+}
+
+/// Legacy response shape for older `guichet hide` CLI binaries.
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+enum LegacyHidden {
+    Hidden { name: String },
+    NotHidden { name: String },
+    Unknown,
+}
+
+/// What `/ignore` takes. `guichet park` (and legacy `guichet hide`) uses that address too, so that
+/// a proxy that only lets known addresses through needs no change.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Quiet {
-    Hide(HideRequest),
+    Park(ParkRequest),
+    LegacyHide(LegacyHideRequest),
     Ignore(IgnoreRequest),
 }
 
@@ -336,8 +353,8 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
             Tap::Unignore { item } => store.unignore(item, clock()).await?,
             Tap::IgnoreRepository { repo } => store.ignore_repository(repo, true).await?,
             Tap::UnignoreRepository { repo } => store.ignore_repository(repo, false).await?,
-            Tap::Hide { pull } => hide(&host, &store, pull, false).await?,
-            Tap::Unhide { pull } => hide(&host, &store, pull, true).await?,
+            Tap::Park { pull } => park(&host, &store, pull, false).await?,
+            Tap::Unpark { pull } => park(&host, &store, pull, true).await?,
         }
         Ok(())
     };
@@ -346,10 +363,10 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
 
 /// The repository may have a new name since the page was loaded, or the pull request may be a draft
 /// now. Then this asks GitHub.
-async fn hide(host: &Host, store: &Store, pull: String, undo: bool) -> Result<()> {
+async fn park(host: &Host, store: &Store, pull: String, undo: bool) -> Result<()> {
     let github = Login::app(host).unwrap_or_else(|| Login::user(host));
-    let ask = HideRequest { hide: pull, undo };
-    if work::hide(&github, store, &ask, clock()).await? == Hidden::Unknown {
+    let ask = ParkRequest { park: pull, undo };
+    if work::park(&github, store, &ask, clock()).await? == Parked::Unknown {
         bail!("guichet doesn't know this as an open pull request of yours");
     }
     Ok(())
@@ -479,7 +496,19 @@ pub async fn api(
             "/stop" => json(&work::stop(&github, &store, &request(&body)?, clock()).await?),
             "/done" => json(&work::done(&github, &store, &request(&body)?, clock()).await?),
             "/ignore" => match request(&body)? {
-                Quiet::Hide(ask) => json(&work::hide(&github, &store, &ask, clock()).await?),
+                Quiet::Park(ask) => json(&work::park(&github, &store, &ask, clock()).await?),
+                Quiet::LegacyHide(ask) => {
+                    let ask = ParkRequest {
+                        park: ask.hide,
+                        undo: ask.undo,
+                    };
+                    let answer = match work::park(&github, &store, &ask, clock()).await? {
+                        Parked::Parked { name } => LegacyHidden::Hidden { name },
+                        Parked::NotParked { name } => LegacyHidden::NotHidden { name },
+                        Parked::Unknown => LegacyHidden::Unknown,
+                    };
+                    json(&answer)
+                }
                 Quiet::Ignore(ask) => json(&work::ignore(&github, &store, &ask, clock()).await?),
             },
             _ => bail!("there is no {path}"),

@@ -22,7 +22,7 @@ also click the status pill in the header or press **r** to refresh right away.
 
 Keyboard shortcuts work across the dashboard views (Inbox, Ship, Agents and Settings):
 **j** / **k** to move between rows, **Enter** to open the selected row, **d** (Done) and
-**i** (Ignore) in Inbox, **h** (Hide) in Ship, **/** to focus the filter, **Esc** to clear
+**i** (Ignore) in Inbox, **p** (Park) in Ship, **/** to focus the filter, **Esc** to clear
 filters or selection, **r** to refresh, and **1**–**6** to switch views (with **4** and **5**
 opening Activity and Sync).
 
@@ -85,7 +85,7 @@ as it has.
 
 **Ignore** is for what you never want to hear about again: it stays off this list whoever
 writes there, also if they mention you. What you ignore is listed under **Settings**
-(`/settings`), where you can stop ignoring it. Your own pull requests stay in their lists, unless you [hide](#your-pull-requests) them. The command
+(`/settings`), where you can stop ignoring it. Your own pull requests stay in their lists, unless you [park](#your-pull-requests) them. The command
 also works for what isn't on the page:
 
 ```bash
@@ -186,20 +186,20 @@ know. With a failed check, a conflict or an open finding, it is treated like any
 [sends events](start.md#events), guichet looks again within about two minutes of auto-merge being turned
 on or off, and otherwise at the next look, which can take half an hour.
 
-**Hide** moves any of your listed pull requests to the hidden list, even one that is ready to
+**Park** moves any of your listed pull requests to the parked list, even one that is ready to
 merge or has auto-merge on. It stays there through new commits, check results, conflicts and
 bot reviews, even when it becomes ready to merge.
 
 - **Whoever writes there waits for you as usual.** When guichet sees a new unanswered comment,
   reply or review from another person, it puts the pull request back in its current list.
-- **Nothing is hidden without a count.** Hidden pull requests are listed under **Settings** (`/settings`),
-  with the reasons and **Show again**. In `guichet inbox --json`, that is `hidden`.
+- **Nothing is parked without a count.** Parked pull requests are listed under **Settings** (`/settings`),
+  with the reasons and **Unpark**. In `guichet inbox --json`, that is `parked`.
 
 The command does the same:
 
 ```bash
-guichet hide https://github.com/example/widget/pull/7
-guichet hide --undo https://github.com/example/widget/pull/7
+guichet park https://github.com/example/widget/pull/7
+guichet park --undo https://github.com/example/widget/pull/7
 ```
 
 In `guichet inbox --json`, each of your pull requests has `auto_merge`: `true`, `false`, or `null` if guichet

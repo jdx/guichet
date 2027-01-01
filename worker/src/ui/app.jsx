@@ -38,7 +38,7 @@ function viewFromLocation() {
   if (fragment) {
     if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return "ship";
     if (/^(agents|work|claim-.+)$/.test(fragment)) return "agents";
-    if (/^(settings|done|ignored|ignored-repositories|hidden|unseen|proof)$/.test(fragment)) return "settings";
+    if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return "settings";
     if (/^(inbox|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return "inbox";
   }
   if (path === "/ship") return "ship";
@@ -543,13 +543,13 @@ function App({ initial }) {
     );
   }, [mutate]);
 
-  const onHide = useCallback((pull) => {
+  const onPark = useCallback((pull) => {
     mutate(
-      "/hide",
+      "/park",
       { pull: pull.name },
       {
-        message: `Hidden — ${pull.title}`,
-        undo: () => mutate("/unhide", { pull: pull.name }, { message: `Shown again — ${pull.title}` }),
+        message: `Parked — ${pull.title}`,
+        undo: () => mutate("/unpark", { pull: pull.name }, { message: `Unparked — ${pull.title}` }),
       },
       `pr-${pull.name}`,
     );
@@ -567,8 +567,8 @@ function App({ initial }) {
     mutate("/unignore-repository", { repo: entry.repo_id }, { message: `Stopped ignoring — ${entry.repo}` });
   }, [mutate]);
 
-  const onUnhide = useCallback((pull) => {
-    mutate("/unhide", { pull: pull.name }, { message: `Shown again — ${pull.title}` });
+  const onUnpark = useCallback((pull) => {
+    mutate("/unpark", { pull: pull.name }, { message: `Unparked — ${pull.title}` });
   }, [mutate]);
 
   const q = query.trim().toLowerCase();
@@ -755,16 +755,16 @@ function App({ initial }) {
         const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
         setSelectedKey(next?.key ?? null, next?.url ?? null);
         onIgnore(current.item);
-      } else if (key === "h" && !event.repeat && current?.type === "ship" && !pendingKeys.has(current.key)) {
+      } else if (key === "p" && !event.repeat && current?.type === "ship" && !pendingKeys.has(current.key)) {
         event.preventDefault();
         const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
         setSelectedKey(next?.key ?? null, next?.url ?? null);
-        onHide(current.item);
+        onPark(current.item);
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [navigate, onDone, onHide, onIgnore, pendingKeys, query, runUpdate, selectedKey, selectedRepo, view, visibleItems]);
+  }, [navigate, onDone, onIgnore, onPark, pendingKeys, query, runUpdate, selectedKey, selectedRepo, view, visibleItems]);
 
   const jumpToSection = useCallback((id) => {
     if (id === "rest") setRestOpen(true);
@@ -931,7 +931,7 @@ function App({ initial }) {
                         selected={selectedKey === key}
                         stackPos={readyStacks[i]}
                         busy={pendingKeys.has(key)}
-                        onHide={onHide}
+                        onPark={onPark}
                       />
                     );
                   }}
@@ -956,7 +956,7 @@ function App({ initial }) {
                         selected={selectedKey === key}
                         stackPos={ciStacks[i]}
                         busy={pendingKeys.has(key)}
-                        onHide={onHide}
+                        onPark={onPark}
                       />
                     );
                   }}
@@ -982,7 +982,7 @@ function App({ initial }) {
                         selected={selectedKey === key}
                         stackPos={stuckStacks[i]}
                         busy={pendingKeys.has(key)}
-                        onHide={onHide}
+                        onPark={onPark}
                       />
                     );
                   }}
@@ -1011,7 +1011,7 @@ function App({ initial }) {
                           selected={selectedKey === key}
                           stackPos={restStacks[i]}
                           busy={pendingKeys.has(key)}
-                          onHide={onHide}
+                          onPark={onPark}
                         />
                       );
                     })}
@@ -1058,7 +1058,7 @@ function App({ initial }) {
             onUndoDone={onUndoDone}
             onUnignore={onUnignore}
             onUnignoreRepo={onUnignoreRepo}
-            onUnhide={onUnhide}
+            onUnpark={onUnpark}
             onIgnoreUnseen={onIgnore}
             onIgnoreRepo={onIgnoreRepo}
           />
@@ -1075,7 +1075,7 @@ function App({ initial }) {
               <span><kbd>I</kbd> Ignore</span>
             </>
           )}
-          {view === "ship" && <span><kbd>H</kbd> Hide</span>}
+          {view === "ship" && <span><kbd>P</kbd> Park</span>}
           <span><kbd>/</kbd> Filter</span>
           <span><kbd>R</kbd> Refresh</span>
           <span><kbd>1</kbd>–<kbd>6</kbd> Views</span>

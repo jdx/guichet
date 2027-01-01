@@ -8,8 +8,8 @@ use crate::topic;
 use crate::wait::{self, Asked, BUSY_PAUSE, Ended, Until, World};
 use crate::watch::{self, Again, Reason, Start, Watched};
 use guichet_core::{
-    Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, Hidden, HideRequest,
-    IgnoreRequest, Ignored, InProgress, Link, PullAnswer, PullCopy, ReadAnswer, ReadRequest,
+    Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest,
+    Ignored, InProgress, Link, ParkRequest, Parked, PullAnswer, PullCopy, ReadAnswer, ReadRequest,
     StartRequest, Started, Status, StopRequest, Stopped, TopicAnswer, TopicCopy, TopicRequest,
     Worker, ago,
 };
@@ -36,10 +36,10 @@ pub struct Cli {
 enum Commands {
     Done(MarkDone),
     Feed(ShowFeed),
-    Hide(HidePull),
     Ignore(IgnoreItem),
     Inbox(ShowInbox),
     List(List),
+    Park(ParkPull),
     Pr(ShowPull),
     Read(ShowTopic),
     Report(SendReport),
@@ -93,15 +93,15 @@ struct MarkDone {
     undo: bool,
 }
 
-/// Hide one of your own pull requests until another person writes there
+/// Park one of your own pull requests until another person writes there
 ///
-/// It stays hidden even when ready to merge. Whoever writes there still waits for you.
+/// It stays parked even when ready to merge. Whoever writes there still waits for you.
 /// Agents: only do this when the user says so. Nothing on GitHub is changed.
 #[derive(Debug, usage_rs::Args)]
-struct HidePull {
+struct ParkPull {
     /// A link to it, or `owner/repository#7`
     link: String,
-    /// Show it again
+    /// Unpark it
     #[usage(long)]
     undo: bool,
 }
@@ -424,10 +424,10 @@ pub fn run() -> Result<()> {
     match Cli::parse().command {
         Commands::Done(args) => done(args),
         Commands::Feed(args) => show_feed(args),
-        Commands::Hide(args) => hide(args),
         Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
         Commands::List(_) => list(),
+        Commands::Park(args) => park(args),
         Commands::Pr(args) => show_pull(args),
         Commands::Read(args) => show_topic(args),
         Commands::Report(args) => {
@@ -893,21 +893,21 @@ fn done(args: MarkDone) -> Result<()> {
     Ok(())
 }
 
-fn hide(args: HidePull) -> Result<()> {
-    let request = HideRequest {
-        hide: link(args.link)?,
+fn park(args: ParkPull) -> Result<()> {
+    let request = ParkRequest {
+        park: link(args.link)?,
         undo: args.undo,
     };
     match client()?.post("ignore", &request)? {
-        Hidden::Hidden { name } => {
-            println!("Hidden: {name} stays hidden until another person writes there.");
+        Parked::Parked { name } => {
+            println!("Parked: {name} stays parked until another person writes there.");
             println!("Use --undo to take that back.");
         }
-        Hidden::NotHidden { name } => println!("{name} isn't hidden."),
-        Hidden::Unknown => bail!(
+        Parked::NotParked { name } => println!("{name} isn't parked."),
+        Parked::Unknown => bail!(
             "guichet doesn't know {:?} as an open pull request of yours. It can't see private \
              ones, leaves out drafts, and needs some minutes for a new one",
-            request.hide
+            request.park
         ),
     }
     Ok(())

@@ -4,9 +4,9 @@ import {
   IconCheckCircle,
   IconClock,
   IconExternal,
-  IconEye,
   IconEyeOff,
   IconGitHub,
+  IconParking,
   IconShieldAlert,
   IconUndo,
 } from "./icons.jsx";
@@ -14,11 +14,11 @@ import { repoOf } from "./api.js";
 
 const num = (n) => Number(n ?? 0).toLocaleString("en");
 
-export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRepo, onUnhide, onIgnoreUnseen, onIgnoreRepo }) {
+export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRepo, onUnpark, onIgnoreUnseen, onIgnoreRepo }) {
   const doneRows = data.done?.rows ?? [];
   const ignoredRows = data.ignored?.rows ?? [];
   const ignoredRepos = data.ignored_repositories ?? [];
-  const hiddenRows = data.hidden?.rows ?? [];
+  const parkedRows = data.parked?.rows ?? [];
   const unseenRows = data.unseen?.rows ?? [];
   const facts = data.proof?.facts ?? [];
   const overdue = Boolean(data.proof?.overdue);
@@ -138,20 +138,20 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
         )}
       </section>
 
-      <section class="settings-card" id="hidden">
+      <section class="settings-card" id="parked">
         <div class="settings-head">
           <h2>
-            <IconEyeOff size={15} />
-            <span>Hidden pull requests</span>
-            {hiddenRows.length > 0 && <span class="count">{num(hiddenRows.length)}</span>}
+            <IconParking size={15} />
+            <span>Parked pull requests</span>
+            {parkedRows.length > 0 && <span class="count">{num(parkedRows.length)}</span>}
           </h2>
           <p class="note">
-            {data.hidden?.note ?? "Hidden pull requests stay off Ship until another person writes there."}
+            {data.parked?.note ?? "Parked pull requests stay off Ship until another person writes there."}
           </p>
         </div>
-        {hiddenRows.length > 0 ? (
+        {parkedRows.length > 0 ? (
           <ul class="settings-list">
-            {hiddenRows.map((pull) => (
+            {parkedRows.map((pull) => (
               <li key={pull.name} class="row settings-row">
                 <a class="title" href={`/ship/${pull.name.replace("#", "/")}`}>
                   {pull.title}
@@ -162,11 +162,11 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
                     type="button"
                     class="btn"
                     disabled={busy}
-                    aria-label={`Show again: ${pull.title}`}
-                    onClick={() => onUnhide(pull)}
+                    aria-label={`Unpark: ${pull.title}`}
+                    onClick={() => onUnpark(pull)}
                   >
-                    <IconEye size={14} />
-                    <span>Show again</span>
+                    <IconUndo size={14} />
+                    <span>Unpark</span>
                   </button>
                   <a
                     class="icon-btn github"
@@ -182,7 +182,7 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
             ))}
           </ul>
         ) : (
-          <p class="settings-empty">No hidden pull requests.</p>
+          <p class="settings-empty">No parked pull requests.</p>
         )}
       </section>
 
