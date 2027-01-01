@@ -535,6 +535,7 @@ pub async fn run(
     site: &Asked<impl Site>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
+    let started = clock();
     let mut repos = Vec::new();
     let mut error = None;
     if let Some(address) = site.site.address() {
@@ -547,8 +548,9 @@ pub async fn run(
             Err(why) => error = Some(why.as_str()),
         }
     }
-    store.release_waiting(&repos, error, clock()).await?;
-    let due = store.due_deploys(clock(), MOST_REPOS).await?;
+    let due = store
+        .release_waiting(&repos, error, started, clock(), MOST_REPOS)
+        .await?;
     if due.is_empty() {
         return Ok(());
     }

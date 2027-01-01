@@ -6,3 +6,4 @@ ALTER TABLE deploys ADD COLUMN check_active INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE deploys ADD COLUMN site_signal TEXT;
 -- The site can fail before we know which repositories to check.
 ALTER TABLE app_login ADD COLUMN site_error TEXT;
+ALTER TABLE app_login ADD COLUMN site_checked INTEGER;
