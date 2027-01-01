@@ -671,7 +671,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("Enter follows the selected match and triage hotkeys show Undo toasts", async (t) => {
-    const world = await visit(t, many(3));
+    const world = await visit(t, many(3), { script: "" });
     const { run, until } = world.tab;
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
@@ -681,6 +681,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
       search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
     assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
+    // Held 'd' key (repeat: true) does not dismiss multiple rows.
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "d", repeat: true, bubbles: true }))`);
+    assert.equal(await run('!!document.getElementById("w2")'), true);
     // Press 'd' to mark w2 done, then Undo from the floating toast.
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true }))`);
     await until('!document.getElementById("w2") && !!document.querySelector(".toast-undo")');
@@ -881,12 +884,16 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { run, until } = world.tab;
     const press = (id) => run(`document.querySelector("#w${id} button").click()`);
     await Promise.all([press(2), press(3)]);
-    await until(`!document.getElementById("w2") && !document.getElementById("w3")`);
-    assert.equal(await run(`document.querySelector("#headline").textContent`), "8 waiting");
-    assert.equal(await run("window.same"), true);
-    // Undo the latest tap from the toast.
-    await run(`document.querySelector(".toast-undo").click()`);
+    await until(`!document.getElementById("w2") && !document.getElementById("w3") && (() => {
+      const btn = document.querySelector(".toast-undo");
+      if (!btn) return false;
+      window.beforeUndo = document.querySelector("#headline").textContent;
+      btn.click();
+      return true;
+    })()`);
+    assert.equal(await run("window.beforeUndo"), "8 waiting");
     await until(`!!document.getElementById("w3")`);
+    assert.equal(await run("window.same"), true);
     assert.equal(await run(`document.querySelector("#headline").textContent`), "9 waiting");
     // Undo the other one from Settings.
     await run(`document.querySelector('nav a[href="/settings"]').click()`);

@@ -13,17 +13,18 @@ refreshes the app’s repository list every ten minutes. It keeps saved notifica
 claims, so they can appear again if you unarchive the repository.
 
 The toolbar summarizes the active view with jump links to each section, a text filter,
-and repository filter pills when a view spans multiple repositories. A long list
-shows its first rows, and a button to reveal the rest. The page updates itself
-every minute and leaves open what you have opened. If the page is at least ten
-seconds old, returning to the tab or switching between Inbox, Ship, Agents and Settings
-also triggers a refresh once you stop scrolling or typing. You can also click the status
-pill in the header or press **r** to refresh right away.
+and repository filter pills when a view spans multiple repositories. Long lists in Inbox
+and Ship show their first rows with a button to reveal the rest (Agents shows all active
+claims directly). The page updates itself every minute and leaves open what you have opened.
+If the page is at least ten seconds old, returning to the tab or switching between Inbox,
+Ship, Agents and Settings also triggers a refresh once you stop scrolling or typing. You can
+also click the status pill in the header or press **r** to refresh right away.
 
-Keyboard shortcuts work across the dashboard: **j** / **k** to move between rows, **Enter**
-to open the selected row, **d** (Done) and **i** (Ignore) in Inbox, **h** (Hide) in Ship,
-**/** to focus the filter, **Esc** to clear filters or selection, **r** to refresh, and
-**1**–**6** to switch views.
+Keyboard shortcuts work across the dashboard views (Inbox, Ship, Agents and Settings):
+**j** / **k** to move between rows, **Enter** to open the selected row, **d** (Done) and
+**i** (Ignore) in Inbox, **h** (Hide) in Ship, **/** to focus the filter, **Esc** to clear
+filters or selection, **r** to refresh, and **1**–**6** to switch views (with **4** and **5**
+opening Activity and Sync).
 
 If guichet can't be sure that everything is there, a yellow box says what may be missing,
 and the headline says "At least". That is also where it says if

@@ -81,8 +81,8 @@ nav a[aria-current] .nav-count { color: var(--act); background: color-mix(in srg
 .repo-pills { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.25rem; }
 .pill { display: inline-flex; align-items: center; gap: .38rem; font: inherit; font-size: .84rem; font-weight: 500; color: var(--soft); background: var(--page); border: 1px solid var(--line); border-radius: 99px; padding: .24rem .68rem; cursor: pointer; transition: all .12s ease; }
 .pill span { font-size: .78rem; opacity: .75; font-variant-numeric: tabular-nums; }
-.pill:hover { color: var(--ink); border-color: color-mix(in srgb, var(--act) 50%, var(--line)); background: var(--raised); }
-.pill.active { color: var(--act-ink); background: var(--act); border-color: var(--act); font-weight: 560; }
+.pill:hover, button.pill:hover:enabled { color: var(--ink); border-color: color-mix(in srgb, var(--act) 50%, var(--line)); background: var(--raised); }
+.pill.active, button.pill.active:hover:enabled { color: var(--act-ink); background: var(--act); border-color: var(--act); font-weight: 560; }
 .pill.active span { opacity: .9; }
 
 /* Typography & Sections */
@@ -185,9 +185,9 @@ button:disabled { opacity: .6; cursor: default; }
 .toast.error { background: light-dark(#7f1d1d, #4c1717); }
 .toast-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast-undo { background: rgb(255 255 255 / 14%); border-color: rgb(255 255 255 / 22%); color: #ffffff; padding: .3rem .65rem; font-size: .84rem; }
-.toast-undo:hover { background: rgb(255 255 255 / 24%); border-color: rgb(255 255 255 / 35%); color: #ffffff; }
+.toast-undo:hover, button.toast-undo:hover:enabled { background: rgb(255 255 255 / 24%); border-color: rgb(255 255 255 / 35%); color: #ffffff; }
 .toast-close { color: rgb(255 255 255 / 70%); width: 1.8rem; height: 1.8rem; }
-.toast-close:hover { color: #ffffff; background: rgb(255 255 255 / 14%); border-color: transparent; }
+.toast-close:hover, button.toast-close:hover:enabled { color: #ffffff; background: rgb(255 255 255 / 14%); border-color: transparent; }
 
 /* Keyboard Shortcut Footer */
 .keys-footer { display: flex; flex-wrap: wrap; gap: .8rem 1.25rem; padding: 1.75rem .5rem 0; font-size: .8rem; color: var(--soft); opacity: .82; }

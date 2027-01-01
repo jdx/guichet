@@ -87,17 +87,41 @@ function countRepos(items) {
   return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+function findFoldForKey(data, key) {
+  if (!data || !key) return null;
+  const check = (id, rows, initialCount, keyOf) => {
+    const idx = (rows ?? []).findIndex((r) => keyOf(r) === key);
+    if (idx < 0) return null;
+    return rows.length > initialCount + 2 && idx >= initialCount ? id : "visible";
+  };
+  return (
+    check("deployments", data.deployments?.rows, 6, (it) => `run-${it.run.split("/").pop()}-${encodeURIComponent(it.environment)}`) ??
+    check("failures", data.failures?.rows, 6, (it) => `failure-${it.runId}`) ??
+    check("security", data.security?.rows, 6, (it) => `report-${it.url.split("/").pop()}`) ??
+    check("waiting", data.waiting?.rows, 6, (it) => `w${it.id}`) ??
+    check("ready", data.ready?.rows, 7, (it) => `pr-${it.name}`) ??
+    check("ci", data.ci?.rows, 7, (it) => `pr-${it.name}`) ??
+    check("stuck", data.stuck?.rows, 6, (it) => `pr-${it.name}`) ??
+    ((data.rest?.rows ?? []).some((it) => `pr-${it.name}` === key) ? "rest" : null)
+  );
+}
+
 function App({ initial }) {
   const [data, setData] = useState(initial);
+  const dataRef = useRef(initial);
+  dataRef.current = data;
   const [view, setView] = useState(viewFromLocation);
   const [query, setQuery] = useState("");
   const [selectedRepo, setSelectedRepo] = useState("");
   const [selectedKey, setSelectedKeyState] = useState(null);
   const selectedKeyRef = useRef(null);
-  const setSelectedKey = useCallback((next) => {
+  const selectedUrlRef = useRef(null);
+  const setSelectedKey = useCallback((next, url = null) => {
     selectedKeyRef.current = next;
+    if (url !== undefined) selectedUrlRef.current = url;
     setSelectedKeyState(next);
   }, []);
+  const pendingBookmarkRef = useRef(null);
   const [expandedFolds, setExpandedFolds] = useState(() => ({}));
   const [restOpen, setRestOpen] = useState(false);
   const [stale, setStale] = useState(false);
@@ -115,6 +139,7 @@ function App({ initial }) {
     requested: Date.now(),
     refreshing: false,
     pendingReturn: false,
+    pendingForce: false,
     touched: 0,
     started: 0,
     tapping: 0,
@@ -123,31 +148,65 @@ function App({ initial }) {
     aging: null,
   });
 
-  /** Capture a visible row (hovered, focused, or first in viewport) to anchor scroll across updates. */
-  const captureAnchor = useCallback(() => {
-    const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
+  /**
+   * Capture visible rows (preferring hovered or focused row, then visible rows, then #headline)
+   * with fallbacks in case the primary anchored row disappears on refresh.
+   * When `allowAtTop` is false and the user is at scrollY === 0, skip anchoring so a newly
+   * appearing banner like #old isn't pushed above the viewport.
+   */
+  const captureAnchor = useCallback((allowAtTop = true) => {
+    if (!allowAtTop && scrollY === 0) {
+      anchorRef.current = null;
+      return;
+    }
+    const candidates = [];
+    const push = (el) => {
+      if (!el?.id || candidates.some((c) => c.id === el.id)) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) candidates.push({ id: el.id, top: rect.top });
+    };
     const hovered = document.querySelector(".row[id]:hover");
-    let target = hovered ?? active;
-    if (!target) {
-      for (const el of document.querySelectorAll(".row[id], #headline")) {
-        const rect = el.getBoundingClientRect();
-        if (rect.bottom > 0 && rect.top < innerHeight) {
-          target = el;
-          break;
-        }
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
+    if (hovered) push(hovered);
+    if (active) push(active);
+    for (const el of document.querySelectorAll(".row[id]")) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > 0 && rect.top < innerHeight) {
+        push(el);
+        if (candidates.length >= 6) break;
       }
     }
-    anchorRef.current = target ? { id: target.id, top: target.getBoundingClientRect().top } : null;
+    const headline = document.getElementById("headline");
+    if (headline) {
+      const rect = headline.getBoundingClientRect();
+      if (rect.bottom > 0 && rect.top < innerHeight) push(headline);
+    }
+    anchorRef.current = candidates.length ? candidates : null;
+  }, []);
+
+  /** Keep a focused row rendered if an incoming snapshot would push it behind a collapsed fold. */
+  const keepFocusedRowVisible = useCallback((nextData) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
+    if (!active?.id) return;
+    const fold = findFoldForKey(nextData, active.id);
+    if (fold === "rest") setRestOpen(true);
+    else if (fold && fold !== "visible") setExpandedFolds((prev) => (prev[fold] ? prev : { ...prev, [fold]: true }));
   }, []);
 
   useLayoutEffect(() => {
-    const anchor = anchorRef.current;
-    if (anchor) {
+    const candidates = anchorRef.current;
+    if (candidates) {
       anchorRef.current = null;
-      const el = document.getElementById(anchor.id);
-      if (el) {
-        const delta = el.getBoundingClientRect().top - anchor.top;
-        if (Math.abs(delta) >= 0.5) scrollBy(0, delta);
+      for (const candidate of candidates) {
+        const el = document.getElementById(candidate.id);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.height > 0) {
+            const delta = rect.top - candidate.top;
+            if (Math.abs(delta) >= 0.5) scrollBy(0, delta);
+            break;
+          }
+        }
       }
     }
     const nextFocus = focusAfterRef.current;
@@ -172,7 +231,7 @@ function App({ initial }) {
     clearTimeout(toastTimerRef.current);
     setToast(next);
     if (next) {
-      toastTimerRef.current = setTimeout(() => setToast(null), 8000);
+      toastTimerRef.current = setTimeout(() => setToast(null), 12_000);
     }
   }, []);
 
@@ -190,7 +249,11 @@ function App({ initial }) {
 
   const runUpdate = useCallback(async (force = false) => {
     const s = syncRef.current;
-    if (!force && (document.hidden || s.tapping || s.refreshing)) return;
+    if (s.tapping) {
+      if (force) s.pendingForce = true;
+      return;
+    }
+    if (!force && (document.hidden || s.refreshing)) return;
     if (force && s.refreshing) return;
     if (!force) {
       const wait = s.touched + UNTOUCHED - Date.now();
@@ -214,7 +277,8 @@ function App({ initial }) {
           return;
         }
       }
-      captureAnchor();
+      captureAnchor(true);
+      keepFocusedRowVisible(next);
       setData(next);
       setStale(false);
       setOutdated(false);
@@ -230,13 +294,16 @@ function App({ initial }) {
           return;
         }
       }
-      captureAnchor();
+      captureAnchor(false);
       setOutdated(true);
     } finally {
       s.refreshing = false;
       setRefreshing(false);
       if (nextDelay !== EVERY) {
         scheduleUpdate(nextDelay, () => runUpdate(false));
+      } else if (s.pendingForce && !s.tapping) {
+        s.pendingForce = false;
+        runUpdate(true);
       } else if (s.pendingReturn && !s.tapping) {
         s.pendingReturn = false;
         const old = Date.now() - s.updated;
@@ -245,11 +312,11 @@ function App({ initial }) {
         scheduleUpdate(EVERY, () => runUpdate(false));
       }
     }
-  }, [captureAnchor, resetAging, scheduleUpdate]);
+  }, [captureAnchor, keepFocusedRowVisible, resetAging, scheduleUpdate]);
 
   const resume = useCallback(() => {
     const s = syncRef.current;
-    if (s.tapping) s.pendingReturn = true;
+    if (s.tapping || s.refreshing) s.pendingReturn = true;
     if (document.hidden || s.tapping || s.refreshing) return;
     s.pendingReturn = false;
     const now = Date.now();
@@ -275,7 +342,7 @@ function App({ initial }) {
       resume();
     };
     for (const ev of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
-      addEventListener(ev, onTouch, { passive: true });
+      addEventListener(ev, onTouch, { capture: true, passive: true });
     }
     document.addEventListener("visibilitychange", onVisibility);
     addEventListener("pageshow", onVisibility);
@@ -284,7 +351,7 @@ function App({ initial }) {
       clearTimeout(s.timer);
       clearTimeout(s.aging);
       for (const ev of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
-        removeEventListener(ev, onTouch);
+        removeEventListener(ev, onTouch, true);
       }
       document.removeEventListener("visibilitychange", onVisibility);
       removeEventListener("pageshow", onVisibility);
@@ -293,25 +360,43 @@ function App({ initial }) {
   }, [initial, resetAging, resume, runUpdate, scheduleUpdate]);
 
   // Handle popstate / hashchange navigation and deep-linked bookmarks.
+  const expandBookmarkFold = useCallback((fragment, currentData) => {
+    const fold = findFoldForKey(currentData, fragment);
+    if (!fold) return false;
+    if (fold === "rest") setRestOpen(true);
+    else if (fold !== "visible") setExpandedFolds((prev) => (prev[fold] ? prev : { ...prev, [fold]: true }));
+    requestAnimationFrame(() => {
+      document.getElementById(fragment)?.scrollIntoView({ block: "nearest" });
+    });
+    return true;
+  }, []);
+
   const applyFragmentTarget = useCallback((fragment) => {
     if (!fragment) return;
     if (fragment === "rest") setRestOpen(true);
     const moreMatch = /^more-(.+)$/.exec(fragment);
     if (moreMatch) setExpandedFolds((prev) => ({ ...prev, [moreMatch[1]]: true }));
     if (/^(pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
-      setSelectedKey(fragment);
-      // Expand folds if the bookmarked row lives inside one.
-      if (fragment.startsWith("pr-")) setRestOpen(true);
-      setExpandedFolds((prev) => ({ ...prev, waiting: true, ready: true, ci: true, stuck: true }));
-      requestAnimationFrame(() => {
-        document.getElementById(fragment)?.scrollIntoView({ block: "nearest" });
-      });
+      setSelectedKey(fragment, null);
+      if (expandBookmarkFold(fragment, dataRef.current)) {
+        pendingBookmarkRef.current = null;
+      } else {
+        pendingBookmarkRef.current = fragment;
+      }
     } else if (!["inbox", "ship", "agents", "settings"].includes(fragment)) {
       requestAnimationFrame(() => {
         document.getElementById(fragment)?.scrollIntoView();
       });
     }
-  }, []);
+  }, [expandBookmarkFold, setSelectedKey]);
+
+  // If a bookmarked row arrives on a later refresh, expand only its fold and scroll to it.
+  useEffect(() => {
+    const pending = pendingBookmarkRef.current;
+    if (pending && expandBookmarkFold(pending, data)) {
+      pendingBookmarkRef.current = null;
+    }
+  }, [data, expandBookmarkFold]);
 
   useEffect(() => {
     applyFragmentTarget(decodeHash());
@@ -345,11 +430,11 @@ function App({ initial }) {
     resume();
   }, [resume]);
 
-  // Serialized mutation helper with Undo toast, touch deferral, and focus recovery.
+  // Serialized mutation helper with Undo toast, scroll anchoring, touch deferral, and focus recovery.
   const mutate = useCallback((path, fields, toastSpec, dismissedKey = null) => {
     const s = syncRef.current;
     const mine = ++s.started;
-    const tapAt = Date.now();
+    const tapAt = Math.max(Date.now(), s.touched);
     let fallbackKey = null;
     if (dismissedKey) {
       const rows = [...document.querySelectorAll(".row[id]")];
@@ -372,6 +457,7 @@ function App({ initial }) {
         const next = await sendTap(path, fields);
         await waitUntilUntouched();
         if (mine === s.started) {
+          captureAnchor(false);
           focusAfterRef.current = dismissedKey ? { key: fallbackKey } : null;
           setData(next);
           setStale(false);
@@ -379,10 +465,12 @@ function App({ initial }) {
           s.updated = Date.now();
           resetAging();
         }
-        if (toastSpec) showToast(toastSpec);
+        const resolvedToast = typeof toastSpec === "function" ? toastSpec(next) : toastSpec;
+        if (resolvedToast) showToast(resolvedToast);
       } catch {
         await waitUntilUntouched();
         if (mine === s.started) {
+          captureAnchor(false);
           setStale(true);
           setOutdated(true);
         }
@@ -397,19 +485,29 @@ function App({ initial }) {
         }
         if (!--s.tapping) {
           scheduleUpdate(EVERY, () => runUpdate(false));
-          if (s.pendingReturn && !s.refreshing) resume();
+          if (s.pendingForce && !s.refreshing) {
+            s.pendingForce = false;
+            runUpdate(true);
+          } else if (s.pendingReturn && !s.refreshing) {
+            resume();
+          }
         }
       }
     });
-  }, [resetAging, resume, runUpdate, scheduleUpdate, showToast]);
+  }, [captureAnchor, resetAging, resume, runUpdate, scheduleUpdate, showToast]);
 
   const onDone = useCallback((item) => {
     mutate(
       "/nothing-to-do",
       { item: item.id, until: seconds(item.since) },
-      {
-        message: `Done — ${item.title}`,
-        undo: () => mutate("/undo", { item: item.id }, { message: `Restored — ${item.title}` }),
+      (next) => {
+        if (next?.waiting?.rows?.some((r) => r.id === item.id || r.url === item.url)) {
+          return { message: `Newer reply arrived — ${item.title} stays on the list.` };
+        }
+        return {
+          message: `Done — ${item.title}`,
+          undo: () => mutate("/undo", { item: item.id }, { message: `Restored — ${item.title}` }),
+        };
       },
       `w${item.id}`,
     );
@@ -564,6 +662,20 @@ function App({ initial }) {
     return items;
   }, [data, expandedFolds, filtered, filtering, restOpen, view]);
 
+  // Follow the selected item across refreshes even if its row id changed (matching by URL).
+  useEffect(() => {
+    if (!selectedKeyRef.current) return;
+    const byKey = visibleItems.find((x) => x.key === selectedKeyRef.current);
+    if (byKey) {
+      selectedUrlRef.current = byKey.url;
+      return;
+    }
+    if (selectedUrlRef.current) {
+      const byUrl = visibleItems.find((x) => x.url === selectedUrlRef.current);
+      if (byUrl) setSelectedKey(byUrl.key, byUrl.url);
+    }
+  }, [setSelectedKey, visibleItems]);
+
   // Global keyboard shortcuts.
   useEffect(() => {
     const onKey = (event) => {
@@ -585,7 +697,7 @@ function App({ initial }) {
       if (event.target === filterRef.current) {
         if (event.key === "Enter" && visibleItems.length > 0) {
           const target = visibleItems.find((x) => x.key === selectedKeyRef.current) ?? visibleItems[0];
-          setSelectedKey(target.key);
+          setSelectedKey(target.key, target.url);
           document.getElementById(target.key)?.querySelector("a.title")?.focus();
         }
         return;
@@ -621,26 +733,26 @@ function App({ initial }) {
             ? 0
             : Math.max(0, Math.min(visibleItems.length - 1, currentIdx + (key === "j" ? 1 : -1)));
         const next = visibleItems[nextIdx];
-        setSelectedKey(next.key);
+        setSelectedKey(next.key, next.url);
         const el = document.getElementById(next.key);
         el?.querySelector("a.title")?.focus({ preventScroll: true });
         el?.scrollIntoView({ block: "nearest" });
       } else if (event.key === "Enter" && current && event.target === document.body) {
         document.getElementById(current.key)?.querySelector("a.title")?.click();
-      } else if (key === "d" && current?.type === "waiting" && !pendingKeys.has(current.key)) {
+      } else if (key === "d" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
         event.preventDefault();
-        const nextKey = visibleItems[currentIdx + 1]?.key ?? visibleItems[currentIdx - 1]?.key ?? null;
-        setSelectedKey(nextKey);
+        const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
+        setSelectedKey(next?.key ?? null, next?.url ?? null);
         onDone(current.item);
-      } else if (key === "i" && current?.type === "waiting" && !pendingKeys.has(current.key)) {
+      } else if (key === "i" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
         event.preventDefault();
-        const nextKey = visibleItems[currentIdx + 1]?.key ?? visibleItems[currentIdx - 1]?.key ?? null;
-        setSelectedKey(nextKey);
+        const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
+        setSelectedKey(next?.key ?? null, next?.url ?? null);
         onIgnore(current.item);
-      } else if (key === "h" && current?.type === "ship" && !pendingKeys.has(current.key)) {
+      } else if (key === "h" && !event.repeat && current?.type === "ship" && !pendingKeys.has(current.key)) {
         event.preventDefault();
-        const nextKey = visibleItems[currentIdx + 1]?.key ?? visibleItems[currentIdx - 1]?.key ?? null;
-        setSelectedKey(nextKey);
+        const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
+        setSelectedKey(next?.key ?? null, next?.url ?? null);
         onHide(current.item);
       }
     };
