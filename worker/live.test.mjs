@@ -303,7 +303,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("Ship renders Markdown, diagrams and notes against a single side of the reviewed hunk", async (t) => {
     const world = await visit(t, [], { script: "" });
     const { run, until } = world.tab;
-    world.report = { markdown: true, overview: "**Change** <script>bad()</script> [x](javascript:alert(1)) ![a](https://example.org/a)\n\n```mermaid\nsequenceDiagram\nA->>B: Hello\n```" };
+    world.report = { markdown: true, overview: "**Change** <script>bad()</script> [x](javascript:alert(1)) ![a](https://example.org/a)\n\n```mermaid\nsequenceDiagram\nA->>B: Hello\n```\n\n```mermaid\nflowchart LR\nA --> B\n```" };
     const step = { file: "Cargo.lock", side: "new", line: 2, end: 4, symbol: "tag", why: "Keep text", test: "Browser" };
     world.steps = [
       { ...step, annotations: [{ start: 3, end: 4, body: "Read `both` lines" }] },
@@ -315,7 +315,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
       ],
     });
     await run('location.pathname = "/ship/example/widget/7"');
-    await until('!!document.querySelector(".overview img[src^=blob]")');
+    await until('document.querySelectorAll(".overview img[src^=blob]").length === 2');
     assert.equal(await run('document.querySelector(".overview strong").textContent'), "Change");
     assert.equal(await run('document.querySelector(".overview script, .overview a[href^=javascript], .overview img[src^=http]")'), null);
     assert.equal(await run('document.querySelector(".diff details").open'), false);
