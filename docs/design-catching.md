@@ -293,11 +293,16 @@ everything else:
 - **It has a token of its own,** which can read metadata and security advisories, and ends within an
   hour. The app gets one for each account of each request and doesn't keep it. Lookups still use the
   one that can only read what is public.
-- **It has a key of its own.** The key opens nothing else, so an agent that runs without anyone there
-  doesn't need the token, which shows everything. The token doesn't open advisories either.
+- **Everything about them takes a key of its own.** The key opens nothing else, so an agent that runs without anyone there
+  doesn't need the token, which shows everything. The token doesn't open what advisories say either.
   Without a key, the address is closed.
 - **Nothing is saved or logged.** The Worker reads the advisories on GitHub for each request, and
   passes them on. It leaves out who reported them.
+- **The page shows only which are open:** repository, state, severity, since when, and the link to GitHub. It
+  never has the title, the text or who reported it, because whoever has the token could then read more
+  than they can now. It reads them only in repositories that sent a notification about one, and only when
+  someone loads the page or runs `guichet inbox`. The Worker keeps the answer in memory for 10 minutes, or
+  for 2 if something couldn't be read. The permission turns this on. It takes no key.
 - **An empty list means that there is nothing.** Without the permission, GitHub lists only published
   advisories and no error. So guichet checks that the token has it. What it can't read is
   in the answer, with the reason. If it could read nothing at all, the answer is an error.

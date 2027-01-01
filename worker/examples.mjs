@@ -137,9 +137,12 @@ const WORK = [
   { name: "example/lathe#417", url: "https://github.com/example/lathe/pull/417", by: { agent: "codex", session: "" }, since: at(NOW - HOUR) },
 ];
 const SECURITY = [
-  { repo: "example/lathe", url: "https://github.com/example/lathe/security/advisories", count: 12, newest: at(NOW - 2 * DAY) },
-  { repo: "example/widget", url: "https://github.com/example/widget/security/advisories", count: 1, newest: at(NOW - 9 * DAY) },
+  { repo: "example/lathe", repo_id: 1, url: "https://github.com/example/lathe/security/advisories", count: 12, newest: at(NOW - 2 * DAY) },
+  { repo: "example/widget", repo_id: 2, url: "https://github.com/example/widget/security/advisories", count: 1, newest: at(NOW - 9 * DAY) },
 ];
+const REPORT = (n, change) => ({ repo: "example/widget", state: "triage", severity: "high", since: at(NOW - n * DAY), url: `https://github.com/example/widget/security/advisories/GHSA-aaaa-bbbb-000${n}`, ...change });
+/** One repository was read, and the other wasn't. */
+const ADVISORIES = { read: 1, at: at(NOW - 60), open: [REPORT(1, { state: "draft", severity: "low" }), REPORT(2, { severity: null }), REPORT(3), REPORT(4, { severity: "critical" })], unread: [{ ...SECURITY[0], why: "the app isn't installed on this repository" }] };
 const UNSEEN = [{ name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private", why: "it is private, and the app isn't installed there" }];
 const IGNORED = [{ id: 70, name: "example/lathe#70", url: "https://github.com/example/lathe/issues/70", title: "Yet another <idea>", since: at(NOW - 3 * DAY) }];
 const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list[i % list.length], ...change(i) }));
@@ -152,6 +155,7 @@ export const STATES = {
     pulls: pulls({ ready: more(READY, 24, (i) => ({ name: `example/widget#${i + 1}`, url: `https://github.com/example/widget/pull/${i + 1}` })), stuck: STUCK, rest: REST }),
     work: WORK,
   }),
+  reports: row({ work: WORK, waiting: waiting([], { security: SECURITY }), advisories: ADVISORIES }),
   empty: row({ work: WORK }),
   blind: row({ work: WORK, waiting: waiting([], { security: SECURITY, unseen: UNSEEN }) }),
   unsure: row({ last_check: NOW - 47 * MINUTE, error: "GitHub answered 503", waiting: waiting(WAITING), pulls: pulls({ ready: READY, stuck: STUCK }) }),

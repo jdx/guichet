@@ -18,8 +18,9 @@ how notifications are read or stored, and
   with a token for only that repository. Never save, log or show what is written there: only who
   wrote last, when, and whether it is closed.
 - **Security advisories that aren't published stay on GitHub.** `worker/src/advisories.js` reads
-  them for one request, and passes them on only to the key that is for them. Never save or log
-  them. If one can't be read, the answer has to say so. Only this code gets a token with
+  them for one request, and passes them on only to the key that is for them. The page and
+  `guichet inbox` only get the repository, state, severity, time and link of open ones, which stay
+  in memory for some minutes. Never save or log them. If one can't be read, the answer has to say so. Only this code gets a token with
   advisory permissions.
 - **Lookups use the app, never the user's own limit instead.** Only what GitHub tells nobody
   else is read with the user's token. If the app can't log in, the page says so.

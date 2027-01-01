@@ -95,9 +95,13 @@ the code has no such text.
 Each row says why it is there: nobody ever answered, they replied after you, they wrote on
 your pull request, or they wrote after it was closed.
 
-**Security reports** come first, but guichet can't see them: GitHub's notification doesn't
-say which report it is about, and the token for notifications can't read reports. So the
-page only says how many there were, and links to the reports of each repository.
+**Open security reports** have a list of their own above this one, with those in triage and drafts. Each has its
+repository, severity, state and a link, but not what it says: that is only on GitHub. guichet looks in every
+repository that sent you a notification about a report. That takes [a permission](start.md#security-advisories).
+A report leaves the list within about 10 minutes after you publish or close it.
+
+Where guichet can't read them, the page only says how many notifications there were, why, and where the
+reports are. GitHub's notification doesn't say which report it is about, or whether it is still open.
 
 **Something in a private repository** is listed like anything else if guichet's app
 [may look there](start.md#private-repositories). The page then says that the text is private, because

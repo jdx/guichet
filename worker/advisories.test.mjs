@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { advisories, owners } from "./src/advisories.js";
+import { advisories, openReports, owners } from "./src/advisories.js";
 
 // Cloudflare has it, but not every version of Node.js.
 Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
@@ -53,7 +53,7 @@ test("it lists what isn't published, of every account", async (t) => {
       if (url.searchParams.get("after")) return [advisory(1, "triage"), advisory(4, "someday")];
       const link = `<${url.origin}${url.pathname}?per_page=100&after=x>; rel="next"`;
       const reported = { description: "Made up", credits: [{ login: "reporter" }], vulnerabilities: [{ package: { name: "widget" }, patched_versions: "2", vulnerable_functions: [] }] };
-      return [200, [advisory(2, "draft", reported), advisory(3, "published"), advisory(5, "closed")], { link }];
+      return [200, [advisory(2, "draft", reported), advisory(3, "published"), advisory(5, "closed"), advisory(6, "withdrawn")], { link }];
     },
   });
   const one = await advisories(env, ["example"]);
@@ -100,6 +100,162 @@ test("it never looks like nothing if something couldn't be read", async (t) => {
   answers["/users/example/installation"] = { id: 5, suspended_at: "2026-01-01T00:00:00Z" };
   assert.match(await reason(), /is suspended/);
   await assert.rejects(advisories({}, ["example"]), /needs guichet's GitHub App/);
+});
+
+const asked = (repo, repo_id, count = 1) => ({ repo, repo_id, count, url: `https://github.com/${repo}/security/advisories`, newest: "2026-01-09T00:00:00Z" });
+const ghsa = (n) => `GHSA-aaaa-bbbb-000${n}`;
+
+test("the page only learns which reports are open", async (t) => {
+  const { env, requests } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "selected" },
+    "/orgs/example-org/installation": [404, {}],
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/renamed", { id: 1 }), repository("example/secret", { id: 3, private: true }), repository("example/broken", { id: 4 })] },
+    "/repos/example/renamed/security-advisories": [
+      advisory(1, "triage", { ghsa_id: ghsa(1), severity: null, credits: [{ login: "reporter" }] }),
+      advisory(2, "draft", { ghsa_id: ghsa(2), severity: "high", description: "How to break it" }),
+      advisory(3, "published"), advisory(4, "closed"), advisory(6, "withdrawn"),
+      advisory(5, "someday", { ghsa_id: ghsa(5), severity: "low" }),
+    ],
+    "/repos/example/broken/security-advisories": [403, {}],
+  });
+  const repos = [asked("example/widget", 1, 9), asked("example/new", 2), asked("example/secret", 3), asked("example/broken", 4), asked("example-org/lathe", 6)];
+  const { open, unread, read } = await openReports(env, repos);
+  const link = (n) => `https://github.com/example/renamed/security/advisories/${ghsa(n)}`;
+  assert.deepEqual(open, [
+    { repo: "example/renamed", state: "triage", severity: null, since: "2026-01-01T00:00:00Z", url: link(1) },
+    { repo: "example/renamed", state: "draft", severity: "high", since: "2026-01-02T00:00:00Z", url: link(2) },
+    { repo: "example/renamed", state: "someday", severity: "low", since: "2026-01-05T00:00:00Z", url: link(5) },
+  ]);
+  assert.equal(read, 1);
+  assert.deepEqual(Object.fromEntries(unread.map(({ repo, why }) => [repo, why])), {
+    "example/new": "the app isn't installed on this repository",
+    "example/secret": "GitHub only shows advisories of public repositories, and this one is private",
+    "example/broken": "GitHub answered 403",
+    "example-org/lathe": "the app isn't installed on this account",
+  });
+  assert.equal(unread.find(({ repo }) => repo === "example/new").count, 1);
+  // Nothing is asked about a repository where GitHub would hide what isn't published.
+  assert.ok(!requests.some(({ path }) => /new|secret/.test(path)));
+
+  // The page asks every minute, and gets the same answer.
+  const before = requests.length;
+  await openReports(env, repos);
+  assert.equal(requests.length, before);
+  await openReports(env, repos.slice(0, 1));
+  assert.ok(requests.length > before);
+});
+
+test("no open report is never the same as one that couldn't be read", async (t) => {
+  const answers = {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 1 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "published")],
+  };
+  const ask = async (change, longest) => {
+    const { env } = await github(t, { ...answers, ...change });
+    const { open, unread } = await openReports(env, [asked("example/widget", 1)], longest);
+    assert.deepEqual(open, []);
+    return unread.map(({ why }) => why).join();
+  };
+  assert.equal(await ask({}), "");
+  for (const [change, why] of [
+    [{ "/app/installations/5/access_tokens": [422, {}] }, /permission "Repository security advisories" to read-only/],
+    [{ "/app/installations/5/access_tokens": [201, { token: "five", permissions: { metadata: "read" } }] }, /permission "Repository security advisories"/],
+    [{ "/users/example/installation": { id: 5, suspended_at: "2026-01-01T00:00:00Z" } }, /is suspended/],
+    [{ "/repos/example/widget/security-advisories": [429, {}] }, /answered 429/],
+    [{ "/repos/example/widget/security-advisories": [advisory(1, "triage", { ghsa_id: "../../x" })] }, /unexpected form/],
+  ]) assert.match(await ask(change), why);
+  assert.match(await ask({}, 0), /too slow/);
+  const [{ why }] = (await openReports({}, [asked("example/widget", 1)])).unread;
+  assert.match(why, /needs guichet's GitHub App/);
+});
+
+test("one slow repository doesn't hide the reports of the others", async (t) => {
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/slow", { id: 1 }), repository("example/widget", { id: 2 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+  });
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, options) =>
+    String(url).includes("/repos/example/slow/") ? new Promise(() => {}) : send(url, options));
+  const { read, open, unread } = await openReports(env, [asked("example/slow", 1), asked("example/widget", 2)], 1000);
+  assert.deepEqual([read, open.map(({ repo }) => repo)], [1, ["example/widget"]]);
+  assert.deepEqual(unread.map(({ repo, why }) => [repo, why]), [["example/slow", "GitHub is too slow"]]);
+});
+
+test("one slow account doesn't hide the reports of another", async (t) => {
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 2 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+  });
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, options) =>
+    String(url).includes("/users/slow-org/") ? new Promise(() => {}) : send(url, options));
+  for (const order of [[0, 1], [1, 0]]) {
+    const repos = [asked("slow-org/gadget", 1), asked("example/widget", 2)];
+    const { open, unread } = await openReports(env, order.map((at) => repos[at]), 1000);
+    assert.deepEqual([open.map(({ repo }) => repo), unread.map(({ repo }) => repo)], [["example/widget"], ["slow-org/gadget"]]);
+  }
+});
+
+test("what two requests have read at the same time is put together", async (t) => {
+  const lists = ["example/gadget", "example/widget"].map((name) => `/repos/${name}/security-advisories`);
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/gadget", { id: 1 }), repository("example/widget", { id: 2 })] },
+    [lists[0]]: [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+    [lists[1]]: [advisory(2, "triage", { ghsa_id: ghsa(2) })],
+  });
+  const send = globalThis.fetch;
+  const seen = [0, 0];
+  // The first time, one of them never answers. The second time, it is the other one.
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    const at = lists.findIndex((list) => String(url).includes(list));
+    return at >= 0 && seen[at]++ === at ? new Promise(() => {}) : send(url, options);
+  });
+  const repos = [asked("example/gadget", 1), asked("example/widget", 2)];
+  const first = openReports(env, repos, 800);
+  while (!seen[0] || !seen[1]) await new Promise((done) => setTimeout(done, 5));
+  const second = openReports(env, repos, 1000);
+  assert.deepEqual((await first).unread.map(({ repo }) => repo), ["example/gadget"]);
+  const { open, unread } = await second;
+  assert.deepEqual([open.map(({ repo }) => repo), unread], [["example/gadget", "example/widget"], []]);
+  assert.deepEqual((await openReports(env, repos)).unread, []);
+});
+
+test("a slow failure doesn't replace what another request has read", async (t) => {
+  const list = "/repos/example/widget/security-advisories";
+  const { env, requests } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 1 })] },
+    [list]: [advisory(1, "triage", { ghsa_id: ghsa(1) })],
+  });
+  const send = globalThis.fetch;
+  let lists = 0;
+  let fail;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (!String(url).includes(list) || lists++) return send(url, options);
+    return new Promise((_, no) => (fail = no));
+  });
+  const repos = [asked("example/widget", 1)];
+  const slow = openReports(env, repos);
+  while (!fail) await new Promise((done) => setTimeout(done, 5));
+  const good = await openReports(env, repos);
+  assert.equal(good.open.length, 1);
+  fail(new Error("reset"));
+  const { open, unread } = await slow;
+  assert.deepEqual([open, unread], [good.open, []]);
+  const before = requests.length;
+  assert.deepEqual((await openReports(env, repos)).open, good.open);
+  assert.equal(requests.length, before);
 });
 
 test("accounts are names, separated by commas", () => {

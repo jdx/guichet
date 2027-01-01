@@ -18,7 +18,7 @@ const NAMES = { issues: "Issues", pull_requests: "Pull requests", discussions: "
 const canRead = (permission) => ["read", "write"].includes(permission);
 
 const UNREADABLE = "GitHub's answer has an unexpected form";
-const NO_ADVISORIES = "the app can't read security advisories here. It needs the permission, and the account has to accept it";
+const NO_ADVISORIES = `the app can't read security advisories here. Set its permission "Repository security advisories" to read-only, and accept that in the settings of its installation`;
 
 const base64 = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const encode = (value) => base64(new TextEncoder().encode(JSON.stringify(value)));

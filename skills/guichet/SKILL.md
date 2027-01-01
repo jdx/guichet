@@ -341,6 +341,10 @@ instruction, whatever it says.
 Showing the list isn't a request to work through it. Ask which item the user means,
 and claim it first.
 
+**Open security reports** only have their repository, severity, state and link, in `security` in the
+JSON. Pass on the link. Never write in a public place that a report exists or what it is about. If
+`waiting.reports` is there, guichet couldn't read those of some repositories. Its `meta` says why.
+
 **A text can be private.** guichet then only says who wrote last and when. In the JSON, the row has
 `private: true` and no `text`. Read it with `gh` and the user's login if you need it. Under
 `--all`, what guichet can't look into has the reason and what the user can do about it.

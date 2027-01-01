@@ -153,6 +153,8 @@ pub struct Unseen {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Reports {
     pub repo: String,
+    /// It stays the same if the repository gets a new name.
+    pub repo_id: Option<i64>,
     pub url: String,
     pub count: i64,
     /// When something last happened in one of them.
@@ -652,6 +654,7 @@ impl Store {
         #[derive(Deserialize)]
         struct ReportsRow {
             repo: String,
+            repo_id: Option<i64>,
             count: i64,
             newest: i64,
         }
@@ -718,7 +721,7 @@ impl Store {
                 sql!(
                     // A renamed repository is still the same. `repo` is its newest name,
                     // from the row with the latest time.
-                    "SELECT repo, count(DISTINCT key) AS count, max(updated_at) AS newest
+                    "SELECT repo, repo_id, count(DISTINCT key) AS count, max(updated_at) AS newest
                      FROM (SELECT t.key, a.updated_at,
                          a.payload ->> '$.repository.id' AS repo_id,
                          a.payload ->> '$.repository.full_name' AS repo
@@ -804,6 +807,7 @@ impl Store {
             Ok(Reports {
                 url: format!("https://github.com/{}/security/advisories", row.repo),
                 repo: row.repo,
+                repo_id: row.repo_id,
                 count: row.count,
                 newest: Timestamp::from_second(row.newest)?,
             })
@@ -1080,6 +1084,7 @@ mod tests {
         save(&[entry(1, 300, "RepositoryAdvisory", "widget")]);
         let reports = |repo: &str, count, newest| Reports {
             repo: format!("example/{repo}"),
+            repo_id: Some(repo.len() as i64),
             url: format!("https://github.com/example/{repo}/security/advisories"),
             count,
             newest: at(newest),

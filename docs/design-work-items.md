@@ -183,10 +183,15 @@ pull request, and the one after it usually takes one that is free.
 
 ### Security reports
 
-A private security report sends a notification without a link, a number or a state. Reading
-the reports takes a permission that the Worker's token doesn't have. So the page only counts
-them for each repository. They can't be taken off the list, because guichet
-can't tell which are closed or published.
+A private security report sends a notification without a link, a number or a state. So guichet asks GitHub
+which ones are open in each repository that sent one, if the app
+[has the permission](start.md#security-advisories). Each one in triage or draft is listed until it is
+published, closed or withdrawn, [without what it says](design-catching.md#security-advisories). A state that guichet
+doesn't know counts as open.
+
+If guichet can't read those of a repository, it counts the notifications from there, as it can't tell
+which reports are closed or published, and says why. It never takes an empty answer for "nothing is
+open" without having checked the permission and that the app is installed there.
 
 ## The user's pull requests
 

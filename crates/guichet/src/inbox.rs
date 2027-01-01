@@ -15,6 +15,8 @@ struct Inbox {
     /// An older Worker doesn't have it.
     deployments: Option<List>,
     failures: Option<List>,
+    /// An older Worker doesn't have it.
+    security: Option<List>,
     waiting: Waiting,
     ready: Ready,
     /// An older Worker doesn't have it, and counts these in `rest`.
@@ -176,6 +178,17 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         }
         out.list(failures, all, |out, row| {
             out.line(2, &row.title);
+            out.line(4, row.meta());
+            out.line(4, &row.url);
+        });
+    }
+
+    if let Some(security) = &inbox.security {
+        if !security.rows.is_empty() {
+            out.heading("Open security reports");
+        }
+        out.list(security, all, |out, row| {
+            out.line(2, &format!("{}: {}", row.why(), row.title));
             out.line(4, row.meta());
             out.line(4, &row.url);
         });
@@ -427,6 +440,17 @@ mod tests {
         answer["failures"] = json!({"rows":[{"title":"Build","name":"example/widget","meta":"example/widget · main","url":"https://github.com/example/widget/actions/runs/1/attempts/1"}]});
         let shown = text(answer, false).unwrap();
         assert!(shown.contains("Failed workflows on main\n  Build\n    example/widget · main\n    https://github.com/example/widget/actions/runs/1/attempts/1"));
+    }
+
+    #[test]
+    fn an_open_security_report_has_a_link() {
+        let mut answer = answer();
+        let url = "https://github.com/example/widget/security/advisories/GHSA-aaaa-bbbb-cccc";
+        answer["security"] = json!({"rows": [{"title": "Security report in example/widget", "name": "example/widget",
+            "why": "Severity high, in triage", "meta": "example/widget · open for 2 days", "url": url}]});
+        let shown = text(answer, false).unwrap();
+        let report = "Open security reports\n  Severity high, in triage: Security report in example/widget\n    example/widget · open for 2 days\n    ";
+        assert!(shown.contains(&format!("{report}{url}\n")), "{shown}");
     }
 
     #[test]

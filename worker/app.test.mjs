@@ -524,12 +524,14 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const withoutApp = await get("/advisories?owners=example", KEY, process.env.GUICHET_TEST_URL);
   assert.equal(withoutApp.status, 500);
   assert.match((await withoutApp.json()).error, /needs guichet's GitHub App/);
-  const draft = { ghsa_id: "GHSA-xxxx-xxxx-xxxx", state: "draft", summary: "A made-up draft" };
+  github.notify(800, { type: "RepositoryAdvisory", title: "A report", url: null });
+  assert.ok((await check("next_at = 0")).ok);
+  const draft = { ghsa_id: "GHSA-xxxx-xxxx-xxxx", state: "draft", severity: "high", summary: "A made-up draft", created_at: hourAgo };
   github.app = ({ path }) => {
     const pages = {
       "/users/example/installation": [200, { id: 5, repository_selection: "all" }],
       "/app/installations/5/access_tokens": [201, { token: "advisory-token", permissions: { repository_advisories: "read" } }],
-      "/installation/repositories": [200, { repositories: [{ full_name: "example/widget", private: false }] }],
+      "/installation/repositories": [200, { repositories: [{ id: 1, full_name: "example/widget", private: false }] }],
       "/repos/example/widget/security-advisories": [200, [draft]],
     };
     return Promise.resolve(pages[path] ?? [404, {}]);
@@ -537,6 +539,15 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const listed = await get("/advisories?owners=example", KEY);
   assert.deepEqual([listed.status, listed.headers.get("cache-control")], [200, "no-store"]);
   assert.partialDeepStrictEqual(await listed.json(), { complete: true, advisories: [draft] });
+  // The page and the command only learn that it is open, and nothing is saved.
+  const { security, waiting: listing } = await inboxNow();
+  assert.deepEqual([security.count, listing.reports], [1, null]);
+  assert.partialDeepStrictEqual(security.rows[0], { repo: "example/widget", state: "draft", severity: "high", url: "https://github.com/example/widget/security/advisories/GHSA-xxxx-xxxx-xxxx" });
+  const said = [await page(), await command("inbox", "--all")];
+  for (const text of said) assert.ok(text.includes("GHSA-xxxx-xxxx-xxxx") && !text.includes("A made-up draft"), text);
+  for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '_cf%'").all()) {
+    assert.doesNotMatch(JSON.stringify(db.prepare(`SELECT * FROM "${name}"`).all()), /GHSA-xxxx|made-up draft/, name);
+  }
   const nothing = await get("/advisories?owners=somebody", KEY);
   assert.equal(nothing.status, 502);
   assert.deepEqual((await nothing.json()).missing, [{ name: "somebody", reason: "the app isn't installed on this account" }]);
