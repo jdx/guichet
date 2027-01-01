@@ -457,6 +457,70 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run("location.pathname"), "/ship/example/widget/7");
   });
 
+  test("returning or opening Ship refreshes an older page before the next minute", async (t) => {
+    const world = await visit(t, [], { script: "window.now = 100000; Date.now = () => window.now" });
+    const { run, until } = world.tab;
+    const initial = world.loads;
+    world.ready = [pull(7)];
+    await run('window.now += 12000; location.hash = "ship"');
+    await until('!!document.getElementById("pr-example/widget#7")');
+    assert.equal(world.loads, initial + 1);
+    world.ready = [pull(8)];
+    await run('window.now += 12000; document.dispatchEvent(new Event("visibilitychange")); dispatchEvent(new Event("focus"))');
+    await until('!!document.getElementById("pr-example/widget#8")');
+    assert.equal(world.loads, initial + 2);
+    await run('dispatchEvent(new Event("focus")); location.hash = "inbox"');
+    await sleep(100);
+    assert.equal(world.loads, initial + 2);
+    world.items = [item(9)];
+    await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+    await until('!!document.getElementById("w9")');
+    assert.equal(world.loads, initial + 3);
+  });
+
+  test("a slow refresh is shared across focus and navigation", async (t) => {
+    const world = await visit(t, [], { script: `
+      window.now = 100000;
+      Date.now = () => window.now;
+      const original = window.fetch;
+      window.requests = 0;
+      const paused = new Promise(resolve => window.release = resolve);
+      window.fetch = async (...args) => {
+        window.requests++;
+        await paused;
+        return original(...args);
+      };
+    ` });
+    const { run, until } = world.tab;
+    world.ready = [pull(7)];
+    await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+    await until("window.requests === 1");
+    await run('window.now += 12000; location.hash = "ship"');
+    await until('document.querySelector("nav [aria-current]")?.hash === "#ship"');
+    await run('window.release()');
+    await until('!!document.getElementById("pr-example/widget#7")');
+    assert.equal(await run("window.requests"), 1);
+  });
+
+  test("a return during a failed tap still refreshes Ship", async (t) => {
+    const world = await visit(t, many(1), { script: `
+      window.now = 100000;
+      Date.now = () => window.now;
+      const original = window.fetch;
+      window.fetch = (path, options) => options?.method === "POST"
+        ? new Promise(resolve => window.failTap = () => resolve(new Response("offline", { status: 503 })))
+        : original(path, options);
+    ` });
+    const { run, until } = world.tab;
+    world.ready = [pull(7)];
+    await run('document.querySelector("#w1 button").click()');
+    await until("!!window.failTap");
+    await run('window.now += 12000; location.hash = "ship"');
+    await until('document.querySelector("nav [aria-current]")?.hash === "#ship"');
+    await run('window.failTap()');
+    await until('!!document.getElementById("pr-example/widget#7")');
+  });
+
   test("filtering and selection follow the subject through a refresh", async (t) => {
     const world = await visit(t, many(12));
     const { run, until } = world.tab;

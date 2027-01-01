@@ -10,7 +10,9 @@ requests are ready to merge, wait only for CI or are stuck, what is being worked
 
 The headline says how much there is, and each part of it leads to its list. A long list
 shows its first rows, and a line with the number of the others. The page updates itself
-every minute, and leaves open what you have opened.
+every minute and leaves open what you have opened. If the page is at least ten
+seconds old, returning to the tab or switching between Inbox, Ship and Agents
+also triggers a refresh once you stop scrolling or typing.
 
 If guichet can't be sure that everything is there, a yellow box says what may be missing,
 and the headline says "At least". That is also where it says if
