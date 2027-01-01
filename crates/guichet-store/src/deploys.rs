@@ -241,8 +241,10 @@ impl Store {
                 "UPDATE deploys SET site_signal = iif(?4 IS NULL, NULL, site_signal), check_active =
                    iif(?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0, max(1, check_active), 0),
                    repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
-                   seen_at = iif((?4 IS NOT NULL AND ?2 IS waiting) OR (?2 IS NULL AND ?3 = 0),
-                                 seen_at, max(seen_at, ?7))
+                   -- Other waiters are always fresh. A partial result may
+                   -- carry the previous approval list forward unchanged.
+                   seen_at = iif(?3 > 0 OR (?2 IS NOT NULL AND (?4 IS NULL OR ?2 IS NOT waiting)),
+                                 max(seen_at, ?7), seen_at)
                  WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
                 at.repo,
                 waiting,
@@ -569,6 +571,26 @@ mod tests {
         .unwrap();
         assert!(due(&store, 311)[0].check_active);
         assert!(due(&store, 650).is_empty());
+    }
+
+    #[test]
+    fn a_partial_read_can_still_confirm_a_timer() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", at(0))).unwrap();
+        ready(store.deploy_changed("else/widget", at(1))).unwrap();
+        let partial = Deployments {
+            others: 1,
+            error: Some("unread sibling".into()),
+            ..Default::default()
+        };
+        for day in [1, 10, 16] {
+            let now = at(day * 86400);
+            ready(store.db.batch(&[forget(now)])).unwrap();
+            let look = due(&store, now.as_second()).remove(0);
+            ready(store.looked_at_deploys(&look, None, &partial, now, now + SETTLES)).unwrap();
+        }
+        let page = ready(store.deploys(at(16 * 86400))).unwrap();
+        assert_eq!((page.others, page.failed.len()), (1, 1));
     }
 
     #[test]
