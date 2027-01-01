@@ -114,12 +114,16 @@ jobs:
       - run: mise run build-docs
 
   final:
-    if: ${{ always() && !cancelled() }}
+    # GitHub accepts a skipped required check. Evaluate the results even on cancellation.
+    if: ${{ always() }}
     needs: [lint, test, test-worker, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
     steps:
+      - name: Fail if the run was cancelled
+        if: cancelled()
+        run: exit 1
       - name: Check the results
         env:
           LINT: ${{ needs.lint.result }}
