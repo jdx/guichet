@@ -1013,12 +1013,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
       }`,
     });
     const { run, until } = world.tab;
-    // The accelerated clock leaves only 200 ms to click Undo. Observe the
-    // render inside the tab so a busy test runner cannot miss the button.
+    // FASTER gives the Undo button only 200 ms. Observe it inside the
+    // browser so a busy runner cannot miss it between DevTools requests.
+    world.slow = 30;
     await run(`{
       const observer = new MutationObserver(() => {
+        if (document.getElementById("w2") || document.getElementById("w3")) return;
         const btn = document.querySelector(".toast-undo");
-        if (!btn || document.getElementById("w2") || document.getElementById("w3")) return;
+        if (!btn) return;
         observer.disconnect();
         window.beforeUndo = document.querySelector("#headline").textContent;
         btn.click();
@@ -1026,7 +1028,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
       observer.observe(document.body, { childList: true, subtree: true });
       for (const id of [2, 3]) document.querySelector("#w" + id + " button").click();
     }`);
-    await until("!!window.beforeUndo");
+    await until("window.beforeUndo !== undefined");
+    assert.deepEqual(world.sent.slice(0, 2).map(([id]) => id), [2, 3]);
     assert.equal(await run("window.beforeUndo"), "8 waiting");
     await until(`!!document.getElementById("w3")`);
     assert.equal(await run("window.same"), true);
