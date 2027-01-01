@@ -409,7 +409,7 @@ there. One that can't be read stays for two weeks.
 environment. GitHub sends it when the job begins to wait and when it ends, so guichet looks within
 about a minute. There is no such event right after an approval. So while something waits, guichet looks
 again after 2 to 10 minutes, less often the longer it has waited. Otherwise it looks every 30 minutes, in case there are no
-events. A look takes one request, and one more for each run that waits. The first time, it takes
+events. A look takes one request per status and one more for each run inspected. The first time, it takes
 another one for the pull request that a commit is from. After a quarter of
 [what a check may use](#what-it-costs), the other repositories have to wait for the next one.
 
@@ -429,8 +429,11 @@ another one for the pull request that a commit is from. After a quarter of
   shows the reviewer, so it is counted here until they have approved.
 
 **What if it can't be read?** Then the page isn't sure, names the repository, and still lists what
-waited before. guichet tries again after 5 minutes. It checks at most 10 runs per repository, waiting runs first,
-and says so if there are more. A failed site lookup gets its own warning even if GitHub lists no gates.
+waited before. guichet tries again after 5 minutes. guichet reads the first page of up to 100 runs per status.
+If a short page has no next page and its count disagrees with the list, guichet asks once more
+while its share of requests and time lasts. If the counts still disagree, the warning gives both
+counts and the status. A second page gets a separate warning. Of the runs it finds, guichet checks
+at most 10 per repository, waiting runs first, and says how many it found if there are more. A failed site lookup gets its own warning even if GitHub lists no gates.
 
 **It can't approve anything.** It never sends anything but `GET` to either, the key for the site can only
 read, and the site's page takes the user's sign-in and passkey.
