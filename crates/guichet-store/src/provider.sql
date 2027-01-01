@@ -1,4 +1,4 @@
--- Compatible with schema 36
+-- Compatible with schema 37
 -- Standalone work shares the item ID space without a fictitious GitHub subject.
 ALTER TABLE items ADD COLUMN provider_key TEXT;
 CREATE UNIQUE INDEX provider_item ON items(provider_key) WHERE provider_key IS NOT NULL;
