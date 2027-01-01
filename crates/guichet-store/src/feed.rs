@@ -70,8 +70,19 @@ impl Store {
         Ok(!rows[0].is_empty())
     }
 
-    /// Replace membership atomically. A reused repository name starts with no history.
+    #[cfg(feature = "sqlite")]
     pub async fn catalog(&self, repos: &[(String, u64)], now: Timestamp) -> Result<()> {
+        self.update_catalog(repos, &[], now).await
+    }
+
+    /// Replace membership atomically. A reused repository name starts with no history.
+    pub async fn update_catalog(
+        &self,
+        repos: &[(String, u64)],
+        archived: &[(String, u64)],
+        now: Timestamp,
+    ) -> Result<()> {
+        let archived = serde_json::to_string(archived)?;
         let at = now.as_millisecond();
         let list = serde_json::to_string(repos)?;
         self.db
@@ -79,6 +90,23 @@ impl Store {
                 sql!(
                     "UPDATE feed_catalog SET checked=?1,dirty=iif(dirty>=?1,dirty,NULL)
                   WHERE checked IS NULL OR checked<?1",
+                    at
+                ),
+                sql!(
+                    "DELETE FROM archived WHERE (SELECT checked FROM feed_catalog)=?2
+                     AND (installed OR repo_id IN (SELECT value->>1 FROM json_each(?3)))
+                     AND repo_id NOT IN (SELECT value->>1 FROM json_each(?1))",
+                    archived,
+                    at,
+                    list
+                ),
+                sql!(
+                    "INSERT INTO archived(repo,repo_id,installed)
+                     SELECT value->>0,value->>1,1 FROM json_each(?1)
+                     WHERE (SELECT checked FROM feed_catalog)=?2
+                     ON CONFLICT(repo_id) DO UPDATE SET repo=excluded.repo,installed=1
+                     WHERE repo<>excluded.repo OR NOT installed",
+                    archived,
                     at
                 ),
                 sql!(

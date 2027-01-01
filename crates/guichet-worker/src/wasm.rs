@@ -135,7 +135,7 @@ impl GitHub for Login {
             .wrap_err("no answer from GitHub")
     }
 
-    async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+    async fn repositories(&self) -> Result<guichet_github::Repositories> {
         if !self.as_app {
             bail!("only the app can list repositories")
         }

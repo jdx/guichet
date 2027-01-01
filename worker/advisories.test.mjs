@@ -105,6 +105,20 @@ test("it never looks like nothing if something couldn't be read", async (t) => {
 const asked = (repo, repo_id, count = 1) => ({ repo, repo_id, count, url: `https://github.com/${repo}/security/advisories`, newest: "2026-01-09T00:00:00Z" });
 const ghsa = (n) => `GHSA-aaaa-bbbb-000${n}`;
 
+test("archived installations contribute no reports, read counts or warnings", async (t) => {
+  const { env, requests } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/old", { id: 1, archived: true })] },
+  });
+  const { open, unread, read } = await openReports(env, [asked("example/old", 1)]);
+  assert.deepEqual({ open, unread, read }, { open: [], unread: [], read: 0 });
+  assert.deepEqual(await advisories(env, ["example"]), {
+    complete: true, repositories_read: 0, skipped: 1, missing: [], advisories: [],
+  });
+  assert.ok(!requests.some(({ path }) => path.includes("security-advisories")));
+});
+
 test("the page only learns which reports are open", async (t) => {
   const { env, requests } = await github(t, {
     "/users/example/installation": { id: 5, repository_selection: "selected" },

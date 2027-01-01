@@ -383,7 +383,11 @@ pub async fn drain(
     let mut result = Ok(());
     if !urgent && store.needs_catalog(now).await? {
         match github.repositories().await {
-            Ok(repos) => store.catalog(&repos, now).await?,
+            Ok(repos) => {
+                store
+                    .update_catalog(&repos.active, &repos.archived, now)
+                    .await?
+            }
             // Keep working from the last complete listing while it's still fresh.
             Err(error) => result = Err(error),
         }
@@ -443,11 +447,14 @@ mod tests {
         calls: Cell<usize>,
     }
     impl GitHub for App {
-        async fn repositories(&self) -> Result<Vec<(String, u64)>> {
+        async fn repositories(&self) -> Result<guichet_github::Repositories> {
             if self.listing_down.get() {
                 bail!("listing failed")
             }
-            Ok(vec![(REPO.to_owned(), 1)])
+            Ok(guichet_github::Repositories {
+                active: vec![(REPO.to_owned(), 1)],
+                archived: vec![],
+            })
         }
         async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
             panic!("only GraphQL")

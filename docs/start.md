@@ -425,7 +425,7 @@ The answer is JSON:
 | --- | --- |
 | `complete` | Whether guichet could read everything. If it is `false`, there can be more than what is in `advisories` |
 | `repositories_read` | How many repositories it has read the advisories of |
-| `skipped` | How many archived repositories and forks it left out, because the app isn't installed on them |
+| `skipped` | How many public repositories it left out because they are archived or are forks without the app |
 | `missing` | The accounts and repositories that it couldn't read, and why |
 | `advisories` | Everything that is not published, closed or withdrawn, with its repository, state and text |
 

@@ -107,6 +107,7 @@ export class Host {
    * were reading must never make us discard an existing feed. */
   async repositories() {
     const repos = new Map();
+    const archived = [];
     const timestamp = (value) => typeof value === "string" ? Date.parse(value) || 0 : 0;
     for await (const token of this.#app.installations()) {
       const seen = new Set();
@@ -122,12 +123,13 @@ export class Host {
         if (!Number.isSafeInteger(total) || total !== total_count || !Array.isArray(repositories)) {
           throw new Error("the repository count changed");
         }
-        for (const { id, full_name, private: hidden, visibility, updated_at, pushed_at } of repositories) {
+        for (const { id, full_name, private: hidden, visibility, archived: inactive, updated_at, pushed_at } of repositories) {
           if (!Number.isSafeInteger(id) || seen.has(id) || typeof hidden !== "boolean" || typeof full_name !== "string") {
             throw new Error("incomplete repository list");
           }
           seen.add(id);
-          if (!hidden && visibility === "public") {
+          if (inactive === true) archived.push([full_name.toLowerCase(), id]);
+          else if (!hidden && visibility === "public") {
             // These dates are only hints for the first sweep. Actual conversations
             // come from the feed queries, and webhooks can jump the queue.
             const activity = Math.max(timestamp(updated_at), timestamp(pushed_at));
@@ -141,7 +143,7 @@ export class Host {
     // Sort across all pages and installations before dropping the timestamps.
     const ordered = [...repos].sort(([a, x], [b, y]) =>
       y.activity - x.activity || a.localeCompare(b, "en"));
-    return JSON.stringify(ordered.map(([name, { id }]) => [name, id]));
+    return JSON.stringify({ active: ordered.map(([name, { id }]) => [name, id]), archived });
   }
 
   /** Ask GitHub's GraphQL API, which only takes POST. This is always with the app's token. It

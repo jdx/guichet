@@ -178,7 +178,8 @@ impl Store {
         let results = self
             .db
             .batch(&[sql!(
-                "SELECT repo, due_at, waiting, others, error FROM deploys ORDER BY repo"
+                "SELECT repo, due_at, waiting, others, error FROM deploys
+                 WHERE repo COLLATE NOCASE NOT IN (SELECT repo FROM archived) ORDER BY repo"
             )])
             .await?;
         let mut deploys = Deploys::default();

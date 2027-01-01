@@ -348,7 +348,8 @@ impl Store {
                 "SELECT i.id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                c.agent, c.session, c.started_at
              FROM claims c JOIN items i ON i.id = c.item_id JOIN subjects s ON s.id = i.subject_id
-             WHERE c.ended_at IS NULL ORDER BY c.started_at, c.id"
+             WHERE c.ended_at IS NULL AND s.repo_id NOT IN (SELECT repo_id FROM archived)
+             ORDER BY c.started_at, c.id"
             )])
             .await?;
         results[0]

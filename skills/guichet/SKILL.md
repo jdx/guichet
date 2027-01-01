@@ -342,6 +342,8 @@ guichet inbox --all   # also what the page folds away
 guichet inbox --json
 ```
 
+The inbox and feed omit repositories that GitHub identifies as archived. Their notifications still count toward completeness.
+
 The text in quotes, `text` in the JSON, is how the last thing that someone wrote there begins: a
 comment, a review or the opening post. Read the whole thread with `guichet read` or `guichet pr` before you say what it asks for.
 

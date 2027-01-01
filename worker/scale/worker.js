@@ -39,7 +39,7 @@ export default {
     host.hasApp = () => true;
     host.repositories = async () => {
       counters.catalogs++;
-      return JSON.stringify(repos);
+      return JSON.stringify({ active: repos, archived: [] });
     };
     host.query = async (body) => {
       counters.graphql++;

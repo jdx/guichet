@@ -631,6 +631,9 @@ impl Store {
                      FROM pulls p LEFT JOIN hidden_pulls h
                        ON h.repo_id = p.facts ->> '$.repo_id' AND h.number = p.number
                      LEFT JOIN change_reports r ON r.node = p.facts ->> '$.node_id'
+                     WHERE NOT EXISTS (SELECT 1 FROM archived a
+                       WHERE a.repo_id = p.facts ->> '$.repo_id'
+                         OR (p.facts ->> '$.repo_id' IS NULL AND a.repo = p.repo))
                      ORDER BY p.updated_at DESC, p.repo, p.number"
                 ),
                 sql!("SELECT found_at, partial FROM pull_search"),
@@ -792,6 +795,23 @@ mod tests {
 
     fn names(list: &[Pull]) -> Vec<&str> {
         list.iter().map(|pull| &*pull.name).collect()
+    }
+
+    #[test]
+    fn archiving_hides_ship_and_deployments_before_and_after_a_look() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1, 2], NOW - 600, NOW);
+        let facts = seen(NOW, NOW - 600, vec![]);
+        ready(store.looked_at_pull(&due(&store, NOW)[0], &facts, at(NOW + 300))).unwrap();
+        ready(store.deploy_changed("example/widget", at(NOW))).unwrap();
+        let page = || {
+            let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(NOW + 3600))).unwrap();
+            let deploys = ready(store.deploys(at(NOW + 3600))).unwrap();
+            (pulls.behind, deploys.behind)
+        };
+        assert_eq!(page(), (2, 1));
+        ready(store.update_catalog(&[], &[("example/widget".into(), 5)], at(NOW))).unwrap();
+        assert_eq!(page(), (0, 0));
     }
 
     #[test]

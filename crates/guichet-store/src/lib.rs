@@ -49,7 +49,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 29] = [
+const MIGRATIONS: [&str; 30] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -79,6 +79,7 @@ const MIGRATIONS: [&str; 29] = [
     include_str!("feed_metadata.sql"),
     include_str!("feed_reads.sql"),
     include_str!("repair_metadata.sql"),
+    include_str!("archived.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without
@@ -141,6 +142,7 @@ struct Repository {
     full_name: String,
     #[serde(default)]
     private: bool,
+    archived: Option<bool>,
 }
 
 /// An entry the way the statements below read it.
@@ -496,6 +498,15 @@ impl Store {
             .iter()
             .map(|raw| serde_json::from_str(raw.get()).wrap_err("GitHub sent an unreadable entry"))
             .collect::<Result<_>>()?;
+        // Notifications can also cover repositories outside the app's installations.
+        let archives: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| {
+                let repo = entry.repository.as_ref()?;
+                Some((repo.id, &repo.full_name, repo.archived?))
+            })
+            .collect();
+        let archives = serde_json::to_string(&archives)?;
         let fields = serde_json::to_string(&entries.iter().map(fields).collect::<Vec<_>>())?;
         // As strings, so that they are saved exactly as GitHub sent them.
         let payloads: Vec<&str> = payloads.iter().map(|raw| raw.get()).collect();
@@ -587,6 +598,18 @@ impl Store {
                          due_at - 1, excluded.due_at)",
                     check,
                     now.as_second(),
+                ),
+                sql!(
+                    "DELETE FROM archived WHERE installed=0 AND repo_id IN
+                       (SELECT value->>0 FROM json_each(?1) WHERE value->>2=0)",
+                    archives
+                ),
+                sql!(
+                    "INSERT INTO archived(repo_id, repo, installed)
+                     SELECT value->>0, value->>1, 0 FROM json_each(?1) WHERE value->>2=1
+                     ON CONFLICT(repo_id) DO UPDATE SET repo=excluded.repo
+                     WHERE installed=0 AND repo<>excluded.repo",
+                    archives
                 ),
             ])
             .await?;

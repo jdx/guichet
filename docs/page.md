@@ -8,6 +8,10 @@ The Worker shows a page for whoever signs in: who is waiting for you, which of y
 requests are ready to merge, wait only for CI or are stuck, what is being worked on and whether
 [anything can be missing](status.md).
 
+The page, `guichet inbox` and the activity feed leave out archived repositories. guichet
+refreshes the app’s repository list every ten minutes. It keeps saved notifications and
+claims, so they can appear again if you unarchive the repository.
+
 The headline says how much there is, and each part of it leads to its list. A long list
 shows its first rows, and a line with the number of the others. The page updates itself
 every minute, and leaves open what you have opened.

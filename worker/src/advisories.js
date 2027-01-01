@@ -6,7 +6,7 @@
 // away neither title nor text nor who reported it.
 //
 // Whoever asks has to be able to trust an empty list. So everything that couldn't be read is in
-// `missing`, with the reason. Archived repositories and forks without the app are only counted, in
+// `missing`, with the reason. Archived repositories and uninstalled forks are only counted, in
 // `skipped`.
 
 import { App } from "./app.js";
@@ -56,8 +56,11 @@ export async function advisories(env, accounts) {
       const { token, isEverything } = await app.advisoryLogin(account);
       const installed = await all(github, "installation/repositories", token, (body) => body?.repositories);
       // GitHub only has advisories for public repositories.
-      const open = installed.filter((repository) => !repository.private);
-      repositories.push(...open.map(({ full_name }) => ({ full_name, token })));
+      for (const { full_name, private: hidden, archived } of installed) {
+        if (hidden) continue;
+        if (archived === true) skipped++;
+        else repositories.push({ full_name, token });
+      }
       if (isEverything) return;
       const names = new Set(installed.map(({ full_name }) => full_name));
       const others = await all(github, `users/${account}/repos`, token, (body) => body);
@@ -117,9 +120,13 @@ export async function openReports(env, asked, longest = LONGEST) {
   const found = { read: 0, open: [], unread: [] };
   // Another request can have read others meanwhile. What either of them knows counts.
   const others = known()?.reports;
-  const reported = asked.map((one, at) => results.get(one)?.reports ?? others?.[at]);
+  const reported = asked.map((one, at) => {
+    const result = results.get(one);
+    return result?.archived ? null : result?.reports ?? others?.[at];
+  });
   for (const [at, one] of asked.entries()) {
     const reports = reported[at];
+    if (reports === null) continue; // Archived, including in a concurrent answer.
     const why = results.get(one)?.why ?? reason;
     if (reports) {
       found.read++;
@@ -150,6 +157,7 @@ async function readOpen(env, asked, results) {
   const readOne = (one, installed, token) => attempt([one], async () => {
     const repository = installed.find(({ id }) => id === one.repo_id);
     if (!repository) throw new Error("the app isn't installed on this repository");
+    if (repository.archived === true) return results.set(one, { archived: true });
     if (repository.private !== false) throw new Error("GitHub only shows advisories of public repositories, and this one is private");
     const repo = repository.full_name;
     const listed = await inTurn(() => all(github, `repos/${repo}/security-advisories`, token, (body) => body));
