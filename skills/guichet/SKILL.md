@@ -417,8 +417,8 @@ This works for any of the user's own listed pull requests. Only park one if the 
 says so. That you can't solve a conflict or a failed check isn't a reason: tell the user instead. People
 who write there still wait for the user, but becoming ready to merge leaves it parked.
 
-`guichet inbox` counts the parked ones, `--all` lists them, and in the JSON they are in `parked`. Mention
-how many there are when you report on the user's pull requests.
+`guichet inbox` counts the parked ones, `--all` lists them, and in the JSON they are in `parked`
+(or `hidden` on an older Worker). Mention how many there are when you report on the user's pull requests.
 
 ## Is anything missing?
 

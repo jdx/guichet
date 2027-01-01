@@ -41,7 +41,7 @@ const INBOX = "GET /inbox";
 
 const ADVISORIES = "GET /advisories";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark" };
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark", "POST /hide": "park", "POST /unhide": "unpark" };
 /** The name of a pull request, as "Park" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
@@ -142,7 +142,7 @@ export default {
         const form = new URLSearchParams(await request.text());
         const [item, until, repo] = ["item", "until", "repo"].map((name) => Number(form.get(name) || NaN));
         const pull = form.get("pull");
-        const names = ["POST /park", "POST /unpark"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
+        const names = ["POST /park", "POST /unpark", "POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
         if (!names || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
           return answer(400, { error: "the request is unreadable" });
         }

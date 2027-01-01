@@ -234,12 +234,18 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual(await parking(), isParked);
   assert.equal((await guichet("one", "park", "--undo", "example/quiet#9")).stdout, "example/quiet#9 isn't parked.\n");
   assert.deepEqual(await parking(), isStuck);
-  // Older `guichet hide` CLI binaries still work against the deployed Worker.
+  // Older `guichet hide` CLI binaries and already-open tabs still work against the deployed Worker.
   const legacyHide = await fetch(`${url}/ignore`, { method: "POST", headers: { authorization }, body: JSON.stringify({ hide: "example/quiet#9", undo: false }) });
   assert.deepEqual(await legacyHide.json(), { result: "hidden", name: "example/quiet#9" });
+  const transitional = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+  assert.deepEqual(transitional.hidden, transitional.parked);
   assert.deepEqual(await parking(), isParked);
   const legacyUnhide = await fetch(`${url}/ignore`, { method: "POST", headers: { authorization }, body: JSON.stringify({ hide: "example/quiet#9", undo: true }) });
   assert.deepEqual(await legacyUnhide.json(), { result: "not_hidden", name: "example/quiet#9" });
+  assert.deepEqual(await parking(), isStuck);
+  assert.equal(await send("/hide", "example/quiet#9"), 303);
+  assert.deepEqual(await parking(), isParked);
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
   assert.deepEqual(await parking(), isStuck);
   // The page is from before the repository got a new name.
   github.pages["/repos/example/loud/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
@@ -647,7 +653,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/run", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/park", "/unpark"] : [])]) {
+      for (const path of ["/saved", "/compared", "/run", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/park", "/unpark", "/hide", "/unhide"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }

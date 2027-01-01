@@ -193,7 +193,7 @@ bot reviews, even when it becomes ready to merge.
 - **Whoever writes there waits for you as usual.** When guichet sees a new unanswered comment,
   reply or review from another person, it puts the pull request back in its current list.
 - **Nothing is parked without a count.** Parked pull requests are listed under **Settings** (`/settings`),
-  with the reasons and **Unpark**. In `guichet inbox --json`, that is `parked`.
+  with the reasons and **Unpark**. In `guichet inbox --json`, that is `parked` (with `hidden` kept as a transitional alias).
 
 The command does the same:
 

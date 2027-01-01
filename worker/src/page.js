@@ -34,7 +34,7 @@ export function page(row, timeZone, settings, now = Date.now() / 1000) {
   return respond(200, nonce, render(row, now, timeZone, nonce, settings));
 }
 
-/** The same for `guichet inbox`, as JSON. */
+/** The same for `guichet inbox` and `/ui/inbox`, as JSON. */
 export function inbox(row, timeZone, settings, now = Date.now() / 1000) {
   const result = view(row, now, timeZone, settings);
   if (row.failures === null) result.failures = null;
@@ -425,6 +425,13 @@ export function view(row, now, timeZone, settings = {}) {
   const { facts, overdue } = proof(row, now, time, releases, others);
   if (read) facts.push({ text: `guichet read the security reports of ${count(read, "repository", "repositories")} ${ago(seconds(readAt), now)}. It only looks where a notification about one came from`, bad: false });
   const said = { sure, blind: unseen.length + unread.length > 0, ...lists };
+  const parkedFold = parked.length
+    ? {
+        text: `${count(parked.length, "pull request")} of yours parked`,
+        note: "They stay parked until another person writes there. Whoever does is waiting for you, as usual.",
+        rows: parked.map(({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack, parked: since }) => ({ title, name, url, state, updated, auto_merge, report_current, check_counts, stack, why, since, meta: [name, ...why, `parked ${ago(seconds(since), now)}`].join(" · ") })),
+      }
+    : null;
   return {
     at: new Date(now * 1000).toISOString(),
     time: time(now * 1000),
@@ -444,13 +451,9 @@ export function view(row, now, timeZone, settings = {}) {
           rows: unseen.map(({ id, repo_id, name, url, title, why }) => ({ id, repo_id, title: title ?? name, name, url, why: why ?? null, meta: why ? `${name} · ${why}` : name })),
         }
       : null,
-    parked: parked.length
-      ? {
-          text: `${count(parked.length, "pull request")} of yours parked`,
-          note: "They stay parked until another person writes there. Whoever does is waiting for you, as usual.",
-          rows: parked.map(({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack, parked: since }) => ({ title, name, url, state, updated, auto_merge, report_current, check_counts, stack, why, since, meta: [name, ...why, `parked ${ago(seconds(since), now)}`].join(" · ") })),
-        }
-      : null,
+    parked: parkedFold,
+    // Keep `hidden` as a transitional alias for older CLIs and already-open tabs.
+    hidden: parkedFold,
     rest: rest.length
       ? {
           text: restText(rest),
