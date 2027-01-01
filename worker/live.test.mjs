@@ -882,15 +882,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("nothing to do, undo toast, and Settings recovery", async (t) => {
     const world = await visit(t, many(10));
     const { run, until } = world.tab;
-    const press = (id) => run(`document.querySelector("#w${id} button").click()`);
-    await Promise.all([press(2), press(3)]);
-    await until(`!document.getElementById("w2") && !document.getElementById("w3") && (() => {
-      const btn = document.querySelector(".toast-undo");
-      if (!btn) return false;
-      window.beforeUndo = document.querySelector("#headline").textContent;
-      btn.click();
-      return true;
-    })()`);
+    // The accelerated clock leaves only 200 ms to click Undo. Observe the
+    // render inside the tab so a busy test runner cannot miss the button.
+    await run(`{
+      const observer = new MutationObserver(() => {
+        const btn = document.querySelector(".toast-undo");
+        if (!btn || document.getElementById("w2") || document.getElementById("w3")) return;
+        observer.disconnect();
+        window.beforeUndo = document.querySelector("#headline").textContent;
+        btn.click();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      for (const id of [2, 3]) document.querySelector("#w" + id + " button").click();
+    }`);
+    await until("!!window.beforeUndo");
     assert.equal(await run("window.beforeUndo"), "8 waiting");
     await until(`!!document.getElementById("w3")`);
     assert.equal(await run("window.same"), true);
