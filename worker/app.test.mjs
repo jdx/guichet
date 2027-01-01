@@ -339,6 +339,24 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const counted = db.prepare("SELECT name, sum(arrived) AS n, sum(unreadable) AS bad FROM events GROUP BY name ORDER BY name").all();
   assert.deepEqual(counted.map(({ name, n, bad }) => [name, n, bad]), [["check_run", 2, 0], ["issues", 1, 0], ["ping", 1, 1], ["pull_request", 2, 0]]);
 
+  aged();
+  github.requests = [];
+  const now = new Date().toISOString();
+  const runEvent = { id: 91, workflow_id: 2, head_sha: "abcdef0123456789", event: "pull_request",
+    status: "requested", run_number: 1, run_attempt: 2, updated_at: now };
+  assert.equal(await send("workflow_run", { action: "requested", workflow_run: runEvent }), 204);
+  assert.deepEqual([(await guichet()).code, asked().length], [0, 1]);
+  assert.equal(await send("release", { action: "published", release: { id: 42 } }), 204);
+  const signals = JSON.parse((await cliResult("signals")).stdout);
+  assert.equal(signals.runs.find(r => r.run === 91).attempt, 2);
+  assert.ok(signals.rings.some(r => r.what === "release:42"));
+  const job = { id: 52, run_id: 91, name: "build", labels: ["linux"], runner_id: 5,
+    created_at: new Date(Date.parse(now) - 60000).toISOString(), started_at: now, completed_at: now, conclusion: "success" };
+  assert.equal(await send("workflow_job", { action: "completed", workflow_job: job }), 204);
+  const jobReport = JSON.parse((await cliResult("jobs")).stdout);
+  assert.equal(jobReport.jobs[0].assigned, true);
+  assert.equal(jobReport.groups[0].queue.p50, 60);
+
   // `guichet wait`: a review bot that usually reviews there has no check yet.
   const wait = (...args) =>
     new Promise((done) => {

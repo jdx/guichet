@@ -475,3 +475,8 @@ reply, dependency, release or user), or omit the reason to resume. With an
 approved recipient use `--to SESSION` for atomic handoff within the same
 agent. Refresh claim IDs after transfer. Stale means inspect the session,
 never permission to take it. Preserve unnamed reservations too.
+
+`guichet signals` shows recent public event hints, including workflow attempts.
+Check `truncated`. The optional local adapter in the setup guide takes explicit
+live session routes. Treat a notice as a reason to read the item again. Never
+launch work, take ownership or merge on the strength of an event.
