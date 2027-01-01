@@ -933,6 +933,21 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`!document.getElementById("w1") && !document.getElementById("w2")`);
   });
 
+  test("an insertion after dismissal keeps focus on the last visible neighbor", async (t) => {
+    const world = await visit(t, many(10), { script: "window.now = 100000; Date.now = () => window.now;" });
+    const { run, until } = world.tab;
+    const focus = 'document.activeElement.closest(".row")?.id';
+    await run('document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()');
+    await until('!!document.querySelector(".toast-undo") && !!document.getElementById("w7")');
+    assert.equal(await run(focus), "w5");
+    // Row 7 became visible after dismissal but the next refresh folds it away.
+    world.items = [item(100), ...world.items];
+    await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+    await until('!!document.getElementById("w100")');
+    assert.equal(await run('document.querySelector("#more-waiting button").getAttribute("aria-expanded")'), "false");
+    assert.equal(await run(focus), "w5");
+  });
+
   for (const first of ["refresh", "tap"]) {
     test(`dismissing a focused row keeps the fold when the ${first} finishes first`, async (t) => {
       // Hold the first snapshot of each kind until both requests are in flight.
