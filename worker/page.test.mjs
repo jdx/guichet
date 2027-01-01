@@ -1,4 +1,4 @@
-// Tests of what the page says, without a Worker or a browser.
+// Tests of what the page data and HTML shells contain, without a Worker or a browser.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -8,32 +8,37 @@ import { approvalPage, approveLink, doubts, holes, inbox, render, renderError, s
 import { activity, preview } from "./src/activity.js";
 
 const html = (row, settings = SETTINGS) => render(row, NOW, "America/Chicago", "n", settings);
+const data = (row, settings = SETTINGS) => {
+  const page = html(row, settings);
+  const match = /<script id="initial-data" type="application\/json">(.*?)<\/script>/s.exec(page);
+  assert.ok(match, "SPA shell embeds initial-data JSON");
+  return JSON.parse(match[1]);
+};
+const titleText = (page) => /<title>(.*?) · guichet<\/title>/.exec(page)[1].replaceAll("&#39;", "'");
 const headline = (page) => /<h1[^>]*>(.*?)<\/h1>/.exec(page)[1].replace(/<[^>]+>/g, "");
 /** Every link, wherever it goes, so that an unexpected one is noticed. */
 const links = (page) => [...page.matchAll(/href="([^"]*)"/g)].map(([, link]) => link);
-/** The row of something, up to the next one. */
-const part = (page, id) => page.slice(page.indexOf(`id="${id}"`)).split(/<div class="row|<\/section>/)[0];
-const text = (page) => page.replace(/<[^>]+>/g, "|").replaceAll("&#39;", "'");
 
 test("checking repository access cannot look like an empty inbox", () => {
-  const page = html(row({ failures: null }));
-  assert.match(page, /Failed workflows are hidden/);
+  const seen = data(row({ failures: null }));
+  assert.equal(seen.failures, null);
+  assert.ok(seen.doubt.reasons.some((r) => /Failed workflows are hidden/.test(r)));
   assert.equal(inbox(row({ failures: null }), "UTC", {}, NOW).failures, null);
   assert.equal(inbox(row({ failures: [] }), "UTC", {}, NOW).failures.count, 0);
-  const failed = html(row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW }] }));
-  assert.match(part(failed, "failure-123"), /href="https:\/\/github\.com\/example\/widget\/actions\/runs\/123\/attempts\/1">Build<\/a><span class="meta">example\/widget · main · just now<\/span>/);
-  assert.doesNotMatch(failed, /id="detail"|class="inspect"|\/preview\/report/);
-  assert.doesNotMatch(headline(page), /Nothing needs you/);
+  const failed = data(row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW }] }));
+  assert.equal(failed.failures.rows[0].runId, 123);
+  assert.equal(failed.failures.rows[0].url, "https://github.com/example/widget/actions/runs/123/attempts/1");
+  assert.doesNotMatch(seen.headline, /Nothing needs you/);
 });
 
 test("a fresh report without doubts is sure", () => {
   assert.deepEqual([doubts(row(), NOW), holes(row(), NOW)], [[], []]);
-  const page = html(row());
-  assert.match(page, /<span id="state">Nothing missed, 1 min ago</);
-  assert.equal(headline(page), "Nothing needs you");
-  assert.doesNotMatch(page, /id="doubt"/);
-  assert.match(page, /GitHub lists 1,853 threads, and all of them are saved/);
-  assert.match(page, /No gaps since Jan 14, 2027/);
+  const seen = data(row());
+  assert.equal(seen.state, "Nothing missed, 1 min ago");
+  assert.equal(seen.headline, "Nothing needs you");
+  assert.equal(seen.doubt, null);
+  assert.ok(seen.proof.facts.some((f) => /GitHub lists 1,853 threads, and all of them are saved/.test(f.text)));
+  assert.ok(seen.proof.facts.some((f) => /No gaps since Jan 14, 2027/.test(f.text)));
 });
 
 test("the page never claims more than it knows", () => {
@@ -58,45 +63,47 @@ test("the page never claims more than it knows", () => {
   for (const [change, status, why] of cases) {
     const full = row({ ...some, ...change }, status);
     assert.match([...doubts(full, NOW), ...holes(full, NOW)].join(" "), why);
-    const page = html(full);
-    assert.equal(headline(page), "At least 1 waiting for you", `${why}`);
-    assert.match(page, /id="doubt".*href="https:\/\/github\.com\/notifications"/);
-    const empty = html({ ...full, waiting: { ...full.waiting, items: [] } });
-    assert.equal(headline(empty), "guichet can't say if anything needs you", `${why}`);
-    for (const page_ of [page, empty]) assert.doesNotMatch(page_, /Nothing missed|Nothing needs you|<script(?! type="module" src="\/live.js">)/);
+    const seen = data(full);
+    assert.equal(seen.headline, "At least 1 waiting for you", `${why}`);
+    assert.ok(seen.doubt, `${why}`);
+    const empty = data({ ...full, waiting: { ...full.waiting, items: [] } });
+    assert.equal(empty.headline, "guichet can't say if anything needs you", `${why}`);
+    for (const s of [seen, empty]) assert.doesNotMatch(s.state + " " + s.headline, /Nothing missed|Nothing needs you/);
   }
-  assert.match(html(row({ report: null })), /<b>Not complete yet</);
-  assert.match(html(STATES.first), /<b>Not complete yet</);
-  assert.match(html(STATES.unsure), /<b>Something may be missing here</);
-  assert.equal(headline(html({})), "guichet can't say if anything needs you");
+  assert.equal(data(row({ report: null })).doubt.title, "Not complete yet");
+  assert.equal(data(STATES.first).doubt.title, "Not complete yet");
+  assert.equal(data(STATES.unsure).doubt.title, "Something may be missing here");
+  assert.equal(data({}).headline, "guichet can't say if anything needs you");
 });
 
-test("the headline leads to each list and leaves out what is empty", () => {
-  assert.equal(headline(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
-  assert.deepEqual(links(html(STATES.normal)).filter((link) => link.startsWith("#")), ["#inbox", "#ship", "#agents", "#deployments", "#waiting", "#ready", "#ci", "#stuck"]);
-  for (const id of ["deployments", "waiting", "ready", "ci", "stuck"]) assert.ok(html(STATES.normal).includes(`<h2 id="${id}">`));
-  const page = html(row({ pulls: pulls({ stuck: [pull(1)] }) }));
-  assert.equal(headline(page), "1 stuck");
-  assert.doesNotMatch(page, /<h2 id="(waiting|ready|ci)">/);
+test("the headline summarizes non-empty lists and leaves out what is empty", () => {
+  assert.equal(data(STATES.normal).headline, "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
+  assert.equal(titleText(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
+  const stuck = data(row({ pulls: pulls({ stuck: [pull(1)] }) }));
+  assert.equal(stuck.headline, "1 stuck");
+  assert.equal(stuck.waiting.count, 0);
+  assert.equal(stuck.ready.count, 0);
+  assert.equal(stuck.ci.count, 0);
 });
 
 test("a deployment has the link to where it is approved", () => {
-  const page = html(row({ deploys: deploys([
+  const seen = data(row({ deploys: deploys([
     deployment(501, { url: "https://releases.example/release?key=1", pull: { number: 7, title: "Add <a> lever" } }),
     deployment(502, { note: "guichet doesn't know where", pull: null, age: 30 }),
   ], { others: 2 }) }));
-  assert.equal(headline(page), "2 deployments to approve");
-  const first = part(page, "run-501-live");
-  assert.match(first, /href="https:\/\/github\.com\/example\/widget\/actions\/runs\/501">deploy-site wants to deploy to live</);
-  assert.match(first, /example\/widget · #7 Add &#60;a&#62; lever · commit 1a2b3c4 · waiting for 12 min</);
-  assert.match(first, /<a class="button" href="https:\/\/releases\.example\/release\?key=1"[^>]*>Approve</);
-  const second = part(page, "run-502-live");
-  assert.match(text(second), /commit 1a2b3c4 · waiting for less than a minute · guichet doesn't know where\|.*\|Look\|/);
-  assert.match(text(page), /2 waiting deployments aren't listed, because you can't approve them/);
-  assert.equal(headline(html(row({ deploys: deploys([deployment(1)]) }))), "1 deployment to approve");
+  assert.equal(seen.headline, "2 deployments to approve");
+  const [first, second] = seen.deployments.rows;
+  assert.equal(first.run, "https://github.com/example/widget/actions/runs/501");
+  assert.equal(first.title, "deploy-site wants to deploy to live");
+  assert.equal(first.meta, "example/widget · #7 Add <a> lever · commit 1a2b3c4 · waiting for 12 min");
+  assert.deepEqual(first.next, { label: "Approve", url: "https://releases.example/release?key=1" });
+  assert.equal(second.meta, "example/widget · commit 1a2b3c4 · waiting for less than a minute · guichet doesn't know where");
+  assert.equal(second.next.label, "Look");
+  assert.ok(seen.proof.facts.some((f) => /2 waiting deployments aren't listed, because you can't approve them/.test(f.text)));
+  assert.equal(data(row({ deploys: deploys([deployment(1)]) })).headline, "1 deployment to approve");
   const [json] = view(row({ deploys: deploys([deployment(501)]) }), NOW, "America/Chicago").deployments.rows;
-  const { repo, workflow, environment, commit, pull, since, url, run } = json;
-  assert.deepEqual({ repo, workflow, environment, commit, pull, since, url, run }, {
+  const { repo, workflow, environment, commit, pull: pr, since, url, run } = json;
+  assert.deepEqual({ repo, workflow, environment, commit, pull: pr, since, url, run }, {
     repo: "example/widget", workflow: "deploy-site", environment: "live", commit: "1a2b3c4d".repeat(5),
     pull: { number: 7, title: "Add a lever" }, since: at(NOW - 720), url: run, run: "https://github.com/example/widget/actions/runs/501",
   });
@@ -105,7 +112,7 @@ test("a deployment has the link to where it is approved", () => {
 test("the site for deployments is only asked with its key", async (t) => {
   assert.deepEqual(deploymentSite(undefined), {});
   assert.deepEqual(deploymentSite(" https://releases.example/list "), { address: "https://releases.example" });
-  assert.match(html(row(), { DEPLOYMENTS: "releases.example" }), /DEPLOYMENTS doesn&#39;t start with an https address/);
+  assert.match(data(row(), { DEPLOYMENTS: "releases.example" }).problems[0], /DEPLOYMENTS doesn't start with an https address/);
   const settings = { DEPLOYMENTS: "https://releases.example/", DEPLOYMENTS_KEY: "made-up\n" };
   let answer = () => new Response("{}");
   const asked = t.mock.method(globalThis, "fetch", async () => answer());
@@ -123,8 +130,8 @@ test("the site for deployments is only asked with its key", async (t) => {
 test("only what is on the approval page has a link to it", () => {
   const link = (number, repo = "example/widget") => `https://github.com/${repo}/pull/${number}`;
   assert.equal(approveLink([link(6), link(7)], SETTINGS.APPROVALS), "https://approve.example/confirm?pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F6&pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F7");
-  for (const [links, setting] of [[[], SETTINGS.APPROVALS], [[link(7)], undefined], [[link(7, "example/other")], SETTINGS.APPROVALS]]) {
-    assert.equal(approveLink(links, setting), null);
+  for (const [links_, setting] of [[[], SETTINGS.APPROVALS], [[link(7)], undefined], [[link(7, "example/other")], SETTINGS.APPROVALS]]) {
+    assert.equal(approveLink(links_, setting), null);
   }
 });
 
@@ -141,218 +148,211 @@ test("each row says why someone waits", () => {
     [{ answered: true, mine: true, path: "pull", closed: true }, "Wrote after it was closed"],
   ];
   for (const [change, kind] of kinds) {
-    const page = part(html(row({ waiting: waiting([item(7, change)]) })), "w7");
-    assert.ok(text(page).includes(`|${kind}|`), kind);
-    assert.match(page, /name="item" value="7"><input type="hidden" name="until" value="1799996400"><button aria-label="Done: Example 7">/);
+    const [row_] = data(row({ waiting: waiting([item(7, change)]) })).waiting.rows;
+    assert.equal(row_.why, kind);
+    assert.equal(row_.id, 7);
   }
-  const named = part(html(row({ waiting: waiting([item(7, { title: null })]) })), "w7");
-  assert.match(named, /href="https:\/\/github\.com\/example\/widget\/issues\/7">example\/widget#7</);
+  const [named] = data(row({ waiting: waiting([item(7, { title: null })]) })).waiting.rows;
+  assert.equal(named.title, "example/widget#7");
 });
 
 test("a row shows how the last word begins", () => {
-  const page = html(row({ waiting: waiting([item(7, { text: "It <works>" }), item(8)]) }));
-  assert.match(part(page, "w7"), /<q class="said">It &#60;works&#62;<\/q>/);
-  // It has none, or guichet hasn't read it yet.
-  assert.doesNotMatch(part(page, "w8"), /class="said"/);
+  const [first, second] = data(row({ waiting: waiting([item(7, { text: "It <works>" }), item(8)]) })).waiting.rows;
+  assert.equal(first.text, "It <works>");
+  assert.equal(second.text, null);
 });
 
 test("a reply on something that is claimed says who has it", () => {
   const claim = { by: { agent: "<claude>", session: "0b5c" }, since: at(NOW - 2 * 86400) };
-  const page = part(html(row({ waiting: waiting([item(7, { claim }), item(8)]) })), "w7");
-  assert.match(page, /example\/widget#7 · someone, 1 h ago · claimed by &#60;claude&#62; 2 days ago, but not answered</);
-  assert.doesNotMatch(part(html(row({ waiting: waiting([item(8)]) })), "w8"), /claimed/);
+  const [first, second] = data(row({ waiting: waiting([item(7, { claim }), item(8)]) })).waiting.rows;
+  assert.match(first.meta, /example\/widget#7 · someone, 1 h ago · claimed by <claude> 2 days ago, but not answered/);
+  assert.doesNotMatch(second.meta, /claimed/);
 });
 
 test("what is done leaves the list, and can be taken back", () => {
   const items = [item(1, { done: true }), ...Array.from({ length: 9 }, (_, i) => item(i + 2, { age: i * 86400 }))];
-  const page = html(row({ waiting: waiting(items) }));
-  assert.equal(headline(page), "9 waiting for you");
-  assert.doesNotMatch(page, /id="w1"/);
-  const undo = page.slice(page.indexOf('id="done"'), page.indexOf('id="work"'));
-  assert.match(undo, /<summary>1 just taken off the list<.*issues\/1">Example 1<.*action="\/undo".*value="1".*Undo</);
-  const [shown, more] = page.split('id="more-waiting"');
-  assert.equal(shown.match(/class="row wait"/g).length, 6);
-  assert.match(more, /<summary>3 more, the oldest from 8 days ago</);
-  assert.equal(more.match(/class="row wait"/g).length, 3);
+  const seen = data(row({ waiting: waiting(items) }));
+  assert.equal(seen.headline, "9 waiting for you");
+  assert.equal(seen.waiting.rows.some((r) => r.id === 1), false);
+  assert.equal(seen.done.text, "1 just taken off the list");
+  assert.equal(seen.done.rows[0].id, 1);
+  assert.deepEqual(seen.waiting.more, { from: 6, text: "3 more, the oldest from 8 days ago" });
   // One or two more are shown.
-  assert.doesNotMatch(html(row({ waiting: waiting(items.slice(0, 9)) })), /more-waiting/);
-  const last = html(row({ waiting: waiting([item(1, { done: true })]) }));
-  assert.equal(headline(last), "Nothing needs you");
-  assert.match(last, /Undo</);
-  assert.doesNotMatch(last, /Waiting for you/);
-  assert.doesNotMatch(html(row()), /id="done"/);
+  assert.equal(data(row({ waiting: waiting(items.slice(0, 9)) })).waiting.more, null);
+  const last = data(row({ waiting: waiting([item(1, { done: true })]) }));
+  assert.equal(last.headline, "Nothing needs you");
+  assert.equal(last.waiting.count, 0);
+  assert.equal(last.done.rows.length, 1);
+  assert.equal(data(row()).done, null);
 });
 
-test("what is ignored isn't counted, and is behind a line at the end", () => {
-  const page = html(row({ waiting: waiting([item(2)], { ignored: STATES.normal.waiting.ignored }) }));
-  assert.equal(headline(page), "1 waiting for you");
-  assert.match(part(page, "w2"), /action="\/ignore"><input type="hidden" name="item" value="2"><button aria-label="Ignore: Example 2">/);
-  const fold = page.slice(page.indexOf('id="ignored"'), page.indexOf('id="proof"'));
-  assert.match(fold, /<summary>1 ignored<.*issues\/70">Yet another &#60;idea&#62;<.*ignored 3 days ago.*action="\/unignore".*value="70".*Stop ignoring</);
-  assert.doesNotMatch(html(row()), /id="ignored"/);
+test("what is ignored isn't counted, and is listed for Settings", () => {
+  const seen = data(row({ waiting: waiting([item(2)], { ignored: STATES.normal.waiting.ignored }) }));
+  assert.equal(seen.headline, "1 waiting for you");
+  assert.equal(seen.ignored.text, "1 ignored");
+  assert.equal(seen.ignored.rows[0].id, 70);
+  assert.equal(seen.ignored.rows[0].title, "Yet another <idea>");
+  assert.match(seen.ignored.rows[0].meta, /ignored 3 days ago/);
+  assert.equal(data(row()).ignored, null);
 });
 
 test("any listed pull request can be hidden and shown again", () => {
   const stuck = pull(8, { title: "A <lever>", why: ["it has a conflict"] });
   for (const group of ["ready", "ci", "stuck", "rest"]) {
-    const listed = html(row({ pulls: pulls({ [group]: [stuck] }) }));
-    assert.match(listed, /action="\/hide"><input type="hidden" name="pull" value="example\/widget#8"><button aria-label="Hide: A &#60;lever&#62;">Hide</);
-    assert.doesNotMatch(listed, /id="hidden"/);
+    const listed = data(row({ pulls: pulls({ [group]: [stuck] }) }));
+    assert.equal(listed.hidden, null);
+    assert.equal((listed[group].rows ?? []).length, 1);
   }
   const hidden = { ...stuck, hidden: at(NOW - 7200) };
-  const page = html(row({ pulls: pulls({ hidden: [hidden] }) }));
-  assert.equal(headline(page), "Nothing needs you");
-  assert.doesNotMatch(page, /action="\/hide"|No visible pull requests/);
-  const fold = page.slice(page.indexOf('id="hidden"'), page.indexOf('id="proof"'));
-  assert.match(fold, /<summary>1 pull request of yours hidden<.*ship\/example\/widget\/8">A &#60;lever&#62;<.*it has a conflict · hidden 2 h ago.*action="\/unhide".*value="example\/widget#8".*Show again</);
-  const release = html(row({ pulls: pulls({ hidden: [{ ...hidden, release: true }] }) }));
-  assert.doesNotMatch(release, /id="hidden"/);
-  assert.match(release, /1 release pull request of yours isn&#39;t listed/);
+  const seen = data(row({ pulls: pulls({ hidden: [hidden] }) }));
+  assert.equal(seen.headline, "Nothing needs you");
+  assert.equal(seen.hidden.text, "1 pull request of yours hidden");
+  assert.equal(seen.hidden.rows[0].name, "example/widget#8");
+  assert.match(seen.hidden.rows[0].meta, /it has a conflict · hidden 2 h ago/);
+  const release = data(row({ pulls: pulls({ hidden: [{ ...hidden, release: true }] }) }));
+  assert.equal(release.hidden, null);
+  assert.ok(release.proof.facts.some((f) => /1 release pull request of yours isn't listed/.test(f.text)));
 });
 
 test("inaccessible items can be hidden individually or by repository, except security reports", () => {
-  const page = html(STATES.blind);
-  assert.equal(headline(page), "Nothing needs you that guichet can see");
-  const reports = part(page, "reports");
-  assert.match(text(reports), /can't see which of 13 are still open\|.*Security reports\|.*example\/lathe\| \(12\), \|example\/widget\| \(1\).*newest 2 days ago/);
-  assert.doesNotMatch(reports, /<button|<form/);
-  assert.match(page, /1 that guichet can't look into.*private\/issues\/4">Something private<.*it is private, and the app isn&#39;t installed there/);
-  const unseen = page.slice(page.indexOf('id="unseen"'));
-  assert.match(unseen, /action="\/ignore".*name="item" value="4".*>Hide</);
-  assert.match(unseen, /action="\/ignore-repository".*name="repo" value="6".*>Ignore repository</);
-  const old = html(row({ waiting: waiting([], { unseen: [{ ...STATES.blind.waiting.unseen[0], id: null }] }) }));
-  assert.doesNotMatch(old, /action="\/ignore"/);
-  assert.match(old, /Something private.*action="\/ignore-repository"/);
-  // They come first.
-  const normal = html(STATES.normal);
-  assert.ok(normal.indexOf('id="reports"') < normal.indexOf('id="w1"'));
-  for (const id of ["blind", "normal"]) assert.match(html(STATES[id]), /Nothing missed/);
+  const seen = data(STATES.blind);
+  assert.equal(seen.headline, "Nothing needs you that guichet can see");
+  assert.equal(seen.waiting.reports.title, "guichet can't see which of 13 are still open");
+  assert.equal(seen.waiting.reports.repos[0].repo, "example/lathe");
+  assert.equal(seen.waiting.reports.repos[0].count, 12);
+  assert.equal(seen.unseen.rows[0].id, 4);
+  assert.equal(seen.unseen.rows[0].repo_id, 6);
+  assert.equal(seen.unseen.rows[0].title, "Something private");
+  const blocked = data(row({ waiting: waiting([], { ignored_repositories: [{ repo_id: 40, repo: "example/private" }] }) }));
+  assert.deepEqual(blocked.ignored_repositories, [{ repo_id: 40, repo: "example/private" }]);
+  for (const id of ["blind", "normal"]) assert.match(data(STATES[id]).state, /Nothing missed/);
 });
 
 test("open security reports are listed without what they say", () => {
-  const page = html(STATES.reports);
-  assert.equal(headline(page), "4 open security reports");
-  assert.deepEqual([...page.matchAll(/id="report-GHSA-aaaa-bbbb-000(\d)"/g)].map((m) => m[1]), ["4", "3", "2", "1"]);
-  assert.match(text(part(page, "report-GHSA-aaaa-bbbb-0004")), /Security report in example\/widget\|.*Severity critical, in triage.*open for 4 days/);
-  assert.match(part(page, "report-GHSA-aaaa-bbbb-0002"), /No severity yet, in triage/);
-  assert.match(part(page, "report-GHSA-aaaa-bbbb-0001"), /href="https:\/\/github.com\/example\/widget\/security\/advisories\/GHSA-aaaa-bbbb-0001"/);
-  // Only the one that couldn't be read is still counted, with the reason.
-  assert.match(text(part(page, "reports")), /which of 12 are still open.*example\/lathe.*the app isn't installed on this repository/);
+  const seen = data(STATES.reports);
+  assert.equal(seen.headline, "4 open security reports");
+  assert.deepEqual(seen.security.rows.map((r) => r.url.split("-").at(-1)), ["0004", "0003", "0002", "0001"]);
+  assert.equal(seen.security.rows[0].why, "Severity critical, in triage");
+  assert.equal(seen.security.rows[2].why, "No severity yet, in triage");
+  assert.equal(seen.waiting.reports.repos[0].why, "the app isn't installed on this repository");
 
   const { waiting: listed, advisories } = STATES.reports;
-  const without = (change) => html(row({ waiting: listed, advisories: { ...advisories, open: [], ...change } }));
-  // Nothing is open only if everything was read.
-  assert.equal(headline(without({ unread: [] })), "Nothing needs you");
-  assert.doesNotMatch(without({ unread: [] }), /id="reports"/);
-  assert.match(without({ unread: [] }), /read the security reports of 1 repository 1 min ago/);
-  assert.equal(headline(without({})), "Nothing needs you that guichet can see");
+  const without = (change) => data(row({ waiting: listed, advisories: { ...advisories, open: [], ...change } }));
+  assert.equal(without({ unread: [] }).headline, "Nothing needs you");
+  assert.equal(without({ unread: [] }).waiting.reports, null);
+  assert.ok(without({ unread: [] }).proof.facts.some((f) => /read the security reports of 1 repository 1 min ago/.test(f.text)));
+  assert.equal(without({}).headline, "Nothing needs you that guichet can see");
 });
 
 test("it says that a text is private instead of quoting it", () => {
-  const page = html(row({ waiting: waiting([item(1, { text: null, private: true }), item(2, { text: null })]) }));
-  assert.match(part(page, "w1"), /The text is private, so it is only on GitHub/);
-  assert.doesNotMatch(part(page, "w2"), /private/);
+  const [first, second] = data(row({ waiting: waiting([item(1, { text: null, private: true }), item(2, { text: null })]) })).waiting.rows;
+  assert.equal(first.private, true);
+  assert.equal(first.text, null);
+  assert.equal(second.private, false);
 });
 
-const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&#38;")}`;
+const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&")}`;
 
 test("Ship labels check counts separately from readiness and leaves unknowns blank", () => {
   const checked = (id, running, failed = 0, total = 8) => pull(id, { check_counts: { total, running, failed } });
-  const page = html(row({ pulls: pulls({
+  const seen = data(row({ pulls: pulls({
     ready: [checked(1, 0)],
     ci: [checked(2, 3)],
     stuck: [checked(3, 2, 1)],
     rest: [checked(4, 8), pull(5), checked(6, 0, 0, 0)],
     hidden: [checked(7, 0, 2)],
   }) }));
-  assert.match(page, /check-badge passed.*?8 of 8 checks finished, 0 failed, 0 pending/);
-  assert.match(page, /check-badge pending.*?5 of 8 checks finished, 0 failed, 3 pending/);
-  assert.match(page, /check-badge failed.*?6 of 8 checks finished, 1 failed, 2 pending/);
-  assert.match(page, /0 of 8 checks finished/);
-  assert.match(page, /8 of 8 checks finished, 2 failed/);
-  assert.equal(page.match(/class="check-badge /g).length, 5);
+  assert.deepEqual(seen.ready.rows[0].check_counts, { total: 8, running: 0, failed: 0 });
+  assert.deepEqual(seen.ci.rows[0].check_counts, { total: 8, running: 3, failed: 0 });
+  assert.deepEqual(seen.stuck.rows[0].check_counts, { total: 8, running: 2, failed: 1 });
+  assert.deepEqual(seen.rest.rows[0].check_counts, { total: 8, running: 8, failed: 0 });
+  assert.equal(seen.rest.rows[1].check_counts, undefined);
+  assert.deepEqual(seen.hidden.rows[0].check_counts, { total: 8, running: 0, failed: 2 });
 });
 
 test("Ship marks current and outdated reports alongside stack badges", () => {
   const ready = [pull(1, { report_current: true, stack: { number: 8, position: 1, size: 2 } }), pull(2)];
-  const page = html(row({ pulls: pulls({ ready, ci: [pull(3, { report_current: false })] }) }));
-  assert.match(part(page, "pr-example/widget#1"), /Stack #8 .*Agent report/);
-  assert.doesNotMatch(part(page, "pr-example/widget#2"), /report-tag/);
-  assert.match(part(page, "pr-example/widget#3"), /Outdated report/);
+  const seen = data(row({ pulls: pulls({ ready, ci: [pull(3, { report_current: false })] }) }));
+  assert.equal(seen.ready.rows[0].report_current, true);
+  assert.deepEqual(seen.ready.rows[0].stack, { number: 8, position: 1, size: 2 });
+  assert.equal(seen.ready.rows[1].report_current, undefined);
+  assert.equal(seen.ci.rows[0].report_current, false);
 });
 
 test("Ship groups linked stacks within each section and repository without approval controls", () => {
   const stacked = (n, position, repo) => pull(n, { repo, stack: { number: 8, position, size: 3 } });
   const ready = [stacked(3, 3), pull(9), stacked(4, 1, "example/other"), stacked(1, 1), pull(5, { below: [[9, false]] })];
-  const page = html(row({ pulls: pulls({ ready, ci: [stacked(2, 2)] }) }));
-  assert.deepEqual([...page.matchAll(/id="pr-example\/(\w+#\d+)"/g)].map((m) => m[1]),
-    ["widget#1", "widget#3", "widget#9", "other#4", "widget#5", "widget#2"]);
-  assert.match(part(page, "pr-example/widget#1"), /Stack #8 · 1\/3/);
-  assert.match(part(page, "pr-example/widget#2"), /Stack #8 · 2\/3/);
-  assert.doesNotMatch(part(page, "pr-example/widget#5"), /Stack #/);
-  assert.match(part(page, "pr-example/widget#5"), /on top of #9/);
-  assert.doesNotMatch(page, /passkey|approve\.example|Approval page/);
-  assert.match(page, /href="\/ship\/example\/widget\/3"/);
+  const seen = data(row({ pulls: pulls({ ready, ci: [stacked(2, 2)] }) }));
+  assert.deepEqual([...seen.ready.rows, ...seen.ci.rows].map((r) => r.name), [
+    "example/widget#1", "example/widget#3", "example/widget#9", "example/other#4", "example/widget#5", "example/widget#2",
+  ]);
+  assert.deepEqual(seen.ready.rows[0].stack, { number: 8, position: 1, size: 3 });
+  assert.deepEqual(seen.ci.rows[0].stack, { number: 8, position: 2, size: 3 });
+  assert.equal(seen.ready.rows[4].stack, undefined);
+  assert.match(seen.ready.rows[4].meta, /on top of #9/);
+  assert.equal(seen.ready.approve, null);
+  assert.doesNotMatch(html(row({ pulls: pulls({ ready }) })), /passkey|approve\.example|Approval page/);
 });
 
 test("releases aren't listed, but counted", () => {
   const release = (number) => pull(number, { release: true, why: ["made up"] });
-  const only = html(row({ pulls: pulls({ ready: [release(1), release(2)], ci: [release(5)], stuck: [release(3)], rest: [release(4)] }) }));
-  assert.equal(headline(only), "Nothing needs you");
-  assert.doesNotMatch(only, /pull\/\d|not ready yet|class="button main all"/);
-  assert.match(text(only), /5 release pull requests of yours aren't listed/);
+  const only = data(row({ pulls: pulls({ ready: [release(1), release(2)], ci: [release(5)], stuck: [release(3)], rest: [release(4)] }) }));
+  assert.equal(only.headline, "Nothing needs you");
+  assert.equal(only.ready.count + only.ci.count + only.stuck.count, 0);
+  assert.equal(only.rest, null);
+  assert.ok(only.proof.facts.some((f) => /5 release pull requests of yours aren't listed/.test(f.text)));
 
-  const mixed = html(row({ pulls: pulls({ ready: [release(1), pull(5), pull(6)] }) }));
-  assert.equal(headline(mixed), "2 ready to merge");
-  assert.doesNotMatch(mixed, /approve\.example/);
-  assert.match(text(mixed), /1 release pull request of yours isn't listed/);
-  assert.doesNotMatch(html(row()), /release pull request/);
+  const mixed = data(row({ pulls: pulls({ ready: [release(1), pull(5), pull(6)] }) }));
+  assert.equal(mixed.headline, "2 ready to merge");
+  assert.ok(mixed.proof.facts.some((f) => /1 release pull request of yours isn't listed/.test(f.text)));
+  assert.equal(data(row()).proof.facts.some((f) => /release pull request/.test(f.text)), false);
 });
 
 test("legacy CLI approval links still include lower PRs and respect the confirmation limit", () => {
   const top = (n) => pull(99, { below: Array.from({ length: n }, (_, i) => [i + 1, false]) });
   const seen = (ready) => inbox(row({ pulls: pulls({ ready }) }), "UTC", SETTINGS, NOW).ready;
-  assert.equal(seen([top(2)]).rows[0].next.url, confirm(1, 2, 99).replaceAll("&#38;", "&"));
+  assert.equal(seen([top(2)]).rows[0].next.url, confirm(1, 2, 99));
   assert.equal(seen([top(50)]).rows[0].next.url, "https://approve.example/");
-  assert.equal(seen([top(50), pull(65), pull(66)]).approve.url, confirm(65, 66).replaceAll("&#38;", "&"));
+  assert.equal(seen([top(50), pull(65), pull(66)]).approve.url, confirm(65, 66));
 });
 
 test("what isn't ready says why", () => {
-  const page = html(STATES.normal);
-  assert.match(text(part(page, "pr-example/lathe#409")), /failed: test \(windows-latest\), and nobody has worked on it for 5 h\|/);
-  assert.match(text(page), /3 other pull requests of yours, not ready yet, or merging by itself.*#2240 · reviewer is still reviewing/);
-  assert.match(text(part(page, "pr-example/lathe#422")), /example\/lathe#422 · 2 checks still running/);
-  // What needs more than CI isn't there.
-  const [ci] = /<section id="s-ci">.*?<\/section>/.exec(page);
-  assert.deepEqual(ci.match(/id="pr-[^"]+/g), ['id="pr-example/lathe#422', 'id="pr-example/lathe#423']);
-  assert.equal(headline(html(row({ pulls: pulls({ ci: [pull(1, { why: ["1 check still running"] })] }) }))), "1 with only CI left");
+  const seen = data(STATES.normal);
+  assert.match(seen.stuck.rows[0].why, /failed: test \(windows-latest\), and nobody has worked on it for 5 h/);
+  assert.equal(seen.rest.text, "3 other pull requests of yours, not ready yet, or merging by itself");
+  assert.match(seen.rest.rows[0].meta, /#2240 · reviewer is still reviewing/);
+  assert.match(seen.ci.rows[0].meta, /example\/lathe#422 · 2 checks still running/);
+  assert.deepEqual(seen.ci.rows.map((r) => r.name), ["example/lathe#422", "example/lathe#423"]);
+  assert.equal(data(row({ pulls: pulls({ ci: [pull(1, { why: ["1 check still running"] })] }) })).headline, "1 with only CI left");
   assert.deepEqual([undefined, "", " 12 ", "0"].map((s) => stuckHours(s).hours), [4, 4, 12, 0]);
   for (const wrong of ["soon", "-1", "1e9", "0.5"]) {
-    assert.match(html(row(), { STUCK_HOURS: wrong }), /STUCK_HOURS isn&#39;t a whole number/);
+    assert.match(data(row(), { STUCK_HOURS: wrong }).problems[0], /STUCK_HOURS isn't a whole number/);
   }
 });
 
 test("the page shows what is being worked on", () => {
-  assert.match(html(row()), /Nothing is being worked on/);
-  assert.match(html(STATES.normal), /<details class="fold" id="work"><summary>2 being worked on<.*issues\/2229">example\/widget#2229<\/a><br><span class="meta">claude, started 25 min ago · 0b5c</);
-  // It is open if there is nothing else.
-  assert.match(html(STATES.empty), /id="work" open>/);
+  assert.equal(data(row()).work, null);
+  const seen = data(STATES.normal);
+  assert.equal(seen.work.text, "2 being worked on");
+  assert.equal(seen.work.rows[0].name, "example/widget#2229");
+  assert.equal(seen.work.rows[0].meta, "claude, started 25 min ago · 0b5c");
+  assert.equal(data(STATES.empty).work.open, true);
 });
 
 test("the page shows how it knows that nothing is missing", () => {
-  const page = (comparison, more) => text(html(row({}, { comparison, ...more })));
+  const facts = (comparison, more) => data(row({}, { comparison, ...more })).proof;
   for (const none of [undefined, null]) {
-    assert.match(page(none), /no result of a second, separate check/);
-    assert.doesNotMatch(page(none), /overdue/);
+    assert.ok(facts(none).facts.some((f) => /no result of a second, separate check/.test(f.text)));
+    assert.equal(facts(none).overdue, false);
   }
   const found = { at: at(NOW - 7200), missing: 0, late: 0, unread: 0 };
-  assert.match(page(found), /separate check found nothing missing 2 h ago/);
-  assert.match(page({ ...found, missing: 2, late: 1, unread: 3 }), /2 missing, 1 late, 3 not checked/);
-  assert.doesNotMatch(page(found), /overdue/);
-  assert.match(page({ ...found, at: at(NOW - 43201) }), /nothing is missing\. \|One check is overdue/);
+  assert.ok(facts(found).facts.some((f) => /separate check found nothing missing 2 h ago/.test(f.text)));
+  assert.ok(facts({ ...found, missing: 2, late: 1, unread: 3 }).facts.some((f) => /2 missing, 1 late, 3 not checked/.test(f.text)));
+  assert.equal(facts(found).overdue, false);
+  assert.equal(facts({ ...found, at: at(NOW - 43201) }).overdue, true);
   const gap = { from: at(NOW - 9000), to: at(NOW - 8000), covered: true, removed: 0 };
-  assert.match(page(found, { gaps: [gap] }), /Gap from .* to .*: covered; a thread marked done in it may not show/);
-  assert.match(text(html(row({ error: "<oh>" }))), /The latest check failed: &#60;oh&#62;/);
+  assert.ok(facts(found, { gaps: [gap] }).facts.some((f) => /Gap from .* to .*: covered; a thread marked done in it may not show/.test(f.text)));
+  assert.ok(data(row({ error: "<oh>" })).proof.facts.some((f) => f.bad && f.text === "The latest check failed: <oh>"));
 });
 
 test("`guichet inbox --json` says the state of each pull request", () => {
@@ -364,43 +364,28 @@ test("`guichet inbox --json` says the state of each pull request", () => {
 test("what merges by itself stays behind the line, with the reason", () => {
   const why = ["1 check still running", "it merges by itself, because auto-merge is on"];
   const itself = (number) => pull(number, { state: "settled", why, auto_merge: true, merges_itself: true });
-  const page = (rest) => html(row({ pulls: pulls({ rest }) }));
-  const one = page([itself(1)]);
-  assert.equal(headline(one), "Nothing needs you");
-  assert.match(text(one), /1 other pull request of yours, merging by itself.*#1 · 1 check still running · it merges by itself, because auto-merge is on/);
-  assert.match(text(page([itself(1), itself(2)])), /2 other pull requests of yours, merging by themselves/);
+  const seen = (rest) => data(row({ pulls: pulls({ rest }) }));
+  const one = seen([itself(1)]);
+  assert.equal(one.headline, "Nothing needs you");
+  assert.equal(one.rest.text, "1 other pull request of yours, merging by itself");
+  assert.match(one.rest.rows[0].meta, /#1 · 1 check still running · it merges by itself, because auto-merge is on/);
+  assert.equal(seen([itself(1), itself(2)]).rest.text, "2 other pull requests of yours, merging by themselves");
   const unready = pull(3, { state: "settled", why: ["made up"] });
-  assert.match(text(page([itself(1), unready])), /2 other pull requests of yours, not ready yet, or merging by itself/);
-  assert.match(text(page([unready])), /1 other pull request of yours, not ready yet\|/);
+  assert.equal(seen([itself(1), unready]).rest.text, "2 other pull requests of yours, not ready yet, or merging by itself");
+  assert.equal(seen([unready]).rest.text, "1 other pull request of yours, not ready yet");
 
-  // One that waits for the user's approval keeps its place and its link.
   const all = { ready: [pull(4, { auto_merge: true })], ci: [pull(5, { auto_merge: null })], stuck: [pull(6, { auto_merge: true, why: ["it has a conflict"] })], rest: [itself(1)] };
-  const seen = view(row({ pulls: pulls(all) }), NOW, "America/Chicago", SETTINGS);
-  assert.equal(seen.ready.rows[0].next.url, confirm(4));
-  assert.deepEqual([seen.ready, seen.ci, seen.stuck, seen.rest].map(({ rows }) => rows[0].auto_merge), [true, null, true, true]);
-  assert.equal(seen.rest.rows[0].merges_itself, true);
+  const cli = view(row({ pulls: pulls(all) }), NOW, "America/Chicago", SETTINGS);
+  assert.equal(cli.ready.rows[0].next.url, confirm(4));
+  assert.deepEqual([cli.ready, cli.ci, cli.stuck, cli.rest].map(({ rows }) => rows[0].auto_merge), [true, null, true, true]);
+  assert.equal(cli.rest.rows[0].merges_itself, true);
 });
 
-test("`guichet inbox` gets the same lists as the page", () => {
-  const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
+test("`guichet inbox` and the SPA embedded snapshot share the exact same lists", () => {
   for (const [name, state] of Object.entries(STATES)) {
-    const page = html(state);
-    const seen = view(state, NOW, "America/Chicago", SETTINGS);
-    assert.equal(seen.headline, unescape(headline(page)), name);
-    const { deployments, security, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored } = seen;
-    const rows = [...deployments.rows, ...security.rows, ...waiting.rows, ...ready.rows, ...ci.rows, ...stuck.rows, ...[done, unseen, rest, hidden, work, ignored].flatMap((fold) => fold?.rows ?? [])];
-    // Each title in the order of the page, with what is said about it.
-    const said = unescape(text(page));
-    let from = 0;
-    for (const { title, meta, why } of rows) {
-      for (const part of [title, meta ?? why]) {
-        from = said.indexOf(part, from);
-        assert.ok(from >= 0, `${name}: ${part}`);
-        from += part.length;
-      }
-    }
-    const listed = page.match(/class="row( wait( reports)?)?" id="(?!reports)/g)?.length ?? 0;
-    assert.equal(listed, deployments.rows.length + security.rows.length + waiting.rows.length + ready.rows.length + ci.rows.length + stuck.rows.length, name);
+    const embedded = data(state, { ...SETTINGS, APPROVALS: undefined });
+    const cli = JSON.parse(JSON.stringify(inbox(state, "America/Chicago", { ...SETTINGS, APPROVALS: undefined }, NOW)));
+    assert.deepEqual(embedded, cli, name);
   }
 });
 
@@ -416,10 +401,13 @@ test("text from outside stays text", () => {
     pulls: pulls({ ready: [pull(1, { ...thing, onto: bad })], ci: [pull(4, { ...thing, why: [bad] })], stuck: [pull(2, { ...thing, why: [bad] })], rest: [pull(3, { ...thing, why: [bad] })] }),
     work: [{ ...thing, by: { agent: bad, session: bad }, since: at(NOW) }],
   });
-  for (const page of [html(evil, { APPROVALS: bad, STUCK_HOURS: bad }), renderError(bad, NOW, "America/Chicago", "n")]) {
-    assert.equal(page.match(/<script/g).length, 1);
-    assert.ok(!page.includes("alert('x')"));
-  }
+  const spa = html(evil, { APPROVALS: bad, STUCK_HOURS: bad });
+  assert.equal(spa.match(/<script/g).length, 2);
+  assert.equal(spa.match(/<\/script>/g).length, 2);
+  assert.ok(!spa.includes("<script>alert"));
+  const err = renderError(bad, NOW, "America/Chicago", "n");
+  assert.equal(err.match(/<script/g).length, 1);
+  assert.ok(!err.includes("<script>alert"));
 });
 
 test("an error never looks like an empty list", () => {
@@ -484,14 +472,14 @@ test("invalid activity filters return a client error before querying D1", async 
 });
 
 test("quiet activity keeps the oldest check visible and warns about overdue or excluded data", async () => {
-  const render = async (repositories, overdue) => (await activity(new URLSearchParams(), "UTC", () => ({
+  const render_ = async (repositories, overdue) => (await activity(new URLSearchParams(), "UTC", () => ({
     coverage: { included: 2, repositories, stale: 2, freshness: { overdue, failed: repositories - 2, expired: 0, unchecked: 0 } },
     checked: "2026-01-04T08:00:00Z", entries: [],
   }))).text();
-  const quiet = await render(2, 0);
+  const quiet = await render_(2, 0);
   assert.match(quiet, /Oldest check/);
   assert.doesNotMatch(quiet, /class="doubt"|older than 15 minutes/);
-  const late = await render(3, 2);
+  const late = await render_(3, 2);
   assert.match(late, /Excluded 1 with failed checks/);
   assert.match(late, /older than 12 hours and 15 minutes/);
 });
@@ -503,16 +491,16 @@ test("feed sync distinguishes partial data and expired samples from idle work", 
   const hour = { first: now - 600000, last_scheduled: now, scheduled: 10, batches: 0,
     rows_read: 12000, rows_written: 15, unavailable: 0, observed: now - 60000,
     remaining: 0, quota: 5000, resets: now + 60000 };
-  const render = (hours, configured = true) => syncPage({ configured, progress, hours, recent: 5 }, now).text();
-  assert.match(await render([], false), /Configure the GitHub App/);
-  assert.match(await render([]), /No scheduled run recorded/);
-  const html = await render([hour]);
-  assert.match(html, /Estimated finish<\/dt><dd>2026-01-02 10:20:00 UTC/);
-  assert.match(html, /0 of 5,000/);
-  assert.match(html, /Scheduled scans only/);
-  assert.match(html, /12,000/);
+  const render_ = (hours, configured = true) => syncPage({ configured, progress, hours, recent: 5 }, now).text();
+  assert.match(await render_([], false), /Configure the GitHub App/);
+  assert.match(await render_([]), /No scheduled run recorded/);
+  const body = await render_([hour]);
+  assert.match(body, /Estimated finish<\/dt><dd>2026-01-02 10:20:00 UTC/);
+  assert.match(body, /0 of 5,000/);
+  assert.match(body, /Scheduled scans only/);
+  assert.match(body, /12,000/);
   progress.failed = 1;
-  const partial = await render([{ ...hour, unavailable: 1, resets: now }]);
+  const partial = await render_([{ ...hour, unavailable: 1, resets: now }]);
   assert.match(partial, /Checks failed for 1 repository/);
   assert.match(partial, /Estimated finish<\/dt><dd>Unavailable/);
   assert.match(partial, /Sample expired/);
@@ -520,7 +508,7 @@ test("feed sync distinguishes partial data and expired samples from idle work", 
 });
 
 test("previews choose visible conversation replies and omit review threads", () => {
-  const post = (at, body) => ({ at: at + "T00:00:00Z", by: { name: "alex" }, body });
+  const post = (at_, body) => ({ at: at_ + "T00:00:00Z", by: { name: "alex" }, body });
   const opening = post("2026-01-01", "Question");
   const comment = post("2026-01-02", "Answer");
   const reply = post("2026-01-03", "Follow up");
@@ -541,8 +529,10 @@ test("pages include the brand mark, favicon and single img-src directive", async
   const home = page(row(), "UTC", SETTINGS, NOW);
   assert.match(home.headers.get("content-security-policy"), /img-src 'self';/);
   assert.equal(home.headers.get("content-security-policy").match(/img-src/g).length, 1);
-  assert.ok((await home.text()).includes(icon));
-  assert.match(html(row()), /<svg class="brand-mark"[^>]*>.*guichet<\/b>/);
+  const homeHtml = await home.text();
+  assert.ok(homeHtml.includes(icon));
+  assert.ok(homeHtml.includes('<script type="module" src="/app.js"></script>'));
+  assert.match(homeHtml, /class="brand-mark"/);
   assert.ok(renderError("boom", NOW, "UTC", "n").includes(icon));
   assert.match(renderError("boom", NOW, "UTC", "n"), /class="brand-mark"/);
   const act = await activity(new URLSearchParams(), "UTC", () => ({ coverage: { included: 0, repositories: 0, stale: 0 }, entries: [] }));
@@ -555,7 +545,6 @@ test("pages include the brand mark, favicon and single img-src directive", async
   assert.ok(previewHtml.includes(icon));
   assert.match(previewHtml, /class="brand-mark"/);
   assert.match(FAVICON_SVG, /prefers-color-scheme: dark/);
-  // `ship.js` imports markdown-it from worker/node_modules, installed by `mise run test-worker`.
   const { shipPage } = await import("./src/ship.js");
   const ship = await shipPage("example/widget", "7", async () => ({
     pull: { title: "Fix", node_id: "PR_1", changed_files: 0, additions: 0, deletions: 0, base: { sha: "0".repeat(40) }, head: { sha: "1".repeat(40) } },

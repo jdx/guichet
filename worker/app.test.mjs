@@ -128,7 +128,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   app.lasts = 60 * MINUTE;
   seen = await check();
   assert.deepEqual([seen.ok, seen.logins, app.tokens], [true, 2, 3]);
-  assert.doesNotMatch(await page(), /GitHub App can&#39;t log in/);
+  assert.doesNotMatch(await page(), /GitHub App can't log in/);
 
   // Nothing is left of the user's own limit. Catching fails and waits for the next hour. Lookups
   // only wait for the minute that follows every failure.
@@ -159,7 +159,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   app.ended = "Bearer app-token-3";
   db.exec("UPDATE app_login SET me_at = 0");
   for (const [change, why] of [
-    [{ refuses: true }, /GitHub App can&#39;t log in.*It failed first just now.*doesn&#39;t accept the app&#39;s key/],
+    [{ refuses: true }, /GitHub App can't log in.*It failed first just now.*doesn't accept the app's key/],
     [{ refuses: false, installed: [] }, /installed on an account/],
     [{ installed: [{ id: 5, suspended_at: "2027-01-01T00:00:00Z" }] }, /is suspended/],
   ]) {
@@ -176,7 +176,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   app.installed = [{ id: 9 }, { id: 5 }, { id: 3, suspended_at: "2027-01-01T00:00:00Z" }];
   seen = await check();
   assert.deepEqual([seen.ok, app.tokens], [true, 4]);
-  assert.doesNotMatch(await page(), /GitHub App can&#39;t log in/);
+  assert.doesNotMatch(await page(), /GitHub App can't log in/);
   assert.equal(db.prepare("SELECT count(*) AS n FROM app_login WHERE error LIKE '%token-%'").get().n, 0);
 
   // `guichet pr`: one read for everyone, with the app's login.
@@ -561,7 +561,11 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const inboxNow = async () => (await fetch(`${url}/inbox`, { headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` } })).json();
   const waits = (await inboxNow()).waiting.rows.find(({ name }) => name === "example/secret#7");
   assert.partialDeepStrictEqual(waits, { by: "someone", text: null, private: true, title: "A private pull" });
-  assert.match(await page(), /example\/secret#7.*The text is private/s);
+  const embedded = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(await page())[1]);
+  assert.partialDeepStrictEqual(
+    embedded.waiting.rows.find(({ name }) => name === "example/secret#7"),
+    { by: "someone", text: null, private: true, title: "A private pull" },
+  );
 
   github.requests = [];
   github.pages["/graphql"] = { data: { repository: { databaseId: 99, isPrivate: true, nameWithOwner: "example/secret", pullRequest: { ...JSON.parse(pull), title: SECRET }, issueOrPullRequest: null, discussion: null } } };

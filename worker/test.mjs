@@ -124,8 +124,16 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.equal(await check(), 200);
   now = await status();
   assert.deepEqual([now.saved.threads, now.saved.arrivals, now.saved.unrecognized], [122, 123, 1]);
+  const embedded = (html) => JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(html)[1]);
+  const snap = async () => embedded(await (await fetch(`${signedIn}/`)).text());
   const html = await (await fetch(`${signedIn}/`)).text();
-  assert.match(html, /<a class="title" href="[^"]+issues\/80">Example 80 [^<]+<\/a><span class="meta"><span class="kind">Never answered<\/span> · [^<]*#80 · someone, .*<q class="said">It &#60;fails&#62; since today<\/q>/);
+  const initial = embedded(html);
+  assert.partialDeepStrictEqual(initial.waiting.rows[0], {
+    name: "example/widget#80",
+    why: "Never answered",
+    text: "It <fails> since today",
+  });
+  assert.match(html, /It \\u003cfails\\u003e since today/);
   // The search has found the repository, and the next check looks there.
   const deployment = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout);
   assert.equal(await check(), 200);
@@ -146,20 +154,31 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   ({ deployments, doubt } = await deployment());
   assert.deepEqual([doubt, deployments.count], [null, 0]);
   // It is old, so one look is enough.
-  const isReady = /1 ready to merge<.*quiet\/9">Quiet.*?\+41 −9.*?<span class="check-badge passed".*?1\/1<\/span>.*?quiet\/pull\/9" target="_blank"/;
-  assert.match(html, isReady);
+  const isReady = (seen) =>
+    seen.ready.count === 1 &&
+    seen.ready.rows[0].name === "example/quiet#9" &&
+    seen.ready.rows[0].title === "Quiet <fix>" &&
+    seen.ready.rows[0].size?.additions === 41 &&
+    seen.ready.rows[0].size?.deletions === 9 &&
+    seen.ready.rows[0].check_counts?.total === 1 &&
+    seen.ready.rows[0].check_counts?.failed === 0 &&
+    seen.ready.rows[0].url === "https://github.com/example/quiet/pull/9";
+  assert.ok(isReady(initial));
   // After a change, it takes a moment.
   const pull = github.pages["/repos/example/quiet/pulls/9"];
   pull.updated_at = new Date().toISOString();
   db.exec("UPDATE pulls SET due_at = 0");
   assert.equal(await check(), 200);
-  const changed = await (await fetch(`${signedIn}/`)).text();
-  assert.match(changed, /1 other pull request of yours, not ready yet.*Quiet &#60;fix&#62;.*it has just changed/);
-  assert.doesNotMatch(changed, /approve\.example|passkey/);
+  const changedHtml = await (await fetch(`${signedIn}/`)).text();
+  const changed = embedded(changedHtml);
+  assert.equal(changed.rest.text, "1 other pull request of yours, not ready yet");
+  assert.equal(changed.rest.rows[0].title, "Quiet <fix>");
+  assert.match(changed.rest.rows[0].meta, /it has just changed/);
+  assert.doesNotMatch(changedHtml, /approve\.example|passkey/);
   pull.updated_at = change;
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  assert.ok(isReady(await snap()));
   const send = async (path, name, origin = signedIn) =>
     (await fetch(signedIn + path, { method: "POST", body: new URLSearchParams({ pull: name }), headers: { origin }, redirect: "manual" })).status;
   assert.equal(await send("/hide", "example/quiet#9"), 303);
@@ -167,23 +186,24 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.equal(hiddenReady.ready.count, 0);
   assert.equal(hiddenReady.hidden.rows[0].name, "example/quiet#9");
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  assert.ok(isReady(await snap()));
   // Search has listed the pull, but the first full look is still due.
   db.exec("UPDATE pulls SET facts = NULL, due_at = 0");
   github.pages["/repos/example/quiet/issues/9"] = { html_url: "https://github.com/example/quiet/pull/9" };
   github.pages["/repos/example/quiet"] = { id: 7, full_name: "example/quiet", private: false };
   assert.equal(await send("/hide", "example/quiet#9"), 303);
-  const hidden = /1 pull request of yours hidden<.*Quiet &#60;fix&#62;/;
-  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  const isHiddenSnap = (seen) =>
+    seen.hidden?.text === "1 pull request of yours hidden" && seen.hidden.rows[0].title === "Quiet <fix>";
+  assert.ok(isHiddenSnap(await snap()));
   assert.equal(await check(), 200);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  assert.ok(isHiddenSnap(await snap()));
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  assert.ok(isReady(await snap()));
   // The search still lists the old name, but GitHub redirects it already.
   db.exec("UPDATE pulls SET repo = 'example/old', facts = NULL");
   github.pages["/repos/example/old/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
   assert.equal(await send("/hide", "example/old#9"), 303);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  assert.ok(isHiddenSnap(await snap()));
   db.exec("UPDATE pulls SET repo = 'example/quiet'");
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
   delete github.pages["/repos/example/old/issues/9"];
@@ -204,7 +224,9 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.deepEqual(await hiding(), isStuck);
   assert.equal(await send("/hide", "example/quiet#9"), 303);
   assert.deepEqual(await hiding(), isHidden);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), /1 pull request of yours hidden<.*Quiet &#60;fix&#62;.*it has a conflict · hidden just now/);
+  const hiddenConflict = await snap();
+  assert.ok(isHiddenSnap(hiddenConflict));
+  assert.match(hiddenConflict.hidden.rows[0].meta, /it has a conflict · hidden just now/);
   assert.match((await guichet("one", "inbox")).stdout, /\n1 pull request of yours hidden\n/);
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
   assert.deepEqual(await hiding(), isStuck);
@@ -233,7 +255,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   Object.assign(pull, { mergeable: true, mergeable_state: "clean" });
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
-  assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  assert.ok(isReady(await snap()));
   // The status has no pull requests at all today. This is for when it gets some.
   const agents = await (await fetch(`${url}/status`, { headers: { authorization } })).text();
   assert.ok(!agents.includes("Quiet"), "agents don't get titles");
@@ -244,58 +266,64 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
     const answer = await fetch(signedIn + path, { method: "POST", body, headers, redirect: "manual" });
     return [answer.status, answer.headers.get("location")];
   };
-  const page = async () => (await fetch(`${signedIn}/`)).text();
-  const [, id, until] = /name="item" value="(\d+)"><input type="hidden" name="until" value="(\d+)"/.exec(html);
+  const waitingRow = initial.waiting.rows[0];
+  const id = String(waitingRow.id);
+  const until = String(Math.floor(Date.parse(waitingRow.since) / 1000));
   const fields = { item: id, until };
   const elsewhere = [{}, { origin: "null" }, { origin: "https://example.com" }, { origin: signedIn, "sec-fetch-site": "cross-site" }];
   for (const headers of elsewhere) assert.equal((await tap("/nothing-to-do", fields, headers))[0], 403);
   for (const wrong of [{}, { item: id }, { item: "x", until }, { item: "1.5", until }]) {
     assert.equal((await tap("/nothing-to-do", wrong))[0], 400);
   }
-  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  assert.equal((await snap()).waiting.count, 1);
   github.requests = [];
   assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
-  assert.match(await page(), /<h1 id="headline"><a href="#ready">.*1 just taken off the list<.*Example 80/);
+  const afterDone = await snap();
+  assert.equal(afterDone.waiting.count, 0);
+  assert.equal(afterDone.done?.text, "1 just taken off the list");
+  assert.match(afterDone.done.rows[0].title, /^Example 80/);
   assert.deepEqual(await tap("/undo", { item: id }), [303, "/"]);
-  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  assert.equal((await snap()).waiting.count, 1);
   // The same from an agent session.
   const done = async (...args) => {
     const { code, stdout } = await guichet("one", "done", "example/widget#80", ...args);
     return [code, stdout];
   };
-  const [refused, still] = await done("--seen", new Date((until - 1) * 1000).toISOString());
+  const [refused, still] = await done("--seen", new Date((Number(until) - 1) * 1000).toISOString());
   assert.equal(refused, 1);
   assert.match(still, /^Still on the list: someone wrote /);
-  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
-  const [code, off] = await done("--seen", new Date(until * 1000).toISOString());
+  assert.equal((await snap()).waiting.count, 1);
+  const [code, off] = await done("--seen", new Date(Number(until) * 1000).toISOString());
   assert.equal(code, 0);
   assert.match(off, /^Taken off the list\. The last word there: someone, /);
-  assert.match(await page(), /1 just taken off the list<.*Example 80/);
+  assert.equal((await snap()).done?.text, "1 just taken off the list");
   assert.deepEqual(await done(), [0, "Nobody waits for you there.\n"]);
   assert.equal((await done("--undo"))[0], 0);
-  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  assert.equal((await snap()).waiting.count, 1);
   assert.deepEqual(await done("--undo"), [0, "It wasn't marked as done.\n"]);
   // Whoever writes, what is ignored doesn't come back.
-  const listed = /<a href="#waiting">1 waiting for you</;
-  const repo = /name="repo" value="(\d+)"/.exec(html)[1];
+  const repo = String(waitingRow.repo_id);
   assert.equal((await tap("/ignore-repository", { item: id }))[0], 400);
   assert.deepEqual(await tap("/ignore-repository", { repo }), [303, "/"]);
-  assert.doesNotMatch(await page(), listed);
-  assert.match(await page(), /1 ignored repository<.*example\/widget.*action="\/unignore-repository"/);
+  const ignoredRepoSnap = await snap();
+  assert.equal(ignoredRepoSnap.waiting.count, 0);
+  assert.deepEqual(ignoredRepoSnap.ignored_repositories, [{ repo_id: Number(repo), repo: "example/widget" }]);
   assert.deepEqual(await tap("/unignore-repository", { repo }), [303, "/"]);
-  assert.match(await page(), listed);
+  assert.equal((await snap()).waiting.count, 1);
   assert.deepEqual(await tap("/ignore", { item: id }), [303, "/"]);
-  assert.match(await page(), /1 ignored<.*Example 80/);
-  assert.doesNotMatch(await page(), listed);
+  const ignoredSnap = await snap();
+  assert.equal(ignoredSnap.waiting.count, 0);
+  assert.equal(ignoredSnap.ignored?.text, "1 ignored");
+  assert.match(ignoredSnap.ignored.rows[0].title, /^Example 80/);
   assert.deepEqual(await tap("/unignore", { item: id }), [303, "/"]);
-  assert.match(await page(), listed);
+  assert.equal((await snap()).waiting.count, 1);
   assert.deepEqual(await tap("/nothing-to-do", fields), [303, "/"]);
   assert.deepEqual(github.requests, [], "GitHub never hears about it");
   const comments = github.pages["/repos/example/widget/issues/80/comments"];
   comments.push({ user: { login: "someone", type: "User" }, created_at: "2026-01-03T00:00:00Z" });
   github.notify(80);
   assert.equal(await check(), 200);
-  assert.match(await page(), /<a href="#waiting">1 waiting for you</);
+  assert.equal((await snap()).waiting.count, 1);
 
   // It isn't time yet.
   github.requests = [];
@@ -519,10 +547,10 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   // From the same Worker. The tests before this one left something in the database.
   const seen = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
   const page = await (await fetch(`${signedIn}/`)).text();
+  const embedded = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(page)[1]);
   assert.equal(seen.headline, /<title>(.*) · guichet</.exec(page)[1]);
   assert.ok(seen.waiting.rows.length > 0);
-  const ids = [...page.matchAll(/class="row (?:wait|gone)" id="w(\d+)"/g)].map(([, id]) => Number(id));
-  assert.deepEqual(seen.waiting.rows.map(({ id }) => id), ids);
+  assert.deepEqual(seen.waiting.rows.map(({ id }) => id), embedded.waiting.rows.map(({ id }) => id));
 
   // Every state of the page, as the command prints it.
   let state;
@@ -535,10 +563,32 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   t.after(() => server.close());
   const at = `http://127.0.0.1:${server.address().port}`;
   const unescape = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
-  /** Title and address of each row on the page, in its order. */
-  const onPage = (html) =>
-    [...html.matchAll(/<(?:a class="title"|li(?: id="[^"]+")?><a) href="([^"]*)">([^<]*)<\/a>(?:(?:(?!<\/li>|<div class="row).)*?<a class="github" href="([^"]*)")?/g)]
-      .map(([, link, title, github]) => `${unescape(title)} ${unescape(github ?? link)}`);
+  /** Title and address of each row in the SPA snapshot, in CLI print order. */
+  const inSnapshot = (snap, all) => {
+    const slice = (list) => (list ? (all ? list.rows : list.rows.slice(0, list.more ? list.more.from : list.rows.length)) : []);
+    const primary = [
+      ...slice(snap.deployments).map((r) => `${r.title} ${r.run}`),
+      ...slice(snap.failures).map((r) => `${r.title} ${r.url}`),
+      ...slice(snap.security).map((r) => `${r.title} ${r.url}`),
+      ...slice(snap.waiting).map((r) => `${r.title} ${r.url}`),
+      ...slice(snap.ready).map((r) => `${r.title} ${r.url}`),
+      ...slice(snap.ci).map((r) => `${r.title} ${r.url}`),
+      ...slice(snap.stuck).map((r) => `${r.title} ${r.url}`),
+    ];
+    if (!all) {
+      if (snap.work?.open) primary.push(...snap.work.rows.map((r) => `${r.title} ${r.url}`));
+      return primary;
+    }
+    const extra = [
+      ...(snap.done?.rows ?? []),
+      ...(snap.unseen?.rows ?? []),
+      ...(snap.rest?.rows ?? []),
+      ...(snap.hidden?.rows ?? []),
+      ...(snap.work?.rows ?? []),
+      ...(snap.ignored?.rows ?? []),
+    ].map((r) => `${r.title} ${r.url}`);
+    return [...primary, ...extra];
+  };
   /** The same of what the command printed. */
   const printed = (stdout) =>
     [...stdout.matchAll(/^ {2}(\S.*)\n(?: {4}.*\n)*? {4}(https:\S+)$/gm)]
@@ -546,13 +596,12 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
   for (const [name, row] of Object.entries(STATES)) {
     state = row;
     const html = render(row, NOW, "America/Chicago", "n", SETTINGS);
-    // Without `--all`, what the page shows only after a tap is missing.
-    const short = html.replace(/<details class="fold" id="[^"]*">.*?<\/details>/g, "");
-    for (const [args, wanted] of [[["--all"], html], [[], short]]) {
+    const snap = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(html)[1]);
+    for (const [args, all] of [[["--all"], true], [[], false]]) {
       const { code, stdout } = await guichetAt(at, "one", "inbox", ...args);
       assert.equal(code, 0, name);
       assert.ok(stdout.includes(`\n${unescape(/<title>(.*) · guichet</.exec(html)[1])}\n`), name);
-      assert.deepEqual(printed(stdout), onPage(wanted), `${name} ${args}`);
+      assert.deepEqual(printed(stdout), inSnapshot(snap, all), `${name} ${args}`);
       for (const why of view(row, NOW, "America/Chicago", SETTINGS).doubt?.reasons ?? []) assert.ok(stdout.includes(why), name);
     }
   }
@@ -562,6 +611,11 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   const get = async (base, path, headers) => (await fetch(base + path, { headers })).status;
   for (const headers of [{}, { authorization }, { "cf-access-jwt-assertion": "x.y.z" }]) {
     assert.equal(await get(url, "/", headers), 401);
+    assert.equal(await get(url, "/ship", headers), 401);
+    assert.equal(await get(url, "/agents", headers), 401);
+    assert.equal(await get(url, "/settings", headers), 401);
+    assert.equal(await get(url, "/ui/inbox", headers), 401);
+    assert.equal(await get(url, "/app.js", headers), 401);
     assert.equal(await get(url, "/preview/report", headers), 401);
     assert.equal(await get(url, "/ship/example/widget/7", headers), 401);
     assert.equal(await get(url, "/diff.js", headers), 401);
@@ -598,7 +652,11 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   assert.equal(batch.status, 401);
   const page = await fetch(`${signedIn}/`);
   assert.equal(page.status, 200);
-  for (const [base, status] of [[url, 401], [signedIn, 200]]) assert.equal(await get(base, "/live.js"), status);
+  for (const path of ["/ship", "/agents", "/settings"]) assert.equal(await get(signedIn, path), 200);
+  const uiInbox = await fetch(`${signedIn}/ui/inbox`);
+  assert.equal(uiInbox.status, 200);
+  assert.match(uiInbox.headers.get("content-type"), /^application\/json/);
+  for (const [base, status] of [[url, 401], [signedIn, 200]]) assert.equal(await get(base, "/app.js"), status);
   assert.equal(await get(url, "/sync-live.js"), 401);
   assert.equal(await get(url, "/activity-live.js"), 401);
   const activityLive = await fetch(`${signedIn}/activity-live.js`);
@@ -606,16 +664,20 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   assert.equal(await get(url, "/saved-views.js"), 401);
   const views = await fetch(`${signedIn}/saved-views.js`);
   assert.equal(await views.text(), await readFile("worker/src/saved-views.js", "utf8"));
-  const live = await fetch(`${signedIn}/live.js`);
-  assert.equal(await live.text(), await readFile("worker/src/live.js", "utf8"));
-  assert.match(live.headers.get("content-type"), /^text\/javascript/);
+  const app = await fetch(`${signedIn}/app.js`);
+  assert.equal(await app.text(), await readFile("worker/build/app.txt", "utf8"));
+  assert.match(app.headers.get("content-type"), /^text\/javascript/);
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
   // The first test left a report in the database.
-  const html = await page.text();
-  assert.match(html, /GitHub lists 122 threads, and all of them are saved/);
-  assert.match(html, /Nothing is being worked on/);
+  const embedded = (html) => JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(html)[1]);
+  const initial = embedded(await page.text());
+  assert.ok(initial.proof.facts.some((f) => /GitHub lists 122 threads, and all of them are saved/.test(f.text)));
+  assert.equal(initial.work, null);
   await guichet("one", "start", "example/widget#8");
-  assert.match(await (await fetch(`${signedIn}/`)).text(), /1 being worked on.*issues\/8">example\/widget#8<\/a><br><span class="meta">claude/);
+  const claimed = embedded(await (await fetch(`${signedIn}/`)).text());
+  assert.equal(claimed.work?.text, "1 being worked on");
+  assert.equal(claimed.work.rows[0].name, "example/widget#8");
+  assert.match(claimed.work.rows[0].meta, /^claude/);
   await guichet("one", "stop", "example/widget#8");
 });
 
@@ -628,13 +690,13 @@ test("the buttons work in a browser", { skip: !url || noBrowser }, async (t) => 
   // The first test left something that waits.
   const { run, until } = await browser.tab(signedIn);
   await run("window.same = true");
-  const press = `document.querySelector(".row button").click()`;
-  await until(`document.querySelector(".row button")?.textContent === "Done"`);
+  const press = `document.querySelector(".row.wait button").click()`;
+  await until(`document.querySelector(".row.wait button")?.textContent.trim() === "Done"`);
   await run(press);
-  const undo = `document.querySelector("#done button")`;
+  const undo = `document.querySelector(".toast-undo")`;
   await until(`!!${undo}`);
   await run(`${undo}.click()`);
-  await until(`document.querySelector(".row button")?.textContent === "Done"`);
+  await until(`document.querySelector(".row.wait button")?.textContent.trim() === "Done"`);
   assert.equal(await run("window.same"), true, "the page wasn't loaded again");
 });
 

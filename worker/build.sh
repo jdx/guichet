@@ -31,3 +31,6 @@ aube install --frozen-lockfile --ignore-scripts
 
 # The diagram renderer runs only in a browser worker on reports with Mermaid fences.
 node_modules/.bin/esbuild src/diagram.js --bundle --minify --outfile=build/diagram.txt
+
+# The dashboard SPA bundle.
+node_modules/.bin/esbuild src/ui/app.jsx --bundle --minify --format=esm --jsx=automatic --jsx-import-source=preact --outfile=build/app.txt
