@@ -62,6 +62,8 @@ async function visit(t, items, size) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/ship-status") {
+      world.statusReads = (world.statusReads ?? 0) + 1;
+      if (world.checks) return world.checks();
       return Response.json({ head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
     }
     if (request.url === "/activity/preview") {
@@ -389,6 +391,54 @@ describe("in a browser", { concurrency: true, skip }, () => {
       ["const", "const", "echo", "echo", "echo", "return", "echo", "return", "if", "else", "echo"]);
     assert.deepEqual(await run('[...document.querySelectorAll(".diff .string")].map(t => t.textContent)'), ['"old"', '"new"', '"<b>"']);
     assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
+  });
+
+  test("Ship keeps the last counts while another reader refreshes them", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('document.querySelector("#checks")?.textContent.includes("2 failed")');
+    let release;
+    let busy = true;
+    world.checks = () => {
+      if (!busy) return new Promise(resolve => release = resolve);
+      busy = false;
+      return Response.json({ busy: true });
+    };
+    await eventually(() => !!release, "Ship retries the shared read");
+    assert.match(await run('document.querySelector("#checks").textContent'), /2 failed/);
+    release(Response.json({ head: "abcdef123", total: 4, failed: 0, running: 0, open: 0, read: at(NOW) }));
+    await until('document.querySelector("#checks").textContent.includes("0 failed")');
+    world.checks = undefined;
+  });
+
+  test("Ship follows checks while visible and stops on a new head", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('document.querySelector("#checks.doubt")?.textContent.includes("2 failed")');
+    await run(`Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"))`);
+    const before = world.statusReads;
+    await sleep(1200);
+    assert.equal(world.statusReads, before);
+    world.checks = () => new Response("offline", { status: 503 });
+    await run('delete document.hidden; document.dispatchEvent(new Event("visibilitychange"))');
+    await until('document.querySelector("#checks").textContent.includes("unavailable")');
+    const status = (head) => Response.json({ head, total: 4, failed: 0, running: 0, open: 0, read: at(NOW) });
+    world.checks = () => status("abcdef123");
+    await until('document.querySelector("#checks.note")?.textContent.includes("0 failed")');
+    await run('document.querySelector(".merge-actions button").click()');
+    world.checks = () => status("another");
+    await until('document.querySelector("#checks").textContent.includes("another revision")');
+    assert.equal(await run('document.querySelector(".merge-actions button")'), null);
+    assert.match(await run('document.querySelector("#report summary").textContent'), /Outdated/);
+    const stopped = world.statusReads;
+    await sleep(1200);
+    assert.equal(world.statusReads, stopped);
+    assert.deepEqual(world.sent, []);
   });
 
   test("Ship loads a text diff on demand and never joins different revisions", async (t) => {

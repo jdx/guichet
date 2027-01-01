@@ -15,10 +15,20 @@ const merge = document.getElementById("merge");
 const actions = merge.querySelector(".merge-actions");
 const message = merge.querySelector("[role=status]");
 let stale = false;
+let submitted = false;
 function outdated() {
+  if (stale) return;
   stale = true;
   actions.replaceChildren();
-  message.textContent = "Reload to review the current revision before merging.";
+  if (!submitted) message.textContent = "Reload to review the current revision before merging.";
+  const report = document.getElementById("current-report");
+  if (report) {
+    const fold = document.createElement("details");
+    fold.className = "doubt";
+    add(fold, "summary", "Outdated report · The pull request changed");
+    report.replaceWith(fold);
+    fold.append(report);
+  }
 }
 
 async function requestMerge(action, revision) {
@@ -37,7 +47,7 @@ async function showMerge() {
   try {
     plan = await requestMerge("plan");
   } catch (error) {
-    message.textContent = error.message;
+    if (!stale) message.textContent = error.message;
     return;
   }
   if (stale) return;
@@ -83,6 +93,7 @@ async function showMerge() {
     button(auto ? "Enable auto-merge" : "Confirm merge", async () => {
       if (stale) return;
       actions.replaceChildren();
+      submitted = true;
       message.textContent = "Sending request to GitHub…";
       try {
         message.textContent = (await requestMerge(action, revision)).message;
@@ -99,9 +110,25 @@ showMerge();
 
 // Checks come from guichet's shared PR copy. Its age and revision can differ
 // from the diff, and a slow review lookup shouldn't hold up the files.
+const CHECK_INTERVAL = 60_000;
+const checks = document.getElementById("checks");
+checks.textContent = "Reading checks and review threads…";
+let nextRead = 0;
+let reading = false;
+let timerForChecks;
+let busyReads = 0;
+let lastCounts = "";
+
 async function showChecks() {
-  const checks = document.getElementById("checks");
-  checks.textContent = "Reading checks and review threads…";
+  clearTimeout(timerForChecks);
+  if (stale || document.hidden || reading) return;
+  const wait = nextRead - Date.now();
+  if (wait > 0) {
+    timerForChecks = setTimeout(showChecks, wait);
+    return;
+  }
+  reading = true;
+  let delay = CHECK_INTERVAL;
   try {
     const response = await fetch("/ship-status", {
       method: "POST",
@@ -111,7 +138,19 @@ async function showChecks() {
     });
     if (!response.ok) throw new Error();
     const result = await response.json();
+    if (stale) return;
+    // Another tab or the CLI is filling the shared copy. Keep the last
+    // timestamped result while we wait, then back off if it stays busy.
+    if (result.busy) {
+      if (++busyReads <= 3) delay = 3000;
+      else {
+        checks.className = "doubt";
+        checks.textContent = lastCounts + "Still waiting for updated checks and review threads…";
+      }
+      return;
+    }
     if (result.head !== head) {
+      checks.className = "doubt";
       outdated();
       checks.textContent = "Checks are for another revision. Reload to check again.";
       return;
@@ -119,11 +158,21 @@ async function showChecks() {
     const { total, failed, running, open } = result;
     const summary = total ? total + " checks · " + failed + " failed · " + running + " pending" : "No checks reported";
     checks.textContent = summary + " · " + open + " open review threads · Read " + new Date(result.read).toLocaleString();
-    if (failed || open) checks.className = "doubt";
+    lastCounts = checks.textContent + " · ";
+    checks.className = failed || open ? "doubt" : "note";
   } catch {
+    checks.className = "doubt";
+    lastCounts = "";
     checks.textContent = "Checks and review threads unavailable. Check GitHub.";
+  } finally {
+    reading = false;
+    if (delay === CHECK_INTERVAL) busyReads = 0;
+    nextRead = Date.now() + delay;
+    if (!stale && !document.hidden) timerForChecks = setTimeout(showChecks, delay);
   }
 }
+document.addEventListener("visibilitychange", showChecks);
+addEventListener("pageshow", showChecks);
 showChecks();
 
 // Keep untrusted SVG out of the document. An image can't run scripts or
@@ -340,14 +389,6 @@ async function load() {
       outdated();
       status.textContent = "The pull request changed. Reload the page to see the new revision.";
       status.className = "doubt";
-      const report = document.getElementById("current-report");
-      if (report) {
-        const fold = document.createElement("details");
-        fold.className = "doubt";
-        add(fold, "summary", "Outdated report · The pull request changed");
-        report.replaceWith(fold);
-        fold.append(report);
-      }
       return;
     }
     for (const file of data.files) {

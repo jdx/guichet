@@ -372,6 +372,9 @@ pub async fn api(
                     ..Default::default()
                 };
                 let found = copy::answer(&app, &store, &asked, &settings_in(&env), clock).await?;
+                if matches!(found, guichet_core::ReadAnswer::Busy) {
+                    return json(&serde_json::json!({ "busy": true }));
+                }
                 let guichet_core::ReadAnswer::Read { pull, .. } = found else {
                     bail!("checks and reviews aren't available yet");
                 };

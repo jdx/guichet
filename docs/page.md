@@ -122,7 +122,9 @@ On **Ship**, **Agent report** marks a pull request with a report for the head an
 commits guichet last saw. **Outdated report** means either commit has changed.
 Select a row to open its [agent report](pull-requests.md#change-reports)
 and diff. The check and open thread counts come from the same copy as `guichet pr`
-and show when guichet read it. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
+and show when guichet read it. They refresh every minute while the diff is visible.
+If the newest commit changes, Ship stops refreshing and asks you to reload before
+merging. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
 a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub can omit
 patches, for example for binary files. Use **Files on GitHub** to check those changes.
 Ship highlights code in expanded patches and code tours locally in your browser.
