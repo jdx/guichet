@@ -114,6 +114,22 @@ impl<G: GitHub> GitHub for Careful<G> {
         Ok(res)
     }
 
+    async fn no_access(&self, repo_id: i64, kind: &str) -> Result<Option<String>> {
+        // Asking for the login doesn't count against this limit, but it takes time.
+        self.requests.set(self.requests.get() + 1);
+        self.github.no_access(repo_id, kind).await
+    }
+
+    async fn get_private(&self, repo_id: i64, path: &str, etag: Option<&str>) -> Result<Response> {
+        self.requests.set(self.requests.get() + 1);
+        let res = self.github.get_private(repo_id, path, etag).await?;
+        // This can be the limit of another installation. It must not hide that the usual one is low.
+        let was_low = self.low.get();
+        self.count(&res);
+        self.low.set(was_low || self.low.get());
+        Ok(res)
+    }
+
     async fn pause(&self, time: Duration) -> Result<()> {
         self.github.pause(time).await
     }
@@ -143,7 +159,7 @@ impl<G> Careful<G> {
 const NAME_LASTS: SignedDuration = SignedDuration::from_hours(1);
 
 /// GitHub for everything that only looks. What it reads with [`GitHub::get`] is public, and
-/// is read with the app's login if there is an app.
+/// is read with the app's login if there is an app. Only [`GitHub::get_private`] can read more.
 pub struct Lookups<G> {
     /// With the user's own login.
     user: Careful<G>,
@@ -243,6 +259,14 @@ impl<G: GitHub> GitHub for Lookups<G> {
             Some(app) => app.query(body).await,
             None => bail!("only guichet's GitHub App may ask this"),
         }
+    }
+
+    async fn no_access(&self, repo_id: i64, kind: &str) -> Result<Option<String>> {
+        self.budget().no_access(repo_id, kind).await
+    }
+
+    async fn get_private(&self, repo_id: i64, path: &str, etag: Option<&str>) -> Result<Response> {
+        self.budget().get_private(repo_id, path, etag).await
     }
 
     async fn pause(&self, time: Duration) -> Result<()> {

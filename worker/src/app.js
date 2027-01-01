@@ -1,7 +1,8 @@
 // The login of guichet's own GitHub App. Lookups use it, because it has a request limit of
 // its own. This is the only place that uses the app's key. Its only POST asks for a
-// token. All of guichet shares one that can read what is public. `advisories.js` gets others, which
-// can read security advisories too. Only Ship's confirmed merge actions request
+// token. All of guichet shares one that can read what is public. To see who had the last word in a
+// private repository, there is one for each of them, which can read nothing else. `advisories.js`
+// gets others, which can read security advisories too. Only Ship's confirmed merge actions request
 // a write token. That token is never cached or returned to the browser.
 
 const TIMEOUT = 20_000;
@@ -10,6 +11,11 @@ const SPARE = 5 * 60_000;
 
 // One token for all requests while Cloudflare keeps the Worker in memory. It is never saved.
 let known;
+
+/** What the app has to be allowed to read. GitHub has a pull request's comments with the issues. */
+const READS = { Issue: ["issues"], PullRequest: ["issues", "pull_requests"], Discussion: ["discussions"] };
+const NAMES = { issues: "Issues", pull_requests: "Pull requests", discussions: "Discussions" };
+const canRead = (permission) => ["read", "write"].includes(permission);
 
 const UNREADABLE = "GitHub's answer has an unexpected form";
 const NO_ADVISORIES = "the app can't read security advisories here. It needs the permission, and the account has to accept it";
@@ -21,6 +27,9 @@ export class App {
   #id;
   #key;
   #github;
+  /** What this run has asked GitHub about private repositories, by ID, with the token. The next run
+   * asks again, because the user can change the access at any time. */
+  #asked = new Map();
 
   /** The app from the settings, or nothing if there is none. */
   static from({ GITHUB_APP_ID: id, GITHUB_APP_KEY: key }, github) {
@@ -43,6 +52,57 @@ export class App {
   /** GitHub doesn't accept this token anymore. */
   forget(token) {
     if (known?.token === token) known = undefined;
+  }
+
+  /** Why the app can't read things of this kind in a private repository, such as `Issue`. Nothing if
+   * it can. The reason is shown on the page. */
+  async noAccess(repo, kind) {
+    const { why, permissions } = await this.#reader(repo);
+    if (why) return why;
+    const missing = (READS[kind] ?? [kind]).filter((one) => !canRead(permissions[one]));
+    const names = missing.map((one) => `"${NAMES[one] ?? one}"`);
+    if (!names.length) return undefined;
+    return `the app may not read this. Set its permission${names.length > 1 ? "s" : ""} ${names.join(" and ")} to read-only, and accept that in the settings of its installation`;
+  }
+
+  /** A token that can only read the issues, pull requests and discussions of one private repository.
+   * `Host.getPrivate` is the only one that may use it. */
+  async privateToken(repo) {
+    const { why, token } = await this.#reader(repo);
+    if (!token) throw new Error(why ?? "the app may not read this");
+    return token;
+  }
+
+  /** The access to this repository may have changed. */
+  forgetPrivate(repo) {
+    this.#asked.delete(repo);
+  }
+
+  async #reader(repo) {
+    if (!Number.isSafeInteger(repo) || repo <= 0) throw new Error(UNREADABLE);
+    const asked = this.#asked.get(repo);
+    if (asked && !(asked.until <= Date.now())) return asked;
+    const found = await this.#newReader(repo);
+    this.#asked.set(repo, found);
+    return found;
+  }
+
+  async #newReader(repo) {
+    const login = await this.#login();
+    // By its ID, so that another repository with an old name of this one is never read.
+    const installed = await this.#ask(`repositories/${repo}/installation`, login, undefined, { 404: null });
+    if (!installed) return { why: "it is private, and the app isn't installed on this repository. Add it to the app's installation" };
+    if (installed.suspended_at) return { why: "the app's installation is suspended. Unsuspend it on GitHub" };
+    if (!Number.isSafeInteger(installed.id)) throw new Error(UNREADABLE);
+    // GitHub refuses if this asks for more than the app has.
+    const kinds = Object.keys(NAMES).filter((kind) => canRead(installed.permissions?.[kind]));
+    if (!kinds.length) return { permissions: {} };
+    const permissions = Object.fromEntries(["metadata", ...kinds].map((kind) => [kind, "read"]));
+    const body = JSON.stringify({ repository_ids: [repo], permissions });
+    const answer = await this.#ask(`app/installations/${installed.id}/access_tokens`, login, body);
+    const until = Date.parse(answer.expires_at) - SPARE;
+    if (typeof answer.token !== "string" || !answer.token || !(until > Date.now())) throw new Error(UNREADABLE);
+    return { token: answer.token, permissions: answer.permissions ?? {}, until };
   }
 
   async #installed(login) {

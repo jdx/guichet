@@ -75,6 +75,9 @@ struct Row {
     meta: Option<String>,
     /// How the last word begins.
     text: Option<String>,
+    /// guichet doesn't have that text. An older Worker doesn't say so.
+    #[serde(default)]
+    private: bool,
     next: Option<Button>,
 }
 
@@ -194,6 +197,8 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         out.line(4, row.meta());
         if let Some(text) = &row.text {
             out.line(4, &format!("“{text}”"));
+        } else if row.private {
+            out.line(4, "The text is private, so it is only on GitHub.");
         }
         out.line(4, &row.url);
     });
@@ -433,6 +438,14 @@ mod tests {
             shown.contains("1 h ago\n    “It works,\u{fffd}thanks!”\n    https://"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_private_text_isnt_there() {
+        let mut answer = answer();
+        answer["waiting"]["rows"][0]["private"] = true.into();
+        let shown = text(answer, true).unwrap();
+        assert_eq!(shown.matches("The text is private").count(), 1);
     }
 
     #[test]

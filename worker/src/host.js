@@ -7,6 +7,15 @@ import { deploymentSite, waitingDeployments } from "./deployments.js";
 export const GITHUB = "https://api.github.com";
 // `TURN` in `crates/guichet-worker` leaves time for this.
 const TIMEOUT = 30_000;
+/** All that is read in a private repository: who wrote last in an issue, pull request or discussion.
+ * GitHub redirects to an address with the repository's ID. */
+const PRIVATE = /^(repos\/[\w.-]+\/[\w.-]+|repositories\/\d+)\/((issues|discussions)\/\d+(\/comments\?[\w=&]+)?|pulls\/\d+\/reviews\?[\w=&]+)$/;
+
+/** The header to hear only what has changed. */
+function unless(known) {
+  const isTag = /^(W\/)?"/.test(known ?? "");
+  return known && { [isTag ? "if-none-match" : "if-modified-since"]: known };
+}
 
 export class Host {
   #env;
@@ -70,10 +79,28 @@ export class Host {
    * anything there, so the user's token is never sent with anything but a GET. `known` is an `ETag` or
    * a `Last-Modified` from before. */
   async get(path, known, asApp) {
-    const isTag = /^(W\/)?"/.test(known ?? "");
-    const headers = known && { [isTag ? "if-none-match" : "if-modified-since"]: known };
+    const headers = unless(known);
     const read = (token) => this.#send(path, token, { method: "GET", headers });
     return JSON.stringify(asApp ? await this.#asApp(read) : await read(this.#env.GITHUB_TOKEN));
+  }
+
+  /** Why the app can't read things of this kind in a private repository. Nothing if it can. */
+  async noAccess(repo, kind) {
+    return this.#app.noAccess(repo, kind);
+  }
+
+  /** Read who had the last word in a private repository, with a token for only that. Whoever asks
+   * must not save or show what is written there. */
+  async getPrivate(repo, path, known) {
+    if (!PRIVATE.test(path)) throw new Error("guichet doesn't read this in a private repository");
+    const send = async () => {
+      const answer = await this.#send(path, await this.#app.privateToken(repo), { method: "GET", headers: unless(known) });
+      // The installation can have changed since guichet got the token.
+      if ([401, 403].includes(answer.status)) this.#app.forgetPrivate(repo);
+      return answer;
+    };
+    const answer = await send();
+    return JSON.stringify(answer.status === 401 ? await send() : answer);
   }
 
   /** Publish only complete installation lists. A page that moved while we

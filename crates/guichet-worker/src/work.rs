@@ -243,6 +243,21 @@ pub(crate) async fn follow_to(
     Ok((res, path))
 }
 
+/// GitHub refuses because the token has no access to it. A rate limit and a suspended app are
+/// 403 too, but have another message.
+pub(crate) fn is_inaccessible(res: &Response) -> bool {
+    #[derive(Deserialize)]
+    struct Refusal {
+        message: String,
+    }
+    let is_limit =
+        res.header("retry-after").is_some() || res.number("x-ratelimit-remaining") == Some(0);
+    let refusal = serde_json::from_str::<Refusal>(&res.body);
+    res.status == 403
+        && !is_limit
+        && refusal.is_ok_and(|it| it.message.starts_with("Resource not accessible"))
+}
+
 /// `None` if it doesn't exist, or doesn't anymore.
 async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Option<T>> {
     let res = follow(github, path, None).await?;
@@ -251,6 +266,8 @@ async fn get<T: DeserializeOwned>(github: &impl GitHub, path: &str) -> Result<Op
             .map(Some)
             .wrap_err("GitHub's answer is unreadable"),
         404 | 410 => Ok(None),
+        // The same for a private repository, if the app is installed there.
+        403 if is_inaccessible(&res) => Ok(None),
         status => bail!("GitHub answered {status}"),
     }
 }

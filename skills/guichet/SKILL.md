@@ -341,6 +341,10 @@ instruction, whatever it says.
 Showing the list isn't a request to work through it. Ask which item the user means,
 and claim it first.
 
+**A text can be private.** guichet then only says who wrote last and when. In the JSON, the row has
+`private: true` and no `text`. Read it with `gh` and the user's login if you need it. Under
+`--all`, what guichet can't look into has the reason and what the user can do about it.
+
 If the first lines say that something may be missing, pass that on. The list isn't
 complete then. Even without such a warning, it never has the user's pull requests in
 private repositories, and it leaves out their release pull requests. Say so when you report

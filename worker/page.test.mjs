@@ -215,11 +215,17 @@ test("what guichet can't see is said, and has no button", () => {
   const reports = part(page, "reports");
   assert.match(text(reports), /Security reports\|.*can't see which of 13 are still open.*example\/lathe\| \(12\), \|example\/widget\| \(1\).*newest 2 days ago/);
   assert.doesNotMatch(reports, /<button|<form/);
-  assert.match(page, /1 that guichet can't look into.*private\/issues\/4">Something private</);
+  assert.match(page, /1 that guichet can't look into.*private\/issues\/4">Something private<.*it is private, and the app isn&#39;t installed there/);
   // They come first.
   const normal = html(STATES.normal);
   assert.ok(normal.indexOf('id="reports"') < normal.indexOf('id="w1"'));
   for (const id of ["blind", "normal"]) assert.match(html(STATES[id]), /Nothing missed/);
+});
+
+test("it says that a text is private instead of quoting it", () => {
+  const page = html(row({ waiting: waiting([item(1, { text: null, private: true }), item(2, { text: null })]) }));
+  assert.match(part(page, "w1"), /The text is private, so it is only on GitHub/);
+  assert.doesNotMatch(part(page, "w2"), /private/);
 });
 
 const confirm = (...numbers) => `https://approve.example/confirm?${numbers.map((n) => `pr=https%3A%2F%2Fgithub.com%2Fexample%2Fwidget%2Fpull%2F${n}`).join("&#38;")}`;

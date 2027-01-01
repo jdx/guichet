@@ -374,6 +374,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         Err(err) => (None, Some(err)),
     };
     store.event(name, rings.as_deref(), now).await?;
+    if matches!(name, "installation" | "installation_repositories") {
+        store.access_changed(now).await?;
+    }
     if let Some((id, entry)) = summary {
         store.activity_pull(id, &entry).await?;
     }

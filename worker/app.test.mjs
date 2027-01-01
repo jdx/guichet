@@ -128,7 +128,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   app.lasts = 60 * MINUTE;
   seen = await check();
   assert.deepEqual([seen.ok, seen.logins, app.tokens], [true, 2, 3]);
-  assert.doesNotMatch(await page(), /GitHub App/);
+  assert.doesNotMatch(await page(), /GitHub App can&#39;t log in/);
 
   // Nothing is left of the user's own limit. Catching fails and waits for the next hour. Lookups
   // only wait for the minute that follows every failure.
@@ -176,7 +176,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   app.installed = [{ id: 9 }, { id: 5 }, { id: 3, suspended_at: "2027-01-01T00:00:00Z" }];
   seen = await check();
   assert.deepEqual([seen.ok, app.tokens], [true, 4]);
-  assert.doesNotMatch(await page(), /GitHub App/);
+  assert.doesNotMatch(await page(), /GitHub App can&#39;t log in/);
   assert.equal(db.prepare("SELECT count(*) AS n FROM app_login WHERE error LIKE '%token-%'").get().n, 0);
 
   // `guichet pr`: one read for everyone, with the app's login.
@@ -459,6 +459,58 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     assert.deepEqual([refused.code, refused.stdout], [1, ""]);
     assert.match(refused.stderr, why);
   }
+
+  // In a private repository, guichet sees who waits, and nothing that is written there is saved or shown.
+  const SECRET = "a made-up secret";
+  const own = "/repos/example/secret";
+  const asPublic = github.app;
+  const someone = { login: "someone", type: "User" };
+  const secrets = {
+    [`${own}/issues/7`]: { user: { login: "me", type: "User" }, state: "open", comments: 1, created_at: hourAgo, title: SECRET, body: SECRET },
+    [`${own}/issues/7/comments`]: [{ user: someone, created_at: hourAgo, body: SECRET }],
+    [`${own}/pulls/7/reviews`]: [{ user: someone, submitted_at: hourAgo, body: SECRET }],
+  };
+  github.app = (asked, request) => {
+    const { path, authorization } = asked;
+    if (path === "/repositories/99/installation") return Promise.resolve([200, { id: 5, permissions: { metadata: "read", issues: "read", pull_requests: "read" } }]);
+    if (path === LOGIN[1]) {
+      return new Response(request).json().then(({ repository_ids, permissions }) => {
+        assert.deepEqual([repository_ids, permissions], [[99], { metadata: "read", issues: "read", pull_requests: "read" }]);
+        return [201, { token: "private-token", permissions, expires_at: new Date(Date.now() + 60 * MINUTE).toISOString() }];
+      });
+    }
+    if (path === own) return Promise.resolve([200, { id: 99, full_name: "example/secret", private: true }]);
+    if (!path.startsWith(own)) return asPublic(asked, request);
+    const mayRead = authorization === "Bearer private-token" && secrets[path];
+    return Promise.resolve(mayRead ? [200, mayRead] : [403, { message: "Resource not accessible by integration" }]);
+  };
+  github.notify(700, { type: "PullRequest", title: "A private pull", url: `https://api.github.com${own}/pulls/7` });
+  github.list[0].repository = { id: 99, full_name: "example/secret", private: true };
+  assert.ok((await check("next_at = 0")).ok);
+  const byPrivate = () => github.requests.filter((r) => r.authorization === "Bearer private-token").map((r) => r.path);
+  assert.deepEqual(byPrivate(), Object.keys(secrets));
+  const inboxNow = async () => (await fetch(`${url}/inbox`, { headers: { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` } })).json();
+  const waits = (await inboxNow()).waiting.rows.find(({ name }) => name === "example/secret#7");
+  assert.partialDeepStrictEqual(waits, { by: "someone", text: null, private: true, title: "A private pull" });
+  assert.match(await page(), /example\/secret#7.*The text is private/s);
+
+  github.requests = [];
+  github.pages["/graphql"] = { data: { repository: { databaseId: 99, isPrivate: true, nameWithOwner: "example/secret", pullRequest: { ...JSON.parse(pull), title: SECRET }, issueOrPullRequest: null, discussion: null } } };
+  const command = (...args) => new Promise((done) => execFile(program, args, { env }, (error, stdout, stderr) => done(stdout + stderr)));
+  const shown = await Promise.all([
+    command("pr", "example/secret#7"), command("read", "example/secret#7"), command("feed"), command("inbox", "--all"), page(),
+    fetch(`${url}/ship/example/secret/7`).then((r) => r.text()), fetch(`${url}/activity`).then((r) => r.text()),
+    fetch(`${url}/diff`, { method: "POST", headers: { origin: url }, body: JSON.stringify({ pull: "example/secret#7", page: 1 }) }).then((r) => r.text()),
+  ]);
+  for (const [i, text] of shown.entries()) assert.ok(text.length && !text.includes(SECRET), `${i}: ${text}`);
+  assert.deepEqual(byPrivate(), []);
+  for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '_cf%'").all()) {
+    assert.ok(!JSON.stringify(db.prepare(`SELECT * FROM "${name}"`).all()).includes(SECRET), name);
+  }
+  // Nobody waits there anymore once it is closed.
+  secrets[`${own}/issues/7`] = { ...secrets[`${own}/issues/7`], state: "closed", closed_at: new Date().toISOString() };
+  assert.ok((await check("next_at = 0")).ok);
+  assert.ok(!(await inboxNow()).waiting.rows.some(({ name }) => name === "example/secret#7"));
 
   // Advisories that aren't published have a key of their own, and it opens nothing else.
   const get = (path, token, at = url) => fetch(at + path, { headers: { authorization: `Bearer ${token}` } });

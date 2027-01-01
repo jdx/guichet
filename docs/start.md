@@ -91,7 +91,7 @@ personal notification list later by setting `GITHUB_TOKEN`.
    url = "https://guichet.example.workers.dev"
    ```
 
-The second token opens [what is on the page](page.md), which can come from private
+The second token opens [what is on the page](page.md), which can have titles and names from private
 repositories. guichet refuses to use it if other users of the computer can read it. Set
 `GUICHET_CONFIG_DIR` to keep both files somewhere else.
 
@@ -357,7 +357,8 @@ follows your answers and what you close within about a minute, instead of up to 
    statuses** to **Read-only**. Keep **Pull requests** at **Read and write** if you
    merge from Ship. Then subscribe to **Pull request**, **Pull request review**, **Pull
    request review comment**, **Pull request review thread**, **Issue comment**, **Check run** and
-   **Status**. The token for lookups still can't read more than what is public.
+   **Status**. The token for lookups still can't read more than what is public. guichet has
+   another one for [who waits in private repositories](#private-repositories), if the app is installed there.
    For discussions, set **Discussions** to **Read-only** too, and subscribe to **Discussion** and
    **Discussion comment**. For changes to an issue itself, subscribe to **Issues**.
    For [failed workflows on main](page.md#failed-workflows-on-main), set **Actions** to
@@ -369,6 +370,24 @@ follows your answers and what you close within about a minute, instead of up to 
 
 [`guichet status`](status.md#events) shows what arrives. To stop it, turn **Webhook** off and delete
 the secret.
+
+### Private repositories
+
+Notifications about private repositories are listed with their titles, but without more access guichet
+can't tell if someone still waits for you there. The page has them behind the line "can't look into". To let
+guichet look:
+
+1. On the app's page, under **Permissions & events**, set **Issues**, **Pull requests** and
+   **Discussions** to **Read-only**. Keep **Pull requests** at **Read and write** if you
+   merge from Ship.
+2. Under **Install App**, accept the new permissions in the settings of each installation, and add the
+   private repositories.
+
+guichet looks within a few minutes if GitHub sends it [events](#events), and otherwise within 6 hours. It reads
+[who wrote last and whether it is closed](design-catching.md#private-repositories), and saves nothing
+that is written there. Your own pull requests in private repositories still aren't in their lists.
+
+To stop it, remove the private repositories from the installation.
 
 ### Security advisories
 
