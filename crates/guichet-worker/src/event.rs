@@ -297,52 +297,33 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     if name == "workflow_run" {
         let delivery = serde_json::from_str::<WorkflowEvent>(body)
             .wrap_err("the workflow event is unreadable");
-        let mut changed = Vec::new();
-        let mut signal = None;
-        let completed = delivery.and_then(|event| {
-            let result = completion(&event)?;
-            if !event.repository.private {
-                let run = event.workflow_run;
-                let phase = match event.action.as_str() {
-                    "requested" => Some(1),
-                    "in_progress" => Some(2),
-                    "completed" => Some(3),
-                    _ => None,
-                };
-                if let (Some(head), Some(phase)) = (run.head_sha, phase) {
-                    let repo = event.repository.full_name;
-                    signal = Some((run.id, run.run_attempt, phase));
-                    changed.push(Ring {
-                        repo,
-                        numbers: vec![],
-                        pull_request: false,
-                        commit: Some(head),
-                    });
-                }
-            }
-            Ok(result)
-        });
+        let parsed = delivery.and_then(|event| Ok((completion(&event)?, event)));
         store
-            .event(
-                name,
-                completed.as_ref().ok().map(|_| changed.as_slice()),
-                now,
-            )
+            .event(name, parsed.as_ref().ok().map(|_| &[][..]), now)
             .await?;
-        if let (
-            Some((id, attempt, phase)),
-            Some(Ring {
-                repo,
-                commit: Some(head),
-                ..
-            }),
-        ) = (signal, changed.first())
+        let (completed, event) = parsed?;
+        let run = event.workflow_run;
+        let phase = match event.action.as_str() {
+            "requested" => Some(1),
+            "in_progress" => Some(2),
+            "completed" => Some(3),
+            _ => None,
+        };
+        if !event.repository.private
+            && let (Some(head), Some(phase)) = (run.head_sha, phase)
         {
             store
-                .run_signal(repo, id, head, attempt, phase, now)
+                .run_signal(
+                    &event.repository.full_name,
+                    run.id,
+                    &head,
+                    run.run_attempt,
+                    phase,
+                    now,
+                )
                 .await?;
         }
-        if let Some(run) = completed? {
+        if let Some(run) = completed {
             store.workflow_completed(&run).await?;
         }
         return Ok(false);

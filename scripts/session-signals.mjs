@@ -20,9 +20,11 @@ function snapshot(data, runs, truncated) {
   if (!data.head) return result;
   const failed = data.checks.filter(c => c.ended && !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.state));
   if (failed.length) result.failure = digest([data.head, failed]);
-  if (!truncated && !data.draft && data.state === "OPEN" && data.mergeable === "MERGEABLE" &&
+  const settled = Date.parse(data.read_at) - Date.parse(data.head_at) >= 300000;
+  if (!truncated && settled && !data.threads?.some(t => !t.resolved || t.unanswered) &&
+      !data.draft && data.state === "OPEN" && data.mergeable === "MERGEABLE" &&
       data.merge_state === "CLEAN" && (!data.review || data.review === "APPROVED") &&
-      data.checks.every(c => c.ended) && !failed.length && !runs.some(r => r.phase < 3))
+      data.checks.every(c => c.ended && !c.unreviewed) && !failed.length && !runs.some(r => r.phase < 3))
     result.ready = data.head;
   return result;
 }

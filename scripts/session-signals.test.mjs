@@ -5,7 +5,7 @@ import { collect } from "./session-signals.mjs";
 test("coalesce, reconcile, suppress old attempts and stop on transfer", () => {
   const route = { claim: 2, session: "active", item: "example/widget#3", dependency: "example/lib#1", release: "example/lib" };
   const owner = { ...route, agent: "codex", type: "PullRequest", repo: "example/widget", number: 3 };
-  const pr = { ...owner, head: "abc", mergeable: "MERGEABLE", merge_state: "CLEAN", state: "OPEN", checks: [] };
+  const pr = { ...owner, head: "abc", head_at: "2020-01-01T00:00:00Z", read_at: "2020-01-01T00:06:00Z", mergeable: "MERGEABLE", merge_state: "CLEAN", state: "OPEN", checks: [] };
   const signals = { rings: [], runs: [{ repo: owner.repo, head: "abc", phase: 1 }] };
   let merged = false;
   const read = (cmd, key) => {
