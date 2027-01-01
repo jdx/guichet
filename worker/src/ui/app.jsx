@@ -59,7 +59,7 @@ function routeFromLocation() {
     if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
     if (/^(agents|work|claim-.+)$/.test(fragment)) return { view: "agents", search: "" };
     if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return { view: "settings", search: "" };
-    if (/^(inbox|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
+    if (/^(inbox|incidents|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
   }
   if (path === "/ship") return { view: "ship", search: "" };
   if (path === "/agents") return { view: "agents", search: "" };
@@ -701,6 +701,7 @@ function App({ initial }) {
     if (!data) return null;
     const f = (rows) => (rows ?? []).filter((item) => matchesFilter(item, q, selectedRepo));
     return {
+      incidents: f(data.incidents?.rows),
       deployments: f(data.deployments?.rows),
       failures: f(data.failures?.rows),
       security: f(data.security?.rows),
@@ -951,7 +952,7 @@ function App({ initial }) {
   }
 
   const hasInboxItems =
-    filtered.deployments.length + filtered.failures.length + filtered.security.length + filtered.waiting.length > 0 ||
+    filtered.incidents.length + filtered.deployments.length + filtered.failures.length + filtered.security.length + filtered.waiting.length > 0 ||
     (!filtering && Boolean(data.waiting?.reports));
   const hasShipItems =
     filtered.ready.length + filtered.ci.length + filtered.stuck.length + filtered.rest.length > 0;
@@ -986,6 +987,24 @@ function App({ initial }) {
       <div id="lists">
         {view === "inbox" && (
           <div id="inbox">
+            {filtered.incidents.length > 0 && (
+              <Section id="incidents" title="Open incidents" count={filtered.incidents.length}>
+                <FoldableRows
+                  id="incidents"
+                  rows={filtered.incidents}
+                  initialCount={6}
+                  expanded={Boolean(expandedFolds.incidents)}
+                  onToggle={() => toggleFold("incidents")}
+                  filtering={filtering}
+                  renderRow={(item) => (
+                    <div class="row" key={item.item}>
+                      <span class="title">{item.title}</span>
+                      <span class="meta">{item.meta}</span>
+                    </div>
+                  )}
+                />
+              </Section>
+            )}
             {filtered.deployments.length > 0 && (
               <Section id="deployments" title="Deployments to approve" count={filtered.deployments.length} icon={SECTION_ICONS.deployments}>
                 <FoldableRows

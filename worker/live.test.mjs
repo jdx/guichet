@@ -44,6 +44,8 @@ async function visit(t, items, size) {
   const currentRow = () =>
     row({
       failures: world.failures,
+      incidents: world.incidents,
+      has_incidents: Boolean(world.history),
       waiting: waiting(world.items, { ignored: world.ignored, unseen: world.unseen, ignored_repositories: world.repositories }),
       work: world.work,
       pulls: pulls({ ready: world.ready, stuck: world.stuck, parked: world.parked, rest: world.rest }),
@@ -57,6 +59,7 @@ async function visit(t, items, size) {
     pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
   });
   const answer = async (request, body) => {
+    if (request.url === "/ui/incidents") return Response.json(world.history);
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, shipRead);
     }
@@ -761,6 +764,23 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelectorAll("#parked li").length === 0');
     await run('document.querySelector("#unseen button").click()');
     await until('document.querySelectorAll("#unseen li").length === 0 && document.querySelectorAll("#ignored li").length === 1');
+  });
+
+  test("withdrawn incidents leave the inbox but remain in history", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const incident = { item: 1, resource: "oak", kind: "disk-pressure", external_id: "disk/1", provider: "fleet", title: "Low disk space", updated: NOW };
+    world.incidents = [incident];
+    await until('document.querySelector("#s-incidents .title")?.textContent === "Low disk space"');
+    world.incidents = [];
+    world.history = [{ ...incident, event: 2, received: NOW, state: "cancelled", title: "Space recovered" }];
+    await until('!document.getElementById("s-incidents")');
+    await run(`document.querySelector('nav a[href="/settings"]').click()`);
+    await until('!!document.querySelector("#incident-history button")');
+    assert.equal(await run('document.querySelector("#incident-history li")'), null);
+    await run('document.querySelector("#incident-history button").click()');
+    await until('document.querySelector("#incident-history .meta")?.textContent.includes("cancelled")');
+    assert.equal(await run('document.querySelector("#incident-history .title").textContent'), "Space recovered");
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {

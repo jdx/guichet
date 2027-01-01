@@ -563,6 +563,17 @@ test("pages include the brand mark, favicon and single img-src directive", async
   assert.ok((await ship.text()).includes(icon));
 });
 
+test("standalone work counts toward attention and truncated lists warn", () => {
+  const incident = { item: 1, title: "Low disk space", provider: "fleet", kind: "disk-pressure", resource: "oak", updated: NOW };
+  const seen = data(row({ incidents: [incident] }));
+  assert.equal(seen.headline, "1 incident");
+  assert.match(seen.incidents.rows[0].meta, /fleet · oak · disk-pressure/);
+  const many = data(row({ incidents: Array(101).fill(incident) }));
+  assert.equal(many.incidents.count, 100);
+  assert.equal(many.sure, false);
+  assert.match(many.headline, /At least 100 incidents/);
+});
+
 test("provider settings fail closed and never reuse an existing key", async () => {
   const { providers, incident } = await import("./src/providers.js");
   const key = "a".repeat(64);

@@ -34,6 +34,7 @@ const num = (n) => Number(n ?? 0).toLocaleString("en");
 
 export function Header({ view, onNavigate, data, stale, refreshing, onRefresh }) {
   const inboxCount =
+    (data?.incidents?.count ?? 0) +
     (data?.deployments?.count ?? 0) +
     (data?.failures?.count ?? 0) +
     (data?.security?.count ?? 0) +
@@ -167,6 +168,7 @@ export function Banners({ data, outdated, onReload }) {
 export function Toolbar({ view, data, query, onQuery, filterRef, onJump }) {
   const parts = [];
   if (view === "inbox") {
+    if (data.incidents?.count) parts.push({ id: "incidents", label: `${num(data.incidents.count)} ${data.incidents.count === 1 ? "incident" : "incidents"}` });
     if (data.deployments?.count) parts.push({ id: "deployments", label: `${num(data.deployments.count)} ${data.deployments.count === 1 ? "deployment" : "deployments"}` });
     if (data.failures?.count) parts.push({ id: "failures", label: `${num(data.failures.count)} failed ${data.failures.count === 1 ? "workflow" : "workflows"}` });
     if (data.security?.count) parts.push({ id: "security", label: `${num(data.security.count)} security ${data.security.count === 1 ? "report" : "reports"}`, bad: true });

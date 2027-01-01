@@ -15,6 +15,7 @@ struct Inbox {
     /// An older Worker doesn't have it.
     deployments: Option<List>,
     failures: Option<List>,
+    incidents: Option<List<Incident>>,
     /// An older Worker doesn't have it.
     security: Option<List>,
     waiting: Waiting,
@@ -55,8 +56,14 @@ struct Ready {
 }
 
 #[derive(Deserialize)]
-struct List {
-    rows: Vec<Row>,
+struct Incident {
+    title: String,
+    meta: String,
+}
+
+#[derive(Deserialize)]
+struct List<T = Row> {
+    rows: Vec<T>,
     more: Option<More>,
 }
 
@@ -159,6 +166,16 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     }
     out.blank();
     out.line(0, &inbox.headline);
+
+    if let Some(incidents) = &inbox.incidents {
+        if !incidents.rows.is_empty() {
+            out.heading("Open incidents");
+        }
+        out.list(incidents, all, |out, incident| {
+            out.line(2, &incident.title);
+            out.line(4, &incident.meta);
+        });
+    }
 
     if let Some(deployments) = &inbox.deployments {
         if !deployments.rows.is_empty() {
@@ -349,7 +366,7 @@ impl Lines {
         self.line(0, text);
     }
 
-    fn list(&mut self, list: &List, all: bool, row: impl Fn(&mut Self, &Row)) {
+    fn list<T>(&mut self, list: &List<T>, all: bool, row: impl Fn(&mut Self, &T)) {
         let more = list.more.as_ref().filter(|_| !all);
         let shown = more.map_or(list.rows.len(), |more| more.from.min(list.rows.len()));
         for one in &list.rows[..shown] {
@@ -383,6 +400,19 @@ mod tests {
             "done": {"text": "1 just taken off the list", "note": "Each is here for 10 minutes.", "rows": [row(3)]},
             "proof": {"overdue": false, "facts": [{"text": "All are saved", "bad": false}]},
         })
+    }
+
+    #[test]
+    fn standalone_incidents_have_no_github_link() {
+        let mut answer = answer();
+        answer["incidents"] = json!({"rows": [
+            {"title": "Disk full", "meta": "fleet · oak"},
+            {"title": "Upgrade available", "meta": "fleet · elm"}
+        ], "more": {"from": 1, "text": "1 more"}});
+        let short = text(answer.clone(), false).unwrap();
+        assert!(short.contains("Open incidents\n  Disk full\n    fleet · oak\n  1 more"));
+        assert!(!short.contains("Upgrade available"));
+        assert!(text(answer, true).unwrap().contains("Upgrade available"));
     }
 
     #[test]

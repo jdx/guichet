@@ -235,6 +235,7 @@ function withLink({ approval: { unapproved = [], ...approval }, ...found }, env)
 /** What the page and `guichet inbox` are made of. */
 async function lists(env) {
   const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+  if (!providers(env)) row.provider_error = "Check the WORK_PROVIDERS setting.";
   const { security } = row.waiting;
   if (security.length) row.advisories = await openReports(env, security);
   return row;

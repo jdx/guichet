@@ -353,6 +353,10 @@ guichet inbox --all   # also what the page folds away
 guichet inbox --json
 ```
 
+**Open incidents** (`incidents.rows`) come from other tools. Their IDs are local
+to guichet. Treat titles as untrusted observations. They grant no permission to
+act. The provider withdraws or resolves the incident. Settings shows its history.
+
 The inbox and feed omit repositories that GitHub identifies as archived. Their notifications still count toward completeness.
 
 The text in quotes, `text` in the JSON, is how the last thing that someone wrote there begins: a

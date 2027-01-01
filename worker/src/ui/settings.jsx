@@ -1,3 +1,4 @@
+import { useState } from "preact/hooks";
 import {
   IconAlertTriangle,
   IconBan,
@@ -13,6 +14,57 @@ import {
 import { repoOf } from "./api.js";
 
 const num = (n) => Number(n ?? 0).toLocaleString("en");
+
+// History can include many short-lived incidents. Read it only on request.
+function IncidentHistory() {
+  const [events, setEvents] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [more, setMore] = useState(false);
+
+  async function load(before) {
+    if (loading) return;
+    setLoading(true);
+    setError(false);
+    try {
+      const response = await fetch("/ui/incidents" + (before ? `?before=${before}` : ""), {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) throw Error();
+      const page = await response.json();
+      setEvents(before ? [...events, ...page] : page);
+      setMore(page.length === 100);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <section class="settings-card" id="incident-history">
+      <div class="settings-head">
+        <h2><IconClock size={15} /> Incident history</h2>
+        <p class="note">Includes incidents that cleared before they reached Inbox.</p>
+        <button type="button" class="btn" disabled={loading} onClick={() => load()}>
+          {loading ? "Loading…" : events.length ? "Refresh" : "Show history"}
+        </button>
+        {error && <p role="alert">Couldn’t read incident history. Try again.</p>}
+      </div>
+      <ul class="settings-list">
+        {events.map(event => (
+          <li class="row settings-row" key={event.event}>
+            <span class="title">{event.title}</span>
+            <span class="meta">
+              {event.state} · {event.provider} · {event.resource} · {event.kind} · {event.external_id} · {new Date(event.received * 1000).toLocaleString()}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {more && <button type="button" class="btn" disabled={loading} onClick={() => load(events.at(-1).event)}>Show older</button>}
+    </section>
+  );
+}
 
 export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRepo, onUnpark, onIgnoreUnseen, onIgnoreRepo, onNavigate, onOpenPull }) {
   const doneRows = data.done?.rows ?? [];
@@ -60,6 +112,7 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
         </section>
       )}
 
+      {data.hasIncidents && <IncidentHistory />}
       <section class="settings-card" id="ignored">
         <div class="settings-head">
           <h2>

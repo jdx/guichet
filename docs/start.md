@@ -433,6 +433,57 @@ What is in there was written by whoever reported it. For an agent, it is data an
 instructions. To stop it, delete the secret `ADVISORIES_TOKEN_SHA256` with `wrangler secret delete`. The
 page goes on until you take the permission from the app.
 
+### Report incidents from another tool
+
+A monitor can [report a problem](design-work-items.md#standalone-incidents)
+without opening a GitHub issue. For example, give a disk monitor ten minutes
+to withdraw a warning before it appears in Inbox.
+
+Give each provider its own random bearer token. Keep the token on the monitor.
+In the Worker's `WORK_PROVIDERS` secret, put a JSON array with the lowercase
+SHA-256 digest of each token, computed without a trailing newline. Replace
+the placeholder below with the 64 hexadecimal digits.
+
+```json
+[{"name":"fleet","sha256":"<digest>","delay_seconds":600}]
+```
+
+Names start with a lowercase letter and can contain lowercase letters, digits
+and hyphens, up to 48 characters. The delay is 0 to 86400 whole seconds and
+defaults to zero. Keep the name when rotating the token. Anyone with the token
+can change incidents for that name. Removing a provider stops new reports
+and leaves existing incidents alone. Close outstanding ones before retiring it.
+
+Send an HTTPS `POST /integrations/v1/work` with `Authorization: Bearer <token>`,
+`X-Guichet-Provider: fleet` and a JSON body with a known length of at most 4096 bytes.
+
+```json
+{
+  "id": "disk/482",
+  "resource": "oak",
+  "kind": "disk-pressure",
+  "seq": 1,
+  "state": "open",
+  "title": "Low disk space"
+}
+```
+
+Send the full object again with `seq` 2, `state` set to `cancelled` and
+`title` set to `Disk space recovered` when the warning clears. Use `resolved`
+if the work was completed. Use only public information. Keep titles to 240
+characters on one line. IDs, resources and kinds use up to 128 ASCII letters,
+digits, dots, underscores, hyphens and slashes, starting with a letter or digit.
+
+A 200 accepts the report or an identical retry of the latest report. A 409
+means an older or conflicting update. A 400 means the report is invalid and
+a 401 means the key or provider wasn't accepted. Retry a lost response with
+the same sequence number. A sequence number is an integer from 1 to 4294967295.
+
+**Settings → Incident history** shows received changes, newest first. With the
+CLI token, `GET /integrations/v1/history` reads up to 100 changes. Pass the last
+`event` as `?before=` to read older ones. The provider token cannot read either
+list.
+
 ### Without the app
 
 To stop using the app, delete `GITHUB_APP_ID` and `GITHUB_APP_KEY` with `wrangler secret delete`.

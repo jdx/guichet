@@ -747,6 +747,7 @@ test("a provider can withdraw only its own work and cannot read the inbox or his
   }).then(r => r.status);
   const history = `${url}/integrations/v1/history`;
   const get = path => fetch(path, { headers: { authorization } }).then(r => r.json());
+  const active = async () => (await get(`${url}/inbox`)).incidents.rows;
   assert.equal(await send({}, "monitor"), 401);
   assert.equal(await send({}, "fleet", authorization), 401);
   for (const path of [history, `${url}/inbox`]) {
@@ -759,11 +760,21 @@ test("a provider can withdraw only its own work and cannot read the inbox or his
   assert.equal(await send({}), 200);
   assert.equal(await send({}), 200);
   assert.equal(await send({ title: "Different" }), 409);
+  const [shown] = await active();
+  assert.match((await guichet("one", "inbox")).stdout, /Open incidents\n  Low disk space/);
+  assert.equal(shown.provider, "fleet");
+  assert.equal(shown.title, work.title);
+  const page = await fetch(`${signedIn}/ui/inbox`).then(r => r.json());
+  assert.equal(page.hasIncidents, true);
+  assert.equal(page.incidents.rows[0].item, shown.item);
   const monitor = patch => send(patch, "monitor", "Bearer made-up-monitor-key");
   assert.equal(await monitor({}), 200);
+  assert.deepEqual((await active()).map(it => it.provider), ["fleet"]);
   assert.equal(await monitor({ seq: 2, state: "cancelled" }), 200);
+  assert.deepEqual((await active()).map(it => it.provider), ["fleet"]);
   assert.equal(await send({ seq: 2, state: "cancelled", title: "Recovered" }), 200);
   assert.equal(await send({}), 409);
+  assert.deepEqual(await active(), []);
   assert.equal((await fetch(`${url}/ui/incidents`)).status, 401);
   const events = await get(history);
   assert.deepEqual(await fetch(`${signedIn}/ui/incidents`).then(r => r.json()), events);
