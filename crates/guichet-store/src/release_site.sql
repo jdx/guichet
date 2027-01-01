@@ -1,4 +1,4 @@
--- Compatible with schema 31
+-- Compatible with schema 32
 -- Count signals since the last check so a concurrent lookup cannot clear a new one.
 ALTER TABLE deploys ADD COLUMN check_active INTEGER NOT NULL DEFAULT 0;
 -- The site can fail before we know which repositories to check.

@@ -116,7 +116,7 @@ impl Store {
                  WHERE true ON CONFLICT (repo) DO UPDATE SET
                    due_at = min(deploys.due_at, excluded.due_at),
                    seen_at = max(deploys.seen_at, excluded.seen_at),
-                   check_active = deploys.check_active + 1",
+                   check_active = max(deploys.check_active, 1)",
                     serde_json::to_string(repos)?,
                     now.as_second(),
                 )])
@@ -305,6 +305,17 @@ mod tests {
         assert_eq!(pending[0].repo, repo);
         assert!(pending[0].check_active);
         assert_eq!(pending[0].due_at, old.due_at);
+        // A second poll still sees the release. The active look can finish.
+        ready(store.release_waiting(&[repo], None, now)).unwrap();
+        ready(store.looked_at_deploys(
+            &pending[0],
+            Some(7),
+            &Deployments::default(),
+            now,
+            now + SETTLES,
+        ))
+        .unwrap();
+        assert!(ready(store.due_deploys(now, 10)).unwrap().is_empty());
     }
 
     #[test]

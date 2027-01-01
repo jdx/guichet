@@ -212,7 +212,7 @@ struct Look<'a, G, S> {
 }
 
 impl<G: GitHub, S: Site> Look<'_, G, S> {
-    async fn at(&self, runs: Vec<Run>, incomplete: bool) -> Deployments {
+    async fn at(mut self, runs: Vec<Run>, incomplete: bool) -> Deployments {
         let mut found = Deployments::default();
         let (mut waiting, others): (Vec<_>, Vec<_>) =
             (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
@@ -254,6 +254,8 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 }
             }
         }
+        // Never guess a cross-commit link if an unread run could explain it.
+        self.is_all &= !incomplete && !truncated && failed.is_empty();
         // An unrelated CI run cannot explain a release for its commit.
         let commits: Vec<_> = gates
             .iter()
@@ -1087,6 +1089,16 @@ pub(crate) mod tests {
         let found = world.look(&site(&[("def", "2")]), 0);
         assert_eq!(found.waiting[0].run_id, 1);
         assert!(found.waiting[0].note.is_some());
+        assert!(found.waiting[0].url.ends_with("?key=2"));
+        world
+            .github
+            .pages
+            .borrow_mut()
+            .remove("repos/me/widget/actions/runs/2/pending_deployments");
+        let partial = world.look(&site(&[("def", "2")]), 2);
+        assert_eq!(partial.failed.len(), 1);
+        assert_eq!(partial.waiting[0].url, "https://releases.example.org/");
+        assert!(partial.waiting[0].note.is_some());
     }
 
     #[test]
