@@ -39,6 +39,11 @@ pub async fn of(
     if !pull.lacks_only_approval(check) {
         return Ok(Approval::default());
     }
+    // The page doesn't list it as ready then either.
+    let is_missing = pull.checks.iter().any(|check| check.unreviewed.is_some());
+    if is_missing || pull.threads.iter().any(|thread| thread.unanswered) {
+        return Ok(Approval::default());
+    }
     let reviewers = store.reviewers(pull.repo_id, now).await?;
     if !pull.waiting_for(&reviewers, check, now).is_empty() {
         return Ok(Approval::default());
@@ -117,6 +122,25 @@ mod tests {
             time(0),
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn there_is_no_link_while_a_review_is_missing_or_a_reply_waits() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", time(0))).unwrap();
+        let links = |change| approval(&store, &Pages::default(), change).unapproved;
+        let check = |why: Value| {
+            json!({ "checks": [{ "name": "Review", "state": "NEUTRAL", "ended": true,
+                "required": false, "url": null, "app": "reviewer", "unreviewed": why }] })
+        };
+        assert_eq!(links(check(Value::Null)), [LINK]);
+        assert!(links(check("Review rate limited".into())).is_empty());
+        let thread = |unanswered: bool| {
+            json!({ "threads": [{ "id": "T", "resolved": true, "outdated": false, "path": "a.rs",
+                "line": 1, "unanswered": unanswered, "posts": [] }] })
+        };
+        assert_eq!(links(thread(false)), [LINK]);
+        assert!(links(thread(true)).is_empty());
     }
 
     #[test]

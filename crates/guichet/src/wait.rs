@@ -173,6 +173,13 @@ pub fn wait(
                              new commit. To wait for the rest without a push, start it again with {again}"
                         ));
                     }
+                    if !any && pull.is_open() {
+                        for check in pull.checks.iter().filter(|c| !except.contains(&c.name)) {
+                            if let Some(missing) = check.missing_review() {
+                                world.say(format!("{missing}. So its review is missing"));
+                            }
+                        }
+                    }
                     return Ok(Ended {
                         oldest: oldest.filter(|_| ends_early && is_reviewed),
                         pull,
@@ -906,5 +913,30 @@ mod tests {
         let (fake, ended) = run(false, 6000, vec![(0, down)]);
         assert!(ended.is_err());
         assert_eq!(fake.waited, 0);
+    }
+
+    #[test]
+    fn it_says_at_the_end_which_review_is_missing() {
+        fn with(state: &str, name: &str) -> Result<Asked> {
+            let mut asked = read("a", &[])?;
+            if let Asked::Read { pull, .. } = &mut asked {
+                pull.state = state.into();
+                let check = json!({ "name": name, "state": "NEUTRAL", "ended": true,
+                    "required": false, "url": null, "app": "reviewer", "reviewer": true,
+                    "unreviewed": "Review rate limited" });
+                pull.checks = vec![serde_json::from_value(check).unwrap()];
+            }
+            Ok(asked)
+        }
+        let why = "reviewer didn't finish: Review rate limited. So its review is missing";
+        let (fake, ended) = run(false, 60, vec![(0, || with("OPEN", "Review"))]);
+        assert_eq!((fake.waited, ended.unwrap().waiting_for), (0, None));
+        assert_eq!(fake.said, [why]);
+        // It is left out, or nobody needs the review anymore.
+        let others: [fn() -> Result<Asked>; 2] =
+            [|| with("OPEN", "gate"), || with("MERGED", "Review")];
+        for answer in others {
+            assert_eq!(run(false, 60, vec![(0, answer)]).0.said, [""; 0]);
+        }
     }
 }

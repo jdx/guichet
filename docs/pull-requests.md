@@ -15,7 +15,7 @@ guichet pr example/widget#7 --commit 1a2b3c4   # only if that is the newest comm
 
 guichet reads it on GitHub once, and everyone who asks shares the copy. This needs
 [a GitHub App](start.md#a-limit-of-its-own), and never uses your own hourly limit.
-`--resolved` shows resolved threads too, `--since TIME` only what is new, and `--json`
+`--resolved` shows all resolved threads too, `--since TIME` only what is new, and `--json`
 everything for a program.
 
 The line with its state says `auto-merge: on` if GitHub merges it by itself once nothing that it
@@ -28,6 +28,42 @@ GitHub doesn't merge it with a conflict or a failed check that it requires, and
 
 Only pull requests in public repositories can be read. guichet stores nothing that a private one says.
 Read it with your own login, such as with `gh pr view`.
+
+### Replies in resolved threads
+
+A bot or a person can still object after you have answered a finding and resolved its thread. So
+`guichet pr` also shows a resolved thread if someone else wrote in it after your last answer, and counts
+it, also with `--brief`:
+
+```
+THREADS: 0 open, 6 resolved (1 with a reply after the user's last answer); REVIEWS with text or a verdict: 3; COMMENTS: 2
+```
+
+- **If you never wrote in the thread,** a bot's reply after the last answer of anyone else counts. A finding
+  that was resolved without an answer doesn't.
+- **A reply doesn't count if CodeRabbit clearly agrees,** which is when it says `Review thread resolved.` at the
+  end, takes its finding back or marks it as addressed. Its answer that you sent too many messages
+  doesn't count either, because it hasn't read yours then. Every other reply counts, even if it only says
+  "Understood".
+- Once you answer there again, it doesn't count anymore.
+
+With `--json`, such a thread has `"unanswered": true`. guichet knows your name from
+[`GITHUB_TOKEN`](start.md). Without it, every resolved thread in which several people wrote counts.
+
+### Reviews that didn't happen
+
+The check of a review bot can end without a review, for example because the bot was at its limit or is
+paused. GitHub counts that as passed. guichet doesn't, and says what is missing in the same words as
+[`guichet inbox`](page.md):
+
+```
+CHECKS: 9 in all, 8 passed or skipped, 0 running, 0 failed, 1 ended without a review
+  neutral      Review  https://example.com/review
+    reviewer didn't finish: Review rate limited. So its review is missing
+```
+
+With `--json`, the check has the reason in `unreviewed`. Once the bot begins another review of the same
+commit, only that one counts.
 
 ## Change reports
 
@@ -121,7 +157,8 @@ doesn't count, and neither does one that was cancelled because it runs again. `-
 with `--any` or `--until-needed`.
 
 **Ended doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
-without a review, such as at its limit. So read what it shows.
+[without a review](#reviews-that-didnt-happen), such as at its limit. It doesn't wait for that review,
+because that could take hours, but names it at the end. So read what it shows.
 
 It exits with 1 if the time runs out, which is after 30 minutes or what you give with `--timeout`. It
 shows the last state then too, says what it was still waiting for, and whether later reads failed. With `--commit`, it also ends if
@@ -134,7 +171,8 @@ a while, the command tries again for 10 minutes.
 
 Your Worker has to be at least as new as the command. With one that is too old, the command says so
 and fails. If only the failed checks are missing in its answer, `--fail-fast` fails, and without it the
-command doesn't name them early. If the findings are missing, the command doesn't end early for them.
+command doesn't name them early. If the findings are missing, the command doesn't end early for them. An older Worker doesn't say
+anything about missing reviews or replies in resolved threads.
 
 ### Findings while checks still run
 
@@ -145,7 +183,8 @@ the checks if both of these are true:
   get all findings at once. The commit has to be 5 minutes old too.
 - **There is a new finding that may still be open.** What counts as a finding is the same as for
   [`--until-needed`](#watching-it-until-it-needs-something): an open review thread in which a bot wrote
-  last, or a review or a comment by a bot with findings.
+  last, or a review or a comment by a bot with findings. A [reply in a resolved
+  thread](#replies-in-resolved-threads) counts too, also if a person wrote it.
 
 It exits with 0, and says that the pull request isn't finished:
 
@@ -211,12 +250,20 @@ It ends when:
 - the pull request conflicts with its base branch
 - a bot writes a review or a comment with findings, or opens or answers a review thread
 - someone else than you writes a comment or a review, approves, or edits what they wrote
+- a [reply in a resolved thread](#replies-in-resolved-threads) comes after your last answer
+- a bot finishes a review that was missing, even if it found nothing
 - the pull request is merged or closed
 
 The first lines say why it ended, and then comes what `guichet pr` shows, with only the texts that are
 new. In `--json`, the reasons are in `why`.
 
-It doesn't end when a check starts or passes, or when a bot says that it has started, how far it is or
+**A review is missing** if the bot has none for the newest commit at the start, still works on it then, or
+[couldn't finish it](#reviews-that-didnt-happen), such as at its limit. At the start, the command names those
+that it knows of. After a push, a review that comes by itself doesn't end it. With `--since`, a review that was
+finished after that time ends it at once, because whoever read the pull request then hasn't seen it. To leave a
+bot out, use `--except` with the name of its check.
+
+Otherwise, it doesn't end when a check starts or passes, or when a bot says that it has started, how far it is or
 that it found nothing. guichet can't always tell. A review by a bot that it doesn't know counts as one
 with findings. A plain comment by a bot only counts if it has a heading that review bots use for
 findings.

@@ -27,6 +27,30 @@ pub fn hidden_lines(body: &str) -> impl Iterator<Item = &str> {
     shown.map(|(line, _)| line)
 }
 
+/// CodeRabbit answers in a thread, and agrees that its finding is settled. Without this line, it can
+/// say that it still sees a problem, so nothing else is taken for agreement.
+pub fn agrees(body: &str) -> bool {
+    let mut after = lines(body).skip_while(|(line, _)| *line != "Review thread resolved.");
+    is_by_coderabbit(body)
+        && after.next().is_some_and(|(_, is_code)| !is_code)
+        && after.all(|(line, _)| line.starts_with("<sub>") || is_hidden_line(line))
+}
+
+/// CodeRabbit only answers that it was asked too often. It hasn't read what it was told, and never
+/// will, so that says nothing about its finding.
+pub fn is_unread(body: &str) -> bool {
+    let mut shown = lines(body).filter(|(line, _)| !is_hidden_line(line));
+    let says = "CodeRabbit didn't process this message and won't process it later.";
+    is_by_coderabbit(body)
+        && shown.next() == Some(("### Rate Limit Exceeded", false))
+        && shown.any(|(line, is_code)| !is_code && line.starts_with(says))
+}
+
+fn is_by_coderabbit(body: &str) -> bool {
+    body.trim_start()
+        .starts_with("<!-- coderabbit-ai-generated")
+}
+
 /// The lines that aren't empty, and whether each may be in a block of code or begin or end one.
 ///
 /// A fence that is indented by four columns or more is one in a list, but text elsewhere.
@@ -114,10 +138,7 @@ fn only_repeats_threads(body: &str) -> bool {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !is_hidden_line(line))
         .peekable();
-    if !body
-        .trim_start()
-        .starts_with("<!-- coderabbit-ai-generated")
-    {
+    if !is_by_coderabbit(body) {
         return false;
     }
     let count = lines
