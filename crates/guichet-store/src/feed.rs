@@ -89,15 +89,29 @@ impl Store {
             .map(|(_, id)| *id)
             .chain(nonpublic.iter().copied())
             .collect();
+        let ids = serde_json::to_string(&ids)?;
         let archived = serde_json::to_string(archived)?;
         let at = now.as_millisecond();
         let list = serde_json::to_string(repos)?;
         self.db
             .batch(&[
+                // Retired conversations still have a pending notification.
+                // Look up only newly installed IDs before replacing the catalog.
+                sql!(
+                    "UPDATE states SET due_at=?3
+                     WHERE subject_id IN (
+                       SELECT s.id FROM (
+                         SELECT value FROM json_each(?2)
+                         EXCEPT SELECT value FROM feed_catalog, json_each(listed_ids)
+                       ) added CROSS JOIN subjects s ON s.repo_id=added.value
+                     ) AND due_at IS NULL AND notified=1
+                       AND EXISTS (SELECT 1 FROM feed_catalog WHERE checked IS NULL OR checked<?1)",
+                    at, ids, now.as_second()
+                ),
                 sql!(
                     "UPDATE feed_catalog SET checked=?1,listed_ids=?2,dirty=iif(dirty>=?1,dirty,NULL)
                   WHERE checked IS NULL OR checked<?1",
-                    at, serde_json::to_string(&ids)?
+                    at, ids
                 ),
                 sql!(
                     "DELETE FROM archived WHERE (SELECT checked FROM feed_catalog)=?2

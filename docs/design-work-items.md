@@ -133,7 +133,7 @@ and those in the lookup app's installation catalog. Elsewhere, a subscription or
 alone doesn't start a conversation check. Authorship, participation, a claim, an open pull request
 of the user's, or a notification such as an assignment, review request, mention or reply keeps
 that item in scope. Guichet keeps unknown reasons too. It can only tell about participation
-from notifications and what it has already seen. A later mention wakes just that item.
+from notifications and what it has already seen. A later mention wakes just that item. Installing the app also wakes skipped conversations in that repository.
 A complete author search retires missing pull requests from CI checks, including retries.
 A partial search keeps them until GitHub can confirm the result.
 

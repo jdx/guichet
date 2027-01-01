@@ -235,7 +235,7 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET site_signal = NULL, check_active =
+                "UPDATE deploys SET site_signal = iif(?4 IS NULL, NULL, site_signal), check_active =
                    iif(?4 IS NOT NULL, max(1, check_active), ?2 IS NOT NULL OR ?3 > 0),
                    repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
@@ -421,6 +421,34 @@ mod tests {
         ))
         .unwrap();
         assert!(ready(store.due_deploys(now, 10)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_partial_site_check_retries_even_after_catalog_removal() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", at(0))).unwrap();
+        let repo = "team/widget";
+        ready(store.update_catalog(&[(repo.into(), 7)], &[], &[], at(1))).unwrap();
+        let check = ready(store.begin_site_check()).unwrap();
+        let due_site =
+            ready(store.release_waiting(&[(repo, "release")], None, check, at(2), 10)).unwrap();
+        ready(store.update_catalog(&[], &[], &[], at(3))).unwrap();
+        let partial = Deployments {
+            error: Some("active runs".into()),
+            ..Default::default()
+        };
+        ready(store.looked_at_deploys(&due_site[0], Some(7), &partial, at(3), at(303))).unwrap();
+        let retry = due(&store, 900);
+        assert_eq!(retry.len(), 1);
+        ready(store.looked_at_deploys(
+            &retry[0],
+            Some(7),
+            &Deployments::default(),
+            at(900),
+            at(1000),
+        ))
+        .unwrap();
+        assert!(due(&store, 1000).is_empty());
     }
 
     #[test]

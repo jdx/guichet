@@ -298,7 +298,7 @@ impl Store {
         // Bound the work by the same two windows as the scheduler and take
         // both snapshots in this transaction so a later mention always wins.
         let retire = sql!(
-            "UPDATE states SET due_at=NULL, notified=0, waiting=0, hidden=0, error=NULL, etag=NULL, word_text=NULL
+            "UPDATE states SET due_at=NULL, notified=1, waiting=0, hidden=0, error=NULL, etag=NULL, word_text=NULL
              WHERE subject_id IN (
                SELECT subject_id FROM (SELECT subject_id FROM states WHERE due_at<=?1 ORDER BY due_at LIMIT ?2)
                UNION ALL
@@ -974,6 +974,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(history[0][0]["n"], 4);
+        ready(store.update_catalog(&[("example/widget".into(), 5)], &[], &[], at(201))).unwrap();
+        assert_eq!(due().len(), 3);
     }
 
     fn hidden() -> Look {
