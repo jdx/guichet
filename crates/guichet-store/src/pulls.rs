@@ -93,7 +93,7 @@ pub struct Pull {
     pub size: Option<Size>,
     /// It releases a new version.
     pub release: bool,
-    /// Since when the user doesn't want to see it as stuck, whichever list it is in now.
+    /// When the user hid this pull request.
     pub hidden: Option<Timestamp>,
 }
 
@@ -213,14 +213,10 @@ fn let_go(pulls: &mut [Placed]) {
     }
 }
 
-/// Take what the user has hidden off the list of stuck ones. While it isn't stuck, it is with the
-/// hidden ones too, so that it doesn't come and go there with each change. This is last, because it
-/// makes no difference for what is on top of it, and one that is ready or merges by itself is
-/// still shown as that.
+/// Apply this last so hiding a pull request doesn't change the status of those above it.
 fn hide(pulls: &mut [Placed]) {
     for placed in pulls {
-        let is_unready = matches!(placed.list, List::Stuck | List::Rest);
-        if placed.pull.hidden.is_some() && is_unready && !placed.pull.merges_itself {
+        if placed.pull.hidden.is_some() {
             placed.list = List::Hidden;
         }
     }
@@ -454,7 +450,7 @@ impl Store {
         Ok(())
     }
 
-    /// Don't list one of the user's pull requests as stuck until another person writes there. Who
+    /// Hide one of the user's pull requests until another person writes there. Who
     /// waits for the user stays as it is. If it is hidden already, what was written until `now`
     /// doesn't count anymore either. Returns its name, or `None` if guichet doesn't know it as
     /// an open pull request of the user, or hasn't looked at it yet.
@@ -769,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_hidden_isnt_stuck_until_it_is_shown_again() {
+    fn a_hidden_pull_stays_hidden_across_status_changes() {
         let store = Store::in_memory().unwrap();
         let look = |now: i64, updated: i64, checks: &[Blocker]| {
             search(&store, &[1, 2], updated, now);
@@ -803,12 +799,12 @@ mod tests {
             assert_eq!(pulls.hidden[0].hidden, Some(at(NOW)), "{days}");
             assert_eq!(pulls.stuck.len() + pulls.rest.len(), 1, "{days}");
         }
-        // Ready is news, and so is that only CI is left. A conflict after that isn't.
+        // Only the other pull request moves between lists.
         let (now, updated) = (NOW + 12 * day, NOW + 10 * day + 1);
         let pulls = look(now, updated, &[]);
-        assert_eq!((pulls.ready.len(), pulls.hidden.len()), (2, 0));
+        assert_eq!((pulls.ready.len(), pulls.hidden.len()), (1, 1));
         let pulls = look(now + 700, updated, &[Blocker::ChecksRunning(1)]);
-        assert_eq!((pulls.ci.len(), pulls.hidden.len()), (2, 0));
+        assert_eq!((pulls.ci.len(), pulls.hidden.len()), (1, 1));
         let pulls = look(now + 1400, updated, &[Blocker::Conflict]);
         assert_eq!((pulls.stuck.len(), pulls.hidden.len()), (1, 1));
 
@@ -906,6 +902,23 @@ mod tests {
         let circle = lists(&|f, n| f.below = Some(vec![n % 3 + 1]));
         assert!(circle.ready.iter().all(|pull| pull.below.len() == 2));
         assert_eq!(circle.ready.len(), 3);
+    }
+
+    #[test]
+    fn a_pull_that_merges_by_itself_can_be_hidden() {
+        let store = Store::in_memory().unwrap();
+        let old = NOW - 14_400;
+        search(&store, &[1], old, NOW);
+        let mut facts = seen(NOW, old, Vec::new());
+        facts.auto_merge = Some(true);
+        let pull = due(&store, NOW).remove(0);
+        ready(store.looked_at_pull(&pull, &facts, at(NOW + 600))).unwrap();
+        ready(store.hide_pull("example/widget", 1, at(NOW))).unwrap();
+
+        let all = ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap();
+        assert!(all.rest.is_empty());
+        assert_eq!(names(&all.hidden), ["example/widget#1"]);
+        assert!(all.hidden[0].merges_itself);
     }
 
     #[test]

@@ -69,10 +69,10 @@ button:hover:enabled, .button:hover { border-color: var(--act); }
 button:disabled { opacity: .65; cursor: default; }
 .main { background: var(--act); border-color: var(--act); color: var(--act-ink); }
 .all { margin-top: 1rem; }
-.row, .day li:has(.inspect), #hidden li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: .6rem; }
+.row, .day li:has(.inspect), :is(#rest, #hidden) li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: .6rem; }
 .title, .day li:has(.inspect) a { font-weight: 550; grid-area: 1 / 1; }
-.row .meta, .day li:has(.inspect) .meta, #hidden .meta { grid-area: 2 / 1; }
-.does, .row .button, .row > form, #hidden li > form { grid-area: 1 / 2 / 3 / 3; gap: .2rem; }
+.row .meta, .day li:has(.inspect) .meta, :is(#rest, #hidden) .meta { grid-area: 2 / 1; }
+.does, .row .button, .row > form, :is(#rest, #hidden) li > form { grid-area: 1 / 2 / 3 / 3; gap: .2rem; }
 .does form + form button { background: transparent; border-color: transparent; color: var(--soft); }
 .kind { grid-area: 1 / 2; color: var(--act); font-size: .76rem; }
 .wait .does { grid-area: 1 / 3 / 3 / 4; }
@@ -216,7 +216,7 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
   .bar { align-items: stretch; flex-direction: column; padding: 1rem 0; }
   h1 { font-size: 1.05rem; }
   .row { padding: .65rem .25rem .65rem .6rem; column-gap: .25rem; }
-  .wait .does, .row .button, .row > form, #hidden li > form { grid-area: 5 / 1 / 6 / -1; margin-top: .45rem; justify-self: start; }
+  .wait .does, .row .button, .row > form, :is(#rest, #hidden) li > form { grid-area: 5 / 1 / 6 / -1; margin-top: .45rem; justify-self: start; }
   .row button, .row .button { min-height: 2.4rem; }
   .enhanced .inspect { min-width: 2.5rem; }
   .enhanced footer { display: none; }

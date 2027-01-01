@@ -223,14 +223,11 @@ a check can have failed since.
 **One that merges by itself** is in neither the list of the ready ones nor the one with only CI left,
 because it needs nothing from the user. [Auto-merge](#auto-merge) has the rules.
 
-**"Hide" takes one off the list of stuck ones** until another person writes there. The user knows then that
-others have to act, so what machines, time and the base branch do is no news:
+**"Hide" moves any of the user's listed pull requests to the hidden list** until another person
+writes there or the user chooses **Show again**.
 
-- **It is about the pull request, not about its reasons.** A new conflict, a check that fails for another
-  reason or a new finding doesn't bring it back. While it isn't stuck, but isn't ready either, it stays with the
-  hidden ones, so that it doesn't come and go with each change.
-- **Ready ones and those with only CI left are listed as always.** Being ready is what the user
-  waits for. That doesn't end the hiding: if it gets a conflict again, it is hidden again.
+- Changes to checks, conflicts, commits and bot reviews leave it hidden. This also holds when it
+  becomes ready, has only CI left or merges by itself.
 - **It has no effect on [who is waiting](#who-is-waiting).** When a look there finds that another person had
   the last word, and wrote it after the user hid the pull request, the hiding ends. If the user has
   answered before that look, it goes on, because they have seen it.

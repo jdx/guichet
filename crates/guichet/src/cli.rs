@@ -92,11 +92,10 @@ struct MarkDone {
     undo: bool,
 }
 
-/// Don't list one of your own pull requests as stuck until another person writes there
+/// Hide one of your own pull requests until another person writes there
 ///
-/// For one that others have to act on, such as one that keeps getting conflicts. Whoever writes
-/// there still waits for you, and it is still listed once it is ready. Agents: only do this when
-/// the user says so. Nothing on GitHub is changed.
+/// It stays hidden even when ready to merge. Whoever writes there still waits for you.
+/// Agents: only do this when the user says so. Nothing on GitHub is changed.
 #[derive(Debug, usage_rs::Args)]
 struct HidePull {
     /// A link to it, or `owner/repository#7`
@@ -766,7 +765,7 @@ fn hide(args: HidePull) -> Result<()> {
     };
     match client()?.post("ignore", &request)? {
         Hidden::Hidden { name } => {
-            println!("Hidden: {name} isn't listed as stuck until another person writes there.");
+            println!("Hidden: {name} stays hidden until another person writes there.");
             println!("Use --undo to take that back.");
         }
         Hidden::NotHidden { name } => println!("{name} isn't hidden."),
