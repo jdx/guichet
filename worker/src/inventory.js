@@ -6,15 +6,15 @@ export function inventory(snapshot, replies, work, states, now) {
     ["Needs you", "Unclaimed", "In progress", "Waiting", "Deferred"].map((label) =>
       [label, { label, rows: [] }]),
   );
-  const { ready = [], stuck = [], ci = [], rest = [], hidden = [] } = states ?? {};
+  const { ready = [], stuck = [], ci = [], rest = [], parked = [] } = states ?? {};
   const index = (items) => new Map(items.map((item) => [item.name.toLowerCase(), item]));
   const claims = index(work);
   const waiting = index(replies);
-  const status = index([...ready, ...stuck, ...ci, ...rest, ...hidden]);
+  const status = index([...ready, ...stuck, ...ci, ...rest, ...parked]);
   const readyByName = index(ready);
   const stuckByName = index(stuck);
   const running = index(ci);
-  const concealed = index(hidden);
+  const parkedByName = index(parked);
   const others = index(rest);
   const links = new Map();
   for (const [pr, item] of Object.entries(rows)) {
@@ -40,7 +40,7 @@ export function inventory(snapshot, replies, work, states, now) {
     const put = (group, why) => {
       const pull = status.get(name);
       const meta = [name, pull?.release && "Release", item.draft && "Draft", item.author, why].filter(Boolean).join(" · ");
-      groups[group].rows.push({ ...item, name, url, meta, why, state: pull?.state ?? null, hidden: concealed.has(name), release: Boolean(pull?.release), claim: claim ?? null, linked_pulls: linked });
+      groups[group].rows.push({ ...item, name, url, meta, why, state: pull?.state ?? null, parked: parkedByName.has(name), release: Boolean(pull?.release), claim: claim ?? null, linked_pulls: linked });
     };
     if (readyByName.has(name)) put("Needs you", "Ready to merge");
     else if (stuckByName.has(name)) put("Needs you", stuckByName.get(name).why.join(", ") || "Stuck");
@@ -50,9 +50,9 @@ export function inventory(snapshot, replies, work, states, now) {
     else if (claim) {
       const old = now - Date.parse(claim.since) / 1000 >= 86400;
       put(old ? "Needs you" : "In progress", `${old ? "Check stale claim by" : "Claimed by"} ${claim.by.agent}`);
-    } else if (concealed.has(name)) {
-      const pull = concealed.get(name);
-      put("Waiting", ["Hidden", pull.state, ...pull.why].join(" · "));
+    } else if (parkedByName.has(name)) {
+      const pull = parkedByName.get(name);
+      put("Waiting", ["Parked", pull.state, ...pull.why].join(" · "));
     } else if (stale) put("Needs you", "No update for a week");
     else if (other?.merges_itself) put("Waiting", "Auto-merge");
     else if (running.has(name)) put("Waiting", "Only CI is left");

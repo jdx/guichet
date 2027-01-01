@@ -227,10 +227,11 @@ function App({ initial }) {
   }, []);
 
   /** Keep a focused row rendered if an incoming snapshot would push it behind a collapsed fold. */
-  const keepFocusedRowVisible = useCallback((nextData) => {
+  const keepFocusedRowVisible = useCallback((nextData, dismissedKey, fallbackKey) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
     if (!active?.id) return;
-    const fold = findFoldForKey(nextData, active.id);
+    const key = active.id === dismissedKey && fallbackKey ? fallbackKey : active.id;
+    const fold = findFoldForKey(nextData, key);
     if (active.id.startsWith("inventory-")) {
       focusAfterRef.current = { key: active.id, inventory: true };
     }
@@ -579,7 +580,7 @@ function App({ initial }) {
           if (s.dashboardActive) {
             captureAnchor(false);
             focusAfterRef.current = dismissedKey ? { key: fallbackKey } : null;
-            keepFocusedRowVisible(next);
+            keepFocusedRowVisible(next, dismissedKey, fallbackKey);
           }
           setData(next);
           setStale(false);
@@ -1099,6 +1100,7 @@ function App({ initial }) {
                 />
               </Section>
             )}
+            {data.inventory_unavailable && <p class="meta">{data.inventory_unavailable}</p>}
             {data.inventory && (
               <section id="inventory">
                 <h2>{data.inventory.text}</h2>

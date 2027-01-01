@@ -355,7 +355,7 @@ guichet inbox --json
 ```
 
 For scheduled reads, check `inventory.complete`, `warning`, `missing` and `checked` (Unix seconds)
-inside `inventory`. A missing inventory or a warning means you cannot conclude the inbox is clear.
+inside `inventory`. A missing inventory (see `inventory_unavailable`) or a warning means you cannot conclude the inbox is clear.
 GitHub indexing can miss recent items even when `complete` is true and `warning` is null.
 This covers the user's public unarchived projects only. Compare `inventory.groups[].rows` by
 `name`, group label, `updated`, `why`, `claim`, `linked_pulls` and `reminder` across runs. Check that

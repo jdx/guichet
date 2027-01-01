@@ -644,15 +644,15 @@ test("open inventory warns about disagreements and leaves auto-merge folded", ()
   assert.equal(seen.ready.count, 1);
 });
 
-test("inventory keeps hidden and release status and checks repository names literally", () => {
+test("inventory keeps parked and release status and checks repository names literally", () => {
   const pr = { kind: "pr", linked: [], updated: at(NOW), title: "Fix" };
   const seen = data(row({
     inventory: { owner: "example", checked: NOW, rows: { "example/widget#1": pr, "example/widget#2": pr } },
-    pulls: pulls({ ready: [pull(1, { release: true })], hidden: [pull(2, { hidden: at(NOW) })] }),
+    pulls: pulls({ ready: [pull(1, { release: true })], parked: [pull(2, { parked: at(NOW) })] }),
     waiting: waiting([item(3, { repo: "example/discussions" }), item(4, { path: "discussions" })]),
   }));
   assert.deepEqual(seen.inventory.missing, ["example/discussions#3"]);
   assert.match(seen.inventory.groups[0].rows[0].meta, /Release · Ready to merge/);
-  assert.match(seen.inventory.groups[3].rows[0].why, /Hidden · ready/);
+  assert.match(seen.inventory.groups[3].rows[0].why, /Parked · ready/);
   assert.equal(seen.ready.count, 0);
 });

@@ -79,7 +79,7 @@ Expand any group or run `guichet inbox --all` to see its items.
 - **Waiting** gives the reason, including CI or auto-merge.
 - **Deferred** uses a GitHub label such as `defer:2027-06-01`. Apply it on GitHub to defer until midnight UTC on that date. Only the first 20 labels are checked. Remove it to resume sooner. A ready merge, a stuck pull request or a waiting reply still takes priority.
 
-The app searches GitHub every five minutes, even without events. A warning means the count
+Without a GitHub App, the page and CLI explain that open work is unavailable and JSON has `inventory: null`. The app searches GitHub every five minutes, even without events. A warning means the count
 may be incomplete. GitHub can take time to index changes. A stale claim stays claimed until
 it ends, even when the reminder appears.
 

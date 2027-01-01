@@ -444,6 +444,7 @@ export function view(row, now, timeZone, settings = {}) {
     at: new Date(now * 1000).toISOString(),
     time: time(now * 1000),
     inventory: open,
+    inventory_unavailable: row.inventory_unavailable,
     headline: open?.total ? `${isEmpty ? "" : headline(said) + " · "}${open.total} open in public projects` : headline(said),
     state: sure
       ? `Nothing missed, ${ago(row.last_check, now)}`

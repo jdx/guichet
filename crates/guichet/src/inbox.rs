@@ -10,6 +10,7 @@ use serde_json::Value;
 struct Inbox {
     headline: String,
     inventory: Option<Inventory>,
+    inventory_unavailable: Option<String>,
     state: String,
     doubt: Option<Doubt>,
     problems: Vec<String>,
@@ -261,6 +262,9 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
 
     out.blank();
     let parked = inbox.parked.as_ref().or(inbox.hidden.as_ref());
+    if let Some(note) = &inbox.inventory_unavailable {
+        out.line(0, note);
+    }
     if let Some(open) = &inbox.inventory {
         out.heading(&open.text);
         for group in &open.groups {

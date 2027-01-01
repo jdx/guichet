@@ -18,7 +18,9 @@ const skip = !program && !process.env.CI && "there is no Chrome or Chromium; set
 const SPEED = 60;
 const FASTER = `{
   const [wait, now, start] = [setTimeout, Date.now, Date.now()];
-  window.setTimeout = (run, ms) => wait(run, ms / ${SPEED});
+  // Leave the 12-second Undo window at real speed so the browser can
+  // render it and receive a click even under heavy CI load.
+  window.setTimeout = (run, ms) => wait(run, ms === 12000 ? ms : ms / ${SPEED});
   Date.now = () => start + (now() - start) * ${SPEED};
 }`;
 
@@ -1012,7 +1014,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.querySelector("#inventory-Deferred .row.selected")');
   });
 
-  test("Done preserves focus on an inventory row that moves out of Needs you", async (t) => {
+  for (const keyboard of [false, true]) test(`Done preserves inventory focus (${keyboard ? "keyboard fallback" : "focused link"})`, async (t) => {
     const world = await visit(t, [item(7)]);
     world.inventory = { owner: "example", checked: NOW, rows: {
       "example/widget#7": { kind: "issue", title: "Quiet work", linked: [], updated: at(NOW) },
@@ -1022,7 +1024,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector("#inventory-Needs-you button").click()');
     await until('!!document.querySelector("#inventory-Needs-you a.title")');
     world.slow = 50;
-    await run('document.querySelector("#w7 button").click(); document.querySelector("#inventory-Needs-you a.title").focus()');
+    if (keyboard) {
+      await run('document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"j", bubbles:true}))');
+      await until('document.activeElement.matches("#w7 a.title")');
+      await run('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"d", bubbles:true}))');
+    } else {
+      await run('document.querySelector("#w7 button").click(); document.querySelector("#inventory-Needs-you a.title").focus()');
+    }
     await until('document.activeElement.matches("#inventory-Unclaimed a.title")');
   });
 
@@ -1036,7 +1044,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
       }`,
     });
     const { run, until } = world.tab;
-    // FASTER gives the Undo button only 200 ms. Observe it inside the
+    // Observe the Undo button inside the
     // browser so a busy runner cannot miss it between DevTools requests.
     world.slow = 30;
     await run(`{

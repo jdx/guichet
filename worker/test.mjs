@@ -137,8 +137,11 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   // The search has found the repository, and the next check looks there.
   const deployment = async () => JSON.parse((await guichet("one", "inbox", "--json")).stdout);
   assert.equal(await check(), 200);
-  let { deployments, doubt } = await deployment();
-  assert.deepEqual([doubt.reasons, deployments.count, deployments.rows[0].url, deployments.rows[0].pull.number], [["Open work has not been verified yet."], 1, waits.html_url, 8]);
+  const initialInbox = await deployment();
+  assert.equal(initialInbox.inventory, null);
+  assert.match(initialInbox.inventory_unavailable, /GitHub App/);
+  let { deployments, doubt } = initialInbox;
+  assert.deepEqual([doubt, deployments.count, deployments.rows[0].url, deployments.rows[0].pull.number], [null, 1, waits.html_url, 8]);
   assert.match((await guichet("one", "inbox")).stdout, /deploy wants to deploy to live\n.*#8 Quiet deploy.*\n.*\n {4}Approve: https:\/\/github\.com\/example\/quiet\/actions\/runs\/501\n/);
   // GitHub doesn't show it anymore, and then it is approved.
   const runs = github.pages["/repos/example/quiet/actions/runs"];
@@ -152,7 +155,7 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   db.exec("UPDATE deploys SET due_at = 0");
   assert.equal(await check(), 200);
   ({ deployments, doubt } = await deployment());
-  assert.deepEqual([doubt.reasons, deployments.count], [["Open work has not been verified yet."], 0]);
+  assert.deepEqual([doubt, deployments.count], [null, 0]);
   // It is old, so one look is enough.
   const isReady = (seen) =>
     seen.ready.count === 1 &&
