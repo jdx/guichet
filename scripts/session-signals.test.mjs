@@ -56,3 +56,19 @@ test("discussion replies stay local and a stale session gets nothing", () => {
   owner.stale = 1;
   assert.deepEqual(collect([route], read, 600000).results, []);
 });
+
+test("a stale shared copy cannot acknowledge a newer change", () => {
+  const route = { item: "example/widget#4", claim: 3, session: "two" };
+  const owner = { ...route, repo: "example/widget", number: 4, agent: "codex", type: "Issue" };
+  const topic = { repo: owner.repo, number: 4, comments: [], read_at: new Date(0).toISOString() };
+  const signals = { rings: [], runs: [] };
+  const read = cmd => cmd === "list" ? [owner] : cmd === "signals" ? signals : topic;
+  route.previous = collect([route], read, 0).results[0].previous;
+  signals.rings.push({ repo: owner.repo, what: "#4", rung_at: 2000 });
+  const pending = collect([route], read, 20000).results[0];
+  assert.equal(pending.error, "refresh_failed");
+  assert.equal(pending.previous.latest, 0);
+  topic.read_at = new Date(25000).toISOString();
+  topic.comments.push({ body: "reply" });
+  assert.deepEqual(collect([route], read, 30000).results[0].reasons, ["reply"]);
+});

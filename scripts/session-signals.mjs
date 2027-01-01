@@ -59,10 +59,21 @@ export function collect(routes, read = guichet, now = Date.now()) {
       const data = read(pull ? "pr" : "read", key, "--fresh", "--json");
       if (data.repo.toLowerCase() !== repo || String(data.number) !== number || !!data.head !== pull)
         throw Error("item changed");
+      // A shared copy may still be inside the minimum interval between reads.
+      // Leave this event pending if either copy predates its own signal.
+      const currentEnough = (copy, target) => relevant.every(e => {
+        if (e.repo + e.what !== target && !(e.repo === copy.repo?.toLowerCase() && e.what === copy.head))
+          return true;
+        return Date.parse(copy.read_at) > e.rung_at;
+      });
+      if (!currentEnough(data, key)) throw Error("item refresh pending");
       const matching = runs.filter(r => r.repo === repo && r.head === data.head);
       const state = snapshot(data, matching, truncated);
-      if (dependency && read("pr", dependency, "--fresh", "--json").state === "MERGED")
-        state.dependency = true;
+      if (dependency) {
+        const base = read("pr", dependency, "--fresh", "--json");
+        if (!currentEnough(base, dependency)) throw Error("dependency refresh pending");
+        if (base.state === "MERGED") state.dependency = true;
+      }
       const releases = relevant.filter(e => release && e.repo === release && /^release:\d+$/.test(e.what));
       // A draft can be published after a newer release. IDs are identities, not clocks.
       const seen = new Set(same ? previous.releases : []);
