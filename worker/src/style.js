@@ -137,7 +137,7 @@ dd { margin: 0; }
 .annotation p { margin: 0; }
 .excerpt pre > span::before { content: attr(data-number); display: inline-block; min-width: 8ch; text-align: right; margin-right: 1em; color: var(--soft); }
 .excerpt pre > span[data-notes]::before { content: attr(data-notes) " · " attr(data-number); color: var(--act); font-weight: bold; }
-.excerpt .annotated { background: light-dark(#e8eaff, #393658); }
+.change .excerpt .annotated { background: light-dark(#e8eaff, #393658); }
 .change .prose { min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
 .change .prose p { white-space: normal; }
 .prose ul { list-style: disc; padding-left: 1.5rem; }

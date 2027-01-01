@@ -322,7 +322,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector(".excerpt pre").textContent'), "+first\n context\n+last\n");
     assert.match(await run('document.querySelector(".tour li:last-child .excerpt").textContent'), /No matching/);
     assert.equal(await run('document.querySelector(".annotation code").textContent'), "both");
+    const background = () => run('getComputedStyle(document.querySelector(".excerpt .addition:last-child")).backgroundColor');
+    const before = await background();
     await run('document.querySelector(".annotation button").click()');
+    assert.notEqual(await background(), before);
     assert.deepEqual(await run('[...document.querySelectorAll(".annotated")].map(row => row.dataset.number)'), ["3", "4"]);
   });
 
