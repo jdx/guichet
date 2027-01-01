@@ -8,6 +8,11 @@ pub struct Request {
     pub release: Option<String>,
 }
 
+pub fn valid_repository(repo: &str) -> bool {
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| crate::work::is_name(owner) && crate::work::is_name(name))
+}
+
 impl Request {
     pub fn target(&self) -> Option<(String, u64)> {
         if let Some(tag) = &self.release
@@ -26,11 +31,7 @@ impl Request {
             .strip_suffix('/')
             .unwrap_or(path)
             .split_once("/actions/runs/")?;
-        let (owner, name) = repo.split_once('/')?;
-        if !crate::work::is_name(owner)
-            || !crate::work::is_name(name)
-            || !id.bytes().all(|b| b.is_ascii_digit())
-        {
+        if !valid_repository(repo) || !id.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         let id = id.parse().ok()?;
@@ -42,6 +43,7 @@ impl Request {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Run {
+    pub repository: String,
     pub read_at: Timestamp,
     pub attempt: u64,
     pub status: String,

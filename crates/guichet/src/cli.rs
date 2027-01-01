@@ -226,7 +226,7 @@ fn show_run(args: ShowRun) -> Result<()> {
         link: args.link,
         release: args.release,
     };
-    let Some((repo, id)) = request.target() else {
+    let Some((_, id)) = request.target() else {
         bail!("expected a GitHub Actions run URL and a valid optional release tag")
     };
     if !args.wait && (args.attempt.is_some() || args.timeout.is_some()) {
@@ -280,8 +280,8 @@ fn show_run(args: ShowRun) -> Result<()> {
                 println!("{}", serde_json::to_string(&answer)?);
             } else {
                 println!(
-                    "https://github.com/{repo}/actions/runs/{id} (attempt {}, read {})",
-                    run.attempt, run.read_at
+                    "{} (attempt {}, read {})",
+                    answer.link, run.attempt, run.read_at
                 );
                 println!(
                     "Workflow: {}{}",

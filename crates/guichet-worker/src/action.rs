@@ -15,6 +15,7 @@ const FRESH: SignedDuration = SignedDuration::from_secs(30);
 
 #[derive(Deserialize)]
 struct Repository {
+    id: u64,
     full_name: String,
     private: bool,
     // The embedded repository can omit visibility. Always require private=false.
@@ -50,7 +51,7 @@ async fn read(
     read_at: Timestamp,
 ) -> Result<Found<Run>> {
     let path = format!("repos/{repo}/actions/runs/{id}");
-    let response = github.get(&path, None).await?;
+    let (response, path) = crate::work::follow_to(github, &path, None).await?;
     if response.status != 200 {
         bail!("cannot read public workflow run (HTTP {})", response.status);
     }
@@ -58,13 +59,17 @@ async fn read(
         bail!("unexpected workflow run response");
     };
     let repository = workflow.repository;
+    let repo = &repository.full_name;
+    let by_name = format!("repos/{repo}/actions/runs/{id}");
+    let by_id = format!("repositories/{}/actions/runs/{id}", repository.id);
     let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     if repository.private
         || repository
             .visibility
             .as_deref()
             .is_some_and(|v| v != "public")
-        || !repository.full_name.eq_ignore_ascii_case(repo)
+        || !guichet_core::action::valid_repository(repo)
+        || !(path.eq_ignore_ascii_case(&by_name) || path == by_id)
         || workflow.id != id
         || workflow.run_attempt == 0
         || !word(&workflow.status)
@@ -76,6 +81,7 @@ async fn read(
         bail!("cannot verify public workflow run");
     }
     let mut run = Run {
+        repository: repo.clone(),
         read_at,
         attempt: workflow.run_attempt,
         status: workflow.status,
@@ -175,6 +181,7 @@ pub async fn answer(
     let Some(Found::Copy(run)) = found else {
         return Ok(None);
     };
+    let repo = run.repository.clone();
     let mut answer = Answer {
         link: format!("https://github.com/{repo}/actions/runs/{id}"),
         release: request.release.clone(),
@@ -218,7 +225,7 @@ mod tests {
     const TAG: &str = "repos/example/widget/releases/tags/v1";
 
     fn workflow(status: &str, attempt: u64) -> Value {
-        json!({"repository":{"full_name":"example/widget","private":false},
+        json!({"repository":{"id":8,"full_name":"example/widget","private":false},
             "id":7,"run_attempt":attempt,"status":status})
     }
 
