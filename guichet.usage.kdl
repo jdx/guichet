@@ -200,8 +200,8 @@ A bot's check can end without a review, such as at its limit. This doesn't wait 
 With --until-needed, it watches a pull request that is finished, and ends when there is something to do. The first lines say what.
 """#
     flag --any help="Wait for the next change of any kind instead"
-    flag --fail-fast help="End as soon as a check has failed too, also if it had failed before the start. That exits with 0, and says what isn't finished yet"
-    flag --until-needed help="Watch it for days instead. Ends when a check fails, when it conflicts with its base branch, when a bot writes findings or someone else than you writes something, when a review that was missing comes in, or when it is merged or closed. What was there at the start doesn't count, or with --since what is older"
+    flag --fail-fast help="End as soon as a check has failed too, also if it had failed before the start. That exits with 0, and says what isn't finished yet. Resume with --since and --shown to skip that failure"
+    flag --until-needed help="Watch it for days instead. Ends when a check fails, when it conflicts with its base branch, when a bot writes findings or someone else than you writes something, when a thread reopens, when a bot reports a missing review or finishes one that was missing, or when it is merged or closed. Use --since for the first start and keep both --since and --shown on restart"
     flag --shown help="What was shown already, except with --any. If you have to start the command again, it says what to use here and for --since" {
         arg <IDS>
     }

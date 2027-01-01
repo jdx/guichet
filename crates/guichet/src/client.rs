@@ -1,7 +1,7 @@
 //! guichet's Worker, as seen from here.
 
 use crate::config::Config;
-use jdx_err::{Result, WrapErr, bail};
+use jdx_err::{Result, WrapErr, bail, err};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -130,19 +130,45 @@ fn read<T: DeserializeOwned>(
     let status = res.status().as_u16();
     let is_text = res.body().mime_type() == Some("text/plain");
     let body = res.body_mut().read_to_string().wrap_err(broken)?;
-    match status {
-        200 => serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable"),
-        401 => bail!("the Worker refused the token, or is too old for this command"),
-        _ => match serde_json::from_str::<Refusal>(&body) {
-            Ok(refusal) => bail!("the Worker answered {status}: {}", refusal.error),
-            // The Worker sends JSON, so this is likely the proxy, which says what is wrong.
-            Err(_) if proxied && is_text => {
-                let reason: String = body.chars().filter(|c| !c.is_control()).take(300).collect();
-                bail!("the proxy answered {status}: {reason}")
-            }
-            Err(_) => bail!("the Worker answered {status}"),
-        },
+    if status == 200 {
+        return serde_json::from_str(&body).wrap_err("the Worker's answer is unreadable");
     }
+    if status == 401 {
+        bail!("the Worker refused the token, or is too old for this command");
+    }
+    let error = match serde_json::from_str::<Refusal>(&body) {
+        // The Worker also returns 500 for these setup errors. Retrying a wait
+        // cannot supply the missing credentials.
+        Ok(refusal)
+            if refusal.error.starts_with("this needs a GitHub App:")
+                || refusal
+                    .error
+                    .starts_with("guichet doesn't know your name on GitHub,") =>
+        {
+            bail!("the Worker answered {status}: {}", refusal.error)
+        }
+        Ok(refusal) => err!("the Worker answered {status}: {}", refusal.error),
+        // The Worker sends JSON, so this is likely the proxy, which says what is wrong.
+        Err(_) if proxied && is_text => {
+            let reason: String = body.chars().filter(|c| !c.is_control()).take(300).collect();
+            err!("the proxy answered {status}: {reason}")
+        }
+        Err(_) => err!("the Worker answered {status}"),
+    };
+    Err(match status {
+        408 | 429 | 500..=599 => error.code("temporary"),
+        _ => error,
+    })
+}
+
+/// Only retry reads. A refused request or an incompatible answer needs intervention.
+pub fn temporary(error: &jdx_err::Report) -> bool {
+    use ureq::Error::*;
+    error.has_code("temporary")
+        || matches!(
+            error.downcast_ref::<ureq::Error>(),
+            Some(Io(_) | Timeout(_) | HostNotFound | ConnectionFailed | Protocol(_))
+        )
 }
 
 #[cfg(test)]
@@ -242,17 +268,28 @@ mod tests {
             socket: Some(socket),
         });
         let answer = client.unwrap().get::<serde_json::Value>("status");
-        let error = answer.unwrap_err().to_string();
+        let error = answer.unwrap_err();
+        assert!(temporary(&error));
+        let error = error.to_string();
         assert!(error.contains("no answer through the proxy"), "{error}");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_proxy_that_is_down_says_so() {
+        let (refused, _) =
+            through_a_socket("HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n");
+        assert!(!temporary(&refused.unwrap_err()));
+        let (setup, _) = through_a_socket(
+            "HTTP/1.1 500 Internal Server Error\r\nconnection: close\r\n\r\n{\"error\":\"this needs a GitHub App: see setup\"}",
+        );
+        assert!(!temporary(&setup.unwrap_err()));
         let (answer, _) = through_a_socket(
             "HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain\r\ncontent-length: 23\r\n\r\nfnox: the proxy is down",
         );
-        let error = answer.unwrap_err().to_string();
+        let error = answer.unwrap_err();
+        assert!(temporary(&error));
+        let error = error.to_string();
         assert!(
             error.contains("the proxy answered 503: fnox: the proxy is down"),
             "{error}"

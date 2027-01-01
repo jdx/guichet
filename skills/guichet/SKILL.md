@@ -187,8 +187,8 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   with the `--since` and `--shown` that it printed. Otherwise the same findings can end it at once.
 - **To act on a failed check while others still run, use `--fail-fast`.** It ends at the first one, with
   exit code 0, and `Not finished yet:` names what still runs. Reviews can be missing then. After you have
-  fixed it and pushed, start a new one. If you don't push, start it again without `--fail-fast`, because
-  the same failure would end it at once.
+  fixed it and pushed, start a new one. Keep both `--since` and `--shown` from the early exit
+  to skip the same failure while still using `--fail-fast`.
 - **Without `--fail-fast`, it prints `A check failed: …` at once, with the link if there is one, and goes on.** If it runs in the
   background, you only see that when you read its output.
 - **Exit code 0 means finished or ended early, not good.** It is only finished if there is no `Not finished
@@ -199,7 +199,10 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
 - **A check that only holds pull requests**, such as until a release is out, never finishes by work.
   Leave it out with `--except NAME`, which can be repeated.
-- **After every push, start a new one** with the new commit.
+- **After every push, start a new one** with the new commit. Check older findings against that
+  commit. A head mismatch still exits with 1 even if it lists open findings. Check the commit
+  on that list. If the latest read failed the list may be stale. Temporary failures at the
+  start are retried for up to two minutes within the timeout.
 - **If it says that the description doesn't link something that you have claimed,** and the pull request
   is about that, add the line that it prints. For a discussion, reply there too, if you may write there
   and haven't yet. If the pull request is about something else, leave it as it is. `--until-needed`
@@ -294,14 +297,18 @@ Once the pull request is finished, without `Not finished yet:`, and you have han
 guichet wait example/widget#7 --until-needed --since TIME
 ```
 
-TIME is the one in the line `Commit … read …` of the answer that you read last, so nothing in between is
-missed. It ends when a check fails, when there is a conflict, when a bot writes findings, when
+TIME is the one in the line `Commit … read …` of the answer that you read last. It ends when a check fails, when there is a conflict, when a bot writes findings, when
 someone else than the user writes something, also in a resolved thread, when a review that was missing
-comes in, or when the pull request is merged or closed. The first lines say why.
+comes in, when a bot reports a pause or rate limit, when a resolved thread reopens,
+or when the pull request is merged or closed. The first lines say why.
 
 - **Handle what it ended for, then start it again with the `--since` and `--shown` that it prints.** The time in
   the line `Commit … read …` is only for the first start. If the pull request was merged or closed,
   don't start it again.
+- Keep the entire `--shown` list, including its version. It lets older findings and failures
+  that arrived late wake the watch once. A timestamp alone can't do that. A thread must have
+  been seen resolved to recognize a reopening without an edit.
+- If a bot paused or hit its limit, report the missing review and resume watching.
 - **If it ended for `a review that was missing`,** read that review. It can be without findings. Don't say
   anymore that it is missing.
 - **If there is a conflict that you can't solve,** tell the user, and start it again too. It doesn't
