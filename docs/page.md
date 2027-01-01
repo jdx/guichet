@@ -116,7 +116,9 @@ Look under the line for pull requests that aren't ready yet. This also works
 when you reopen one or mark a draft ready for review. If the event is missed,
 guichet still searches every five minutes.
 
-On **Ship**, select a row to open its [agent report](pull-requests.md#change-reports)
+On **Ship**, **Agent report** marks a pull request with a report for the head and base
+commits guichet last saw. **Outdated report** means either commit has changed.
+Select a row to open its [agent report](pull-requests.md#change-reports)
 and diff. The check and open thread counts come from the same copy as `guichet pr`
 and show when guichet read it. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
 a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub can omit

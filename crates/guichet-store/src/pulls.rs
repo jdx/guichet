@@ -86,6 +86,8 @@ pub struct Pull {
     pub merges_itself: bool,
     /// The branch it goes into, if that isn't the default branch.
     pub onto: Option<String>,
+    /// Whether the saved agent report matches both commits. None if absent.
+    pub report_current: Option<bool>,
     pub stack: Option<guichet_core::Stack>,
     /// The open pull requests that it is on top of, the nearest first. Its commits contain
     /// theirs.
@@ -600,6 +602,7 @@ impl Store {
             due_at: i64,
             facts: Option<String>,
             error: Option<String>,
+            report_current: Option<i64>,
             claimed: i64,
             hidden_at: Option<i64>,
         }
@@ -622,9 +625,12 @@ impl Store {
                            JOIN claims c ON c.item_id = coalesce(i.moved_to, i.id)
                          WHERE s.repo_id = p.facts ->> '$.repo_id' AND s.type = 'PullRequest'
                            AND s.ref = CAST(p.number AS TEXT) AND c.ended_at IS NULL) AS claimed,
-                       h.hidden_at
+                       h.hidden_at,
+                       (r.submission ->> '$.head' = p.facts ->> '$.head'
+                        AND r.submission ->> '$.base' = p.facts ->> '$.base') AS report_current
                      FROM pulls p LEFT JOIN hidden_pulls h
                        ON h.repo_id = p.facts ->> '$.repo_id' AND h.number = p.number
+                     LEFT JOIN change_reports r ON r.node = p.facts ->> '$.node_id'
                      ORDER BY p.updated_at DESC, p.repo, p.number"
                 ),
                 sql!("SELECT found_at, partial FROM pull_search"),
@@ -694,6 +700,7 @@ impl Store {
                 auto_merge: facts.as_ref().and_then(|f| f.auto_merge),
                 merges_itself: false,
                 onto: facts.as_ref().and_then(|f| f.onto.clone()),
+                report_current: row.report_current.map(|matches| matches != 0),
                 stack: facts.as_ref().and_then(|f| f.stack),
                 below: Vec::new(),
                 size: facts.as_ref().and_then(|f| f.size),
@@ -756,6 +763,8 @@ mod tests {
 
     fn seen(now: i64, updated: i64, checks: Vec<Blocker>) -> Facts {
         Facts {
+            node_id: None,
+            base: None,
             repo_id: 5,
             head: "abc".into(),
             head_at: at(updated),
@@ -812,6 +821,40 @@ mod tests {
         ready(store.look_again(&checking.repo, checking.number, at(NOW + 20))).unwrap();
         assert!(due(&store, NOW + 119).is_empty());
         assert!(due(&store, NOW + 120)[0].facts.is_none());
+    }
+
+    #[test]
+    fn reports_follow_the_node_and_both_commits() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1], NOW - 14_400, NOW);
+        let pull = due(&store, NOW).pop().unwrap();
+        let mut facts = seen(NOW, NOW - 14_400, Vec::new());
+        facts.node_id = Some("PR_1".into());
+        facts.base = Some("def".into());
+        ready(store.looked_at_pull(&pull, &facts, at(NOW + 600))).unwrap();
+        let status = || {
+            ready(store.pulls(SignedDuration::from_hours(4), at(NOW)))
+                .unwrap()
+                .ready[0]
+                .report_current
+        };
+        let save = |node, head: &str, base: &str| {
+            let submission = serde_json::from_value(serde_json::json!({
+                "pull": "example/widget#1", "head": head, "base": base,
+                "report": { "overview": "Fix", "behavior": "Works", "risks": "None",
+                            "findings": "None", "tests": "Passed", "rollout": "Revert" }
+            }))
+            .unwrap();
+            ready(store.save_change(node, &submission, at(NOW))).unwrap();
+        };
+        save("PR_other", "abc", "def");
+        assert_eq!(status(), None);
+        save("PR_1", "abc", "def");
+        assert_eq!(status(), Some(true));
+        save("PR_1", "old", "def");
+        assert_eq!(status(), Some(false));
+        save("PR_1", "abc", "old");
+        assert_eq!(status(), Some(false));
     }
 
     #[test]
