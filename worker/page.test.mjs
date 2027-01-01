@@ -420,7 +420,7 @@ test("an error never looks like an empty list", () => {
   const page = renderError("the database failed", NOW, "America/Chicago", "n");
   assert.equal(headline(page), "guichet can't show your lists");
   assert.match(page, /the database failed, at Jan 15, 2027, 2:00:00 AM/);
-  assert.deepEqual(links(page), ["/", "https://github.com/notifications"]);
+  assert.deepEqual(links(page), ["/favicon.svg", "/", "https://github.com/notifications"]);
   assert.doesNotMatch(page, /Nothing needs you|Nothing missed/);
 });
 
@@ -524,4 +524,39 @@ test("previews choose visible conversation replies and omit review threads", () 
     { label: "Latest comment by alex", text: "Follow up" });
   assert.equal(preview({ pull: { comments: [comment, hidden], reviews: [reply], threads: [{ posts: [reply] }] } }).text, "Answer");
   assert.equal(preview({ result: "private" }), null);
+});
+
+test("pages include the brand mark, favicon and single img-src directive", async () => {
+  const { FAVICON_SVG } = await import("./src/brand.js");
+  const { reportPreview } = await import("./src/report-preview.js");
+  const { syncPage } = await import("./src/sync.js");
+  const { page } = await import("./src/page.js");
+  const icon = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">';
+  const home = page(row(), "UTC", SETTINGS, NOW);
+  assert.match(home.headers.get("content-security-policy"), /img-src 'self';/);
+  assert.equal(home.headers.get("content-security-policy").match(/img-src/g).length, 1);
+  assert.ok((await home.text()).includes(icon));
+  assert.match(html(row()), /<svg class="brand-mark"[^>]*>.*guichet<\/b>/);
+  assert.ok(renderError("boom", NOW, "UTC", "n").includes(icon));
+  assert.match(renderError("boom", NOW, "UTC", "n"), /class="brand-mark"/);
+  const act = await activity(new URLSearchParams(), "UTC", () => ({ coverage: { included: 0, repositories: 0, stale: 0 }, entries: [] }));
+  assert.match(await act.text(), /class="brand-mark"/);
+  const sync = syncPage({ configured: false, progress: { repositories: 0, backfilled: 0, failed: 0 }, hours: [], recent: 0 });
+  assert.match(await sync.text(), /class="brand-mark"/);
+  const previewRes = reportPreview();
+  assert.match(previewRes.headers.get("content-security-policy"), /img-src 'self';/);
+  const previewHtml = await previewRes.text();
+  assert.ok(previewHtml.includes(icon));
+  assert.match(previewHtml, /class="brand-mark"/);
+  assert.match(FAVICON_SVG, /prefers-color-scheme: dark/);
+  // `ship.js` imports markdown-it from worker/node_modules, installed by `mise run test-worker`.
+  const { shipPage } = await import("./src/ship.js");
+  const ship = await shipPage("example/widget", "7", async () => ({
+    pull: { title: "Fix", node_id: "PR_1", changed_files: 0, additions: 0, deletions: 0, base: { sha: "0".repeat(40) }, head: { sha: "1".repeat(40) } },
+    saved: null,
+  }));
+  const shipCsp = ship.headers.get("content-security-policy");
+  assert.match(shipCsp, /img-src 'self' blob:/);
+  assert.equal(shipCsp.match(/img-src/g).length, 1);
+  assert.ok((await ship.text()).includes(icon));
 });
