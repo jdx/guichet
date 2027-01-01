@@ -3,12 +3,16 @@
 // Worker, and only puts in what the Worker rendered. Without it, the buttons work too.
 
 const EVERY = 60_000;
+// Switching views or returning to the dashboard can bring a refresh forward.
+const ON_RETURN = 10_000;
 /** An update waits until the user hasn't touched the page for this long. */
 const UNTOUCHED = 4_000;
 const TIMEOUT = 20_000;
 
 const root = () => document.getElementById("page");
 let updated = Date.now();
+let requested = updated;
+let refreshing = false;
 let touched = 0;
 let started = 0;
 /** Taps whose answer isn't on the page yet. */
@@ -255,6 +259,7 @@ function navigate() {
   const target = get(fragmentId());
   if (target && !target.matches("#inbox, #ship, #agents")) target.scrollIntoView();
   else scrollTo(0, 0);
+  resume();
 }
 
 addEventListener("hashchange", navigate);
@@ -345,9 +350,11 @@ function later(after) {
 
 async function update() {
   // It would be from before the tap. The next one is planned after the tap.
-  if (document.hidden || tapping) return;
+  if (document.hidden || tapping || refreshing) return;
   const wait = touched + UNTOUCHED - Date.now();
   if (wait > 0) return later(wait);
+  refreshing = true;
+  requested = Date.now();
   const mine = ++started;
   try {
     const next = await load();
@@ -361,6 +368,8 @@ async function update() {
     // The rest would move the page under their finger. The next try is soon.
     if (touched + UNTOUCHED > Date.now()) return later(UNTOUCHED);
     outdated();
+  } finally {
+    refreshing = false;
   }
   later(EVERY);
 }
@@ -445,9 +454,20 @@ function back() {
   const old = Date.now() - updated;
   if (old > 2 * EVERY) doubt();
   touched = 0;
-  later(Math.max(0, EVERY - old));
+  resume();
+}
+
+// The timer may have expired while the tab was hidden. Keep the normal
+// schedule for fresh pages and avoid repeated requests during an outage.
+function resume() {
+  if (document.hidden || tapping || refreshing) return;
+  const now = Date.now();
+  const old = now - updated;
+  if (old < ON_RETURN) later(EVERY - old);
+  else later(Math.max(0, requested + ON_RETURN - now));
 }
 age();
 document.addEventListener("visibilitychange", back);
 addEventListener("pageshow", back);
+addEventListener("focus", resume);
 later(EVERY);
