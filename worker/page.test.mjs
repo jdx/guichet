@@ -620,3 +620,16 @@ test("provider settings fail closed and never reuse an existing key", async () =
   }
   assert.equal(await parse({}, 8192), null);
 });
+
+test("standalone work counts toward attention and truncated lists warn", async () => {
+  const { faviconHref } = await import("./src/brand.js");
+  const incident = { item: 1, title: "Low disk space", provider: "fleet", kind: "disk-pressure", resource: "oak", updated: NOW };
+  const seen = data(row({ incidents: [incident] }));
+  assert.equal(seen.headline, "1 incident");
+  assert.equal(faviconHref(seen), "/favicon.svg?badge=inbox");
+  assert.match(seen.incidents.rows[0].meta, /fleet · oak · disk-pressure/);
+  const many = data(row({ incidents: Array(101).fill(incident) }));
+  assert.equal(many.incidents.count, 100);
+  assert.equal(many.sure, false);
+  assert.match(many.headline, /At least 100 incidents/);
+});
