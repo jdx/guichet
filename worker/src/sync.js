@@ -1,4 +1,5 @@
 // A snapshot of background work. Loading it never contacts GitHub.
+import { BRAND_MARK } from "./brand.js";
 import { escape, respond, whole } from "./page.js";
 
 const count = (n) => n.toLocaleString("en-US");
@@ -7,7 +8,7 @@ const minute = 60000;
 export function syncPage({ configured, progress: p, hours, recent }, now = Date.now()) {
   const nonce = crypto.randomUUID();
   const page = (content) => respond(200, nonce, whole("Feed sync", nonce, `
-    <header class="top"><b>guichet</b><nav aria-label="Work">
+    <header class="top"><b>${BRAND_MARK}guichet</b><nav aria-label="Work">
       <a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity">Activity</a><a href="/sync" aria-current="page">Sync</a>
     </nav></header>
     <div class="sync"><div class="bar"><h1>Feed sync</h1><a class="button" href="/sync">Refresh</a></div>

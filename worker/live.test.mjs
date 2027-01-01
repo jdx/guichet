@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { syncPage } from "./src/sync.js";
 import { activity } from "./src/activity.js";
+import { FAVICON_SVG } from "./src/brand.js";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { shipPage } from "./src/ship.js";
@@ -57,6 +58,9 @@ async function visit(t, items, size) {
     if (request.url === "/sync") {
       if (world.down) return new Response("offline", { status: 503 });
       return syncPage({ configured: true, progress: { backfilled: world.indexed, repositories: 9, failed: 0 }, hours: [], recent: 0 });
+    }
+    if (request.url === "/favicon.svg") {
+      return new Response(FAVICON_SVG, { headers: { "content-type": "image/svg+xml; charset=utf-8" } });
     }
     if (["/sync-live.js", "/live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });

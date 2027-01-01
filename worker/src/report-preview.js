@@ -1,4 +1,5 @@
 // A standalone sample. No inbox data, GitHub requests, forms or live updates.
+import { BRAND_MARK } from "./brand.js";
 import { STYLE } from "./style.js";
 
 export function reportPreview() {
@@ -8,12 +9,13 @@ export function reportPreview() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>Sample change report · guichet</title>
 <style nonce="${nonce}">${STYLE}
 main { min-height: 100dvh; padding: 0 3vw 4rem; }
 header, .group { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 header { justify-content: space-between; border-bottom: 1px solid var(--line); padding: 1rem 0; position: sticky; top: 0; background: var(--page); z-index: 1; }
-header b { font-size: 1.1rem; letter-spacing: -.03em; }
+header b { font-size: 1.1rem; letter-spacing: -.03em; display: inline-flex; align-items: center; gap: .45rem; }
 header button, header .button { background: var(--raised); }
 .overview { display: grid; grid-template-columns: 11rem minmax(0, 1fr) 18rem; gap: 3.5vw; margin: 2rem 0; align-items: start; }
 .toc, aside { position: sticky; top: 6rem; max-height: calc(100dvh - 7rem); overflow: auto; }
@@ -56,7 +58,7 @@ th, td { padding: .35rem .55rem; border-bottom: 1px solid var(--line); }
 <body>
 <main>
   <header>
-    <div class="group"><b>guichet</b><a class="button" href="/">← Inbox</a> example/widget　/　#2236</div>
+    <div class="group"><b>${BRAND_MARK}guichet</b><a class="button" href="/">← Inbox</a> example/widget　/　#2236</div>
     <div class="group">
       <small>Interactive preview · Sample data</small>
       <button id="push" hidden>Simulate push</button>
@@ -164,7 +166,7 @@ push.addEventListener("click", () => {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       "x-content-type-options": "nosniff",
     },
   });

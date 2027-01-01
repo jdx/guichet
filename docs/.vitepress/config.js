@@ -29,6 +29,7 @@ export default defineConfig({
   // GitHub shows a README below the files of its folder.
   rewrites: { "approvals/README.md": "approvals/index.md" },
   sitemap: { hostname: site },
+  head: [["link", { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }]],
 
   markdown: {
     // Code has one color, like the rest of the site.
@@ -48,6 +49,7 @@ export default defineConfig({
   },
 
   themeConfig: {
+    logo: { light: "/logo-light.svg", dark: "/logo-dark.svg", alt: "" },
     // Shown on every page.
     notice: {
       title: "This is a personal project. It isn't meant for others to use yet.",

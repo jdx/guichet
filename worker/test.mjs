@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, SETTINGS, STATES } from "./examples.mjs";
 import { GitHub } from "./github.mjs";
+import { FAVICON_SVG } from "./src/brand.js";
 import { render, view } from "./src/page.js";
 
 const at = (seconds) => new Date(seconds * 1000).toISOString();
@@ -560,6 +561,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
     assert.equal(await get(url, "/syntax.js", headers), 401);
     assert.equal(await get(url, "/activity", headers), 401);
     assert.equal(await get(url, "/sync", headers), 401);
+    assert.equal(await get(url, "/favicon.svg", headers), 401);
     for (const path of ["/activity/preview", "/merge/plan", "/merge/auto", "/merge/now"]) {
       assert.equal((await fetch(url + path, { method: "POST", headers, body: "{}" })).status, 401);
     }
@@ -568,6 +570,12 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   assert.equal((await preview("https://example.org", "https://github.com/example/app/issues/1")).status, 403);
   assert.equal((await preview(signedIn, "https://example.org/example/app/issues/1")).status, 400);
   assert.equal(await get(signedIn, "/syntax.js"), 200);
+  const favicon = await fetch(`${signedIn}/favicon.svg`);
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get("content-type"), /^image\/svg\+xml/);
+  assert.equal(favicon.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(favicon.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'");
+  assert.equal(await favicon.text(), FAVICON_SVG);
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);

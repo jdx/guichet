@@ -8,6 +8,7 @@
 // only the time of reading can tell. It must never say that nothing is missing, or that
 // nothing needs the user, while that isn't sure.
 
+import { BRAND_MARK } from "./brand.js";
 import { deploymentSite } from "./deployments.js";
 import { STYLE } from "./style.js";
 
@@ -52,7 +53,7 @@ export function respond(status, nonce, html) {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
       // With `no-referrer`, the browser doesn't say where the page's own forms are from.
       "referrer-policy": "same-origin",
       "x-content-type-options": "nosniff",
@@ -626,7 +627,7 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   return whole(
     seen.headline,
     nonce,
-    `<header class="top"><b>guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
+    `<header class="top"><b>${BRAND_MARK}guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
     `<div class="bar"><h1 id="headline">${linked}</h1><input id="filter" type="search" placeholder="Filter   /" aria-label="Filter this view"></div>` +
     `<div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>${checks}` +
     `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,
@@ -638,7 +639,7 @@ export function renderError(error, now, timeZone, nonce) {
   return whole(
     "guichet can't show your lists",
     nonce,
-    `<div class="top"><b>guichet</b></div><h1 id="headline">guichet can't show your lists</h1><p>Nothing that was saved is lost, but this page doesn't know what needs you.</p><div class="buttons"><a class="button main" href="/">Try again</a><a class="button" href="${NOTIFICATIONS}">Look at GitHub's own list</a></div>${fold("why", "What exactly failed", `<p class="meta">${escape(error)}, at ${escape(time)}</p>`)}`,
+    `<div class="top"><b>${BRAND_MARK}guichet</b></div><h1 id="headline">guichet can't show your lists</h1><p>Nothing that was saved is lost, but this page doesn't know what needs you.</p><div class="buttons"><a class="button main" href="/">Try again</a><a class="button" href="${NOTIFICATIONS}">Look at GitHub's own list</a></div>${fold("why", "What exactly failed", `<p class="meta">${escape(error)}, at ${escape(time)}</p>`)}`,
   );
 }
 
@@ -648,6 +649,7 @@ export function whole(title, nonce, body, live = true) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>${title} · guichet</title>
 <style nonce="${nonce}">${STYLE}</style>
 ${live ? '<script type="module" src="/live.js"></script>' : ""}

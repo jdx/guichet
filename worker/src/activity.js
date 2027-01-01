@@ -1,5 +1,6 @@
 // The signed-in view over the same cross-repository feed as the CLI.
 // Only the aggregate query is allowed here. A page view never starts a backfill.
+import { BRAND_MARK } from "./brand.js";
 import { escape, respond, whole } from "./page.js";
 
 const KINDS = new Map([["all", "All activity"], ["issue", "Issues"], ["discussion", "Discussions"],
@@ -43,7 +44,7 @@ export async function activity(params, timeZone, read) {
       <h2 id="preview-title"></h2><h3></h3><p role="status" dir="auto"></p>
     </dialog><script type="module" src="/activity-live.js"></script>`;
   const send = (status, body) => respond(status, nonce, whole(title, nonce,
-    `<header class="top"><b>guichet</b><nav aria-label="Work"><a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity" aria-current="page">Activity</a><a href="/sync">Sync</a></nav></header>`
+    `<header class="top"><b>${BRAND_MARK}guichet</b><nav aria-label="Work"><a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity" aria-current="page">Activity</a><a href="/sync">Sync</a></nav></header>`
     + `<div class="activity"><div class="bar"><h1>${title}</h1><a href="/activity">Clear filters</a></div>${form}${views}${status === 200 ? actions : ""}<div id="activity-results">${body}</div></div>`, false));
   const search = params.get("search")?.trim() || undefined;
   const owner = params.get("owner")?.trim() || undefined;

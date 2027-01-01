@@ -29,6 +29,7 @@ import SYNTAX from "../build/syntax.txt";
 import LIVE from "./live.js";
 import ACTIVITY_LIVE from "./activity-live.js";
 import VIEWS from "./saved-views.js";
+import { FAVICON_SVG } from "./brand.js";
 import { reportPreview } from "./report-preview.js";
 import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
 
@@ -113,6 +114,16 @@ export default {
         } catch (error) {
           return errorPage(error?.message ?? error, request.cf?.timezone);
         }
+      }
+      if (route === "GET /favicon.svg" && (await isSignedIn(ctx))) {
+        return new Response(FAVICON_SVG, {
+          headers: {
+            "content-type": "image/svg+xml; charset=utf-8",
+            "cache-control": "no-cache",
+            "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+            "x-content-type-options": "nosniff",
+          },
+        });
       }
       if (Object.hasOwn(SCRIPTS, route) && (await isSignedIn(ctx))) {
         const headers = { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" };
