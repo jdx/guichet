@@ -4,12 +4,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
-import { syncPage } from "./src/sync.js";
-import { activity } from "./src/activity.js";
+import { syncData, syncPage } from "./src/sync.js";
+import { activity, activityData } from "./src/activity.js";
 import { FAVICON_SVG } from "./src/brand.js";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
-import { shipPage } from "./src/ship.js";
+import { shipData, shipPage } from "./src/ship.js";
 import { errorPage, inbox, page } from "./src/page.js";
 
 const program = findBrowser();
@@ -48,16 +48,21 @@ async function visit(t, items, size) {
       work: world.work,
       pulls: pulls({ ready: world.ready, stuck: world.stuck, parked: world.parked, rest: world.rest }),
     });
+  const shipRead = async () => ({
+    saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", ...world.report, walkthrough: world.steps ?? [
+      { file: "<img>", side: "new", line: 11, symbol: "render", why: "Escape HTML", test: "Browser" },
+      { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
+      { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
+    ] } },
+    pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
+  });
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
-      return shipPage("example/widget", 7, async () => ({
-        saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", ...world.report, walkthrough: world.steps ?? [
-          { file: "<img>", side: "new", line: 11, symbol: "render", why: "Escape HTML", test: "Browser" },
-          { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
-          { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
-        ] } },
-        pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
-      }));
+      return shipPage("example/widget", 7, shipRead);
+    }
+    if (request.url === "/ui/ship/example/widget/7") {
+      const { status, data } = await shipData("example/widget", 7, shipRead);
+      return Response.json(data, { status });
     }
     if (request.url === "/app.js" || request.url === "/syntax.js" || request.url === "/diagram.js") {
       return new Response(await readFile(new URL("build" + request.url.replace(".js", ".txt"), import.meta.url)), { headers: { "content-type": "text/javascript" } });
@@ -66,11 +71,12 @@ async function visit(t, items, size) {
       if (world.down) return new Response("offline", { status: 503 });
       return syncPage({ configured: true, progress: { backfilled: world.indexed, repositories: 9, failed: 0 }, hours: [], recent: 0 });
     }
+    if (request.url === "/ui/sync") {
+      if (world.down) return Response.json({ error: "offline" }, { status: 503 });
+      return Response.json(syncData({ configured: true, progress: { backfilled: world.indexed, repositories: 9, failed: 0 }, hours: [], recent: 0 }));
+    }
     if (request.url === "/favicon.svg") {
       return new Response(FAVICON_SVG, { headers: { "content-type": "image/svg+xml; charset=utf-8" } });
-    }
-    if (["/sync-live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
-      return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/ship-status") {
       world.statusReads = (world.statusReads ?? 0) + 1;
@@ -87,6 +93,18 @@ async function visit(t, items, size) {
       await sleep(650);
       world.preview = body;
       return Response.json({ label: "Latest comment by alex", text: "<img src=x>" });
+    }
+    if (request.url.startsWith("/activity/read")) {
+      world.marked = new URLSearchParams(body).get("marks");
+      return Response.json({ ok: true });
+    }
+    if (request.url.startsWith("/ui/activity")) {
+      world.activityRequests ??= [];
+      world.activityRequests.push(request.url.replace(/^\/ui/, ""));
+      if (world.down) return Response.json({ error: "down" }, { status: 503 });
+      const { status, data } = await activityData(new URL(request.url, "https://example.org").searchParams, "UTC",
+        () => ({ coverage: { repositories: 1, included: 1, stale: 0 }, entries: world.activity ?? [] }));
+      return Response.json(data, { status });
     }
     if (request.url.startsWith("/activity")) {
       world.activityRequests ??= [];
@@ -188,11 +206,13 @@ const visible = (id) => `document.getElementById("${id}").checkVisibility({ visi
 const TOUCH = `window.touching = setInterval(() => dispatchEvent(new Event("pointerdown")), 5)`;
 // The page intentionally makes no visible change while a pointer is down.
 const TRACK_REFRESH = FASTER + `{
-  const parse = DOMParser.prototype.parseFromString;
-  DOMParser.prototype.parseFromString = function (...args) {
-    const page = parse.apply(this, args);
-    window.fetchedResult = page.querySelector("#activity-results .title")?.textContent;
-    return page;
+  const origFetch = window.fetch;
+  window.fetch = async function (...args) {
+    const res = await origFetch.apply(this, args);
+    if (typeof args[0] === "string" && args[0].startsWith("/ui/activity")) {
+      res.clone().json().then((d) => { window.fetchedResult = d.entries?.[0]?.title; }).catch(() => {});
+    }
+    return res;
   };
 }`;
 const top = (id) => `document.getElementById("${id}").getBoundingClientRect().top`;
@@ -220,7 +240,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const world = await visit(t, []);
     const path = "/activity?owner=example&kind=issue";
     const { run, until } = await browser.tab(world.origin + path, { script: FASTER });
-    await run('document.querySelector("[name=search]").value = "draft"');
+    await run('document.querySelector("[name=search]").value = "draft"; document.querySelector("[name=search]").dispatchEvent(new Event("input", { bubbles: true }))');
     world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Arrived", updated: at(NOW) }];
     await until('document.querySelector("#activity-results").textContent.includes("Arrived")');
     assert.equal(await run('document.querySelector("[name=search]").value'), "draft");
@@ -277,7 +297,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.dispatchEvent(new PointerEvent("pointerdown", {pointerId: 1}))');
     world.activity = [{ repo: "example/widget", kind: "issue", number: 1, title: "Temporary", updated: at(NOW) }];
     await until('window.fetchedResult === "Temporary"');
-    assert.ok(await run(`{
+    await run(`{
       const visible = hidden => {
         Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
         document.dispatchEvent(new Event("visibilitychange"));
@@ -285,8 +305,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
       visible(true);
       document.querySelector("#activity-toggle").focus();
       visible(false);
-      !document.querySelector("#activity-show").hidden;
-    }`));
+    }`);
+    await until('!document.querySelector("#activity-show").hidden');
     await run('document.querySelector("#activity-show").focus()');
     world.activity = [];
     await until('document.querySelector("#activity-status").textContent === "Up to date"');
@@ -315,10 +335,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(world.preview, "https://github.com/example/widget/issues/1");
     assert.ok(await run('!document.querySelector("dialog img")'));
     await run('document.querySelector("dialog").close()');
-    await run('document.querySelector(".row .title").focus(); document.addEventListener("submit", e => { e.preventDefault(); window.marked = e.submitter.value; })');
+    await run('document.querySelector(".row .title").focus()');
     await key("m");
-    assert.equal(await run("window.marked"), '[{"read":false}]');
-    await run('document.addEventListener("click", e => { e.preventDefault(); window.opened = e.target.href; })');
+    await eventually(() => world.marked === '[{"read":false}]', "mark read posted");
+    await run('document.addEventListener("click", e => { e.preventDefault(); window.opened = e.target.closest("a")?.href; })');
     await key("o");
     assert.equal(await run("window.opened"), world.preview);
   });
@@ -326,11 +346,15 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("saved views reopen the latest page with just the filters", async (t) => {
     const { origin } = await visit(t, []);
     const tab = await browser.tab(origin + "/activity?owner=example&kind=discussion&label=%21help&bot=exclude&after=1.1.issue.example/widget");
-    await tab.until('!document.querySelector("#save-view").hidden');
-    await tab.run('document.querySelector("[name=owner]").value = " example "');
-    assert.ok(await tab.run('document.querySelector(".filters").checkValidity()'));
-    const save = `document.querySelector("#view-name").value = "<img> & friends";
-      document.querySelector("#save-view button").click()`;
+    await tab.until('!!document.querySelector("#save-view")');
+    await tab.run('{ const el = document.querySelector("[name=owner]"); el.value = " example "; el.dispatchEvent(new Event("input", { bubbles: true })); }');
+    assert.ok(await tab.run('document.querySelector(".filters-bar").checkValidity()'));
+    const save = `{
+      const input = document.querySelector("#view-name");
+      input.value = "<img> & friends";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector("#save-view button").click();
+    }`;
     await tab.run(save);
     await tab.run(save);
     assert.match(await tab.run('document.querySelector("#view-feedback").textContent'), /already saved/);
@@ -536,7 +560,12 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector(".diff details").open = false; document.querySelector(".tour button").click()');
     assert.equal(await run('document.querySelector(".diff details").open'), true);
     assert.match(await run('document.querySelector(".diff").textContent'), /old → new.*no text patch/);
-    await run('document.querySelector(".diff > button").click()');
+    // Expand all / Collapse all toggles every file fold in the diff.
+    await run('document.querySelector("#toggle-all-files").click()');
+    assert.equal(await run('[...document.querySelectorAll(".diff details")].every(d => d.open)'), true);
+    await run('document.querySelector("#toggle-all-files").click()');
+    assert.equal(await run('[...document.querySelectorAll(".diff details")].every(d => !d.open)'), true);
+    await run('document.querySelector("#load-more-files").click()');
     await until('document.querySelector(".diff").textContent.includes("Reload")');
     assert.equal(await run('document.querySelector(".merge-actions button")'), null);
     assert.deepEqual(world.sent, []);
@@ -546,8 +575,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector("#report .overview p").innerText'), "Saved account");
     assert.equal(await run("location.pathname"), "/ship/example/widget/7");
     assert.equal(await run('document.querySelector("dialog")'), null);
-    await run('document.querySelector(".top a").click()');
-    await until('location.hash === "#ship" && !!document.querySelector("#ship .row")');
+    assert.equal(await run("window.same"), true, "Ship PR navigation stayed inside the SPA");
+    await run('document.querySelector(".ship-crumb a").click()');
+    await until('location.pathname === "/ship" && !!document.querySelector("#ship .row")');
+    assert.equal(await run("window.same"), true, "Returning to Ship stayed inside the SPA");
   });
 
   test("Ship confirms a whole stack from a lower diff without leaving the page", async (t) => {
@@ -702,7 +733,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("Settings shows ignored repositories, parked PRs, unseen items and coverage checks", async (t) => {
-    const world = await visit(t, [item(1)]);
+    const world = await visit(t, [item(1)], { script: "" });
     world.unseen = [{ id: 9, repo_id: 6, name: "example/private#9", url: "https://github.com/example/private/issues/9", title: "Private thread", why: "private" }];
     world.stuck = [pull(4, { why: ["it has a conflict"] })];
     const { run, until } = world.tab;
@@ -790,6 +821,46 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('location.pathname === "/activity"');
     await run(`document.querySelector('nav a[href="/sync"]').click()`);
     await until('location.pathname === "/sync"');
+  });
+
+  test("SPA navigation fetches fresh views on return and recovers from initial load errors", async (t) => {
+    const world = await visit(t, []);
+    world.indexed = 2;
+    const { run, until } = await browser.tab(world.origin + "/sync", { script: "" });
+    await until('document.querySelector(".coverage")?.textContent.includes("2 of 9")');
+    await run("window.same = true");
+    // Navigate away while dashboard is down; initial dashboard load shows retryable error.
+    world.down = true;
+    await run(`document.querySelector('nav a[href="/"]').click()`);
+    await until('document.querySelector("#old")?.textContent.includes("Could not load your lists")');
+    world.down = false;
+    await run('document.querySelector("#old button").click()');
+    await until('!!document.getElementById("inbox")');
+    // Returning to Sync fetches fresh data instead of reusing the initial bootstrap snapshot.
+    world.indexed = 7;
+    await run(`document.querySelector('nav a[href="/sync"]').click()`);
+    await until('document.querySelector(".coverage")?.textContent.includes("7 of 9")');
+    assert.equal(await run("window.same"), true);
+    // A failed initial Sync load reports an error rather than claiming the GitHub App is unconfigured.
+    await run(`document.querySelector('nav a[href="/"]').click()`);
+    await until('!!document.getElementById("inbox")');
+    world.down = true;
+    await run(`document.querySelector('nav a[href="/sync"]').click()`);
+    await until('document.querySelector("#sync-snapshot .doubt")?.textContent.includes("Could not load sync status")');
+    assert.equal(await run('document.querySelector("#sync-snapshot").textContent.includes("GitHub App required")'), false);
+    // Opening a collapsed "other pull request" stays inside the SPA.
+    world.down = false;
+    world.rest = [pull(7, { state: "settling", why: ["waiting on review"] })];
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run(`document.querySelector('nav a[href="/ship"]').click()`);
+    await until('!!document.getElementById("state")');
+    await run('document.getElementById("state").click()');
+    await until('!!document.querySelector("#rest .rest-toggle")');
+    await run('document.querySelector("#rest .rest-toggle").click()');
+    await until('!!document.getElementById("pr-example/widget#7")');
+    await run('document.getElementById("pr-example/widget#7").click()');
+    await until('location.pathname === "/ship/example/widget/7" && !!document.querySelector(".pr-card")');
+    assert.equal(await run("window.same"), true);
   });
 
   test("Ship Park brightens on hover and keyboard selection on desktop", async (t) => {
@@ -880,7 +951,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("nothing to do, undo toast, and Settings recovery", async (t) => {
-    const world = await visit(t, many(10));
+    const world = await visit(t, many(10), {
+      script: `{
+        window.speed = 1;
+        const [wait, now, start] = [setTimeout, Date.now, Date.now()];
+        window.setTimeout = (run, ms) => wait(run, ms / window.speed);
+        Date.now = () => start + (now() - start) * window.speed;
+      }`,
+    });
     const { run, until } = world.tab;
     // The accelerated clock leaves only 200 ms to click Undo. Observe the
     // render inside the tab so a busy test runner cannot miss the button.
@@ -900,8 +978,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`!!document.getElementById("w3")`);
     assert.equal(await run("window.same"), true);
     assert.equal(await run(`document.querySelector("#headline").textContent`), "9 waiting");
-    // Undo the other one from Settings.
-    await run(`document.querySelector('nav a[href="/settings"]').click()`);
+    // Undo the other one from Settings, then accelerate timers to verify periodic refresh resumes.
+    await run(`window.speed = ${SPEED}; document.querySelector('nav a[href="/settings"]').click()`);
     await until(`document.querySelectorAll("#done li").length === 1`);
     await run(`document.querySelector("#done button").click()`);
     await until(`!document.getElementById("done")`);

@@ -431,16 +431,16 @@ test("repository activity keeps filters through pagination and labels incomplete
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.match(response.headers.get("content-security-policy"), /default-src 'none'/);
   const body = await response.text();
-  assert.match(body, /3 of 4 repositories included/);
-  assert.match(body, /Coverage is incomplete/);
-  assert.match(body, /older than 15 minutes/);
-  assert.match(body, /0 comments/);
-  assert.doesNotMatch(body.replace('<script type="module" src="/saved-views.js"></script>', "").replace('<script type="module" src="/activity-live.js"></script>', ""), /<script|<img/);
-  assert.match(body, /Unanswered issues/);
-  assert.match(body, /Discussions · 7 days/);
-  assert.ok(links(body).includes("https://github.com/example/widget/discussions/42"));
-  const older = links(body).at(-1).replaceAll("&#38;", "&");
-  const query = new URL(older, "https://example.org").searchParams;
+  assert.equal(body.match(/<script/g).length, 2);
+  assert.ok(!body.includes("<img src=x>"));
+  const snap = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(body)[1]);
+  assert.equal(snap.coverage.included, 3);
+  assert.equal(snap.coverage.repositories, 4);
+  assert.ok(snap.warnings.some((w) => w.includes("Coverage is incomplete")));
+  assert.ok(snap.warnings.some((w) => w.includes("older than 15 minutes")));
+  assert.equal(snap.entries[0].comments, 0);
+  assert.equal(snap.entries[0].url, "https://github.com/example/widget/discussions/42");
+  const query = new URLSearchParams(snap.moreQuery);
   assert.equal(query.get("after"), "1767398400000.42.discussion.example/widget.js");
   assert.equal(query.get("search"), params.get("search"));
   assert.equal(query.get("kind"), "all");
@@ -458,9 +458,12 @@ test("activity errors differ from an empty result and empty pages can have more 
   const params = new URLSearchParams();
   const error = await activity(params, "UTC", () => { throw new Error("<no catalog>"); });
   assert.equal(error.status, 503);
-  assert.match(await error.text(), /Unable to load activity.*&#60;no catalog&#62;/);
-  const page = await activity(params, "UTC", () => ({ coverage: { included: 3, repositories: 3, stale: 0 }, entries: [], next: "more" }));
-  assert.match(await page.text(), /No matching entries on this page.*Older activity/);
+  const errBody = await error.text();
+  assert.match(errBody, /Unable to load activity.*\\u003cno catalog\\u003e/);
+  const pageRes = await activity(params, "UTC", () => ({ coverage: { included: 3, repositories: 3, stale: 0 }, entries: [], next: "more" }));
+  const snap = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(await pageRes.text())[1]);
+  assert.deepEqual(snap.entries, []);
+  assert.ok(snap.moreQuery.includes("after=more"));
 });
 
 test("invalid activity filters return a client error before querying D1", async () => {
@@ -473,39 +476,42 @@ test("invalid activity filters return a client error before querying D1", async 
 });
 
 test("quiet activity keeps the oldest check visible and warns about overdue or excluded data", async () => {
-  const render_ = async (repositories, overdue) => (await activity(new URLSearchParams(), "UTC", () => ({
-    coverage: { included: 2, repositories, stale: 2, freshness: { overdue, failed: repositories - 2, expired: 0, unchecked: 0 } },
-    checked: "2026-01-04T08:00:00Z", entries: [],
-  }))).text();
-  const quiet = await render_(2, 0);
-  assert.match(quiet, /Oldest check/);
-  assert.doesNotMatch(quiet, /class="doubt"|older than 15 minutes/);
-  const late = await render_(3, 2);
-  assert.match(late, /Excluded 1 with failed checks/);
-  assert.match(late, /older than 12 hours and 15 minutes/);
+  const snap_ = async (repositories, overdue) => {
+    const text = await (await activity(new URLSearchParams(), "UTC", () => ({
+      coverage: { included: 2, repositories, stale: 2, freshness: { overdue, failed: repositories - 2, expired: 0, unchecked: 0 } },
+      checked: "2026-01-04T08:00:00Z", entries: [],
+    }))).text();
+    return JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(text)[1]);
+  };
+  const quiet = await snap_(2, 0);
+  assert.ok(quiet.checkedLabel);
+  assert.deepEqual(quiet.warnings, []);
+  const late = await snap_(3, 2);
+  assert.ok(late.warnings.some((w) => w.includes("Excluded 1 with failed checks")));
+  assert.ok(late.warnings.some((w) => w.includes("older than 12 hours and 15 minutes")));
 });
 
 test("feed sync distinguishes partial data and expired samples from idle work", async () => {
-  const { syncPage } = await import("./src/sync.js");
+  const { syncData } = await import("./src/sync.js");
   const now = Date.UTC(2026, 0, 2, 10);
   const progress = { repositories: 100, backfilled: 90, failed: 0, queue_bound: false };
   const hour = { first: now - 600000, last_scheduled: now, scheduled: 10, batches: 0,
     rows_read: 12000, rows_written: 15, unavailable: 0, observed: now - 60000,
     remaining: 0, quota: 5000, resets: now + 60000 };
-  const render_ = (hours, configured = true) => syncPage({ configured, progress, hours, recent: 5 }, now).text();
-  assert.match(await render_([], false), /Configure the GitHub App/);
-  assert.match(await render_([]), /No scheduled run recorded/);
-  const body = await render_([hour]);
-  assert.match(body, /Estimated finish<\/dt><dd>2026-01-02 10:20:00 UTC/);
-  assert.match(body, /0 of 5,000/);
-  assert.match(body, /Scheduled scans only/);
-  assert.match(body, /12,000/);
+  const fact = (data, panelId, label) => data.panels.find((p) => p.id === panelId).facts.find(([k]) => k === label)[1];
+  assert.equal(syncData({ configured: false, progress, hours: [], recent: 5 }, now).configured, false);
+  assert.ok(syncData({ configured: true, progress, hours: [], recent: 5 }, now).warnings.some((w) => w.includes("No scheduled run recorded")));
+  const good = syncData({ configured: true, progress, hours: [hour], recent: 5 }, now);
+  assert.equal(fact(good, "indexing", "Estimated finish"), "2026-01-02 10:20:00 UTC");
+  assert.equal(fact(good, "graphql", "Points remaining"), "0 of 5,000");
+  assert.equal(fact(good, "queue", "Queue binding"), "Scheduled scans only");
+  assert.equal(fact(good, "d1", "Rows read"), "12,000");
   progress.failed = 1;
-  const partial = await render_([{ ...hour, unavailable: 1, resets: now }]);
-  assert.match(partial, /Checks failed for 1 repository/);
-  assert.match(partial, /Estimated finish<\/dt><dd>Unavailable/);
-  assert.match(partial, /Sample expired/);
-  assert.match(partial, /Rows read<\/dt><dd>Unavailable/);
+  const partial = syncData({ configured: true, progress, hours: [{ ...hour, unavailable: 1, resets: now }], recent: 5 }, now);
+  assert.ok(partial.warnings.some((w) => w.includes("Checks failed for 1 repository")));
+  assert.equal(fact(partial, "indexing", "Estimated finish"), "Unavailable");
+  assert.equal(fact(partial, "graphql", "Points remaining"), "Sample expired");
+  assert.equal(fact(partial, "d1", "Rows read"), "Unavailable");
 });
 
 test("previews choose visible conversation replies and omit review threads", () => {
@@ -528,7 +534,7 @@ test("pages include the brand mark, favicon and single img-src directive", async
   const { page } = await import("./src/page.js");
   const icon = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">';
   const home = page(row(), "UTC", SETTINGS, NOW);
-  assert.match(home.headers.get("content-security-policy"), /img-src 'self';/);
+  assert.match(home.headers.get("content-security-policy"), /img-src 'self' blob:;/);
   assert.equal(home.headers.get("content-security-policy").match(/img-src/g).length, 1);
   const homeHtml = await home.text();
   assert.ok(homeHtml.includes(icon));

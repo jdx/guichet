@@ -34,17 +34,17 @@ const num = (n) => Number(n ?? 0).toLocaleString("en");
 
 export function Header({ view, onNavigate, data, stale, refreshing, onRefresh }) {
   const inboxCount =
-    (data.deployments?.count ?? 0) +
-    (data.failures?.count ?? 0) +
-    (data.security?.count ?? 0) +
-    (data.waiting?.count ?? 0);
+    (data?.deployments?.count ?? 0) +
+    (data?.failures?.count ?? 0) +
+    (data?.security?.count ?? 0) +
+    (data?.waiting?.count ?? 0);
   const shipCount =
-    (data.ready?.count ?? 0) +
-    (data.ci?.count ?? 0) +
-    (data.stuck?.count ?? 0) +
-    (data.rest?.rows?.length ?? 0);
-  const agentsCount = data.work?.rows?.length ?? 0;
-  const settingsAlert = Boolean(data.proof?.overdue || data.problems?.length);
+    (data?.ready?.count ?? 0) +
+    (data?.ci?.count ?? 0) +
+    (data?.stuck?.count ?? 0) +
+    (data?.rest?.rows?.length ?? 0);
+  const agentsCount = data?.work?.rows?.length ?? 0;
+  const settingsAlert = Boolean(data?.proof?.overdue || data?.problems?.length);
 
   const navClick = (target) => (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -64,7 +64,11 @@ export function Header({ view, onNavigate, data, stale, refreshing, onRefresh })
           <span>Inbox</span>
           {inboxCount > 0 && <em class="nav-count">{num(inboxCount)}</em>}
         </a>
-        <a href="/ship" aria-current={view === "ship" ? "page" : undefined} onClick={navClick("ship")}>
+        <a
+          href="/ship"
+          aria-current={view === "ship" || view === "ship-detail" ? "page" : undefined}
+          onClick={navClick("ship")}
+        >
           <IconShip />
           <span>Ship</span>
           {shipCount > 0 && <em class="nav-count">{num(shipCount)}</em>}
@@ -74,11 +78,11 @@ export function Header({ view, onNavigate, data, stale, refreshing, onRefresh })
           <span>Agents</span>
           {agentsCount > 0 && <em class="nav-count">{num(agentsCount)}</em>}
         </a>
-        <a href="/activity">
+        <a href="/activity" aria-current={view === "activity" ? "page" : undefined} onClick={navClick("activity")}>
           <IconActivity />
           <span>Activity</span>
         </a>
-        <a href="/sync">
+        <a href="/sync" aria-current={view === "sync" ? "page" : undefined} onClick={navClick("sync")}>
           <IconSync />
           <span>Sync</span>
         </a>
@@ -93,17 +97,19 @@ export function Header({ view, onNavigate, data, stale, refreshing, onRefresh })
           {settingsAlert && <span class="alert-dot" aria-label="Attention needed" />}
         </a>
       </nav>
-      <button
-        type="button"
-        id="state"
-        class={`state-btn${stale ? " old" : ""}${data.sure ? "" : " unsure"}`}
-        onClick={onRefresh}
-        disabled={refreshing}
-        title="Refresh now (R)"
-      >
-        <IconSync size={14} spin={refreshing} />
-        <span>{data.state}</span>
-      </button>
+      {data && onRefresh && (
+        <button
+          type="button"
+          id="state"
+          class={`state-btn${stale ? " old" : ""}${data.sure ? "" : " unsure"}`}
+          onClick={onRefresh}
+          disabled={refreshing}
+          title="Refresh now (R)"
+        >
+          <IconSync size={14} spin={refreshing} />
+          <span>{data.state}</span>
+        </button>
+      )}
     </header>
   );
 }
@@ -503,9 +509,11 @@ function ShipTags({ pull }) {
   );
 }
 
-export function ShipRow({ pull, stuck, selected, stackPos, busy, onPark }) {
+export function ShipRow({ pull, stuck, selected, stackPos, busy, onPark, onOpenPull }) {
   const id = `pr-${pull.name}`;
-  const diffUrl = `/ship/${pull.name.replace("#", "/")}`;
+  const [repo, numberStr] = pull.name.split("#");
+  const number = Number(numberStr);
+  const diffUrl = `/ship/${repo}/${number}`;
   const classes = [
     "row",
     "ship-row",
@@ -516,16 +524,25 @@ export function ShipRow({ pull, stuck, selected, stackPos, busy, onPark }) {
     .filter(Boolean)
     .join(" ");
 
+  const openPull = (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+    if (onOpenPull) {
+      e.preventDefault();
+      onOpenPull(repo, number);
+    }
+  };
+
   const openRow = (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
     if (e.target instanceof Element && e.target.closest("a, button")) return;
     if (getSelection()?.toString()) return;
-    location.assign(diffUrl);
+    if (onOpenPull) onOpenPull(repo, number);
+    else location.assign(diffUrl);
   };
 
   return (
     <div class={classes} id={id} data-row-key={id} onClick={openRow}>
-      <a class="title" href={diffUrl}>
+      <a class="title" href={diffUrl} onClick={openPull}>
         {pull.title}
       </a>
       <ShipMeta pull={pull} stuck={stuck} />

@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { ActivityView } from "./activity.jsx";
 import { EVERY, ON_RETURN, UNTOUCHED, fetchInbox, readInitialData, repoOf, seconds, sendTap } from "./api.js";
 import {
   AgentRow,
@@ -18,10 +19,21 @@ import {
   Toolbar,
   WaitingRow,
 } from "./components.jsx";
-import { IconChevronDown, IconChevronRight } from "./icons.jsx";
+import { IconAlertTriangle, IconChevronDown, IconChevronRight } from "./icons.jsx";
 import { SettingsView } from "./settings.jsx";
+import { ShipDetailView } from "./ship-detail.jsx";
+import { SyncView } from "./sync.jsx";
 
-const VIEW_PATHS = { inbox: "/", ship: "/ship", agents: "/agents", settings: "/settings" };
+const VIEW_PATHS = {
+  inbox: "/",
+  ship: "/ship",
+  agents: "/agents",
+  activity: "/activity",
+  sync: "/sync",
+  settings: "/settings",
+};
+const DASHBOARD_VIEWS = new Set(["inbox", "ship", "agents", "settings"]);
+const SHIP_DETAIL_PATH = /^\/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/;
 
 function decodeHash() {
   const raw = location.hash.slice(1);
@@ -32,19 +44,27 @@ function decodeHash() {
   }
 }
 
-function viewFromLocation() {
+function routeFromLocation() {
   const path = location.pathname;
+  const search = location.search;
+  const shipMatch = SHIP_DETAIL_PATH.exec(path);
+  if (shipMatch) {
+    return { view: "ship-detail", repo: shipMatch[1], number: Number(shipMatch[2]), search: "" };
+  }
+  if (path === "/activity") return { view: "activity", search };
+  if (path === "/sync") return { view: "sync", search: "" };
+
   const fragment = decodeHash();
   if (fragment) {
-    if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return "ship";
-    if (/^(agents|work|claim-.+)$/.test(fragment)) return "agents";
-    if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return "settings";
-    if (/^(inbox|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return "inbox";
+    if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
+    if (/^(agents|work|claim-.+)$/.test(fragment)) return { view: "agents", search: "" };
+    if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return { view: "settings", search: "" };
+    if (/^(inbox|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
   }
-  if (path === "/ship") return "ship";
-  if (path === "/agents") return "agents";
-  if (path === "/settings") return "settings";
-  return "inbox";
+  if (path === "/ship") return { view: "ship", search: "" };
+  if (path === "/agents") return { view: "agents", search: "" };
+  if (path === "/settings") return { view: "settings", search: "" };
+  return { view: "inbox", search: "" };
 }
 
 function rowText(item) {
@@ -107,11 +127,21 @@ function findFoldForKey(data, key) {
   );
 }
 
+function sameRoute(a, b) {
+  return a.view === b.view && a.search === b.search && a.repo === b.repo && a.number === b.number;
+}
+
 function App({ initial }) {
-  const [data, setData] = useState(initial);
-  const dataRef = useRef(initial);
+  const isInboxInitial = Boolean(initial && !initial.view);
+  const [bootstrap, setBootstrap] = useState(initial);
+  const [data, setData] = useState(isInboxInitial ? initial : null);
+  const dataRef = useRef(data);
   dataRef.current = data;
-  const [view, setView] = useState(viewFromLocation);
+  const [route, setRoute] = useState(routeFromLocation);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const view = route.view;
+  const isDashboard = DASHBOARD_VIEWS.has(view);
   const [query, setQuery] = useState("");
   const [selectedRepo, setSelectedRepo] = useState("");
   const [selectedKey, setSelectedKeyState] = useState(null);
@@ -137,6 +167,8 @@ function App({ initial }) {
   const anchorRef = useRef(null);
   const focusAfterRef = useRef(null);
   const syncRef = useRef({
+    dashboardActive: isDashboard,
+    controller: null,
     updated: Date.now(),
     requested: Date.now(),
     refreshing: false,
@@ -149,6 +181,7 @@ function App({ initial }) {
     timer: null,
     aging: null,
   });
+  syncRef.current.dashboardActive = isDashboard;
 
   /**
    * Capture visible rows (preferring hovered or focused row, then visible rows, then #headline)
@@ -224,10 +257,13 @@ function App({ initial }) {
     }
   }, [data, outdated]);
 
-  // Keep document title in sync with the latest data.
+  // Keep document title in sync with the active view.
   useEffect(() => {
-    if (data?.headline) document.title = `${data.headline} · guichet`;
-  }, [data?.headline]);
+    if (view === "activity") document.title = "Repository activity · guichet";
+    else if (view === "sync") document.title = "Feed sync · guichet";
+    else if (view === "ship-detail") document.title = `${route.repo}#${route.number} · guichet`;
+    else if (data?.headline) document.title = `${data.headline} · guichet`;
+  }, [data?.headline, route.number, route.repo, view]);
 
   // Show a temporary floating Undo toast.
   const showToast = useCallback((next) => {
@@ -252,6 +288,7 @@ function App({ initial }) {
 
   const runUpdate = useCallback(async (force = false) => {
     const s = syncRef.current;
+    if (!s.dashboardActive) return;
     if (s.tapping) {
       if (force) s.pendingForce = true;
       return;
@@ -265,14 +302,16 @@ function App({ initial }) {
         return;
       }
     }
+    const controller = new AbortController();
+    s.controller = controller;
     s.refreshing = true;
     setRefreshing(true);
     s.requested = Date.now();
     const mine = ++s.started;
     let nextDelay = EVERY;
     try {
-      const next = await fetchInbox();
-      if (mine !== s.started) return;
+      const next = await fetchInbox(controller.signal);
+      if (s.controller !== controller || !s.dashboardActive || mine !== s.started) return;
       if (!force) {
         const wait = s.touched + UNTOUCHED - Date.now();
         if (wait > 0) {
@@ -288,7 +327,7 @@ function App({ initial }) {
       s.updated = Date.now();
       resetAging();
     } catch {
-      if (mine !== s.started) return;
+      if (s.controller !== controller || !s.dashboardActive || mine !== s.started) return;
       setStale(true);
       if (!force) {
         const wait = s.touched + UNTOUCHED - Date.now();
@@ -300,25 +339,31 @@ function App({ initial }) {
       captureAnchor(false);
       setOutdated(true);
     } finally {
-      s.refreshing = false;
-      setRefreshing(false);
-      if (nextDelay !== EVERY) {
-        scheduleUpdate(nextDelay, () => runUpdate(false));
-      } else if (s.pendingForce && !s.tapping) {
-        s.pendingForce = false;
-        runUpdate(true);
-      } else if (s.pendingReturn && !s.tapping) {
-        s.pendingReturn = false;
-        const old = Date.now() - s.updated;
-        scheduleUpdate(old < ON_RETURN ? EVERY - old : Math.max(0, s.requested + ON_RETURN - Date.now()), () => runUpdate(false));
-      } else {
-        scheduleUpdate(EVERY, () => runUpdate(false));
+      if (s.controller === controller) {
+        s.controller = null;
+        s.refreshing = false;
+        setRefreshing(false);
+        if (s.dashboardActive) {
+          if (nextDelay !== EVERY) {
+            scheduleUpdate(nextDelay, () => runUpdate(false));
+          } else if (s.pendingForce && !s.tapping) {
+            s.pendingForce = false;
+            runUpdate(true);
+          } else if (s.pendingReturn && !s.tapping) {
+            s.pendingReturn = false;
+            const old = Date.now() - s.updated;
+            scheduleUpdate(old < ON_RETURN ? EVERY - old : Math.max(0, s.requested + ON_RETURN - Date.now()), () => runUpdate(false));
+          } else {
+            scheduleUpdate(EVERY, () => runUpdate(false));
+          }
+        }
       }
     }
   }, [captureAnchor, keepFocusedRowVisible, resetAging, scheduleUpdate]);
 
   const resume = useCallback(() => {
     const s = syncRef.current;
+    if (!s.dashboardActive) return;
     if (s.tapping || s.refreshing) s.pendingReturn = true;
     if (document.hidden || s.tapping || s.refreshing) return;
     s.pendingReturn = false;
@@ -328,12 +373,18 @@ function App({ initial }) {
     else scheduleUpdate(Math.max(0, s.requested + ON_RETURN - now), () => runUpdate(false));
   }, [runUpdate, scheduleUpdate]);
 
-  // Initial fetch if no embedded snapshot, plus periodic refresh & visibility listeners.
+  // Dashboard polling & visibility listeners: only active when on a dashboard view.
   useEffect(() => {
+    if (!isDashboard) return;
     const s = syncRef.current;
+    s.dashboardActive = true;
     resetAging();
-    if (!initial) runUpdate(true);
-    else scheduleUpdate(EVERY, () => runUpdate(false));
+    if (!dataRef.current) {
+      runUpdate(true);
+    } else {
+      if (Date.now() - s.updated > 2 * EVERY) setStale(true);
+      resume();
+    }
 
     const onTouch = () => {
       s.touched = Date.now();
@@ -351,6 +402,12 @@ function App({ initial }) {
     addEventListener("pageshow", onVisibility);
     addEventListener("focus", resume);
     return () => {
+      s.dashboardActive = false;
+      const active = s.controller;
+      s.controller = null;
+      active?.abort();
+      s.refreshing = false;
+      setRefreshing(false);
       clearTimeout(s.timer);
       clearTimeout(s.aging);
       for (const ev of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
@@ -360,7 +417,7 @@ function App({ initial }) {
       removeEventListener("pageshow", onVisibility);
       removeEventListener("focus", resume);
     };
-  }, [initial, resetAging, resume, runUpdate, scheduleUpdate]);
+  }, [isDashboard, resetAging, resume, runUpdate]);
 
   // Handle popstate / hashchange navigation and deep-linked bookmarks.
   const expandBookmarkFold = useCallback((fragment, currentData) => {
@@ -405,13 +462,18 @@ function App({ initial }) {
     applyFragmentTarget(decodeHash());
     const onRoute = () => {
       pendingBookmarkRef.current = null;
-      setView(viewFromLocation());
-      setQuery("");
-      setSelectedRepo("");
+      const next = routeFromLocation();
+      const changed = !sameRoute(routeRef.current, next);
+      if (changed) {
+        setBootstrap(null);
+        setRoute(next);
+        setQuery("");
+        setSelectedRepo("");
+      }
       const fragment = decodeHash();
       if (fragment) applyFragmentTarget(fragment);
-      else scrollTo(0, 0);
-      resume();
+      else if (changed) scrollTo(0, 0);
+      if (DASHBOARD_VIEWS.has(next.view)) resume();
     };
     addEventListener("popstate", onRoute);
     addEventListener("hashchange", onRoute);
@@ -423,17 +485,42 @@ function App({ initial }) {
 
   const navigate = useCallback((nextView) => {
     pendingBookmarkRef.current = null;
+    setBootstrap(null);
     const path = VIEW_PATHS[nextView] ?? "/";
-    if (location.pathname !== path || location.hash) {
+    if (location.pathname !== path || location.hash || location.search) {
       history.pushState(null, "", path);
     }
-    setView(nextView);
+    setRoute({ view: nextView, search: "" });
     setQuery("");
     setSelectedRepo("");
     setSelectedKey(null, null);
     scrollTo(0, 0);
-    resume();
+    if (DASHBOARD_VIEWS.has(nextView)) resume();
   }, [resume, setSelectedKey]);
+
+  const navigateUrl = useCallback((url) => {
+    pendingBookmarkRef.current = null;
+    setBootstrap(null);
+    const target = new URL(url, location.origin);
+    if (location.pathname + location.search + location.hash !== target.pathname + target.search + target.hash) {
+      history.pushState(null, "", target.pathname + target.search + target.hash);
+    }
+    const next = routeFromLocation();
+    setRoute(next);
+    scrollTo(0, 0);
+    if (DASHBOARD_VIEWS.has(next.view)) resume();
+  }, [resume]);
+
+  const openPull = useCallback((repo, number) => {
+    pendingBookmarkRef.current = null;
+    setBootstrap(null);
+    const path = `/ship/${repo}/${number}`;
+    if (location.pathname !== path) {
+      history.pushState(null, "", path);
+    }
+    setRoute({ view: "ship-detail", repo, number, search: "" });
+    scrollTo(0, 0);
+  }, []);
 
   // Serialized mutation helper with Undo toast, scroll anchoring, touch deferral, and focus recovery.
   const mutate = useCallback((path, fields, toastSpec, dismissedKey = null) => {
@@ -462,20 +549,22 @@ function App({ initial }) {
         const next = await sendTap(path, fields);
         await waitUntilUntouched();
         if (mine === s.started) {
-          captureAnchor(false);
-          focusAfterRef.current = dismissedKey ? { key: fallbackKey } : null;
+          if (s.dashboardActive) {
+            captureAnchor(false);
+            focusAfterRef.current = dismissedKey ? { key: fallbackKey } : null;
+          }
           setData(next);
           setStale(false);
           setOutdated(false);
           s.updated = Date.now();
-          resetAging();
+          if (s.dashboardActive) resetAging();
         }
         const resolvedToast = typeof toastSpec === "function" ? toastSpec(next) : toastSpec;
         if (resolvedToast) showToast(resolvedToast);
       } catch {
         await waitUntilUntouched();
         if (mine === s.started) {
-          captureAnchor(false);
+          if (s.dashboardActive) captureAnchor(false);
           setStale(true);
           setOutdated(true);
         }
@@ -488,7 +577,7 @@ function App({ initial }) {
             return copy;
           });
         }
-        if (!--s.tapping) {
+        if (!--s.tapping && s.dashboardActive) {
           scheduleUpdate(EVERY, () => runUpdate(false));
           if (s.pendingForce && !s.refreshing) {
             s.pendingForce = false;
@@ -682,89 +771,95 @@ function App({ initial }) {
     }
   }, [selectedKey, setSelectedKey, visibleItems]);
 
-  // Global keyboard shortcuts.
+  // Global keyboard shortcuts (ref-backed so view/filter updates take effect before paint).
+  const onKeyRef = useRef(null);
+  onKeyRef.current = (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    const inInput = event.target instanceof HTMLElement && event.target.matches("input, textarea, select");
+    if (event.key === "Escape") {
+      if (query) {
+        setQuery("");
+        filterRef.current?.blur();
+      } else if (selectedRepo) {
+        setSelectedRepo("");
+      } else if (inInput) {
+        event.target.blur();
+      } else {
+        setSelectedKey(null);
+      }
+      return;
+    }
+    if (event.target === filterRef.current) {
+      if (event.key === "Enter" && visibleItems.length > 0) {
+        const target = visibleItems.find((x) => x.key === selectedKeyRef.current) ?? visibleItems[0];
+        setSelectedKey(target.key, target.url);
+        document.getElementById(target.key)?.querySelector("a.title")?.focus();
+      }
+      return;
+    }
+    if (inInput) return;
+
+    const key = event.key.toLowerCase();
+    if (document.querySelector("dialog[open]")) return;
+    if (key === "1") { navigate("inbox"); return; }
+    if (key === "2") { navigate("ship"); return; }
+    if (key === "3") { navigate("agents"); return; }
+    if (key === "4") { navigate("activity"); return; }
+    if (key === "5") { navigate("sync"); return; }
+    if (key === "6") { navigate("settings"); return; }
+
+    if (!isDashboard) return;
+    if (event.key === "/" && view !== "settings") {
+      event.preventDefault();
+      filterRef.current?.focus();
+      return;
+    }
+    if (key === "r") {
+      event.preventDefault();
+      runUpdate(true);
+      return;
+    }
+
+    if (!visibleItems.length) return;
+    const currentIdx = visibleItems.findIndex((x) => x.key === selectedKeyRef.current);
+    const current = currentIdx >= 0 ? visibleItems[currentIdx] : null;
+
+    if (key === "j" || key === "k") {
+      event.preventDefault();
+      const nextIdx =
+        currentIdx < 0
+          ? 0
+          : Math.max(0, Math.min(visibleItems.length - 1, currentIdx + (key === "j" ? 1 : -1)));
+      const next = visibleItems[nextIdx];
+      setSelectedKey(next.key, next.url);
+      const el = document.getElementById(next.key);
+      el?.querySelector("a.title")?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && current && event.target === document.body) {
+      document.getElementById(current.key)?.querySelector("a.title")?.click();
+    } else if (key === "d" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
+      event.preventDefault();
+      const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
+      setSelectedKey(next?.key ?? null, next?.url ?? null);
+      onDone(current.item);
+    } else if (key === "i" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
+      event.preventDefault();
+      const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
+      setSelectedKey(next?.key ?? null, next?.url ?? null);
+      onIgnore(current.item);
+    } else if (key === "p" && !event.repeat && current?.type === "ship" && !pendingKeys.has(current.key)) {
+      event.preventDefault();
+      const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
+      setSelectedKey(next?.key ?? null, next?.url ?? null);
+      onPark(current.item);
+    }
+  };
+
   useEffect(() => {
-    const onKey = (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-      const inInput = event.target instanceof HTMLElement && event.target.matches("input, textarea, select");
-      if (event.key === "Escape") {
-        if (query) {
-          setQuery("");
-          filterRef.current?.blur();
-        } else if (selectedRepo) {
-          setSelectedRepo("");
-        } else if (inInput) {
-          event.target.blur();
-        } else {
-          setSelectedKey(null);
-        }
-        return;
-      }
-      if (event.target === filterRef.current) {
-        if (event.key === "Enter" && visibleItems.length > 0) {
-          const target = visibleItems.find((x) => x.key === selectedKeyRef.current) ?? visibleItems[0];
-          setSelectedKey(target.key, target.url);
-          document.getElementById(target.key)?.querySelector("a.title")?.focus();
-        }
-        return;
-      }
-      if (inInput) return;
-
-      const key = event.key.toLowerCase();
-      if (event.key === "/" && view !== "settings") {
-        event.preventDefault();
-        filterRef.current?.focus();
-        return;
-      }
-      if (key === "r") {
-        event.preventDefault();
-        runUpdate(true);
-        return;
-      }
-      if (key === "1") { navigate("inbox"); return; }
-      if (key === "2") { navigate("ship"); return; }
-      if (key === "3") { navigate("agents"); return; }
-      if (key === "4") { location.assign("/activity"); return; }
-      if (key === "5") { location.assign("/sync"); return; }
-      if (key === "6") { navigate("settings"); return; }
-
-      if (!visibleItems.length) return;
-      const currentIdx = visibleItems.findIndex((x) => x.key === selectedKeyRef.current);
-      const current = currentIdx >= 0 ? visibleItems[currentIdx] : null;
-
-      if (key === "j" || key === "k") {
-        event.preventDefault();
-        const nextIdx =
-          currentIdx < 0
-            ? 0
-            : Math.max(0, Math.min(visibleItems.length - 1, currentIdx + (key === "j" ? 1 : -1)));
-        const next = visibleItems[nextIdx];
-        setSelectedKey(next.key, next.url);
-        const el = document.getElementById(next.key);
-        el?.querySelector("a.title")?.focus({ preventScroll: true });
-        el?.scrollIntoView({ block: "nearest" });
-      } else if (event.key === "Enter" && current && event.target === document.body) {
-        document.getElementById(current.key)?.querySelector("a.title")?.click();
-      } else if (key === "d" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
-        event.preventDefault();
-        const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
-        setSelectedKey(next?.key ?? null, next?.url ?? null);
-        onDone(current.item);
-      } else if (key === "i" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
-        event.preventDefault();
-        const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
-        setSelectedKey(next?.key ?? null, next?.url ?? null);
-        onIgnore(current.item);
-      } else if (key === "p" && !event.repeat && current?.type === "ship" && !pendingKeys.has(current.key)) {
-        event.preventDefault();
-        const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
-        setSelectedKey(next?.key ?? null, next?.url ?? null);
-        onPark(current.item);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [navigate, onDone, onIgnore, onPark, pendingKeys, query, runUpdate, selectedKey, selectedRepo, view, visibleItems]);
+    const handler = (event) => onKeyRef.current?.(event);
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, []);
 
   const jumpToSection = useCallback((id) => {
     if (id === "rest") setRestOpen(true);
@@ -777,10 +872,80 @@ function App({ initial }) {
     setExpandedFolds((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
 
+  const toastNode = (
+    <Toast
+      toast={toast}
+      onUndo={() => {
+        const fn = toast?.undo;
+        setToast(null);
+        clearTimeout(toastTimerRef.current);
+        fn?.();
+      }}
+      onDismiss={() => {
+        setToast(null);
+        clearTimeout(toastTimerRef.current);
+      }}
+    />
+  );
+
+  if (view === "activity" || view === "sync" || view === "ship-detail") {
+    return (
+      <main class="wrap" id="page">
+        <Header
+          view={view}
+          onNavigate={navigate}
+          data={data}
+          stale={stale}
+          refreshing={false}
+          onRefresh={null}
+        />
+        {view === "activity" && (
+          <ActivityView initial={bootstrap} search={route.search} onNavigateQuery={navigateUrl} />
+        )}
+        {view === "sync" && <SyncView initial={bootstrap} />}
+        {view === "ship-detail" && (
+          <ShipDetailView
+            key={`${route.repo}#${route.number}`}
+            initial={bootstrap}
+            repo={route.repo}
+            number={route.number}
+            onBack={() => navigate("ship")}
+            onOpenPull={openPull}
+          />
+        )}
+        {toastNode}
+      </main>
+    );
+  }
+
   if (!data) {
     return (
       <main class="wrap" id="page">
-        <p class="empty">Loading…</p>
+        <Header
+          view={view}
+          onNavigate={navigate}
+          data={null}
+          stale={stale}
+          refreshing={refreshing}
+          onRefresh={() => runUpdate(true)}
+        />
+        {outdated ? (
+          <div class="doubt" id="old" role="alert">
+            <div class="doubt-head">
+              <IconAlertTriangle size={16} />
+              <b>Could not load your lists</b>
+            </div>
+            <p>The Worker did not answer. Check your connection and try again.</p>
+            <p>
+              <button type="button" class="btn" onClick={() => runUpdate(true)} disabled={refreshing}>
+                Try again
+              </button>
+            </p>
+          </div>
+        ) : (
+          <p class="empty">Loading…</p>
+        )}
+        {toastNode}
       </main>
     );
   }
@@ -932,6 +1097,7 @@ function App({ initial }) {
                         stackPos={readyStacks[i]}
                         busy={pendingKeys.has(key)}
                         onPark={onPark}
+                        onOpenPull={openPull}
                       />
                     );
                   }}
@@ -957,6 +1123,7 @@ function App({ initial }) {
                         stackPos={ciStacks[i]}
                         busy={pendingKeys.has(key)}
                         onPark={onPark}
+                        onOpenPull={openPull}
                       />
                     );
                   }}
@@ -983,6 +1150,7 @@ function App({ initial }) {
                         stackPos={stuckStacks[i]}
                         busy={pendingKeys.has(key)}
                         onPark={onPark}
+                        onOpenPull={openPull}
                       />
                     );
                   }}
@@ -1012,6 +1180,7 @@ function App({ initial }) {
                           stackPos={restStacks[i]}
                           busy={pendingKeys.has(key)}
                           onPark={onPark}
+                          onOpenPull={openPull}
                         />
                       );
                     })}
@@ -1061,6 +1230,8 @@ function App({ initial }) {
             onUnpark={onUnpark}
             onIgnoreUnseen={onIgnore}
             onIgnoreRepo={onIgnoreRepo}
+            onNavigate={navigate}
+            onOpenPull={openPull}
           />
         )}
       </div>
@@ -1082,19 +1253,7 @@ function App({ initial }) {
         </footer>
       )}
 
-      <Toast
-        toast={toast}
-        onUndo={() => {
-          const fn = toast?.undo;
-          setToast(null);
-          clearTimeout(toastTimerRef.current);
-          fn?.();
-        }}
-        onDismiss={() => {
-          setToast(null);
-          clearTimeout(toastTimerRef.current);
-        }}
-      />
+      {toastNode}
     </main>
   );
 }

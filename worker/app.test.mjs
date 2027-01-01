@@ -194,7 +194,8 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   const base = "b".repeat(40);
   github.pages[path] = { node_id: "PR_7", title: "Clock", head: { sha: head }, base: { sha: base, repo: { private: false } }, changed_files: 1, additions: 1, deletions: 0 };
   const ship = async () => (await fetch(url + "/ship/example/widget/7")).text();
-  assert.match(await ship(), /No agent report yet/);
+  const shipJson = async () => JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(await ship())[1]);
+  assert.equal((await shipJson()).report, null);
   const revision = await new Promise((resolve, reject) => {
     execFile(program, ["report", "example/widget#7"], { env },
       (error, stdout) => error ? reject(error) : resolve(stdout));
@@ -206,8 +207,10 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   });
   const sent = await submit();
   assert.equal(sent.code, 0, sent.stderr);
-  assert.match(await ship(), /&#60;script&#62;alert/);
-  assert.match(await ship(), /data-file="cache.rs" data-line="42" data-side="new"/);
+  const rawShip = await ship();
+  assert.match(rawShip, /\\u003cscript\\u003ealert/);
+  const detail = JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(rawShip)[1]);
+  assert.partialDeepStrictEqual(detail.report.walkthrough[0], { file: "cache.rs", line: 42, side: "new" });
   report.markdown = true;
   report.behavior = "**Returns** zero";
   const step = report.walkthrough[0];
@@ -215,25 +218,26 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   step.annotations = [{ start: 43, end: 45, body: "Handle `skew`" }];
   await writeFile(reportFile, JSON.stringify(report));
   assert.equal((await submit()).code, 1);
-  assert.doesNotMatch(await ship(), /<strong>Returns/);
+  assert.doesNotMatch(JSON.stringify(await shipJson()), /<strong>Returns/);
   step.annotations[0].end = 44;
   await writeFile(reportFile, JSON.stringify(report));
   const updated = await submit();
   assert.equal(updated.code, 0, updated.stderr);
-  const html = await ship();
-  assert.match(html, /<strong>Returns<\/strong>/);
-  assert.match(html, /Handle <code>skew<\/code>/);
-  assert.match(html, /&lt;script&gt;alert/);
+  const parsed = await shipJson();
+  const sectionHtml = (key) => parsed.report.sections.find((s) => s.key === key).html;
+  assert.match(sectionHtml("behavior"), /<strong>Returns<\/strong>/);
+  assert.match(parsed.report.walkthrough[0].annotations[0].body.html, /Handle <code>skew<\/code>/);
+  assert.match(sectionHtml("overview"), /&lt;script&gt;alert/);
   github.pages[path].base.repo.private = true;
-  assert.doesNotMatch(await ship(), /<strong>Returns/);
+  assert.doesNotMatch(JSON.stringify(await shipJson()), /<strong>Returns/);
   assert.equal((await submit()).code, 1);
   github.pages[path].base.repo.private = false;
   github.pages[path].base.sha = "c".repeat(40);
-  assert.match(await ship(), /Outdated report/);
-  assert.doesNotMatch(await ship(), /data-file="cache.rs"/);
+  const outdated = await shipJson();
+  assert.equal(outdated.report.stale, true);
   assert.equal((await submit()).code, 1);
   github.pages[path].node_id = "PR_other";
-  assert.match(await ship(), /No agent report yet/);
+  assert.equal((await shipJson()).report, null);
   assert.equal((await fetch(url + "/report", { method: "POST", body: "{}" })).status, 401);
   const guichet = (...args) => cliResult("pr", "https://github.com/Example/widget/pull/7", ...args);
   const cliResult = (...args) =>

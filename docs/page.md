@@ -20,11 +20,11 @@ If the page is at least ten seconds old, returning to the tab or switching betwe
 Ship, Agents and Settings also triggers a refresh once you stop scrolling or typing. You can
 also click the status pill in the header or press **r** to refresh right away.
 
-Keyboard shortcuts work across the dashboard views (Inbox, Ship, Agents and Settings):
+Keyboard shortcuts **1**–**6** switch between all six views (Inbox, Ship, Agents, Activity,
+Sync and Settings). Across the dashboard views (Inbox, Ship, Agents and Settings), press
 **j** / **k** to move between rows, **Enter** to open the selected row, **d** (Done) and
 **i** (Ignore) in Inbox, **p** (Park) in Ship, **/** to focus the filter, **Esc** to clear
-filters or selection, **r** to refresh, and **1**–**6** to switch views (with **4** and **5**
-opening Activity and Sync).
+filters or selection, and **r** to refresh.
 
 If guichet can't be sure that everything is there, a yellow box says what may be missing,
 and the headline says "At least". That is also where it says if
@@ -144,7 +144,8 @@ and diff. The check and open thread counts come from the same copy as `guichet p
 and show when guichet read it. They refresh every minute while the diff is visible.
 If the newest commit changes, Ship stops refreshing and asks you to reload before
 merging. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
-a time, up to GitHub's limit of 3,000. Expand a file to read its patch. GitHub can omit
+a time, up to GitHub's limit of 3,000. Expand a file to read its patch, or use **Expand all** /
+**Collapse all** in the diff header. GitHub can omit
 patches, for example for binary files. Use **Files on GitHub** to check those changes.
 Ship highlights code in expanded patches and code tours locally in your browser.
 It sees only the lines in each hunk, so colors can be off when a comment,
@@ -349,8 +350,8 @@ a notification. It shows how many repositories are included and warns about
 incomplete scans and checks more than 15 minutes past the 12-hour refresh interval.
 The oldest check stays visible even for quiet repositories.
 
-Open **More filters** to select a repository, author, label, assignee or
-bot authorship. For example, use `!example/widget` to hide one repository.
+Open **Filters** to select an owner, start date, repository, author, label, assignee or
+bot authorship, or to save the current filter set in your browser. For example, use `!example/widget` to hide one repository.
 Saved views remember these choices. The page counts entries skipped because
 a [requested field](start.md#repository-feeds) is unknown.
 

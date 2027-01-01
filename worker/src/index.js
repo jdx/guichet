@@ -15,20 +15,16 @@
 
 import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, collect, happened, initSync, refresh, report, tapped } from "../build/guichet_worker.js";
-import SYNC_LIVE from "./sync-live.js";
-import { syncPage } from "./sync.js";
-import { activity, preview } from "./activity.js";
+import { syncData, syncPage } from "./sync.js";
+import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
 import { shipMerge } from "./merge.js";
-import { shipPage } from "./ship.js";
-import DIFF from "./diff.js";
+import { shipData, shipPage } from "./ship.js";
 import APP from "../build/app.txt";
 import DIAGRAM from "../build/diagram.txt";
 import SYNTAX from "../build/syntax.txt";
-import ACTIVITY_LIVE from "./activity-live.js";
-import VIEWS from "./saved-views.js";
 import { FAVICON_SVG } from "./brand.js";
 import { reportPreview } from "./report-preview.js";
 import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
@@ -45,7 +41,7 @@ const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "PO
 /** The name of a pull request, as "Park" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
-const SCRIPTS = { "GET /app.js": APP, "GET /sync-live.js": SYNC_LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
+const SCRIPTS = { "GET /app.js": APP, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
 const SPA_ROUTES = new Set(["GET /", "GET /ship", "GET /agents", "GET /settings"]);
 
 export default {
@@ -72,6 +68,9 @@ export default {
       if (route === "GET /sync" && (await isSignedIn(ctx))) {
         return syncPage(JSON.parse(await api(new Host(env), "/sync", "", settings(env))));
       }
+      if (route === "GET /ui/sync" && (await isSignedIn(ctx))) {
+        return answer(200, syncData(JSON.parse(await api(new Host(env), "/sync", "", settings(env)))));
+      }
       if (route === "POST /activity/preview" && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
         const link = await request.text();
@@ -90,6 +89,9 @@ export default {
         const marks = form.get("marks");
         if (!marks || marks.length > 65536) return answer(400, { error: "invalid read request" });
         await api(new Host(env), "/feed-read", marks, settings(env));
+        if (request.headers.get("accept")?.includes("application/json")) {
+          return answer(200, { ok: true });
+        }
         return new Response(null, { status: 303, headers: { location: "/activity?" + searchParams, "cache-control": "no-store" } });
       }
       if (route === "GET /activity" && (await isSignedIn(ctx))) {
@@ -97,12 +99,25 @@ export default {
           JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
         );
       }
+      if (route === "GET /ui/activity" && (await isSignedIn(ctx))) {
+        const { status, data } = await activityData(searchParams, request.cf?.timezone, async (filters) =>
+          JSON.parse(await api(new Host(env), "/feed", JSON.stringify(filters), settings(env))),
+        );
+        return answer(status, data);
+      }
       if (pathname.startsWith("/merge/")) return shipMerge(request, env, ctx);
       const ship = /^GET \/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
       if (ship && (await isSignedIn(ctx))) {
         return shipPage(ship[1], ship[2], async (name) =>
           JSON.parse(await api(new Host(env), "/ship", JSON.stringify(name), settings(env))),
         );
+      }
+      const uiShip = /^GET \/ui\/ship\/([\w.-]+\/[\w.-]+)\/([1-9]\d*)$/.exec(route);
+      if (uiShip && (await isSignedIn(ctx))) {
+        const { status, data } = await shipData(uiShip[1], uiShip[2], async (name) =>
+          JSON.parse(await api(new Host(env), "/ship", JSON.stringify(name), settings(env))),
+        );
+        return answer(status, data);
       }
       if ((route === "POST /diff" || route === "POST /ship-status") && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });

@@ -6,6 +6,11 @@ export const ON_RETURN = 10_000;
 export const UNTOUCHED = 4_000;
 const TIMEOUT = 20_000;
 
+function withTimeout(signal, ms = TIMEOUT) {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 export function readInitialData() {
   const node = document.getElementById("initial-data");
   if (!node?.textContent) return null;
@@ -16,10 +21,10 @@ export function readInitialData() {
   }
 }
 
-export async function fetchInbox() {
+export async function fetchInbox(signal) {
   const response = await fetch("/ui/inbox", {
     headers: { accept: "application/json" },
-    signal: AbortSignal.timeout(TIMEOUT),
+    signal: withTimeout(signal),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
@@ -38,6 +43,55 @@ export async function sendTap(path, fields) {
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
+}
+
+export async function fetchActivity(search = "", signal) {
+  const qs = search ? (search.startsWith("?") ? search : `?${search}`) : "";
+  const response = await fetch(`/ui/activity${qs}`, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    redirect: "error",
+    signal: withTimeout(signal),
+  });
+  const data = await response.json();
+  if (!response.ok && !data?.error) throw new Error(`HTTP ${response.status}`);
+  return { ok: response.ok, status: response.status, data };
+}
+
+export async function markActivityRead(marks, search = "") {
+  const qs = search ? (search.startsWith("?") ? search : `?${search}`) : "";
+  const body = new URLSearchParams({ marks: JSON.stringify(marks) });
+  const response = await fetch(`/activity/read${qs}`, {
+    method: "POST",
+    headers: { accept: "application/json" },
+    body,
+    signal: AbortSignal.timeout(TIMEOUT),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function fetchSync(signal) {
+  const response = await fetch("/ui/sync", {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    redirect: "error",
+    signal: withTimeout(signal, 15_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function fetchShipDetail(repo, number, signal) {
+  const response = await fetch(`/ui/ship/${repo}/${number}`, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    redirect: "error",
+    signal: withTimeout(signal),
+  });
+  const data = await response.json();
+  if (!response.ok && !data?.error) throw new Error(`HTTP ${response.status}`);
+  return data;
 }
 
 export function seconds(iso) {
