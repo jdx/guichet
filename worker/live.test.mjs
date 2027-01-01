@@ -467,6 +467,25 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run("window.requests"), 1);
   });
 
+  test("a return during a failed tap still refreshes Ship", async (t) => {
+    const world = await visit(t, many(1), { script: `
+      window.now = 100000;
+      Date.now = () => window.now;
+      const original = window.fetch;
+      window.fetch = (path, options) => options?.method === "POST"
+        ? new Promise(resolve => window.failTap = () => resolve(new Response("offline", { status: 503 })))
+        : original(path, options);
+    ` });
+    const { run, until } = world.tab;
+    world.ready = [pull(7)];
+    await run('document.querySelector("#w1 button").click()');
+    await until("!!window.failTap");
+    await run('window.now += 12000; location.hash = "ship"');
+    await until('document.querySelector("nav [aria-current]")?.hash === "#ship"');
+    await run('window.failTap()');
+    await until('!!document.getElementById("pr-example/widget#7")');
+  });
+
   test("filtering and selection follow the subject through a refresh", async (t) => {
     const world = await visit(t, many(12));
     const { run, until } = world.tab;

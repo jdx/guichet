@@ -13,6 +13,7 @@ const root = () => document.getElementById("page");
 let updated = Date.now();
 let requested = updated;
 let refreshing = false;
+let pendingReturn = false;
 let touched = 0;
 let started = 0;
 /** Taps whose answer isn't on the page yet. */
@@ -370,6 +371,7 @@ async function update() {
     outdated();
   } finally {
     refreshing = false;
+    if (pendingReturn && !tapping) resume();
   }
   later(EVERY);
 }
@@ -430,7 +432,10 @@ function answered(form, next, mine) {
       wait += next.at - Date.now();
     }
   } finally {
-    if (!--tapping) later(Math.max(0, wait));
+    if (!--tapping) {
+      later(Math.max(0, wait));
+      if (pendingReturn && !refreshing) resume();
+    }
   }
 }
 
@@ -460,7 +465,11 @@ function back() {
 // The timer may have expired while the tab was hidden. Keep the normal
 // schedule for fresh pages and avoid repeated requests during an outage.
 function resume() {
+  // A tap supersedes any read in progress. Its answer may fail or wait
+  // for the user to stop scrolling. Check its age once it is on screen.
+  if (tapping) pendingReturn = true;
   if (document.hidden || tapping || refreshing) return;
+  pendingReturn = false;
   const now = Date.now();
   const old = now - updated;
   if (old < ON_RETURN) later(EVERY - old);
