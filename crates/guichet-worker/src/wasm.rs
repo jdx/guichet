@@ -293,6 +293,12 @@ enum Tap {
     Unignore {
         item: i64,
     },
+    IgnoreRepository {
+        repo: i64,
+    },
+    UnignoreRepository {
+        repo: i64,
+    },
     /// `pull` is a name such as `example/widget#7`.
     Hide {
         pull: String,
@@ -326,6 +332,8 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
             }
             Tap::Ignore { item } => store.ignore(item, clock()).await?,
             Tap::Unignore { item } => store.unignore(item, clock()).await?,
+            Tap::IgnoreRepository { repo } => store.ignore_repository(repo, true).await?,
+            Tap::UnignoreRepository { repo } => store.ignore_repository(repo, false).await?,
             Tap::Hide { pull } => hide(&host, &store, pull, false).await?,
             Tap::Unhide { pull } => hide(&host, &store, pull, true).await?,
         }

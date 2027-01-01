@@ -60,6 +60,7 @@ export function item(id, change = {}) {
   const { repo = "example/widget", path = "issues", number = id, age = HOUR, ...rest } = change;
   return {
     id,
+    repo_id: 5,
     done: false,
     name: `${repo}#${number}`,
     url: `https://github.com/${repo}/${path}/${number}`,
@@ -143,7 +144,7 @@ const SECURITY = [
 const REPORT = (n, change) => ({ repo: "example/widget", state: "triage", severity: "high", since: at(NOW - n * DAY), url: `https://github.com/example/widget/security/advisories/GHSA-aaaa-bbbb-000${n}`, ...change });
 /** One repository was read, and the other wasn't. */
 const ADVISORIES = { read: 1, at: at(NOW - 60), open: [REPORT(1, { state: "draft", severity: "low" }), REPORT(2, { severity: null }), REPORT(3), REPORT(4, { severity: "critical" })], unread: [{ ...SECURITY[0], why: "the app isn't installed on this repository" }] };
-const UNSEEN = [{ name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private", why: "it is private, and the app isn't installed there" }];
+const UNSEEN = [{ id: 4, repo_id: 6, name: "example/private#4", url: "https://github.com/example/private/issues/4", title: "Something private", why: "it is private, and the app isn't installed there" }];
 const IGNORED = [{ id: 70, name: "example/lathe#70", url: "https://github.com/example/lathe/issues/70", title: "Yet another <idea>", since: at(NOW - 3 * DAY) }];
 const more = (list, n, change) => Array.from({ length: n }, (_, i) => ({ ...list[i % list.length], ...change(i) }));
 

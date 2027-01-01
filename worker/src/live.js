@@ -192,7 +192,7 @@ function workspace(bookmarked = false) {
   const allRows = [];
   for (const group of lists.children) {
     if (group.id === "no-results") continue;
-    const secondary = ["done", "ignored", "unseen", "hidden"].includes(group.id);
+    const secondary = ["done", "ignored", "ignored-repositories", "unseen", "hidden"].includes(group.id);
     const owner = ["rest", "hidden"].includes(group.id) ? "ship" : secondary ? "inbox" : group.id;
     group.hidden = owner !== view;
     if (group.hidden) continue;
@@ -400,9 +400,10 @@ function near(form) {
   const isPull = !!form.closest("#ship, #rest, #hidden");
   const rows = [...root().querySelectorAll(isPull ? "#ship .row, #rest li[id]" : "#inbox .row")];
   const at = rows.indexOf(form.closest(".row, #rest li[id]"));
-  const folds = [...root().querySelectorAll(isPull ? "#hidden, #proof" : "#done, #unseen, #ignored, #proof")].map(({ id }) => id);
+  const folds = [...root().querySelectorAll(isPull ? "#hidden, #proof" : "#done, #unseen, #ignored, #ignored-repositories, #proof")].map(({ id }) => id);
   if (at < 0) return folds.slice(folds.indexOf(form.closest(".fold").id));
-  const taken = isPull ? "hidden" : form.getAttribute("action") === "/ignore" ? "ignored" : "done";
+  const action = form.getAttribute("action");
+  const taken = isPull ? "hidden" : action === "/ignore-repository" ? "ignored-repositories" : action === "/ignore" ? "ignored" : "done";
   return [...[...rows.slice(at), ...rows.slice(0, at).reverse()].map(({ id }) => id), taken, ...folds];
 }
 

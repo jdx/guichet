@@ -118,6 +118,9 @@ the user. No AI is involved:
   belongs to the item, so a moved issue stays ignored. If guichet can't look into it, that
   doesn't make the page unsure, because nobody waits for the user there. It has no
   effect on the lists of the user's pull requests.
+- **Ignore repository** filters the waiting list, inaccessible items and their coverage counts
+  by GitHub repository ID. A rename keeps the setting. Guichet still looks at the items so that
+  stopping the ignore restores the current list. Individual ignores are independent.
 
 For each item on the list in a public repository, guichet saves how the last word begins, at most 280 characters. It
 gets that in the same answer from GitHub that says who wrote, so it takes no more requests. When

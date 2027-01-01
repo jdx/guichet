@@ -41,7 +41,7 @@ const INBOX = "GET /inbox";
 
 const ADVISORIES = "GET /advisories";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /hide": "hide", "POST /unhide": "unhide" };
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /hide": "hide", "POST /unhide": "unhide" };
 /** The name of a pull request, as "Hide" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
@@ -132,13 +132,13 @@ export default {
       if (Object.hasOwn(TAPS, route) && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
         const form = new URLSearchParams(await request.text());
-        const [item, until] = ["item", "until"].map((name) => Number(form.get(name) || NaN));
+        const [item, until, repo] = ["item", "until", "repo"].map((name) => Number(form.get(name) || NaN));
         const pull = form.get("pull");
-        const names = ["POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(item);
+        const names = ["POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
         if (!names || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
           return answer(400, { error: "the request is unreadable" });
         }
-        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, pull }));
+        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, repo, pull }));
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
       }
       if (route === INBOX && (await hasToken(request, env.TOKEN_SHA256))) {
