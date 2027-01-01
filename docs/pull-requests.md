@@ -172,7 +172,9 @@ That works for a review bot too, such as with `--except "a review by reviewer"`.
 has one, and goes on waiting. With `--fail-fast`, it ends then, also if the check had failed before the start. It exits with
 0, shows the pull request, and says what isn't finished yet. A check that you leave out with `--except`
 doesn't count, and neither does one that was cancelled because it runs again. `--fail-fast` can't be used
-with `--any` or `--until-needed`.
+with `--any` or `--until-needed`. After an early exit, keep `--fail-fast` and pass both restart
+arguments it prints. The same failure won't interrupt the next wait. A rerun with a different
+link or finish time can.
 
 **Ended doesn't mean good.** The command exits with 0 if a check has failed too, or if a bot ended
 [without a review](#reviews-that-didnt-happen), such as at its limit. It doesn't wait for that review,
@@ -180,12 +182,18 @@ because that could take hours, but names it at the end. So read what it shows.
 
 It exits with 1 if the time runs out, which is after 30 minutes or what you give with `--timeout`. It
 shows the last state then too, says what it was still waiting for, and whether later reads failed. With `--commit`, it also ends if
-there is a newer commit.
+there is a newer commit. Once the requested commit has appeared, a mismatch ends the wait
+with 1. Before it first appears, GitHub gets up to two minutes to show the push. On a mismatch
+that ends the wait, guichet asks once for the latest head to name open findings and failures.
+If that read fails it labels any results from the previous read as older. Start a new wait
+with the right commit even if the list is empty.
 
 Nobody has to ask GitHub for this. The command asks your Worker every 15 seconds. That reads
 the pull request again when [GitHub says that something has changed](start.md#events), and otherwise
 every 5 minutes, or every minute if no events come from that repository. If your Worker or GitHub can't be reached for
-a while, the command tries again for 10 minutes.
+a while, the command retries temporary failures for up to two minutes at the start and
+ten minutes after a successful read, within `--timeout`. Invalid arguments, a refused token
+and a private or unknown pull request fail immediately.
 
 Your Worker has to be at least as new as the command. With one that is too old, the command says so
 and fails. If only the failed checks are missing in its answer, `--fail-fast` fails, and without it the
@@ -209,7 +217,7 @@ It exits with 0, and says that the pull request isn't finished:
 ```
 reviewer may have written findings  https://github.com/example/widget/pull/7#discussion_r1
 Not finished yet: test
-It ended early for these findings. After a push, start it again with the new commit. To wait for the rest without a push, start it again with --since 2026-01-31T12:00:00Z
+It ended early for these findings. After a push, start it again with the new commit. To wait for the rest without a push, start it again with --since 2026-01-31T12:00:00Z --shown v1,fe123456789abcde
 ```
 
 **A bot that is slow, paused or at its limit doesn't hold findings back for long.** About 15 minutes after the
@@ -222,12 +230,14 @@ finding, the command waits for the bot as usual.
   those since then are.
 - If you have answered in a thread, it doesn't count, even if it isn't resolved. If the bot answers after
   that, it is new.
-- If you don't push, for example because a finding is wrong, use the `--since` that the command prints. It
-  can print `--shown` too, for findings that are so new that `--since` alone would count them again.
-  Without these, the same findings end it at once. With `--since`, it also shows only the texts since then.
+- On the first read without `--since`, guichet names older open findings and links them once.
+  They don't end the wait early. A finding that first appears on a later read can end it even
+  when the text predates the push. Check older results against the current code.
+- After handling an early exit, use both `--since` and `--shown` from that answer. This works
+  with a new `--commit` too. The time alone can't distinguish an old finding you read from one
+  GitHub only just showed. A new result can bring older text into the output so you can read it.
 
-At the start, the command says how many findings it doesn't end early for. They may still be open, so look
-at them if you haven't. `--any` doesn't end for findings, unless they are the next change.
+`--any` still waits for a change.
 
 ### A missing link
 
@@ -269,7 +279,8 @@ It ends when:
 - a bot writes a review or a comment with findings, or opens or answers a review thread
 - someone else than you writes a comment or a review, approves, or edits what they wrote
 - a [reply in a resolved thread](#replies-in-resolved-threads) comes after your last answer
-- a bot finishes a review that was missing, even if it found nothing
+- a bot reports a pause, rate limit or other missing review, or finishes one that was missing
+- a thread seen as resolved is open again, even without an edit
 - the pull request is merged or closed
 
 The first lines say why it ended, and then comes what `guichet pr` shows, with only the texts that are
@@ -292,11 +303,17 @@ includes the last 10 seconds before the answer, because GitHub can show somethin
 is there at the start always counts then, because GitHub doesn't say since when there is one. Without
 `--since`, nothing that is there at the start counts, and the command names it.
 
-**To go on after it has ended, use the `--since` and `--shown` that it prints.** `--shown` names what it
-has shown and what `--since` alone would count again, such as a conflict that has to stay for now. So
-nothing ends it twice, and what GitHub shows a few seconds late is still new. The texts after the reasons
-can include one from those seconds that you have seen. In `--json`, both are in
-`again`.
+**To go on after it has ended, use the `--since` and `--shown` that it prints.** In JSON,
+both are in `again`. Keep the whole list, including the version. It records which findings,
+failures, missing reviews and resolved threads guichet saw. Repeating the same cached read
+won't trigger another alert. An older finding or failure absent from that read can still
+trigger one. The reasons in JSON include `missing_review` and `reopened`.
+
+These are snapshots. If a thread closes and reopens between reads, guichet can't detect
+that unless something else changes too. A timestamp alone or restart arguments from older
+versions lack that history. Ordinary comments still have only the ten-second allowance for
+late arrivals on restart. A change to how IDs are calculated can repeat an alert after an
+upgrade. The list grows with the number of results and resolved threads on the pull request.
 
 **A push doesn't end it.** It goes on with the new commit, and a check that fails there counts even if it
 failed before. But it doesn't say when everything has passed. For that, run `guichet wait` with

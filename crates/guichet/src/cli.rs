@@ -346,12 +346,13 @@ struct WaitForPull {
     #[usage(long)]
     any: bool,
     /// End as soon as a check has failed too, also if it had failed before the start. That exits
-    /// with 0, and says what isn't finished yet
+    /// with 0, and says what isn't finished yet. Resume with --since and --shown to skip that failure
     #[usage(long)]
     fail_fast: bool,
     /// Watch it for days instead. Ends when a check fails, when it conflicts with its base branch,
-    /// when a bot writes findings or someone else than you writes something, when a review that was
-    /// missing comes in, or when it is merged or closed. What was there at the start doesn't count, or with --since what is older
+    /// when a bot writes findings or someone else than you writes something, when a thread reopens,
+    /// when a bot reports a missing review or finishes one that was missing, or when it is merged
+    /// or closed. Use --since for the first start and keep both --since and --shown on restart
     #[usage(long)]
     until_needed: bool,
     /// What was shown already, except with --any. If you have to start the command again, it says
@@ -598,6 +599,16 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
     }
     if args.shown.is_some() && (args.any || shown.since.is_none()) {
         bail!("--shown needs --since, and can't be used with --any");
+    }
+    if args
+        .commit
+        .as_deref()
+        .is_some_and(|sha| !guichet_core::is_commit(sha))
+    {
+        bail!("--commit needs at least the first 7 hexadecimal characters of a commit");
+    }
+    if Link::parse(&args.link).is_some_and(|link| link.discussion) {
+        bail!("wait needs a pull request, not a discussion");
     }
     let usual = if args.until_needed { "168h" } else { "30m" };
     let timeout = args.timeout.as_deref().unwrap_or(usual);

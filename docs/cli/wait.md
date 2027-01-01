@@ -18,8 +18,8 @@ With --until-needed, it watches a pull request that is finished, and ends when t
 
 ## Flags
 - **`--any`** — Wait for the next change of any kind instead
-- **`--fail-fast`** — End as soon as a check has failed too, also if it had failed before the start. That exits with 0, and says what isn't finished yet
-- **`--until-needed`** — Watch it for days instead. Ends when a check fails, when it conflicts with its base branch, when a bot writes findings or someone else than you writes something, when a review that was missing comes in, or when it is merged or closed. What was there at the start doesn't count, or with --since what is older
+- **`--fail-fast`** — End as soon as a check has failed too, also if it had failed before the start. That exits with 0, and says what isn't finished yet. Resume with --since and --shown to skip that failure
+- **`--until-needed`** — Watch it for days instead. Ends when a check fails, when it conflicts with its base branch, when a bot writes findings or someone else than you writes something, when a thread reopens, when a bot reports a missing review or finishes one that was missing, or when it is merged or closed. Use --since for the first start and keep both --since and --shown on restart
 - **`--shown <IDS>`** — What was shown already, except with --any. If you have to start the command again, it says what to use here and for --since
 - **`--except <CHECK>`** — Don't wait for this check, such as one that holds pull requests until a release is out. Its name as this command shows it. If it fails, that doesn't count either. Can be repeated
 - **`--commit <SHA>`** — Wait for this commit, and fail if there is a newer one. With --until-needed, it only has to begin with this one

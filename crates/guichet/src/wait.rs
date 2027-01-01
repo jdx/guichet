@@ -1,8 +1,8 @@
 //! Waiting for a pull request. This only asks guichet's Worker, which reads it on GitHub when
 //! something may have changed.
 
-use crate::watch::{Again, Start, reason};
-use guichet_core::{Findings, Need, PullCopy};
+use crate::watch::{Again, Start, dated_reason, reason};
+use guichet_core::{Findings, Need, NeedKind, PullCopy};
 use jdx_err::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use std::time::Duration;
@@ -81,10 +81,11 @@ pub fn wait(
     let mut last: Option<(Box<PullCopy>, Vec<String>)> = None;
     // With `any`, what every state is compared with.
     let mut first: Option<Box<PullCopy>> = None;
-    // The failed checks in the last state.
-    let mut known: Vec<Need> = Vec::new();
-    // Whether it has said how many findings it doesn't end early for.
-    let mut told_old = false;
+    // What to show if a push interrupts the wait and another read fails.
+    let mut previous = Vec::new();
+    // Only findings present on the first read can be assumed known by time.
+    let mut baseline: Option<Vec<Need>> = None;
+    let mut announced: Vec<Need> = Vec::new();
     let mut latest = false;
     let mut other_commit = None;
     let mut failing_since = None;
@@ -129,8 +130,23 @@ pub fn wait(
                 } = findings.unwrap_or_default();
                 reviewing.retain(|name| !except.contains(name));
                 let since = start.since.unwrap_or_else(|| pull.commit_began());
-                let (old, new): (Vec<&Need>, Vec<&Need>) =
-                    open.iter().partition(|need| start.knows(need, since));
+                let known_open = baseline.get_or_insert_with(|| {
+                    open.iter()
+                        .filter(|need| start.knows(need, since))
+                        .cloned()
+                        .collect()
+                });
+                known_open.retain(|need| open.contains(need));
+                let new: Vec<_> = open
+                    .iter()
+                    .filter(|need| !known_open.contains(need))
+                    .collect();
+                let cutoff = since.max(pull.commit_began());
+                let unread_failed = failed
+                    .iter()
+                    .filter(|need| !announced.contains(need) && !start.reported(need))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let oldest = new.iter().filter_map(|need| need.at).min();
                 // With `--since`, a finding can be older than the commit that the bots review now.
                 let is_late = !pull.is_commit_new()
@@ -138,38 +154,47 @@ pub fn wait(
                         pull.read_at >= at.max(pull.commit_began()) + LONGEST_REVIEW
                     });
                 let is_reviewed = !new.is_empty() && (reviewing.is_empty() || is_late);
-                let ends_early = is_reviewed || until == Until::Failure && !failed.is_empty();
-                if !any && !waiting_for.is_empty() && !old.is_empty() && !told_old {
-                    told_old = true;
-                    let before = match start.since {
-                        Some(_) => "--since",
-                        None => "the newest commit",
-                    };
-                    world.say(format!(
-                        "Findings from before {before} that may still be open: {}. This doesn't end \
-                         early for them",
-                        old.len()
-                    ));
-                }
+                let ends_early =
+                    is_reviewed || until == Until::Failure && !unread_failed.is_empty();
                 let done = match any {
                     true => first.as_ref().is_some_and(|first| first.differs(&pull)),
                     false => waiting_for.is_empty() || ends_early,
                 };
+                if !any && (!done || latest) {
+                    for need in known_open.iter().filter(|_| start.since.is_none()) {
+                        if !announced.contains(need) {
+                            world.say(format!(
+                                "Still open from before this commit: {}",
+                                reason(need)
+                            ));
+                            announced.push(need.clone());
+                        }
+                    }
+                    for check in unread_failed {
+                        world.say(dated_reason(&check, cutoff).to_string());
+                        announced.push(check);
+                    }
+                }
                 if done && (any || latest) {
                     let ends_early = !any && !waiting_for.is_empty();
+                    for need in &new {
+                        if ends_early || !any && need.at.is_some_and(|at| at < cutoff) {
+                            world.say(dated_reason(need, cutoff).to_string());
+                        }
+                    }
                     // What is shown next looks finished otherwise.
                     if ends_early {
-                        say_failed(world, &failed, &known);
-                        if is_reviewed {
-                            new.iter()
-                                .for_each(|need| world.say(reason(need).to_string()));
-                        }
                         world.say(format!("Not finished yet: {}", list(&waiting_for)));
-                    }
-                    if ends_early && is_reviewed {
-                        let again = Again::new(&open, &[], &pull);
+                        let mut handled = open.clone();
+                        handled.extend(failed);
+                        let again = Again::new(&handled, &[], &pull, except);
+                        let why = if is_reviewed {
+                            "these findings"
+                        } else {
+                            "a failed check"
+                        };
                         world.say(format!(
-                            "It ended early for these findings. After a push, start it again with the \
+                            "It ended early for {why}. After a push, start it again with the \
                              new commit. To wait for the rest without a push, start it again with {again}"
                         ));
                     }
@@ -181,11 +206,14 @@ pub fn wait(
                         }
                     }
                     return Ok(Ended {
-                        oldest: oldest.filter(|_| ends_early && is_reviewed),
+                        oldest,
                         pull,
                         waiting_for: None,
                     });
                 }
+                previous = open;
+                previous.extend(failed);
+                announced.retain(|need| previous.contains(need));
                 if done {
                     // That may be from a copy. Someone will act on it, so look again.
                     latest = true;
@@ -204,9 +232,6 @@ pub fn wait(
                     }
                     // The first copy was from a guichet that didn't ask.
                     first.auto_merge = first.auto_merge.or(pull.auto_merge);
-                } else {
-                    say_failed(world, &failed, &known);
-                    known = failed;
                 }
                 if last
                     .as_ref()
@@ -224,10 +249,17 @@ pub fn wait(
             Ok(Asked::OtherCommit(why)) => {
                 latest = false;
                 if last.is_some() || world.waited() >= PUSH_SHOWS {
+                    let fallback = last
+                        .as_ref()
+                        .map(|(pull, _)| (pull.head.as_str(), previous.as_slice()));
+                    after_push(world, timeout, start, except, &announced, fallback);
                     bail!("{why}");
                 }
                 failing_since = None;
                 other_commit = Some(why);
+            }
+            Err(err) if world.waited() < timeout && !crate::client::temporary(&err) => {
+                return Err(err);
             }
             Err(err) => {
                 latest = false;
@@ -237,9 +269,12 @@ pub fn wait(
                 }
                 let is_first = failing_since.is_none();
                 let since = *failing_since.get_or_insert(world.waited());
-                if last.is_none() && other_commit.is_none()
-                    || world.waited() - since >= LONGEST_FAILURE
-                {
+                let limit = if last.is_none() {
+                    PUSH_SHOWS
+                } else {
+                    LONGEST_FAILURE
+                };
+                if world.waited() - since >= limit {
                     return Err(err);
                 }
                 if is_first {
@@ -252,10 +287,65 @@ pub fn wait(
     }
 }
 
-/// Name those that aren't known. One that ran again and failed again is another one.
-fn say_failed(world: &mut impl World, failed: &[Need], known: &[Need]) {
-    for check in failed.iter().filter(|check| !known.contains(check)) {
-        world.say(reason(check).to_string());
+/// OtherCommit only names the new head. Ask once without the pin, within the
+/// original deadline. Whatever happens, the pinned wait still fails.
+pub fn after_push(
+    world: &mut impl World,
+    timeout: Duration,
+    start: &Start,
+    except: &[String],
+    announced: &[Need],
+    fallback: Option<(&str, &[Need])>,
+) {
+    let left = timeout.saturating_sub(world.waited());
+    world.any_commit();
+    let answer = (!left.is_zero()).then(|| world.ask(true, left));
+    let latest = match answer {
+        Some(Ok(Asked::Read {
+            pull,
+            findings: Some(mut findings),
+            failed,
+            ..
+        })) => {
+            findings.open.extend(failed.unwrap_or_default());
+            Some((pull.head, findings.open))
+        }
+        Some(Ok(Asked::Read {
+            pull,
+            needs: Some(mut needs),
+            ..
+        })) => {
+            needs.retain(|need| matches!(need.what, NeedKind::Findings | NeedKind::Check));
+            Some((pull.head, needs))
+        }
+        _ => None,
+    };
+    let (label, results) = if let Some((head, results)) = &latest {
+        (
+            format!("Latest read of {head} after the commit changed"),
+            results.as_slice(),
+        )
+    } else if let Some((head, results)) = fallback {
+        (
+            format!("Older results from {head} (may have changed)"),
+            results,
+        )
+    } else {
+        world.say("Could not check open findings on the new commit".into());
+        return;
+    };
+    let mut first = true;
+    for need in results {
+        if !announced.contains(need)
+            && !start.reported(need)
+            && !(need.what == NeedKind::Check && except.contains(&need.name))
+        {
+            if first {
+                world.say(label.clone());
+                first = false;
+            }
+            world.say(reason(need).to_string());
+        }
     }
 }
 
@@ -289,11 +379,18 @@ mod tests {
         looks: Cell<u64>,
         asked: Vec<(u64, bool)>,
         said: Vec<String>,
+        unpinned: bool,
     }
 
     impl World for Fake {
         fn ask(&mut self, latest: bool, time: Duration) -> Result<Asked> {
             self.asked.push((self.waited, latest));
+            if self.unpinned
+                && let Some((u64::MAX, answer)) = self.answers.last()
+            {
+                assert!(latest);
+                return answer();
+            }
             let time = time.as_secs_f64().round() as u64;
             self.waited += self.takes.min(time);
             if self.takes > time {
@@ -302,6 +399,10 @@ mod tests {
             let mut answers = self.answers.iter().rev();
             let (_, answer) = answers.find(|(from, _)| *from <= self.waited).unwrap();
             answer()
+        }
+
+        fn any_commit(&mut self) {
+            self.unpinned = true;
         }
 
         fn pause(&mut self, time: Duration) {
@@ -380,6 +481,7 @@ mod tests {
             looks: Cell::new(0),
             asked: Vec::new(),
             said: Vec::new(),
+            unpinned: false,
         };
         let except = ["gate".to_string()];
         let ended = wait(
@@ -400,7 +502,10 @@ mod tests {
                 what: guichet_core::NeedKind::Check,
                 name: name.to_string(),
                 url: Some(format!("https://ci.example/{name}")),
-                at: Some(jiff::Timestamp::from_second(*at).unwrap()),
+                at: Some(
+                    "2027-01-15T06:00:00Z".parse::<Timestamp>().unwrap()
+                        + SignedDuration::from_secs(*at),
+                ),
             };
             *checks = Some(failed.iter().map(need).collect());
         }
@@ -438,13 +543,18 @@ mod tests {
         // It looks at GitHub once more, as at the end.
         assert_eq!(fake.asked.last(), Some(&(30, true)));
         assert_eq!(
-            fake.said,
+            fake.said[..3],
             [
                 "Waiting for docs; test",
                 "A check failed: docs  https://ci.example/docs",
                 "Not finished yet: test",
             ]
         );
+        let (_, shown) = fake.said[3].split_once(" --shown ").unwrap();
+        let start = Start::new(Some("2027-01-15T06:00:00Z".parse().unwrap()), Some(shown));
+        let (fake, ended) = run_from(&start, Until::Failure, 60, 0, vec![(0, answers()[1].1)]);
+        assert!(ended.unwrap().waiting_for.is_some());
+        assert_eq!(fake.said, ["Waiting for test"]);
         let (fake, ended) = run_until(Until::Finished, 60, answers());
         assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
         assert_eq!(fake.waited, 60);
@@ -507,16 +617,15 @@ mod tests {
             // It looks at GitHub once more, as at the end.
             assert_eq!(fake.asked.last(), Some(&(120, true)));
             assert_eq!(
-                fake.said[2..],
+                fake.said[2..5],
                 [
                     "bot may have written findings  https://example.com/bot",
                     "slow may have written findings  https://example.com/slow",
                     "Not finished yet: test",
-                    "It ended early for these findings. After a push, start it again with the new \
-                     commit. To wait for the rest without a push, start it again with --since \
-                     2027-01-15T06:09:00Z",
                 ]
             );
+            assert!(fake.said[5].starts_with("It ended early for these findings."));
+            assert!(fake.said[5].contains("--since 2027-01-15T06:09:00Z --shown v1,"));
         }
         let (fake, ended) = run_until(Until::Change, 30, answers());
         assert!(ended.unwrap().waiting_for.is_some());
@@ -606,13 +715,17 @@ mod tests {
     }
 
     #[test]
-    fn older_findings_are_counted_even_if_it_ends_at_once() {
+    fn older_findings_are_linked_even_if_it_ends_at_once() {
         let both = || reviewed(9, &["test"], &[], &[("old", -60), ("bot", 180)]);
         let (fake, ended) = run(false, 60, vec![(0, both)]);
         assert_eq!((fake.waited, ended.unwrap().waiting_for), (0, None));
-        let counted = |said: &&String| said.starts_with("Findings from before the newest commit");
+        let counted = |said: &&String| said.starts_with("Still open from before this commit");
         assert_eq!(fake.said.iter().filter(counted).count(), 1);
-        assert!(fake.said[0].contains("open: 1."), "{:?}", fake.said);
+        assert!(
+            fake.said[0].contains("https://example.com/old"),
+            "{:?}",
+            fake.said
+        );
     }
 
     #[test]
@@ -621,9 +734,8 @@ mod tests {
         let old = || reviewed(9, &["test"], &[], &[("bot", -60), ("bot", -90)]);
         let (fake, ended) = run(false, 60, vec![(0, old)]);
         assert!(ended.unwrap().waiting_for.is_some());
-        let before = "Findings from before the newest commit that may still be open: 2. This \
-            doesn't end early for them";
-        assert_eq!(fake.said, [before, "Waiting for test"]);
+        assert_eq!(fake.said.len(), 3);
+        assert_eq!(fake.said[2], "Waiting for test");
         // Without a push, it is started again with what it printed, and the bot was just finished.
         let found = || reviewed(9, &["test"], &[], &[("bot", 180), ("late", 535)]);
         let (fake, _) = run(false, 60, vec![(0, found)]);
@@ -633,7 +745,7 @@ mod tests {
         let run = |answers| run_from(&start, Until::Finished, 60, 0, answers);
         let (fake, ended) = run(vec![(0, found)]);
         assert!(ended.unwrap().waiting_for.is_some());
-        assert!(fake.said[0].starts_with("Findings from before --since that"));
+        assert_eq!(fake.said, ["Waiting for test"]);
         // The bot answers in one of the threads.
         let answers: Vec<Answer> = vec![
             (0, found),
@@ -742,7 +854,7 @@ mod tests {
             1,
             vec![
                 (0, || read("a", &[])),
-                (2, || Err(err!("down"))),
+                (2, || Err(err!("down").code("temporary"))),
                 (10, || read("b", &[])),
             ],
         );
@@ -788,7 +900,7 @@ mod tests {
         assert_eq!(ended.unwrap().waiting_for, Some(vec!["test".into()]));
         assert_eq!(fake.waited, 40);
         // Reads that fail or are someone else's don't hide what is known.
-        let down = || Err(err!("down"));
+        let down = || Err(err!("down").code("temporary"));
         let busy = || Ok(Asked::Busy);
         let answers: Vec<Answer> = vec![(0, || read("a", &["test"])), (15, down), (30, busy)];
         let (fake, ended) = run(false, 40, answers);
@@ -882,7 +994,7 @@ mod tests {
         let error = |answers| run(false, 60, answers).1.err().unwrap().to_string();
         assert!(error(vec![(0, other)]).contains("another one"));
         // Once the commit was there, it isn't about that anymore, also if reads fail later.
-        let down = || Err(err!("down"));
+        let down = || Err(err!("down").code("temporary"));
         let answers: Vec<Answer> = vec![(0, other), (15, || read("a", &["test"])), (30, down)];
         let ended = run(false, 60, answers).1.unwrap();
         assert_eq!(ended.waiting_for, Some(vec!["test".into()]));
@@ -893,8 +1005,43 @@ mod tests {
     }
 
     #[test]
+    fn a_push_shows_open_findings_but_still_fails() {
+        let pending = || reviewed(1, &["bot"], &["bot"], &[("pending", 20)]);
+        let pushed = || Ok(Asked::OtherCommit("changed".into()));
+        let latest = || reviewed(2, &["test"], &[], &[("late", -60)]);
+        let (fake, ended) = run(
+            false,
+            600,
+            vec![(0, pending), (15, pushed), (u64::MAX, latest)],
+        );
+        assert_eq!(ended.err().unwrap().to_string(), "changed");
+        assert_eq!(fake.waited, 15);
+        let said = fake.said.join("\n");
+        assert!(said.contains("https://example.com/late") && !said.contains("/pending"));
+        let (fake, ended) = run(false, 600, vec![(0, pending), (15, pushed)]);
+        assert!(ended.is_err());
+        let said = fake.said.join("\n");
+        assert!(said.contains("Older results") && said.contains("https://example.com/pending"));
+    }
+
+    #[test]
+    fn late_older_findings_end_once() {
+        let empty = || reviewed(1, &["test"], &[], &[]);
+        let late = || reviewed(2, &["test"], &[], &[("late", -60)]);
+        let (fake, ended) = run(false, 600, vec![(0, empty), (30, late)]);
+        assert_eq!(fake.waited, 30);
+        let pull = ended.unwrap().pull;
+        assert!(fake.said[1].contains("Older result"));
+        let (_, shown) = fake.said.last().unwrap().split_once(" --shown ").unwrap();
+        let start = Start::new(Some(pull.read_at), Some(shown));
+        let (fake, ended) = run_from(&start, Until::Finished, 60, 0, vec![(0, late)]);
+        assert!(ended.unwrap().waiting_for.is_some());
+        assert_eq!(fake.said, ["Waiting for test"]);
+    }
+
+    #[test]
     fn a_failure_can_pass() {
-        let down = || Err(err!("down"));
+        let down = || Err(err!("down").code("temporary"));
         let (fake, ended) = run(
             false,
             6000,
@@ -909,8 +1056,13 @@ mod tests {
         let (fake, ended) = run(false, 6000, vec![(0, || read("a", &["test"])), (15, down)]);
         assert!(ended.is_err());
         assert_eq!(fake.waited, 615);
-        // The first one is about the request or the setup.
+        let (fake, ended) = run(false, 600, vec![(0, down), (30, || read("a", &[]))]);
+        assert!(ended.is_ok());
+        assert_eq!(fake.waited, 30);
         let (fake, ended) = run(false, 6000, vec![(0, down)]);
+        assert!(ended.is_err());
+        assert_eq!(fake.waited, 120);
+        let (fake, ended) = run(false, 600, vec![(0, || bail!("private"))]);
         assert!(ended.is_err());
         assert_eq!(fake.waited, 0);
     }

@@ -35,12 +35,19 @@ impl Display for Reason {
     }
 }
 
+// Older CLIs saved only recent IDs. Only a complete set makes absence meaningful.
+const SNAPSHOT: &str = "v1";
+
+fn tracked(need: &Need) -> bool {
+    matches!(need.what, NeedKind::Check | NeedKind::Findings)
+}
+
 /// What whoever starts this knows already.
 #[derive(Debug, Default)]
 pub struct Start {
     /// Everything that is older. Without it, everything that is there at the start.
     pub since: Option<Timestamp>,
-    /// The [`id`]s of what isn't older, but was shown.
+    /// The IDs that the last answer included.
     pub shown: Vec<String>,
 }
 
@@ -57,7 +64,18 @@ impl Start {
 
     /// Whether this was known, if everything before `since` was.
     pub fn knows(&self, need: &Need, since: Timestamp) -> bool {
-        is_older(need, since) || self.shown.contains(&id(need))
+        self.reported(need) || (is_older(need, since) && !(tracked(need) && self.snapshot()))
+    }
+
+    pub fn reported(&self, need: &Need) -> bool {
+        let key = id(need);
+        self.shown
+            .iter()
+            .any(|shown| key == *shown || key.strip_prefix("c-") == Some(shown))
+    }
+
+    fn snapshot(&self) -> bool {
+        self.shown.iter().any(|id| id == SNAPSHOT)
     }
 }
 
@@ -70,24 +88,32 @@ pub struct Again {
 
 impl Again {
     /// `open` are IDs that GitHub says nothing about at the moment.
-    pub fn new(known: &[Need], open: &[String], pull: &PullCopy) -> Self {
+    pub fn new(known: &[Need], open: &[String], pull: &PullCopy, except: &[String]) -> Self {
         let since = pull.read_at;
-        let is_new = |need: &&Need| !is_older(need, since);
-        Self {
-            since,
-            shown: (known.iter().filter(is_new).map(id))
-                .chain(open.iter().cloned())
-                // It was finished while guichet read.
-                .chain(
-                    (reviews(pull, &[]).iter()).filter_map(|(app, review)| match review {
-                        Review::Finished(check) if check.ended_at > Some(since) => {
-                            Some(review_id(app, check))
-                        }
-                        _ => None,
-                    }),
-                )
-                .collect(),
+        let mut shown = vec![SNAPSHOT.to_string()];
+        shown.extend(
+            known
+                .iter()
+                .filter(|need| tracked(need) || !is_older(need, since))
+                .map(id),
+        );
+        shown.extend(open.iter().cloned());
+        for (app, review) in reviews(pull, except) {
+            match review {
+                Review::Missing(check, _) => shown.push(missing_id(pull, app, check)),
+                Review::Finished(check) if check.ended_at > Some(since) => {
+                    shown.push(review_id(app, check))
+                }
+                _ => {}
+            }
         }
+        shown.extend(
+            pull.threads
+                .iter()
+                .filter(|t| t.resolved)
+                .map(|t| resolved_id(&t.id)),
+        );
+        Self { since, shown }
     }
 }
 
@@ -112,13 +138,18 @@ fn id(need: &Need) -> String {
     let mut hash = DefaultHasher::new();
     let what = reason(need).what;
     (what, &need.name, &need.url, need.at).hash(&mut hash);
-    format!("{:016x}", hash.finish())
+    let prefix = if need.what == NeedKind::Conflict {
+        "c-"
+    } else {
+        ""
+    };
+    format!("{prefix}{:016x}", hash.finish())
 }
 
 /// How far the review bots are with the newest commit, by the name of each bot's app.
 enum Review<'a> {
     /// It has ended without a review.
-    Missing(String),
+    Missing(&'a Check, String),
     Running,
     Finished(&'a Check),
 }
@@ -131,13 +162,13 @@ fn reviews<'a>(pull: &'a PullCopy, except: &[String]) -> BTreeMap<&'a str, Revie
             continue;
         };
         let new = match check.missing_review() {
-            Some(missing) => Review::Missing(missing.to_string()),
+            Some(missing) => Review::Missing(check, missing.to_string()),
             None if !check.ended => Review::Running,
             None => Review::Finished(check),
         };
         // With several checks, all of them have to be finished.
         match (reviews.get(app), &new) {
-            (Some(Review::Missing(_)), _) | (Some(Review::Running), Review::Finished(_)) => {}
+            (Some(Review::Missing(..)), _) | (Some(Review::Running), Review::Finished(_)) => {}
             (Some(Review::Finished(old)), Review::Finished(new)) if old.ended_at > new.ended_at => {
             }
             _ => {
@@ -153,6 +184,24 @@ fn review_id(app: &str, check: &Check) -> String {
     let mut hash = DefaultHasher::new();
     ("review", app, &check.name, check.ended_at).hash(&mut hash);
     format!("{:016x}", hash.finish())
+}
+
+fn missing_id(pull: &PullCopy, app: &str, check: &Check) -> String {
+    let mut hash = DefaultHasher::new();
+    (
+        &pull.head,
+        review_id(app, check),
+        &check.unreviewed,
+        &check.url,
+    )
+        .hash(&mut hash);
+    format!("m{:016x}", hash.finish())
+}
+
+fn resolved_id(thread: &str) -> String {
+    let mut hash = DefaultHasher::new();
+    thread.hash(&mut hash);
+    format!("r{:016x}", hash.finish())
 }
 
 pub struct Watched {
@@ -183,6 +232,7 @@ pub fn watch(
         /// The bots whose review isn't missing. A push doesn't change that, because the next review
         /// usually comes by itself. But it is missing once the bot couldn't finish it.
         reviewed: BTreeSet<String>,
+        missing_ids: Vec<String>,
         pull: Box<PullCopy>,
     }
     let since = start.since;
@@ -205,7 +255,7 @@ pub fn watch(
                 bail!("the time is over, and {why}");
             };
             return Ok(Watched {
-                again: Again::new(&known, &open, &pull),
+                again: Again::new(&known, &open, &pull, except),
                 pull,
                 why: Vec::new(),
                 since: since.unwrap_or(first),
@@ -237,7 +287,13 @@ pub fn watch(
                 let new: Vec<_> = needs.iter().filter(|need| !is_known(need)).collect();
                 let open: Vec<String> = match &seen {
                     _ if pull.mergeable != "UNKNOWN" => Vec::new(),
-                    None => start.shown.clone(),
+                    None if start.snapshot() => start
+                        .shown
+                        .iter()
+                        .filter(|id| id.starts_with("c-"))
+                        .cloned()
+                        .collect(),
+                    None => start.shown.iter().map(|key| format!("c-{key}")).collect(),
                     Some(seen) => {
                         let known = seen.known.iter();
                         let conflicts = known.filter(|need| need.what == NeedKind::Conflict);
@@ -250,11 +306,31 @@ pub fn watch(
                 };
                 let mut came = Vec::new();
                 let mut missing = Vec::new();
+                let mut missing_ids = Vec::new();
                 for (app, review) in reviews(&pull, except) {
                     match review {
-                        Review::Missing(why) => {
+                        Review::Missing(check, why) => {
+                            let key = missing_id(&pull, app, check);
+                            let changed = match &seen {
+                                Some(last) => !last.missing_ids.contains(&key),
+                                None => {
+                                    since.is_some_and(|since| {
+                                        start.snapshot() || check.ended_at > Some(since)
+                                    }) && !start.shown.contains(&key)
+                                }
+                            };
+                            if changed {
+                                came.push(Reason {
+                                    what: "missing_review",
+                                    text: why.clone(),
+                                    url: check.url.clone(),
+                                });
+                            }
+                            if !start.shown.contains(&key) {
+                                missing.push(why);
+                            }
+                            missing_ids.push(key);
                             reviewed.remove(app);
-                            missing.push(why);
                         }
                         Review::Running if !reviewed.contains(app) => {
                             missing.push(format!("{app} is still reviewing"));
@@ -279,23 +355,45 @@ pub fn watch(
                         }
                     }
                 }
+                let mut oldest = new.iter().filter_map(|need| need.at).min();
+                for thread in pull.threads.iter().filter(|t| !t.resolved) {
+                    let reopened = match &seen {
+                        Some(last) => last
+                            .pull
+                            .threads
+                            .iter()
+                            .any(|t| t.resolved && t.id == thread.id),
+                        None => start.shown.contains(&resolved_id(&thread.id)),
+                    };
+                    if reopened && let Some(post) = thread.posts.first() {
+                        oldest = Some(oldest.map_or(post.at, |at| at.min(post.at)));
+                        came.push(Reason {
+                            what: "reopened",
+                            text: format!("A thread on {} reopened", thread.path),
+                            url: Some(post.url.clone()),
+                        });
+                    }
+                }
                 if !pull.is_open() || !new.is_empty() || !came.is_empty() {
-                    let oldest = new.iter().filter_map(|need| need.at).min();
                     let since = since.unwrap_or(first);
                     return Ok(Watched {
                         why: over(&pull)
                             .into_iter()
-                            .chain(new.into_iter().map(reason))
+                            .chain(new.into_iter().map(|need| dated_reason(need, since)))
                             .chain(came)
                             .collect(),
-                        again: Again::new(&needs, &open, &pull),
+                        again: Again::new(&needs, &open, &pull, except),
                         since: oldest.map_or(since, |oldest| oldest.min(since)),
                         pull,
                         is_old: false,
                     });
                 }
                 if seen.is_none() {
-                    let known: Vec<_> = needs.iter().map(|need| reason(need).text).collect();
+                    let known: Vec<_> = needs
+                        .iter()
+                        .filter(|need| !start.reported(need))
+                        .map(|need| reason(need).text)
+                        .collect();
                     let known = match known.is_empty() {
                         true => String::new(),
                         false => format!(". Known already: {}", list(&known)),
@@ -312,6 +410,7 @@ pub fn watch(
                     known: needs,
                     open,
                     reviewed,
+                    missing_ids,
                     pull,
                 });
             }
@@ -322,6 +421,7 @@ pub fn watch(
             }
             Ok(Asked::OtherCommit(why)) => {
                 if world.waited() >= PUSH_SHOWS {
+                    crate::wait::after_push(world, timeout, start, except, &[], None);
                     bail!("{why}");
                 }
                 failing_since = None;
@@ -329,6 +429,7 @@ pub fn watch(
             }
             // It had no more time, so that says nothing about guichet.
             Err(_) if world.waited() >= timeout => continue,
+            Err(err) if !crate::client::temporary(&err) => return Err(err),
             Err(err) => {
                 let is_first = failing_since.is_none();
                 let now = world.waited();
@@ -339,8 +440,8 @@ pub fn watch(
                     None => PUSH_SHOWS,
                 };
                 if failing >= longest {
-                    let again =
-                        (seen.as_ref()).map(|seen| Again::new(&seen.known, &seen.open, &seen.pull));
+                    let again = (seen.as_ref())
+                        .map(|seen| Again::new(&seen.known, &seen.open, &seen.pull, except));
                     let again = again.map(|again| format!(". Start it again with {again}"));
                     let again = again.unwrap_or_default();
                     return Err(err)
@@ -370,6 +471,16 @@ fn over(pull: &PullCopy) -> Option<Reason> {
         text: text.into(),
         url: None,
     })
+}
+
+pub fn dated_reason(need: &Need, since: Timestamp) -> Reason {
+    let mut why = reason(need);
+    if tracked(need)
+        && let Some(at) = need.at.filter(|at| *at < since)
+    {
+        why.text = format!("Older result ({at}) — {}", why.text);
+    }
+    why
 }
 
 pub fn reason(need: &Need) -> Reason {
@@ -497,7 +608,7 @@ mod tests {
     }
 
     fn down(second: u64) -> Answer {
-        (second, Box::new(|| Err(err!("down"))))
+        (second, Box::new(|| Err(err!("down").code("temporary"))))
     }
 
     fn run_since(since: Option<i64>, answers: Vec<Answer>) -> (Fake, Result<Watched>) {
@@ -619,7 +730,7 @@ mod tests {
         assert_eq!(
             text(&why, Some(&again)),
             format!(
-                "{ended}Once you have handled it, start this again with --since 2027-01-15T08:00:00Z\n\n"
+                "{ended}Once you have handled it, start this again with --since 2027-01-15T08:00:00Z --shown v1\n\n"
             )
         );
     }
@@ -634,7 +745,7 @@ mod tests {
         ];
         let (_, watched) = run_since(None, vec![open(0, &[]), open(60, &handled)]);
         let again = watched.unwrap().again;
-        assert_eq!((again.since, again.shown.len()), (at(0), 2));
+        assert_eq!((again.since, again.shown.len()), (at(0), 4));
         let run = |needs: &[Need]| {
             let start = Start {
                 since: Some(again.since),
@@ -685,7 +796,10 @@ mod tests {
         let answers = vec![read(0, "OPEN", "UNKNOWN", &[])];
         let (_, watched) = run_from(&Start::new(Some(at(0)), None), answers);
         let again = watched.unwrap().again;
-        assert_eq!(again.to_string(), format!("--since {}", again.since));
+        assert_eq!(
+            again.to_string(),
+            format!("--since {} --shown v1", again.since)
+        );
         let start = Start::new(None, Some("0a,0b"));
         assert_eq!(start.shown, ["0a", "0b"]);
     }
@@ -717,7 +831,7 @@ mod tests {
         assert!(watched.is_ok() && fake.any_commit);
         let (fake, watched) = run_since(None, vec![other()]);
         assert_eq!(watched.err().unwrap().to_string(), "another");
-        assert!(fake.waited == 120 && !fake.any_commit);
+        assert!(fake.waited == 120 && fake.any_commit);
         let busy = (0, Box::new(|| Ok(Asked::Busy)) as _);
         assert_eq!(run(vec![busy, open(4, &[])]).0, OVER);
     }
@@ -788,7 +902,13 @@ mod tests {
             review(120, &[("Review", Some(110), LIMIT)]),
             finished(180),
         ];
-        assert_eq!(run(answers), (180, came()));
+        assert_eq!(
+            run(answers),
+            (
+                120,
+                vec!["reviewer didn't finish: Review rate limited".into()]
+            )
+        );
         // All checks of a bot have to be finished.
         let half = [("Review", Some(50), None), ("More", None, None)];
         let both = [("Review", Some(50), None), ("More", Some(170), None)];
@@ -813,10 +933,106 @@ mod tests {
         // But the bot couldn't finish the one after the push.
         let limited = review(120, &[("Review", Some(110), LIMIT)]);
         let answers = vec![finished(0, -100), limited, running(180), finished(240, 230)];
-        assert_eq!(run(answers).0, 240);
+        assert_eq!(run(answers).0, 120);
         // One that is left out doesn't count.
         let gate = |second, ended, why| review(second, &[("gate", Some(ended), why)]);
         assert_eq!(run(vec![gate(0, -100, LIMIT), gate(60, 50, None)]).0, OVER);
+    }
+
+    #[test]
+    fn a_new_pause_ends_once_even_after_a_restart() {
+        let paused = || review(0, &[("Review", Some(-100), Some("Paused"))]);
+        let (_, watched) = run_since(
+            None,
+            vec![
+                open(0, &[]),
+                review(60, &[("Review", Some(-100), Some("Paused"))]),
+            ],
+        );
+        let watched = watched.unwrap();
+        assert_eq!(watched.why[0].what, "missing_review");
+        let start = Start::new(
+            Some(watched.again.since),
+            Some(&watched.again.shown.join(",")),
+        );
+        let (fake, watched) = run_from(
+            &start,
+            vec![paused(), review(60, &[("Review", Some(50), None)])],
+        );
+        assert_eq!(fake.waited, 60);
+        assert_eq!(watched.unwrap().why[0].what, "review");
+        assert_eq!(run_since(Some(-120), vec![paused()]).0.waited, 0);
+        assert_eq!(run_since(Some(-90), vec![paused()]).0.waited, OVER);
+    }
+
+    #[test]
+    fn late_findings_and_failures_survive_restarts() {
+        let (_, watched) = run_since(
+            None,
+            vec![open(0, &[]), open(60, &[need(Person, "ann", -40)])],
+        );
+        let again = watched.unwrap().again;
+        let start = Start::new(Some(again.since), Some(&again.shown.join(",")));
+        let late = [need(Findings, "bot", -100), need(Check, "test", -90)];
+        let (_, watched) = run_from(&start, vec![open(0, &late)]);
+        let watched = watched.unwrap();
+        assert_eq!(watched.since, at(-100));
+        assert_eq!(watched.why.len(), 2);
+        assert!(
+            watched
+                .why
+                .iter()
+                .all(|why| why.text.starts_with("Older result"))
+        );
+        let start = Start::new(
+            Some(watched.again.since),
+            Some(&watched.again.shown.join(",")),
+        );
+        assert_eq!(run_from(&start, vec![open(0, &late)]).0.waited, OVER);
+    }
+
+    #[test]
+    fn reopened_without_an_edit() {
+        let thread = |second, resolved| -> Answer {
+            (
+                second,
+                Box::new(move || {
+                    let mut pull = pull("OPEN", "MERGEABLE");
+                    pull.threads = serde_json::from_value(
+                        json!([{"id":"one", "resolved":resolved, "outdated":false, "path":"lib.rs",
+                    "posts":[{"at":at(-100),"url":"https://example.com/post","body":"check"}]}]),
+                    )
+                    .unwrap();
+                    Ok(Asked::Read {
+                        pull,
+                        waiting_for: None,
+                        findings: None,
+                        failed: None,
+                        needs: Some(vec![]),
+                    })
+                }),
+            )
+        };
+        let (_, watched) = run_since(None, vec![thread(0, true)]);
+        let again = watched.unwrap().again;
+        let start = Start::new(Some(again.since), Some(&again.shown.join(",")));
+        let (_, watched) = run_from(&start, vec![thread(0, false)]);
+        let watched = watched.unwrap();
+        assert_eq!(watched.why[0].what, "reopened");
+        assert_eq!(watched.since, at(-100));
+        let start = Start::new(
+            Some(watched.again.since),
+            Some(&watched.again.shown.join(",")),
+        );
+        assert_eq!(run_from(&start, vec![thread(0, false)]).0.waited, OVER);
+        assert_eq!(run(vec![thread(0, true), thread(60, false)]).0, 60);
+    }
+
+    #[test]
+    fn permanent_errors_end_watches_immediately() {
+        let (fake, result) = run_since(None, vec![(0, Box::new(|| bail!("private")))]);
+        assert!(result.is_err());
+        assert_eq!(fake.waited, 0);
     }
 
     #[test]
