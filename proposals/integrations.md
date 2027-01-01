@@ -36,9 +36,12 @@ the connection stops delivery and removes its reports from the active lists.
 The owner also chooses which HTTPS origins to allow for links. Approval
 connections start with the endpoint's origin. Build connections start with
 none. For example, allow `https://builds.example.org` to link to the run below.
-If a report's optional `url` is invalid or outside that list, discard the URL
-and show the report with a warning. Allowing links never authorizes sending
-credentials to that origin.
+
+Discard a malformed, non-HTTPS or credential-bearing `url` and flag the report.
+Keep a valid optional URL with its report. Check its exact origin on each read.
+If blocked, omit the URL from both page and CLI and show a warning. Adding or
+removing an origin takes effect on the next read, even for a finished build.
+No retry is needed. guichet never fetches a report link or sends it credentials.
 
 Use HTTPS and bearer authentication in both directions. Never share GitHub or
 guichet CLI credentials with a provider. Keep secrets out of reports, links and logs.
