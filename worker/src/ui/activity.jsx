@@ -227,14 +227,24 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     setPending(null);
     setMarkError(null);
     s.pending = null;
+    const settleQuery = () => {
+      s.queryLoading = false;
+      if (s.paused || document.hidden) return;
+      if (s.pendingPush) {
+        s.pendingPush = false;
+        s.refresh?.();
+      } else {
+        s.schedule?.();
+      }
+    };
     fetchActivity(search, controller.signal)
       .then(({ ok, data: next }) => {
         if (controller.signal.aborted || myGen !== s.gen) return;
-        s.queryLoading = false;
         const canPreserve = isMarkReload && dataRef.current && !dataRef.current.error && dataSearchRef.current === search;
         if (canPreserve && (!ok || next?.error)) {
           setMarkError({ message: "Marked as read, but could not refresh the list — try again.", staleRefresh: true });
           setLoading(false);
+          settleQuery();
           return;
         }
         dataSearchRef.current = ok && !next?.error ? search : null;
@@ -244,22 +254,20 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
         setLiveStatus(s.paused ? "Updates paused" : isLiveConnected() ? "Live updates" : "Updates every minute");
         s.delay = INTERVAL;
         s.last = Date.now();
-        if (s.pendingPush && !s.paused && !document.hidden) {
-          s.pendingPush = false;
-          s.refresh?.();
-        }
+        settleQuery();
       })
       .catch(() => {
         if (controller.signal.aborted || myGen !== s.gen) return;
-        s.queryLoading = false;
         if (isMarkReload && dataRef.current && !dataRef.current.error && dataSearchRef.current === search) {
           setMarkError({ message: "Marked as read, but could not refresh the list — try again.", staleRefresh: true });
           setLoading(false);
+          settleQuery();
           return;
         }
         dataSearchRef.current = null;
         setData({ view: "activity", filters: requestedFilters, error: "Unable to load activity." });
         setLoading(false);
+        settleQuery();
       });
     return () => {
       controller.abort();
@@ -327,7 +335,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
 
     const nextInterval = () => (s.delay > INTERVAL ? s.delay : isLiveConnected() ? FALLBACK_EVERY : INTERVAL);
 
-    const schedule = (ms) => {
+    const schedule = (ms = nextInterval()) => {
       clearTimeout(s.timer);
       if (!s.paused && !document.hidden) s.timer = setTimeout(refresh, ms);
     };

@@ -153,11 +153,6 @@ function connect() {
       scheduleReconnect(REFRESH_SESSION_DELAY);
       return;
     }
-    // Evicted because too many tabs were connected: stay on polling fallback
-    // until this tab becomes visible again, avoiding reconnect eviction loops.
-    if (event.code === 4002) {
-      return;
-    }
     const table = everOpened ? RECONNECT_DELAYS : INITIAL_RETRY_DELAYS;
     const base = table[Math.min(failures++, table.length - 1)];
     const jitter = Math.floor(Math.random() * Math.min(1_000, base / 4));

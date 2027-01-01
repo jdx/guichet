@@ -51,7 +51,11 @@ const SHIP_EVENTS = new Set([
   "check_suite",
   "status",
   "pull_request_review_thread",
+]);
+const ACTIVITY_SHIP_EVENTS = new Set([
+  "pull_request_review",
   "pull_request_review_comment",
+  "issue_comment",
 ]);
 const ACTIVITY_EVENTS = new Set([
   "issues",
@@ -275,7 +279,7 @@ export default {
               ? ["inbox", "activity"]
               : event.name === "pull_request"
                 ? ["inbox", "activity", "ship"]
-                : event.name === "pull_request_review" || event.name === "issue_comment"
+                : ACTIVITY_SHIP_EVENTS.has(event.name)
                   ? ["activity", "ship"]
                   : ACTIVITY_EVENTS.has(event.name)
                     ? ["activity"]

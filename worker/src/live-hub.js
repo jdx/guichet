@@ -69,19 +69,27 @@ export class LiveHub {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         return new Response("Expected Upgrade: websocket", { status: 426 });
       }
+      const now = Date.now();
       const existing = this.ctx.getWebSockets();
-      if (existing.length >= MAX_SOCKETS) {
-        const ordered = [...existing].sort(
-          (a, b) => (a.deserializeAttachment?.()?.at ?? 0) - (b.deserializeAttachment?.()?.at ?? 0),
-        );
-        for (const ws of ordered.slice(0, existing.length - MAX_SOCKETS + 1)) {
-          safeClose(ws, 4002, "replaced");
+      let active = 0;
+      for (const ws of existing) {
+        const attached = ws.deserializeAttachment?.();
+        if (attached?.at && now - attached.at > MAX_SESSION_MS) {
+          safeClose(ws, 4001, "refresh session");
+        } else {
+          active++;
         }
+      }
+      if (active >= MAX_SOCKETS) {
+        return new Response("Too many live connections", {
+          status: 429,
+          headers: { "retry-after": "60", "cache-control": "no-store" },
+        });
       }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ at: Date.now() });
+      server.serializeAttachment({ at: now });
       return new Response(null, { status: 101, webSocket: client });
     }
 

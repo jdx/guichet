@@ -1386,7 +1386,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`document.querySelector("#sync-status")?.textContent.includes("3 more indexed")`);
 
     // Ship detail refreshes checks immediately when a ship push arrives.
-    world.diff = () => Response.json({ files: [], more: false });
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [], more: false });
     world.statusReads = 0;
     let checkPass = 0;
     world.checks = () => {

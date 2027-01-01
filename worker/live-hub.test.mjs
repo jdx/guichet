@@ -73,8 +73,20 @@ test("LiveHub broadcasts valid topics, filters noise, recycles expired sessions 
   assert.deepEqual(expired.closed, { code: 4001, reason: "refresh session" });
 });
 
-test("LiveHub evicts the oldest socket with close code 4002 when over capacity", async () => {
-  const sockets = Array.from({ length: 64 }, (_, i) => fakeSocket(1_000 + i));
+test("LiveHub rejects new sockets with 429 at capacity without evicting active tabs, after pruning expired ones", async () => {
+  const now = Date.now();
+  const sockets = Array.from({ length: 64 }, () => fakeSocket(now));
+  const hub = new LiveHub({
+    getWebSockets: () => sockets,
+    acceptWebSocket: () => {},
+    setWebSocketAutoResponse: () => {},
+  });
+  const rejected = await hub.fetch(new Request("https://live/connect", { headers: { upgrade: "websocket" } }));
+  assert.equal(rejected.status, 429);
+  assert.equal(sockets[0].closed, null);
+
+  // If one socket is expired, /connect prunes it with 4001 and admits the new tab.
+  sockets[0] = fakeSocket(now - 2 * 60 * 60 * 1000);
   const accepted = [];
   const originalPair = globalThis.WebSocketPair;
   const originalResponse = globalThis.Response;
@@ -84,7 +96,6 @@ test("LiveHub evicts the oldest socket with close code 4002 when over capacity",
       this[1] = fakeSocket();
     }
   };
-  // Node's Response rejects status 101; stub only for this unit test.
   globalThis.Response = class {
     constructor(body, init = {}) {
       this.body = body;
@@ -93,15 +104,15 @@ test("LiveHub evicts the oldest socket with close code 4002 when over capacity",
     }
   };
   try {
-    const hub = new LiveHub({
+    const hubWithSpace = new LiveHub({
       getWebSockets: () => sockets,
       acceptWebSocket: (ws) => accepted.push(ws),
       setWebSocketAutoResponse: () => {},
     });
-    const res = await hub.fetch(new Request("https://live/connect", { headers: { upgrade: "websocket" } }));
+    const res = await hubWithSpace.fetch(new Request("https://live/connect", { headers: { upgrade: "websocket" } }));
     assert.equal(res.status, 101);
     assert.equal(accepted.length, 1);
-    assert.deepEqual(sockets[0].closed, { code: 4002, reason: "replaced" });
+    assert.deepEqual(sockets[0].closed, { code: 4001, reason: "refresh session" });
     assert.equal(sockets[1].closed, null);
   } finally {
     globalThis.WebSocketPair = originalPair;
