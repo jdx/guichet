@@ -627,6 +627,7 @@ test("open work is partitioned once even without a notification", () => {
     assert.equal(page.sure, false);
     assert.equal(page.inventory.complete, false);
     assert.equal(page.inventory.total, 7);
+    assert.match(page.headline, /can.t say if anything needs you · 7 open in public projects/);
     assert.ok(page.doubt.reasons.includes(page.inventory.warning));
   }
 });
