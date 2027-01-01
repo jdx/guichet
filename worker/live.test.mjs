@@ -18,7 +18,9 @@ const skip = !program && !process.env.CI && "there is no Chrome or Chromium; set
 const SPEED = 60;
 const FASTER = `{
   const [wait, now, start] = [setTimeout, Date.now, Date.now()];
-  window.setTimeout = (run, ms) => wait(run, ms / ${SPEED});
+  // Leave the 12-second Undo window at real speed so the browser can
+  // render it and receive a click even under heavy CI load.
+  window.setTimeout = (run, ms) => wait(run, ms === 12000 ? ms : ms / ${SPEED});
   Date.now = () => start + (now() - start) * ${SPEED};
 }`;
 
@@ -44,6 +46,7 @@ async function visit(t, items, size) {
   const currentRow = () =>
     row({
       failures: world.failures,
+      inventory: world.inventory,
       waiting: waiting(world.items, { ignored: world.ignored, unseen: world.unseen, ignored_repositories: world.repositories }),
       work: world.work,
       pulls: pulls({ ready: world.ready, stuck: world.stuck, parked: world.parked, rest: world.rest }),
@@ -694,7 +697,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("filtering, folding, repo pills and selection work across SPA views", async (t) => {
     const world = await visit(t, [
       ...many(11),
-      item(12, { repo: "example/gadget", title: "Gadget issue" }),
+      item(12, { repo: "Example/Gadget", title: "Gadget issue" }),
     ]);
     const { run, until } = world.tab;
     const selectedTitle = 'document.querySelector(".selected a")?.textContent';
@@ -706,10 +709,16 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(selectedTitle), "Example 2");
     world.items = [item(20), ...world.items.map((it) => it.id === 2 ? item(2, { title: "<new>" }) : it)];
     await until(`${selectedTitle} === "<new>"`);
+    world.inventory = { owner: "example", checked: NOW, rows: {
+      "example/gadget#12": { kind: "issue", title: "Gadget issue", linked: [], updated: at(NOW) },
+    } };
+    await until('!!document.getElementById("inventory")');
+    assert.equal(await run(`document.querySelectorAll('.repo-pills button[title="Example/Gadget"]').length`), 0);
     // Repo filter pill narrows to gadget and clears on Escape.
     await run(`document.querySelector('.repo-pills button[title="example/gadget"]').click()`);
     assert.equal(await run('document.querySelectorAll(".wait").length'), 1);
     assert.equal(await run('document.querySelector(".wait a.title").textContent'), "Gadget issue");
+    assert.equal(await run('document.querySelector("#inventory a.title").textContent'), "Gadget issue");
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     assert.equal(await run('document.querySelectorAll(".wait").length'), 6);
     // Text filter reveals folded items and restores fold on clear.
@@ -978,6 +987,53 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`!!document.getElementById("old")`);
   });
 
+  test("inventory supports keyboard selection, filters and moving groups", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const entry = { title: "Quiet work", kind: "issue", linked: [], updated: at(NOW) };
+    world.inventory = { owner: "example", checked: NOW, rows: { "example/widget#7": entry } };
+    await until('!!document.querySelector("#inventory-Unclaimed button")');
+    const key = (key) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"${key}", bubbles:true}))`);
+    await run('document.querySelector("#inventory-Unclaimed button").click()');
+    await until('!!document.querySelector("#inventory-Unclaimed .row")');
+    await key("j");
+    await until('document.activeElement.matches("#inventory-Unclaimed a.title")');
+    entry.reminder = "2099-01-01";
+    await until('document.activeElement.matches("#inventory-Deferred a.title")');
+    await run('document.querySelector("#inventory-Deferred button").click()');
+    await until('!document.querySelector("#inventory .row")');
+    await key("/");
+    await run('document.activeElement.value = "Quiet"; document.activeElement.dispatchEvent(new Event("input", {bubbles:true}))');
+    await until('!!document.querySelector("#inventory-Deferred .row")');
+    await key("Enter");
+    await until('document.activeElement.matches("#inventory-Deferred a.title")');
+    await key("Escape");
+    await until('!document.querySelector("#inventory .row")');
+    assert.equal(await run('document.activeElement.tagName'), 'INPUT');
+    await run('location.hash = "inventory-example/widget%237"');
+    await until('!!document.querySelector("#inventory-Deferred .row.selected")');
+  });
+
+  for (const keyboard of [false, true]) test(`Done preserves inventory focus (${keyboard ? "keyboard fallback" : "focused link"})`, async (t) => {
+    const world = await visit(t, [item(7)]);
+    world.inventory = { owner: "example", checked: NOW, rows: {
+      "example/widget#7": { kind: "issue", title: "Quiet work", linked: [], updated: at(NOW) },
+    } };
+    const { run, until } = world.tab;
+    await until('!!document.querySelector("#inventory-Needs-you button:not(:disabled)")');
+    await run('document.querySelector("#inventory-Needs-you button").click()');
+    await until('!!document.querySelector("#inventory-Needs-you a.title")');
+    world.slow = 50;
+    if (keyboard) {
+      await run('document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"j", bubbles:true}))');
+      await until('document.activeElement.matches("#w7 a.title")');
+      await run('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"d", bubbles:true}))');
+    } else {
+      await run('document.querySelector("#w7 button").click(); document.querySelector("#inventory-Needs-you a.title").focus()');
+    }
+    await until('document.activeElement.matches("#inventory-Unclaimed a.title")');
+  });
+
   test("nothing to do, undo toast, and Settings recovery", async (t) => {
     const world = await visit(t, many(10), {
       script: `{
@@ -988,20 +1044,47 @@ describe("in a browser", { concurrency: true, skip }, () => {
       }`,
     });
     const { run, until } = world.tab;
-    // The accelerated clock leaves only 200 ms to click Undo. Observe the
-    // render inside the tab so a busy test runner cannot miss the button.
+    // Observe the Undo button inside the
+    // browser so a busy runner cannot miss it between DevTools requests.
+    world.slow = 30;
     await run(`{
+      window.undoEvents = [];
+      const record = (event) => {
+        window.undoEvents.push([Math.round(performance.now()), event]);
+        if (window.undoEvents.length > 40) window.undoEvents.shift();
+      };
+      const request = window.fetch;
+      window.fetch = async (...args) => {
+        record("request " + args[0]);
+        const response = await request(...args);
+        record("response " + args[0]);
+        return response;
+      };
+      let toast = false;
       const observer = new MutationObserver(() => {
+        const visible = !!document.querySelector(".toast-undo");
+        if (toast !== visible) record(visible ? "Undo appeared" : "Undo disappeared");
+        toast = visible;
+        if (document.getElementById("w2") || document.getElementById("w3")) return;
         const btn = document.querySelector(".toast-undo");
-        if (!btn || document.getElementById("w2") || document.getElementById("w3")) return;
+        if (!btn) return;
         observer.disconnect();
         window.beforeUndo = document.querySelector("#headline").textContent;
         btn.click();
       });
       observer.observe(document.body, { childList: true, subtree: true });
-      for (const id of [2, 3]) document.querySelector("#w" + id + " button").click();
+      for (const id of [2, 3]) {
+        record("Done " + id);
+        document.querySelector("#w" + id + " button").click();
+      }
     }`);
-    await until("!!window.beforeUndo");
+    try {
+      await until("window.beforeUndo !== undefined");
+    } catch (error) {
+      t.diagnostic(JSON.stringify({ sent: world.sent, events: await run("window.undoEvents") }));
+      throw error;
+    }
+    assert.deepEqual(world.sent.slice(0, 2).map(([id]) => id), [2, 3]);
     assert.equal(await run("window.beforeUndo"), "8 waiting");
     await until(`!!document.getElementById("w3")`);
     assert.equal(await run("window.same"), true);

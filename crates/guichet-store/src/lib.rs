@@ -7,6 +7,7 @@ mod database;
 mod deploys;
 mod events;
 pub mod feed;
+mod inventory;
 mod items;
 mod jobs;
 pub mod provider;
@@ -51,7 +52,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 37] = [
+const MIGRATIONS: [&str; 38] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -88,6 +89,7 @@ const MIGRATIONS: [&str; 37] = [
     include_str!("jobs.sql"),
     include_str!("ownership.sql"),
     include_str!("signals.sql"),
+    include_str!("inventory.sql"),
     include_str!("provider.sql"),
 ];
 
@@ -409,9 +411,10 @@ impl Store {
             .await?;
         let row = results.pop().and_then(|mut rows| rows.pop());
         let mut row = row.wrap_err("the database's answer is incomplete")?;
-        let work = self.in_progress().await?;
-        let work = work.iter().map(|InProgress { item, claim }| {
-            json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since })
+        row.insert("inventory".into(), self.inventory().await?);
+        let work = self.progress_with_activity().await?;
+        let work = work.iter().map(|(InProgress { item, claim }, activity, waiting)| {
+            json!({ "name": item.to_string(), "url": item.url(), "by": claim.by, "since": claim.since, "activity":activity, "waiting":waiting })
         });
         row.insert("work".into(), work.collect());
         if row["has_incidents"] == 1 {

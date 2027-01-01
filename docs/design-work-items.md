@@ -196,6 +196,21 @@ If guichet can't read those of a repository, it counts the notifications from th
 which reports are closed or published, and says why. It never takes an empty answer for "nothing is
 open" without having checked the permission and that the app is installed there.
 
+## Open inventory
+
+The scheduled Worker uses the cached user login as owner and the metadata-only app for two
+public GitHub searches. It reads up to ten pages of 100 results each for issues and pull
+requests, repeating multi-page searches once to compare identities. Each result must belong to that owner and a public, unarchived repository. Labels
+and closing links are hints from the first 20 labels and first 10 closing references per PR.
+Only links within the inventory owner are kept.
+
+The single `inventory` row records the attempt before reading. Only the latest attempt for
+that owner can replace the snapshot. A bad response, duplicate, changing or mismatched count,
+search cap, low rate limit or snapshot above 1.8 MB leaves the previous answer with a warning.
+A missing or 15-minute-old snapshot and disagreements with the public action lists also
+warn readers. Search can lag behind GitHub and cannot prove that a change was indexed.
+The notification proof is independent.
+
 ## The user's pull requests
 
 guichet knows how far along each open pull request of the user is. Drafts don't count.

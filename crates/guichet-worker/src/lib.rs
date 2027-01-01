@@ -10,6 +10,7 @@ pub mod deploys;
 pub mod diff;
 pub mod event;
 pub mod feed;
+pub mod inventory;
 pub mod look;
 mod needs;
 mod over;

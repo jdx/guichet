@@ -237,7 +237,12 @@ function withLink({ approval: { unapproved = [], ...approval }, ...found }, env)
 
 /** What the page and `guichet inbox` are made of. */
 async function lists(env) {
-  const row = JSON.parse(await report(new Host(env), stuckHours(env.STUCK_HOURS).hours));
+  const host = new Host(env);
+  const row = JSON.parse(await report(host, stuckHours(env.STUCK_HOURS).hours));
+  if (!host.hasApp()) {
+    delete row.inventory;
+    row.inventory_unavailable = "Open work is unavailable without a GitHub App.";
+  }
   const { security } = row.waiting;
   if (security.length) row.advisories = await openReports(env, security);
   return row;
