@@ -178,6 +178,14 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
   assert.match(await (await fetch(`${signedIn}/`)).text(), isReady);
+  // The search still lists the old name, but GitHub redirects it already.
+  db.exec("UPDATE pulls SET repo = 'example/old', facts = NULL");
+  github.pages["/repos/example/old/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
+  assert.equal(await send("/hide", "example/old#9"), 303);
+  assert.match(await (await fetch(`${signedIn}/`)).text(), hidden);
+  db.exec("UPDATE pulls SET repo = 'example/quiet'");
+  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  delete github.pages["/repos/example/old/issues/9"];
   delete github.pages["/repos/example/quiet/issues/9"];
   delete github.pages["/repos/example/quiet"];
   // It gets a conflict, which only its reviewers can do something about.
