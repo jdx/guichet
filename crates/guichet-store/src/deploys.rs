@@ -97,7 +97,7 @@ impl Store {
     /// already known to be public from the installation catalog.
     pub async fn release_waiting(
         &self,
-        repos: &[&str],
+        releases: &[(&str, &str)],
         error: Option<&str>,
         now: Timestamp,
     ) -> Result<()> {
@@ -107,17 +107,25 @@ impl Store {
                 error
             )])
             .await?;
-        if !repos.is_empty() {
+        if !releases.is_empty() {
+            let mut repos = std::collections::BTreeMap::new();
+            for &(repo, url) in releases {
+                repos
+                    .entry(repo.to_ascii_lowercase())
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(url);
+            }
             self.db
                 .batch(&[sql!(
-                    "INSERT INTO deploys (repo, seen_at, due_at, repo_id, check_active)
-                 SELECT DISTINCT f.repo, ?2, ?2, f.github_id, 1
-                 FROM json_each(?1) r JOIN feed_repositories f ON f.repo = lower(r.value)
+                    "INSERT INTO deploys (repo, seen_at, due_at, repo_id, check_active, site_signal)
+                 SELECT f.repo, ?2, ?2, f.github_id, 1, r.value
+                 FROM json_each(?1) r JOIN feed_repositories f ON f.repo = r.key
                  WHERE true ON CONFLICT (repo) DO UPDATE SET
                    due_at = min(deploys.due_at, excluded.due_at),
                    seen_at = max(deploys.seen_at, excluded.seen_at),
-                   check_active = max(deploys.check_active, 1)",
-                    serde_json::to_string(repos)?,
+                   site_signal = excluded.site_signal,
+                   check_active = deploys.check_active + (deploys.site_signal IS NOT excluded.site_signal)",
+                    serde_json::to_string(&repos)?,
                     now.as_second(),
                 )])
                 .await?;
@@ -175,7 +183,7 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET check_active = (?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0),
+                "UPDATE deploys SET site_signal = NULL, check_active = (?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0),
                    repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    seen_at = iif(?2 IS NULL AND ?3 = 0, seen_at, max(seen_at, ?7))
                  WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
@@ -319,7 +327,8 @@ mod tests {
         let old = due(&store, 100).remove(0);
         assert!(!old.check_active);
         let now = at(100) + FORGOTTEN;
-        ready(store.release_waiting(&[repo, "example/unknown"], None, now)).unwrap();
+        ready(store.release_waiting(&[(repo, "one"), ("example/unknown", "two")], None, now))
+            .unwrap();
         ready(store.db.batch(&[forget(now)])).unwrap();
         ready(store.deploys_failed(&old, "late failure", now + SETTLES)).unwrap();
         ready(store.looked_at_deploys(&old, Some(7), &Deployments::default(), now, now + SETTLES))
@@ -329,8 +338,12 @@ mod tests {
         assert_eq!(pending[0].repo, repo);
         assert!(pending[0].check_active);
         assert_eq!(pending[0].due_at, old.due_at);
+        // A different release supersedes an already active look.
+        ready(store.release_waiting(&[(repo, "two")], None, now)).unwrap();
+        ready(store.deploys_failed(&pending[0], "late failure", now + SETTLES)).unwrap();
+        let pending = ready(store.due_deploys(now, 10)).unwrap();
         // A second poll still sees the release. The active look can finish.
-        ready(store.release_waiting(&[repo], None, now)).unwrap();
+        ready(store.release_waiting(&[(repo, "two")], None, now)).unwrap();
         ready(store.looked_at_deploys(
             &pending[0],
             Some(7),

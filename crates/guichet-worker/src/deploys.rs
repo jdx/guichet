@@ -350,8 +350,15 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         // The preview confirmation service only accepts runs younger than 12 hours.
         // A scheduled preview can still be waiting on GitHub long after that.
         if pending.environment.name == "release-preview"
-            && run.path.as_deref().and_then(|p| p.split('@').next())
-                == Some(".github/workflows/release-preview.yml")
+            && run.path.as_deref().is_some_and(|path| {
+                let path = path.split_once('@').map_or(path, |(file, _)| file);
+                const PREVIEW: &str = ".github/workflows/release-preview.yml";
+                path == PREVIEW
+                    || path
+                        .strip_suffix(PREVIEW)
+                        .and_then(|prefix| prefix.strip_suffix('/'))
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(self.repo))
+            })
             && run
                 .created_at
                 .is_some_and(|at| self.now.duration_since(at) >= SignedDuration::from_hours(12))
@@ -532,7 +539,11 @@ pub async fn run(
     let mut error = None;
     if let Some(address) = site.site.address() {
         match site.releases(&address).await {
-            Ok(releases) => repos.extend(releases.iter().map(|r| r.repository.as_str())),
+            Ok(releases) => repos.extend(
+                releases
+                    .iter()
+                    .map(|r| (r.repository.as_str(), r.url.as_str())),
+            ),
             Err(why) => error = Some(why.as_str()),
         }
     }
@@ -562,7 +573,11 @@ pub async fn run(
             Ok(mut listed) => {
                 let mut incomplete = listed.total_count > listed.workflow_runs.len();
                 let mut problem = None;
-                if at.check_active || repos.iter().any(|repo| repo.eq_ignore_ascii_case(&at.repo)) {
+                if at.check_active
+                    || repos
+                        .iter()
+                        .any(|(repo, _)| repo.eq_ignore_ascii_case(&at.repo))
+                {
                     match runs(github, &at.repo, "status=in_progress").await {
                         Ok(active) => {
                             incomplete |= active.total_count > active.workflow_runs.len();
@@ -1115,6 +1130,21 @@ pub(crate) mod tests {
         assert_eq!(partial.failed.len(), 1);
         assert_eq!(partial.waiting[0].url, "https://releases.example.org/");
         assert!(partial.waiting[0].note.is_some());
+    }
+
+    #[test]
+    fn preview_expiry_matches_only_this_repository() {
+        for (prefix, expected) in [("", 0), ("Me/widget/", 0), ("other/widget/", 1)] {
+            let mut preview = pending(0, json!([]));
+            preview[0]["environment"]["name"] = "release-preview".into();
+            let world = World::new(github(preview));
+            let mut run = workflow_run(1, "abc", "waiting");
+            run["path"] =
+                format!("{prefix}.github/workflows/release-preview.yml@refs/heads/main").into();
+            run["created_at"] = json!(time(-720));
+            world.github.set(WAITING, list(&[run]));
+            assert_eq!(world.look(&Fake::default(), 0).waiting.len(), expected);
+        }
     }
 
     #[test]
