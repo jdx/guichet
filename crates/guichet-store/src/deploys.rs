@@ -238,14 +238,17 @@ impl Store {
         };
         self.db
             .batch(&[sql!(
-                "UPDATE deploys SET site_signal = iif(?4 IS NULL, NULL, site_signal), check_active =
+                concat!("UPDATE deploys SET site_signal = iif(?4 IS NULL, NULL, site_signal), check_active =
                    iif(?4 IS NOT NULL OR ?2 IS NOT NULL OR ?3 > 0, max(1, check_active), 0),
                    repo_id = ?8, waiting = ?2, others = ?3, error = ?4, due_at = ?6,
                    -- Other waiters are always fresh. A partial result may
                    -- carry the previous approval list forward unchanged.
-                   seen_at = iif(?3 > 0 OR (?2 IS NOT NULL AND (?4 IS NULL OR ?2 IS NOT waiting)),
+                   -- A timer alone cannot extend a legacy external pull's grace.
+                   seen_at = iif((?3 > 0 AND (check_active >= 2 OR site_signal IS NOT NULL OR ",
+                   monitored!(),
+                   ")) OR (?2 IS NOT NULL AND (?4 IS NULL OR ?2 IS NOT waiting)),
                                  max(seen_at, ?7), seen_at)
-                 WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9",
+                 WHERE repo = ?1 AND due_at = ?5 AND check_active = ?9"),
                 at.repo,
                 waiting,
                 found.others as i64,
@@ -569,7 +572,14 @@ mod tests {
             "UPDATE deploys SET check_active=1, error='partial', due_at=311"
         )]))
         .unwrap();
-        assert!(due(&store, 311)[0].check_active);
+        let retry = due(&store, 311).remove(0);
+        assert!(retry.check_active);
+        let partial = Deployments {
+            others: 1,
+            error: Some("unread sibling".into()),
+            ..Default::default()
+        };
+        ready(store.looked_at_deploys(&retry, None, &partial, at(311), at(611))).unwrap();
         assert!(due(&store, 650).is_empty());
     }
 
