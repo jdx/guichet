@@ -148,7 +148,8 @@ pub struct IgnoredRepository {
 /// Something that guichet knows only from its notification.
 #[derive(Debug, Serialize)]
 pub struct Unseen {
-    pub id: i64,
+    /// Only a current item can be ignored from this location.
+    pub id: Option<i64>,
     pub repo_id: i64,
     pub name: String,
     pub url: String,
@@ -622,7 +623,10 @@ impl Store {
         let change = if ignore {
             sql!(
                 "INSERT OR IGNORE INTO ignored_repositories (repo_id, repo)
-                  SELECT repo_id, repo FROM subjects WHERE repo_id = ?1 LIMIT 1",
+                  SELECT s.repo_id, s.repo FROM subjects s
+                  LEFT JOIN threads t ON t.subject_id = s.id
+                  LEFT JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
+                  WHERE s.repo_id = ?1 ORDER BY a.id DESC, s.id DESC LIMIT 1",
                 repo_id
             )
         } else {
@@ -674,7 +678,7 @@ impl Store {
         }
         #[derive(Deserialize)]
         struct UnseenRow {
-            id: i64,
+            id: Option<i64>,
             repo_id: i64,
             repo: String,
             #[serde(rename = "type")]
@@ -744,10 +748,10 @@ impl Store {
                     (now - BEHIND).as_second(),
                 ),
                 sql!(concat!(
-                    "SELECT coalesce(i.moved_to, i.id) AS id, s.repo_id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
+                    "SELECT i.id, s.repo_id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
                        a.payload ->> '$.subject.title' AS title, st.error
                      FROM states st JOIN subjects s ON s.id = st.subject_id
-                       JOIN items i ON i.subject_id = s.id
+                       LEFT JOIN items i ON i.subject_id = s.id AND i.moved_to IS NULL
                        LEFT JOIN arrivals a ON a.id = (SELECT max(a.id)
                          FROM threads t JOIN arrivals a ON a.source = t.source AND a.thread_key = t.key
                          WHERE t.subject_id = s.id)
@@ -818,7 +822,7 @@ impl Store {
         let unseen = |row| -> Result<Unseen> {
             let row: UnseenRow = parse(row)?;
             let item = Item {
-                id: row.id,
+                id: row.id.unwrap_or_default(),
                 repo: row.repo,
                 kind: row.kind,
                 number: row.number,
@@ -1256,10 +1260,10 @@ mod tests {
         let due = ready(store.due(at(100), 1)).unwrap().remove(0);
         ready(store.looked(&due, &hidden(), None, at(100))).unwrap();
         let item = &page().unseen[0];
-        ready(store.ignore(item.id, at(101))).unwrap();
+        ready(store.ignore(item.id.unwrap(), at(101))).unwrap();
         assert!(page().unseen.is_empty());
         ready(store.ignore_repository(item.repo_id, true)).unwrap();
-        ready(store.unignore(item.id, at(102))).unwrap();
+        ready(store.unignore(item.id.unwrap(), at(102))).unwrap();
         notify(&store, 2, 200);
         assert_eq!(page().behind, 0);
         let due = ready(store.due(at(200), 2)).unwrap();
@@ -1269,6 +1273,12 @@ mod tests {
         }
         assert_eq!(page().ignored_repositories[0].repo, "example/widget");
         assert!(page().items.is_empty() && page().unseen.is_empty());
+        let check = ready(store.begin_check(Kind::Quick, at(300))).unwrap();
+        let renamed = r#"[{"id":"3","updated_at":"1970-01-01T00:05:00Z","reason":"mention",
+          "subject":{"type":"Issue","url":"https://api.github.com/repos/example/new/issues/3"},
+          "repository":{"id":5,"full_name":"example/new"}}]"#;
+        ready(store.save_page(check, renamed, at(300))).unwrap();
+        assert_eq!(page().ignored_repositories[0].repo, "example/new");
         ready(store.ignore_repository(item.repo_id, false)).unwrap();
         assert_eq!(page().unseen.len(), 1);
         assert_eq!(page().items.len(), 1);

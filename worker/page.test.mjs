@@ -220,6 +220,9 @@ test("inaccessible items can be hidden individually or by repository, except sec
   const unseen = page.slice(page.indexOf('id="unseen"'));
   assert.match(unseen, /action="\/ignore".*name="item" value="4".*>Hide</);
   assert.match(unseen, /action="\/ignore-repository".*name="repo" value="6".*>Ignore repository</);
+  const old = html(row({ waiting: waiting([], { unseen: [{ ...STATES.blind.waiting.unseen[0], id: null }] }) }));
+  assert.doesNotMatch(old, /action="\/ignore"/);
+  assert.match(old, /Something private.*action="\/ignore-repository"/);
   // They come first.
   const normal = html(STATES.normal);
   assert.ok(normal.indexOf('id="reports"') < normal.indexOf('id="w1"'));

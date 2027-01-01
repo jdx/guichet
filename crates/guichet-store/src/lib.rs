@@ -649,6 +649,12 @@ impl Store {
                        AND github_id IN (SELECT repo_id FROM archived)",
                     archives
                 ),
+                sql!(
+                    "UPDATE ignored_repositories AS r SET repo = e.value ->> '$.about.repo'
+                     FROM json_each(?1) e WHERE r.repo_id = e.value ->> '$.about.repo_id'
+                       AND r.repo <> e.value ->> '$.about.repo'",
+                    fields
+                ),
             ])
             .await?;
         Ok(Page {

@@ -619,7 +619,8 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   if (unseen) {
     const rows = links(unseen.rows).map((link, i) => {
       const { id, repo_id, title, name } = unseen.rows[i];
-      return link + `<div class="does">${form("/ignore", "Hide", "item", id, title)}${ignoreRepository(repo_id, name)}</div>`;
+      const hide = id == null ? "" : form("/ignore", "Hide", "item", id, title);
+      return link + `<div class="does">${hide}${ignoreRepository(repo_id, name)}</div>`;
     });
     unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(rows)}`);
   }
