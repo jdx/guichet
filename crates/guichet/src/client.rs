@@ -180,6 +180,7 @@ mod tests {
         let client = |url: &str| {
             Client::new(&Config {
                 url: url.into(),
+                browser_url: None,
                 token: "secret".into(),
                 socket: None,
             })
@@ -215,6 +216,7 @@ mod tests {
         });
         let client = Client::new(&Config {
             url: "https://guichet.example/".into(),
+            browser_url: Some("https://inbox.example".into()),
             token: "not-a-secret".into(),
             socket: Some(socket),
         });
@@ -264,6 +266,7 @@ mod tests {
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         let client = Client::new(&Config {
             url: "https://guichet.example/".into(),
+            browser_url: Some("https://inbox.example".into()),
             token: "not-a-secret".into(),
             socket: Some(socket),
         });

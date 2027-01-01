@@ -91,6 +91,11 @@ personal notification list later by setting `GITHUB_TOKEN`.
    url = "https://guichet.example.workers.dev"
    ```
 
+If you open the page on a [custom domain](page.md#open-it-for-yourself), add
+`browser_url = "https://inbox.example.com"` beside `url`, before any `[proxy]` table.
+Update every CLI that reads this file first. Older versions reject unknown settings.
+All CLI requests still go to `url`.
+
 The second token opens [what is on the page](page.md), which can have titles and names from private
 repositories. guichet refuses to use it if other users of the computer can read it. Set
 `GUICHET_CONFIG_DIR` to keep both files somewhere else.
