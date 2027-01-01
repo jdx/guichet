@@ -8,7 +8,7 @@ export function syncPage({ configured, progress: p, hours, recent }, now = Date.
   const nonce = crypto.randomUUID();
   const page = (content) => respond(200, nonce, whole("Feed sync", nonce, `
     <header class="top"><b>guichet</b><nav aria-label="Work">
-      <a href="/">Inbox</a><a href="/activity">Activity</a><a href="/sync" aria-current="page">Feed sync</a>
+      <a href="/">Inbox</a><a href="/#ship">Ship</a><a href="/#agents">Agents</a><a href="/activity">Activity</a><a href="/sync" aria-current="page">Sync</a>
     </nav></header>
     <div class="sync"><div class="bar"><h1>Feed sync</h1><a class="button" href="/sync">Refresh</a></div>
       <div class="buttons sync-actions"><button id="sync-pause" hidden>Pause</button>

@@ -27,8 +27,6 @@ function match(from, to) {
     if (from.data !== to.data) from.data = to.data;
     return;
   }
-  // The detail pane belongs to the browser. workspace() updates it after matching.
-  if (from.id === "detail") return;
   // Whether something is open is the user's.
   const isTheirs = (name) => name === "open" && from.nodeName === "DETAILS";
   for (const { name } of [...from.attributes]) {
@@ -121,11 +119,10 @@ async function load(path = "/", body) {
 // The same HTML works as one long list without JavaScript. With it, the
 // fragment chooses a view and the subject URL keeps selection across refreshes.
 const get = (id) => document.getElementById(id);
-// A bookmark or explicit choice can be temporarily absent. Keep the visible
-// fallback separately so inserts above it do not change the detail pane.
 let preferred;
-let displayed;
+let pendingFold;
 let choices = [];
+const filterOpened = new WeakSet();
 // Keep the original searchable text only while the server lists a restore
 // action. Requests may fail or overlap, so use the rendered result.
 let restoreText = new Map();
@@ -138,72 +135,10 @@ function rememberRemoved(page) {
   restoreText = next;
 }
 
-function describe(button) {
-  const panel = get("detail");
-  panel.hidden = !button;
-  if (!button) {
-    panel.replaceChildren();
-    delete panel.dataset.key;
-    return;
-  }
-  const row = button.parentElement;
-  const link = row.querySelector("a");
-  const excerpt = row.querySelector(".said")?.textContent;
-  const key = JSON.stringify([excerpt, link.href, link.textContent, button.dataset.status, button.dataset.fields]);
-  if (panel.dataset.key === key) return;
-  panel.dataset.key = key;
-  panel.replaceChildren();
-  const add = (tag, text, parent = panel) => {
-    const element = document.createElement(tag);
-    element.textContent = text;
-    parent.append(element);
-    return element;
-  };
-  add("small", button.dataset.status);
-  const badge = link.querySelector(".check-badge");
-  if (badge) {
-    const title = link.cloneNode(true);
-    title.querySelector(".check-badge").remove();
-    add("h3", title.textContent.trim());
-    add("span", badge.title).className = "meta";
-    const bar = add("progress");
-    bar.max = Number(badge.dataset.total);
-    bar.value = Number(badge.dataset.done);
-    bar.className = badge.classList.contains("failed") ? "failed" : badge.classList.contains("pending") ? "pending" : "passed";
-    bar.setAttribute("aria-label", "Checks finished");
-  } else add("h3", link.textContent);
-  const list = add("dl", "");
-  for (const [label, value] of Object.entries(JSON.parse(button.dataset.fields))) {
-    if (!value) continue;
-    add("dt", label, list);
-    const date = label === "Since" || label === "Updated";
-    add("dd", date ? new Date(value).toLocaleString() : value, list);
-  }
-  if (excerpt) add("p", excerpt);
-  const ship = row.closest("#ship, #rest");
-  const open = add("a", ship ? "View diff and report" : "Open on GitHub ↗");
-  open.href = link.href;
-  open.className = "button main";
-  if (ship) return;
-  const preview = add("div", "");
-  preview.className = "preview";
-  add("small", "Placeholder", preview);
-  if (row.closest("#agents")) {
-    add("p", "Session activity and current task", preview);
-    add("button", "Open session", preview).disabled = true;
-  } else {
-    add("p", "Full conversation history", preview);
-    for (const label of ["Delegate", "Snooze"]) add("button", label, preview).disabled = true;
-  }
-}
-
-function select(button, remember = true) {
+function select(row, remember = true) {
   get("lists").querySelector(".selected")?.classList.remove("selected");
-  button?.parentElement.classList.add("selected");
-  const row = button?.parentElement;
-  displayed = row && { id: row.id, url: row.querySelector("a").href };
-  if (remember) preferred = displayed;
-  describe(button);
+  row?.classList.add("selected");
+  if (remember) preferred = row ? { id: row.id, url: row.querySelector("a")?.href } : undefined;
 }
 
 function fragmentId() {
@@ -213,6 +148,24 @@ function fragmentId() {
   } catch {
     return raw;
   }
+}
+
+function openAncestors(element) {
+  for (let fold = element?.closest("details"); fold; fold = fold.parentElement?.closest("details")) fold.open = true;
+}
+
+function collectChoices() {
+  const lists = get("lists");
+  if (!lists) return [];
+  const visible = [];
+  for (const group of lists.children) {
+    if (group.hidden || group.id === "no-results") continue;
+    for (const row of group.querySelectorAll(".row, li")) {
+      if (row.hidden || row.closest("details:not([open])") || !row.querySelector("a")) continue;
+      visible.push(row);
+    }
+  }
+  return visible;
 }
 
 function workspace(bookmarked = false) {
@@ -225,14 +178,14 @@ function workspace(bookmarked = false) {
   const claims = /^(agents|work|claim-.+)$/.test(fragment);
   const view = shipping ? "ship" : claims ? "agents" : "inbox";
   for (const tab of root().querySelectorAll("nav a")) {
-    if (tab.hash === "#" + view) tab.setAttribute("aria-current", "page");
+    if (tab.pathname === location.pathname && tab.hash === "#" + view) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
   const query = filter.value.trim().toLowerCase();
   const lists = get("lists");
   lists.classList.toggle("filtering", !!query);
   let matches = 0;
-  choices = [];
+  const allRows = [];
   for (const group of lists.children) {
     if (group.id === "no-results") continue;
     const secondary = ["done", "ignored", "unseen", "hidden"].includes(group.id);
@@ -240,37 +193,59 @@ function workspace(bookmarked = false) {
     group.hidden = owner !== view;
     if (group.hidden) continue;
     for (const fold of [group, ...group.querySelectorAll("details")]) {
-      if (fold.matches("details") && (!secondary || query)) fold.open = true;
+      if (!fold.matches("details")) continue;
+      if (fold.id === "work") {
+        fold.open = true;
+      } else if (query) {
+        if (!fold.open) {
+          fold.open = true;
+          filterOpened.add(fold);
+        }
+      } else if (filterOpened.has(fold)) {
+        fold.open = false;
+        filterOpened.delete(fold);
+      }
     }
     for (const row of group.querySelectorAll(".row, li")) {
       const original = query && secondary ? restoreText.get(row.querySelector('input[name="item"], input[name="pull"]')?.value) : undefined;
       row.hidden = !!query && !row.textContent.toLowerCase().includes(query) && !original?.toLowerCase().includes(query);
       if (row.hidden) continue;
       matches++;
-      const button = row.querySelector(".inspect");
-      if (button) choices.push(button);
+      if (row.querySelector("a")) allRows.push(row);
     }
   }
   get("no-results").hidden = !query || matches > 0;
-  if (bookmarked) preferred = /^(pr-|run-|failure-|claim-|w[0-9])/.test(fragment) ? { id: fragment } : undefined;
+  if (bookmarked) {
+    preferred = /^(pr-|run-|failure-|claim-|w[0-9]|report-)/.test(fragment) ? { id: fragment } : undefined;
+    pendingFold = fragment || undefined;
+  }
+  if (pendingFold) {
+    const target = get(pendingFold);
+    if (target) {
+      if (target.matches("details")) target.open = true;
+      pendingFold = undefined;
+    }
+  }
   // A move can replace the local item or change the GitHub link. Refresh
   // both identifiers on a match so subsequent moves keep following it.
-  const find = (subject) => subject && (
-    choices.find((button) => button.parentElement.id === subject.id) ??
-    (subject.url && choices.find((button) => button.parentElement.querySelector("a").href === subject.url))
+  const wanted = preferred && (
+    allRows.find((row) => row.id === preferred.id) ??
+    (preferred.url && allRows.find((row) => row.querySelector("a")?.href === preferred.url))
   );
-  const wanted = find(preferred);
-  select(wanted ?? find(displayed) ?? choices[0], !!wanted || (!preferred && !query));
+  if (wanted) openAncestors(wanted);
+  choices = collectChoices();
+  select(wanted ?? null, !!wanted);
 }
 
 function navigate() {
   if (!get("filter")) return;
   get("filter").value = "";
-  displayed = undefined;
   workspace(true);
   const target = get(fragmentId());
-  if (target && !target.matches("#inbox, #ship, #agents")) target.scrollIntoView();
-  else scrollTo(0, 0);
+  if (target && !target.matches("#inbox, #ship, #agents")) {
+    openAncestors(target);
+    target.scrollIntoView();
+  } else scrollTo(0, 0);
   resume();
 }
 
@@ -279,49 +254,52 @@ document.addEventListener("input", (event) => {
   if (event.target.id === "filter") workspace();
 });
 document.addEventListener("click", (event) => {
+  const summary = event.target.closest("summary");
+  if (summary) filterOpened.delete(summary.parentElement);
   const tab = event.target.closest("nav a, h1 a");
-  if (tab && tab.hash === location.hash) {
+  if (tab && tab.pathname === location.pathname && tab.hash && tab.hash === location.hash) {
     event.preventDefault();
     navigate();
-  }
-  if (event.target.closest("a, form, summary")) return;
-  const button = event.target.closest(".row, li")?.querySelector(".inspect");
-  if (!button) return;
-  if (button.closest("#ship, #rest")) {
-    button.parentElement.querySelector(".title").click();
     return;
   }
-  select(button);
-  if (matchMedia("(max-width: 800px)").matches) get("detail").scrollIntoView();
+  if (event.target.closest("a, button, form, summary")) return;
+  const shipRow = event.target.closest("#ship .row, #rest li, #hidden li");
+  if (shipRow) shipRow.querySelector(".title")?.click();
 });
+document.addEventListener("toggle", (event) => {
+  if (event.target.nodeName === "DETAILS") choices = collectChoices();
+}, true);
 document.addEventListener("keydown", (event) => {
   const filter = get("filter");
   if (!filter || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   if (event.key === "Escape") {
     filter.value = "";
     filter.blur();
+    select(null);
     workspace();
     return;
   }
   if (event.target === filter) {
-    if (event.key === "Enter") get("lists").querySelector(".selected a")?.focus();
+    if (event.key === "Enter") (get("lists").querySelector(".selected a") ?? choices[0]?.querySelector("a"))?.focus();
     return;
   }
   if (event.key === "/") {
     event.preventDefault();
     filter.focus();
   }
+  choices = collectChoices();
   if (!choices.length) return;
-  const current = choices.findIndex((button) => button.parentElement.classList.contains("selected"));
+  const current = choices.findIndex((row) => row.classList.contains("selected"));
   const key = event.key.toLowerCase();
   if (key === "j" || key === "k") {
     event.preventDefault();
-    const next = choices[Math.max(0, Math.min(choices.length - 1, current + (key === "j" ? 1 : -1)))];
+    const index = current < 0 ? 0 : Math.max(0, Math.min(choices.length - 1, current + (key === "j" ? 1 : -1)));
+    const next = choices[index];
     select(next);
-    next.parentElement.querySelector("a").focus({ preventScroll: true });
-    next.parentElement.scrollIntoView({ block: "nearest" });
+    next.querySelector("a")?.focus({ preventScroll: true });
+    next.scrollIntoView({ block: "nearest" });
   } else if (event.key === "Enter" && event.target === document.body) {
-    choices[current]?.parentElement.querySelector("a").click();
+    choices[current]?.querySelector("a")?.click();
   }
 });
 // Module scripts run after parsing. Position the fragment as soon as the

@@ -39,7 +39,7 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], work: [], ignored: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], rest: [], work: [], ignored: [] };
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, async () => ({
@@ -120,7 +120,7 @@ async function visit(t, items, size) {
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
     world.loads++;
-    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden }) }), "UTC", {}, NOW);
+    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored }), work: world.work, pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden, rest: world.rest }) }), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -393,20 +393,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 
-  test("Ship updates the selected check badge and progress without changing the title", async (t) => {
+  test("Ship updates check badges in place without altering the title", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;
     const withChecks = (running, failed) => pull(7, { check_counts: { total: 8, running, failed } });
     world.ready = [withChecks(3, 0)];
     await run('location.hash = "ship"');
-    await until('document.querySelector("#detail progress.pending")?.value === 5');
-    assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example 7");
+    await until('document.querySelector("#ship .check-badge.pending")?.textContent.includes("5/8")');
+    assert.equal(await run('document.querySelector("#ship .title").textContent'), "Example 7");
     world.ready = [withChecks(0, 1)];
-    await until('document.querySelector("#detail progress.failed")?.value === 8');
-    assert.match(await run('document.querySelector("#ship .check-badge").textContent'), /8\/8 · 1 failed/);
+    await until('document.querySelector("#ship .check-badge.failed")?.textContent.includes("8/8 · 1 failed")');
+    assert.equal(await run('document.querySelector("#ship .title").textContent'), "Example 7");
     world.ready = [pull(7)];
-    await until('!document.querySelector("#detail progress")');
-    assert.equal(await run('document.querySelector("#ship .check-badge")'), null);
+    await until('!document.querySelector("#ship .check-badge")');
+    assert.equal(await run('document.querySelector("#ship .title").textContent'), "Example 7");
   });
 
   test("Ship keeps the last counts while another reader refreshes them", async (t) => {
@@ -591,38 +591,43 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.getElementById("pr-example/widget#7")');
   });
 
-  test("filtering and selection follow the subject through a refresh", async (t) => {
+  test("filtering, folding and selection follow the subject through a refresh", async (t) => {
     const world = await visit(t, many(12));
     const { run, until } = world.tab;
-    const title = 'document.querySelector("#detail h3")?.textContent';
+    const selectedTitle = 'document.querySelector(".selected a")?.textContent';
+    assert.equal(await run('document.getElementById("more-waiting").open'), false);
+    assert.equal(await run('document.querySelector(".selected")'), null);
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
+    assert.equal(await run(selectedTitle), "Example 1");
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "J", bubbles: true }))`);
-    assert.equal(await run(title), "Example 2");
-    await run('document.querySelector("#w11 .inspect").click()');
-    world.items = [item(20), ...world.items.map((it) => it.id === 11 ? item(11, { title: "<new>" }) : it)];
-    await until(`${title} === "<new>"`);
-    assert.equal(await run('document.querySelector("#detail new")'), null);
-    world.items = world.items.map((it) => it.id === 11 ? { ...it, id: 31 } : it);
+    assert.equal(await run(selectedTitle), "Example 2");
+    world.items = [item(20), ...world.items.map((it) => it.id === 2 ? item(2, { title: "<new>" }) : it)];
+    await until(`${selectedTitle} === "<new>"`);
+    world.items = world.items.map((it) => it.id === 2 ? { ...it, id: 31 } : it);
     await until('document.querySelector("#w31.selected") !== null');
-    await run(`const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true }))`);
-    assert.equal(await run(title), "Example 12");
-    world.items.unshift(item(120));
+    await run(`{ const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    assert.equal(await run('document.getElementById("more-waiting").open'), true);
+    assert.equal(await run('document.getElementById("w12").hidden'), false);
+    await run(`{ const input = document.getElementById("filter"); input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    assert.equal(await run('document.getElementById("more-waiting").open'), false);
+    assert.equal(await run('document.querySelector("#w31.selected") !== null'), true);
     world.ready = [pull(5)];
     world.work = [{ name: "example/widget#7", url: item(7).url, by: { agent: "helper", session: "abc" }, since: at(NOW) }];
-    await until('!!document.querySelector("#work .inspect")');
-    assert.equal(await run(title), "Example 12");
+    await until('!!document.querySelector("#work li")');
     await run(`document.querySelector('nav a[href="#ship"]').click()`);
-    await until(`${title} === "Example 5"`);
+    await until('!document.getElementById("ship").hidden && !!document.getElementById("pr-example/widget#5")');
     assert.equal(await run('document.getElementById("filter").value'), "");
     await run('location.hash = "agents"');
-    await until(`${title} === "example/widget#7"`);
-    assert.match(await run('document.getElementById("detail").textContent'), /helper.*abc.*Placeholder/);
-    assert.equal(await run('document.querySelector("#detail button").disabled'), true);
+    await until('document.getElementById("work").open && !!document.querySelector("#work li")');
+    assert.match(await run('document.getElementById("work").textContent'), /helper.*abc/);
+    assert.equal(await run('document.getElementById("detail")'), null);
   });
 
   test("Enter follows the selected match and a filtered dismissal keeps Undo", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
-    await run(`document.querySelector("#w2 .inspect").click();
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
       const search = document.getElementById("filter");
       search.focus();
       search.value = "Never answered";
@@ -645,9 +650,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const world = await visit(t, []);
     const { run, until } = world.tab;
     world.failures = [1, 2].map((id) => ({ run: id, name: `Build ${id}`, repo: "example/widget", attempt: 1, updated: NOW }));
-    await until('document.querySelector("#detail h3")?.textContent === "Build 1"');
+    await until('!!document.getElementById("failure-2")');
     await run('location.hash = "failure-2"');
-    await until('document.querySelector("#detail h3")?.textContent === "Build 2"');
+    await until('document.querySelector(".selected")?.id === "failure-2"');
   });
 
   test("a bookmarked pull can arrive after the first load", async (t) => {
@@ -656,7 +661,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('location.hash = "pr-example/widget%237"');
     await until('!document.getElementById("ship").hidden');
     world.ready = [pull(1), pull(7)];
-    await until('document.querySelector("#detail h3")?.textContent === "Example 7"');
+    await until('document.querySelector(".selected")?.id === "pr-example/widget#7"');
   });
 
   test("old list links open the right view and keyboard focus follows an agent claim", async (t) => {
@@ -666,13 +671,12 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.work = [claim(1), claim(2)];
     world.ready = Array.from({ length: 12 }, (_, i) => pull(i + 1));
     await run('location.hash = "more-ready"');
-    await until('document.getElementById("more-ready")?.checkVisibility()');
+    await until('document.getElementById("more-ready")?.open && document.getElementById("more-ready").checkVisibility()');
     await run('location.hash = "s-ready"');
     await until('Math.abs(document.getElementById("s-ready").getBoundingClientRect().top) < 2');
     for (const hash of ["pr-example/widget#7", "pr-example/widget%238"]) {
       await run(`location.hash = "${hash}"`);
       await until(`document.querySelector(".selected")?.id === "${decodeURIComponent(hash)}"`);
-      assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example " + hash.at(-1));
     }
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
       const filterRows = value => {
@@ -681,13 +685,33 @@ describe("in a browser", { concurrency: true, skip }, () => {
         field.dispatchEvent(new Event("input", { bubbles: true }));
       };
       filterRows("no results"); filterRows("")`);
-    assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example 9");
+    assert.equal(await run('document.querySelector(".selected")?.id'), "pr-example/widget#9");
     await run('location.hash = "work"');
     await until('document.querySelector("#work li")?.checkVisibility()');
-    await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
+    await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true })); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
     world.work.unshift(claim(3));
     await until('document.querySelectorAll("#work li").length === 3');
     assert.equal(await run('document.activeElement.textContent'), item(2).name);
+  });
+
+  test("Ship keeps other pull requests collapsed and nav links to Activity and Sync work", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.indexed = 1;
+    world.ready = [pull(1)];
+    world.rest = [pull(2, { state: "settling", why: ["reviewer is still reviewing"] })];
+    await run('location.hash = "ship"');
+    await until('!!document.getElementById("pr-example/widget#1") && !!document.getElementById("rest")');
+    assert.equal(await run('document.getElementById("rest").open'), false);
+    assert.equal(await run('document.querySelector("#rest > summary").checkVisibility()'), true);
+    await run(`{ const input = document.getElementById("filter"); input.value = "Example 2"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    assert.equal(await run('document.getElementById("rest").open'), true);
+    await run(`{ const input = document.getElementById("filter"); input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    assert.equal(await run('document.getElementById("rest").open'), false);
+    await run(`document.querySelector('nav a[href="/activity"]').click()`);
+    await until('location.pathname === "/activity"');
+    await run(`document.querySelector('nav a[href="/sync"]').click()`);
+    await until('location.pathname === "/sync"');
   });
 
   test("an update keeps what is open and where the user is", async (t) => {
@@ -895,16 +919,18 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(`document.activeElement.closest("[id]").id`), "done");
   });
 
-  test("after a tap, focus follows the next row into the expanded list", async (t) => {
+  test("after a tap, focus stays visible when folded and follows when expanded", async (t) => {
     const world = await visit(t, many(10));
     const { run, until } = world.tab;
     world.slow = 200;
     await run(`document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()`);
-    // The enhanced view expands the rest of the list.
     world.items = [item(100), ...world.items];
     await until(`!!document.querySelector("#more-waiting #w7") && !!document.getElementById("w100")`);
-    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w7");
-    assert.equal(await run(`document.getElementById("more-waiting").open`), true);
+    assert.equal(await run(`document.getElementById("more-waiting").open`), false);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w5");
+    await run(`document.getElementById("more-waiting").open = true; document.querySelector("#w7 button").focus(); document.querySelector("#w7 button").click()`);
+    await until(`!document.getElementById("w7")`);
+    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w8");
   });
 
   test("after the last row, the focus is on the line where the tap can be taken back", async (t) => {

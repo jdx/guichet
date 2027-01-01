@@ -176,17 +176,11 @@ function waitingView(item, now) {
 const form = (path, label, field, value, title, more = "") =>
   `<form method="post" action="${path}"><input type="hidden" name="${field}" value="${escape(value)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
 
-// Keep the fields separate so the browser never has to parse a title or a status line.
-function inspect(title, status, fields) {
-  return `<button type="button" class="inspect" aria-label="Details: ${escape(title)}" data-status="${escape(status)}" data-fields="${escape(JSON.stringify(fields))}">›</button>`;
-}
-
-function waitingRow({ id, why, title, url, since, meta, name, by, claim, text, private: hidden }) {
+function waitingRow({ id, why, title, url, since, meta, text, private: hidden }) {
   const said = text ? `<q class="said">${escape(text)}</q>` : hidden ? `<span class="meta">The text is private, so it is only on GitHub.</span>` : "";
   const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
   const does = (path, label, more) => form(path, label, "item", id, title, more);
-  const details = inspect(title, why, { Item: name, From: by, Since: since, Agent: claim?.by.agent, Session: claim?.by.session });
-  return `<div class="row wait" id="w${escape(id)}"><span class="kind">${why}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}</div>${details}</div>`;
+  return `<div class="row wait" id="w${escape(id)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta"><span class="kind">${why}</span> · ${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}</div></div>`;
 }
 
 /** The worst come first. What nobody has rated yet can be bad too, so it comes right after them. */
@@ -198,9 +192,8 @@ function securityView({ repo, state, severity, since, url }, now) {
   return { title: `Security report in ${repo}`, name: repo, url, repo, state, severity, since, why, meta: `${repo} · open for ${lasted(seconds(since), now)}` };
 }
 
-function securityRow({ title, name, url, why, meta, since }) {
-  const details = inspect(title, why, { Repository: name, Since: since });
-  return `<div class="row wait reports" id="report-${escape(url.split("/").pop())}"><span class="kind">${escape(why)}</span><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${details}</div>`;
+function securityRow({ title, url, why, meta }) {
+  return `<div class="row wait reports" id="report-${escape(url.split("/").pop())}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta"><span class="kind">${escape(why)}</span> · ${escape(meta)}</span></div>`;
 }
 
 /** Reports that guichet can't read. GitHub's notification doesn't say which one it is about, or
@@ -220,7 +213,7 @@ function reportsView(security, now) {
 
 function reportsRow({ why, title, repos, meta }) {
   const links = repos.map(({ repo, url, count }) => `<a href="${escape(url)}">${escape(repo)}</a> (${number(count)})`);
-  return `<div class="row wait reports" id="reports"><span class="kind">${why}</span><span class="title">${escape(title)}</span><span class="meta">${links.join(", ")} · ${escape(meta)}</span></div>`;
+  return `<div class="row wait reports" id="reports"><span class="title">${escape(title)}</span><span class="meta"><span class="kind">${why}</span> · ${links.join(", ")} · ${escape(meta)}</span></div>`;
 }
 
 // Keep each status section intact. Order a stack from its base, at the
@@ -250,10 +243,9 @@ function deploymentView({ repo, workflow, environment, commit, pull, since, url,
   return { title: `${workflow} wants to deploy to ${environment}`, name: repo, repo, workflow, environment, commit, pull, since, url, run, note, meta, next: { label: note ? "Look" : "Approve", url } };
 }
 
-function deploymentRow({ title, repo, environment, run, meta, commit, pull, since, note, next }) {
-  const details = inspect(title, "Waits for your approval", { Repository: repo, Pull: pull && `${repo}#${pull.number}`, Commit: commit, Since: since, Note: note });
+function deploymentRow({ title, environment, run, meta, next }) {
   const id = `run-${run.split("/").pop()}-${encodeURIComponent(environment)}`;
-  return `<div class="row" id="${escape(id)}"><a class="title" href="${escape(run)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a>${details}</div>`;
+  return `<div class="row" id="${escape(id)}"><a class="title" href="${escape(run)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a></div>`;
 }
 
 /** The pull requests that have to be approved for this one, with those below it. */
@@ -279,7 +271,7 @@ function readyView(pull, approvals, now) {
 
 export function githubIcon(url, name) {
   const label = "Open " + escape(name) + " on GitHub in a new tab";
-  return `<a class="github" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.4 3.3 1.2a11.6 11.6 0 0 1 5.9 0c2.2-1.6 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1.7.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg></a>`;
+  return `<a class="github" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.4 3.3 1.2a11.6 11.6 0 0 1 5.9 0c2.2-1.6 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1.7.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg></a>`;
 }
 
 function checkBadge(counts) {
@@ -289,23 +281,30 @@ function checkBadge(counts) {
   const state = failed ? "failed" : running ? "pending" : "passed";
   const label = `${done} of ${total} checks finished, ${failed} failed, ${running} pending`;
   const mark = failed ? "×" : running ? "◷" : "✓";
-  return `<span class="check-badge ${state}" role="img" data-done="${done}" data-total="${escape(total)}" aria-label="${escape(label)}" title="${escape(label)}"><b>${mark}</b> ${done}/${escape(total)}${failed ? " · " + escape(failed) + " failed" : ""}</span> `;
+  return `<span class="check-badge ${state}" role="img" data-done="${done}" data-total="${escape(total)}" aria-label="${escape(label)}" title="${escape(label)}"><b>${mark}</b> ${done}/${escape(total)}${failed ? " · " + escape(failed) + " failed" : ""}</span>`;
 }
 
-function shipLinks({ name, title, url, stack, report_current, check_counts }) {
-  const report = report_current == null ? "" : report_current
-    ? '<span class="report-tag">Agent report</span> '
-    : '<span class="report-tag outdated">Outdated report</span> ';
-  const badge = stack ? `<span class="layer">Stack #${escape(stack.number)} · ${escape(stack.position)}/${escape(stack.size)}</span> ` : "";
-  return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${checkBadge(check_counts)}${badge}${report}${escape(title)}</a>` + githubIcon(url, name);
+function shipTags({ stack, report_current }) {
+  const tags = [];
+  if (stack) tags.push(`<span class="layer">Stack #${escape(stack.number)} · ${escape(stack.position)}/${escape(stack.size)}</span>`);
+  if (report_current != null) {
+    tags.push(report_current ? '<span class="report-tag">Agent report</span>' : '<span class="report-tag outdated">Outdated report</span>');
+  }
+  return tags.length ? ` ${tags.join(" ")}` : "";
+}
+
+function shipContent(pull, metaHtml, action) {
+  const { name, title, url, check_counts } = pull;
+  return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${escape(title)}</a>`
+    + `<span class="meta">${metaHtml}${shipTags(pull)}</span>`
+    + `<div class="ship-end">${action}${checkBadge(check_counts)}${githubIcon(url, name)}</div>`;
 }
 
 const hidePull = (name, title) => form("/hide", "Hide", "pull", name, title);
 
 function readyRow(pull) {
-  const { title, name, meta, updated } = pull;
-  const details = inspect(title, "Ready to merge", { Pull: name, Updated: updated });
-  return `<div class="row" id="${pullId(name)}">${shipLinks(pull)}<span class="meta">${escape(meta)}</span>${hidePull(name, title)}${details}</div>`;
+  const { title, name, meta } = pull;
+  return `<div class="row" id="${pullId(name)}">${shipContent(pull, escape(meta), hidePull(name, title))}</div>`;
 }
 
 /** One that isn't ready, or that GitHub merges by itself, with all the reasons. */
@@ -324,8 +323,8 @@ function restText(rest) {
 }
 
 function ciRow(pull) {
-  const { name, title, why, meta, updated } = pull;
-  return `<div class="row" id="${pullId(name)}">${shipLinks(pull)}<span class="meta">${escape(meta)}</span>${hidePull(name, title)}${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
+  const { name, title, meta } = pull;
+  return `<div class="row" id="${pullId(name)}">${shipContent(pull, escape(meta), hidePull(name, title))}</div>`;
 }
 
 function stuckView({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack }, now) {
@@ -333,8 +332,8 @@ function stuckView({ name, url, title, state, why, updated, auto_merge, report_c
 }
 
 function stuckRow(pull) {
-  const { name, title, why, updated } = pull;
-  return `<div class="row" id="${pullId(name)}">${shipLinks(pull)}<span class="meta">${escape(name)} · <span class="bad">${escape(why)}</span></span>${hidePull(name, title)}${inspect(title, "Stuck", { Pull: name, Updated: updated, Reason: why })}</div>`;
+  const { name, title, why } = pull;
+  return `<div class="row" id="${pullId(name)}">${shipContent(pull, `${escape(name)} · <span class="bad">${escape(why)}</span>`, hidePull(name, title))}</div>`;
 }
 
 const pullId = (name) => `pr-${escape(name)}`;
@@ -582,12 +581,11 @@ export function render(row, now, timeZone, nonce, settings = {}) {
     ? `<div class="doubt" id="settings"><b>A setting is wrong</b>${paragraphs(seen.problems)}</div>`
     : "";
 
-  const section = (id, name, body) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}</h2>${body}</section>` : "");
+  const section = (id, name, body, total) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}${total ? `<span class="count">${number(total)}</span>` : ""}</h2>${body}</section>` : "");
   const deploys = listRows("deployments", deployments, deploymentRow);
-  const failed = listRows("failures", failures, ({ runId, url, title, meta, name, attempt }) => {
-    const details = inspect(title, "Failed on main", { Repository: name, Run: String(runId), Attempt: String(attempt) });
-    return `<div class="row" id="failure-${runId}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span>${details}</div>`;
-  });
+  const failed = listRows("failures", failures, ({ runId, url, title, meta }) =>
+    `<div class="row" id="failure-${runId}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span></div>`,
+  );
   const reported = listRows("security", security, securityRow);
   const waits = (waiting.reports ? reportsRow(waiting.reports) : "") + listRows("waiting", waiting, waitingRow);
   const merge = listRows("ready", ready, readyRow);
@@ -597,10 +595,10 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   const links = (rows) =>
     rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
   let unknown = "";
-  const pullLinks = (pull) => shipLinks(pull) + `<span class="meta">${escape(pull.meta)}</span>`;
   const undoable = (id, { text, note, rows }, path, label, field = "item", key = "id") => {
-    const titles = field === "pull" ? rows.map(pullLinks) : links(rows);
-    const items = titles.map((link, i) => link + form(path, label, field, rows[i][key], rows[i].title));
+    const items = field === "pull"
+      ? rows.map((row) => shipContent(row, escape(row.meta), form(path, label, field, row[key], row.title)))
+      : links(rows).map((link, i) => link + form(path, label, field, rows[i][key], rows[i].title));
     return fold(id, text, `<p class="note">${note}</p>${list(items)}`);
   };
   const removed = done ? undoable("done", done, "/undo", "Undo") : "";
@@ -609,35 +607,28 @@ export function render(row, now, timeZone, nonce, settings = {}) {
   let pending = "";
   if (unseen) unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(links(unseen.rows))}`);
   if (rest) {
-    const rows = rest.rows.map((row) => {
-      const { name, title, why, updated, merges_itself } = row;
-      return pullLinks(row) + hidePull(name, title) + inspect(title, merges_itself ? "Merges by itself" : "Not ready", { Pull: name, Updated: updated, Reason: why.join(", ") });
-    });
+    const rows = rest.rows.map((row) => shipContent(row, escape(row.meta), hidePull(row.name, row.title)));
     pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));
   }
-  const agents = work ? fold("work", work.text, list(links(work.rows).map((link, i) => {
-    const { name, by, since } = work.rows[i];
-    return link + inspect(name, "Claimed", { Item: name, Agent: by.agent, Session: by.session, Since: since });
-  }), (i) => `claim-${work.rows[i].name}`), work.open) : `<p class="empty" id="work">Nothing is being worked on.</p>`;
+  const agents = work ? fold("work", work.text, list(links(work.rows), (i) => `claim-${work.rows[i].name}`), work.open) : `<p class="empty" id="work">Nothing is being worked on.</p>`;
   const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
   const checks = fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts));
 
   const old = `<div class="doubt" id="old" role="status" hidden><b>This page is old</b><p>It is from ${escape(seen.time)} and couldn't be updated. What changed after that isn't here.</p><p><a href="/">Load it again</a></p></div>`;
   const linked = headline(seen, (text, id) => `<a href="#${id}">${text}</a>`);
-  const tab = (id, label, total, path) =>
-    `<a href="#${id}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>${label}<span>${number(total)}</span></a>`;
-  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", deployments.count + failures.count + security.count + waiting.count, "M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5")}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0), "M6 6v12 M18 18v-8q0-5-5-5h-2m3-3-3 3 3 3 M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0")}${tab("agents", "Agents", work?.rows.length ?? 0, "M4 7h16v13H4z M12 3v4 M9 12v2m6-2v2 M1 11v5m22-5v5")}</nav>`;
+  const tab = (id, label, total) =>
+    `<a href="#${id}">${label}${total ? `<span>${number(total)}</span>` : ""}</a>`;
+  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", deployments.count + failures.count + security.count + waiting.count)}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0))}${tab("agents", "Agents", work?.rows.length ?? 0)}<a href="/activity">Activity</a><a href="/sync">Sync</a></nav>`;
   const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
-  const inbox = `<div id="inbox">${section("deployments", "Deployments to approve", deploys)}${section("failures", "Failed workflows on main", failed)}${section("security", "Open security reports", reported)}${section("waiting", "Waiting for you", waits) || (deploys || failed || reported ? "" : empty("No visible items waiting for you."))}</div>`;
-  const ship = `<div id="ship">${section("ready", "Ready to merge", merge)}${section("ci", "Only CI is left", running)}${section("stuck", "Stuck", halted)}${pending || quiet || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
-  const claims = `<div id="agents"><h2>Agent claims</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
+  const inbox = `<div id="inbox">${section("deployments", "Deployments to approve", deploys, deployments.count)}${section("failures", "Failed workflows on main", failed, failures.count)}${section("security", "Open security reports", reported, security.count)}${section("waiting", "Waiting for you", waits, waiting.count) || (deploys || failed || reported ? "" : empty("No visible items waiting for you."))}</div>`;
+  const ship = `<div id="ship">${section("ready", "Ready to merge", merge, ready.count)}${section("ci", "Only CI is left", running, ci.count)}${section("stuck", "Stuck", halted, stuck.count)}${pending || quiet || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
+  const claims = `<div id="agents"><h2>Agent claims${work ? `<span class="count">${number(work.rows.length)}</span>` : ""}</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
   return whole(
     seen.headline,
     nonce,
     `<header class="top"><b>guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
-    `<div class="bar"><h1 id="headline">${linked}</h1><div class="links"><a class="button" href="/activity">Repository activity</a><a class="button" href="/sync">Feed sync</a><a class="button" href="/preview/report">View sample report</a></div><input id="filter" type="search" placeholder="Filter this view   /" aria-label="Filter this view"></div>` +
-    `<div class="desk"><div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>` +
-    `<aside id="detail" aria-label="Item details" hidden></aside></div>${checks}` +
+    `<div class="bar"><h1 id="headline">${linked}</h1><input id="filter" type="search" placeholder="Filter   /" aria-label="Filter this view"></div>` +
+    `<div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>${checks}` +
     `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,
   );
 }
