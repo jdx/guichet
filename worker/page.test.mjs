@@ -668,3 +668,24 @@ test("recent agent activity keeps an old claim current and explains the wait", (
   work[0].activity -= 14400;
   assert.match(data(row({ work, inventory })).inventory.groups[0].rows[0].why, /stale claim/);
 });
+
+test("ignored open work stays counted without stale reminders", () => {
+  const old = { title: "Plan", kind: "issue", linked: [], updated: at(NOW - 9 * 86400) };
+  const inventory = { owner: "example", checked: NOW, rows: {
+    "example/widget#1": old,
+    "example/gadget#2": old,
+    "example/gadget#3": { ...old, kind: "pr" },
+  } };
+  const seen = data(row({
+    inventory,
+    waiting: waiting([], {
+      ignored: [item(1, { repo: "Example/Widget" })],
+      ignored_repositories: [{ repo: "Example/Gadget", repo_id: 5 }],
+    }),
+    pulls: pulls({ ready: [pull(3, { repo: "Example/Gadget" })] }),
+  }));
+  assert.equal(seen.inventory.total, 3);
+  assert.deepEqual(seen.inventory.missing, []);
+  assert.deepEqual(seen.inventory.groups[0].rows.map((r) => r.name), ["example/gadget#3"]);
+  assert.deepEqual(seen.inventory.groups[3].rows.map((r) => r.why), ["Ignored", "Repository ignored"]);
+});

@@ -429,7 +429,9 @@ export function view(row, now, timeZone, settings = {}) {
   const isEmpty = !lists.failures.count && !lists.deployments.count && !lists.security.count && !lists.waiting.count && !lists.ready.count && !lists.ci.count && !lists.stuck.count;
   const { facts, overdue } = proof(row, now, time, releases, others);
   if (read) facts.push({ text: `guichet read the security reports of ${count(read, "repository", "repositories")} ${ago(seconds(readAt), now)}. It only looks where a notification about one came from`, bad: false });
-  const open = row.inventory === undefined ? null : inventory(row.inventory, lists.waiting.rows, work, row.pulls, now);
+  const open = row.inventory === undefined ? null : inventory(row.inventory, {
+    replies: lists.waiting.rows, work, states: row.pulls, ignored, ignoredRepositories: ignored_repositories,
+  }, now);
   if (open?.warning) unsure.push(open.warning);
   const sure = !unsure.length;
   const said = { sure, blind: unseen.length + unread.length > 0, ...lists };

@@ -1,6 +1,6 @@
 // One partition of the last complete owner search. The short action lists
 // remain independent, including work outside this owner.
-export function inventory(snapshot, replies, work, states, now) {
+export function inventory(snapshot, { replies, work, states, ignored, ignoredRepositories }, now) {
   const { owner, checked, attempted, failed, rows = {} } = snapshot ?? {};
   const groups = Object.fromEntries(
     ["Needs you", "Unclaimed", "In progress", "Waiting", "Deferred"].map((label) =>
@@ -10,6 +10,8 @@ export function inventory(snapshot, replies, work, states, now) {
   const index = (items) => new Map(items.map((item) => [item.name.toLowerCase(), item]));
   const claims = index(work);
   const waiting = index(replies);
+  const muted = index(ignored);
+  const mutedRepos = new Set(ignoredRepositories.map(({ repo }) => repo.toLowerCase()));
   const status = index([...ready, ...stuck, ...ci, ...rest, ...parked]);
   const readyByName = index(ready);
   const stuckByName = index(stuck);
@@ -44,6 +46,8 @@ export function inventory(snapshot, replies, work, states, now) {
     };
     if (readyByName.has(name)) put("Needs you", "Ready to merge");
     else if (stuckByName.has(name)) put("Needs you", stuckByName.get(name).why.join(", ") || "Stuck");
+    else if (muted.has(name)) put("Waiting", "Ignored");
+    else if (mutedRepos.has(repo)) put("Waiting", "Repository ignored");
     else if (waiting.has(name)) put("Needs you", "Waiting for your reply");
     else if (item.reminder > today) put("Deferred", `Reminder on ${item.reminder} UTC`);
     else if (item.reminder) put("Needs you", `Reminder due ${item.reminder}`);
