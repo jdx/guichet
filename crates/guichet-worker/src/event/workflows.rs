@@ -21,26 +21,46 @@ pub async fn refresh(
     if !github.has_app() {
         return Ok(());
     }
+    let mut remaining = 5;
     for mut due in store.due_workflows(clock()).await? {
         let now = clock();
-        if github.is_quarter_spent(now) {
+        if remaining == 0 || github.is_quarter_spent(now) {
             break;
         }
-        let path = format!(
-            "repos/{}/actions/workflows/{}/runs?branch=main&per_page=100",
-            due.repo, due.workflow
-        );
-        let page = github
-            .get(&path, None)
-            .await
-            .and_then(|res| read::<Runs>(&res));
-        let active = match page {
+        remaining -= 1;
+        let active = match recent(github, &due, &mut remaining, &clock).await {
             Ok(page) => reconcile(store, &mut due, page.workflow_runs).await?,
             Err(_) => false,
         };
         store.checked_workflow(&due, now, active).await?;
     }
     Ok(())
+}
+
+async fn recent(
+    github: &Lookups<impl GitHub>,
+    due: &DueWorkflow,
+    remaining: &mut usize,
+    clock: impl Fn() -> Timestamp,
+) -> Result<Runs> {
+    let path = format!(
+        "repos/{}/actions/workflows/{}/runs?branch=main&per_page=100",
+        due.repo, due.workflow
+    );
+    let mut page: Runs = read(&github.get(&path, None).await?)?;
+    if due.event.is_empty()
+        && !page.workflow_runs.iter().any(|r| r.id == due.run)
+        && *remaining > 0
+        && !github.is_quarter_spent(clock())
+    {
+        *remaining -= 1;
+        let path = format!("repos/{}/actions/runs/{}", due.repo, due.run);
+        let run: WorkflowRun = read(&github.get(&path, None).await?)?;
+        if run.id == due.run {
+            page.workflow_runs.push(run);
+        }
+    }
+    Ok(page)
 }
 
 async fn reconcile(
@@ -196,6 +216,30 @@ mod tests {
         rows.into_iter()
             .map(|r| json!([r["run"], r["attempt"]]))
             .collect()
+    }
+
+    #[test]
+    fn legacy_run_outside_the_page_needs_a_verified_lookup() {
+        let store = failed();
+        let mut due = ready(store.due_workflows(time(0))).unwrap().pop().unwrap();
+        due.event.clear();
+        let pages = Pages::default();
+        pages.set(
+            "repos/example/widget/actions/workflows/5/runs?branch=main&per_page=100",
+            json!({"workflow_runs":[run(105,1,"completed",Some("success"))]}),
+        );
+        pages.set(
+            "repos/example/widget/actions/runs/102",
+            run(2, 1, "completed", Some("failure")),
+        );
+        let github = Lookups::new(Pages::default(), Some(pages), time(0));
+        for budget in [0, 1] {
+            let mut remaining = budget;
+            let page = ready(recent(&github, &due, &mut remaining, || time(0))).unwrap();
+            assert_eq!(remaining, 0);
+            ready(reconcile(&store, &mut due, page.workflow_runs)).unwrap();
+            assert_eq!(visible(&store, 0).is_empty(), budget == 1);
+        }
     }
 
     #[test]
