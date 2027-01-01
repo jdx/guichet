@@ -304,6 +304,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const world = await visit(t, [], { script: "" });
     const { run, until } = world.tab;
     world.report = { markdown: true, overview: "**Change** <script>bad()</script> [x](javascript:alert(1)) ![a](https://example.org/a)\n\n```mermaid\nsequenceDiagram\nA->>B: Hello\n```\n\n```mermaid\nflowchart LR\nA --> B\n```" };
+    const nested = (depth) => Array.from({ length: depth }, (_, i) => "  ".repeat(i) + "- item").join("\n") + "\n\nStill visible";
+    world.report.risks = nested(6);
+    world.report.tests = nested(55);
     const step = { file: "Cargo.lock", side: "new", line: 2, end: 4, symbol: "tag", why: "Keep text", test: "Browser" };
     world.steps = [
       { ...step, annotations: [{ start: 3, end: 4, body: "Read `both` lines" }] },
@@ -316,6 +319,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     });
     await run('location.pathname = "/ship/example/widget/7"');
     await until('document.querySelectorAll(".overview img[src^=blob]").length === 2');
+    assert.equal(await run('document.querySelector(".risks .prose p").textContent'), "Still visible");
+    assert.equal(await run('document.querySelector(".tests > p").textContent'), world.report.tests);
     assert.equal(await run('document.querySelector(".overview strong").textContent'), "Change");
     assert.equal(await run('document.querySelector(".overview script, .overview a[href^=javascript], .overview img[src^=http]")'), null);
     assert.equal(await run('document.querySelector(".diff details").open'), false);

@@ -2,7 +2,7 @@ import MarkdownIt from "markdown-it";
 import { escape, githubIcon, respond, whole } from "./page.js";
 
 // Keep the report's headings below Ship's own navigation and never load remote media.
-const markdown = new MarkdownIt({ html: false, maxNesting: 12 }).disable("image");
+const markdown = new MarkdownIt({ html: false }).disable("image");
 markdown.renderer.rules.heading_open = () => "<h4>";
 markdown.renderer.rules.heading_close = () => "</h4>\n";
 markdown.validateLink = (url) => /^https?:\/\//i.test(url);
@@ -29,9 +29,17 @@ function walkthrough(steps, stale, prose) {
 function account(saved, head, base) {
   if (!saved) return '<p class="note">No agent report yet.</p>';
   const stale = saved.head !== head || saved.base !== base;
-  const prose = (value) => saved.report.markdown
-    ? `<div class="prose">${markdown.render(value)}</div>`
-    : `<p>${escape(value)}</p>`;
+  function prose(value) {
+    if (saved.report.markdown) {
+      const env = {};
+      const tokens = markdown.parse(value, env);
+      // At the nesting limit markdown-it can silently discard later paragraphs.
+      if (tokens.every((token) => token.level < markdown.options.maxNesting - 1)) {
+        return `<div class="prose">${markdown.renderer.render(tokens, markdown.options, env)}</div>`;
+      }
+    }
+    return `<p>${escape(value)}</p>`;
+  }
   const fields = [
     ["overview", "Overview"], ["decision", "Decision needed"], ["behavior", "Behavior changes"],
     ["risks", "Risks and tradeoffs"], ["findings", "Review findings"], ["tests", "Test evidence"], ["rollout", "Rollout and recovery"], ["walkthrough"],
