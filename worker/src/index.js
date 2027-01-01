@@ -17,7 +17,7 @@ import wasm from "../build/guichet_worker_bg.wasm";
 import { api, check, collect, happened, initSync, refresh, report, tapped } from "../build/guichet_worker.js";
 import SYNC_LIVE from "./sync-live.js";
 import { syncPage } from "./sync.js";
-import { activity } from "./activity.js";
+import { activity, preview } from "./activity.js";
 import { advisories, owners } from "./advisories.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
@@ -68,6 +68,18 @@ export default {
     try {
       if (route === "GET /sync" && (await isSignedIn(ctx))) {
         return syncPage(JSON.parse(await api(new Host(env), "/sync", "", settings(env))));
+      }
+      if (route === "POST /activity/preview" && (await isSignedIn(ctx))) {
+        if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
+        const link = await request.text();
+        const match = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(issues|discussions|pull)\/[1-9]\d*$/.exec(link);
+        if (!match) return answer(400, { error: "invalid activity link" });
+        const path = match[1] === "pull" ? "/activity-pr" : "/read";
+        const data = await api(new Host(env), path, JSON.stringify({ link }), settings(env));
+        const copy = JSON.parse(data);
+        if (copy.result === "busy") return answer(202, { busy: true });
+        const post = preview(copy);
+        return post ? answer(200, post) : answer(503, { error: "preview unavailable" });
       }
       if (route === "POST /activity/read" && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });

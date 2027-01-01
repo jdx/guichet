@@ -305,6 +305,15 @@ Filter names and values stay in this browser's local storage, including after
 signing out. Anyone sharing this browser profile can read them. The shortcuts
 work even when local storage is disabled.
 
+Press **j** or **k** to move between titles. With a title focused, press
+**o** to open GitHub, **m** to mark that update read or **p** to preview
+the conversation. **Preview** reads a shared copy on demand. It shows the
+latest visible conversation comment or reply and its author, or the
+opening post on an issue or discussion with no comments. Escape closes it.
+Pull request previews omit reviews and inline threads because the cache
+does not record whether those posts are hidden. Previewing leaves read
+status unchanged. Workflows have no conversation.
+
 Choose **Unread only** to hide updates you have marked read. **Mark read**
 applies to one item and **Mark page read** applies to the displayed results.
 The page and CLI share read status on this Worker. New timestamps show up

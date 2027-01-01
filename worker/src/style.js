@@ -177,8 +177,17 @@ kbd { font: .75rem monospace; border: 1px solid var(--line); padding: .1rem .3re
 .unread-dot { color: var(--act); font-size: .8em; }
 .read-activity button { font-size: .8rem; }
 :not(.activity-actions) > .read-activity { margin-block: .65rem; }
+.activity .activity-preview-button { display: none; font-size: .8rem; }
+.activity-ready .activity .activity-preview-button { display: inline-block; }
+.activity .row:has(.title:focus) { box-shadow: inset .2rem 0 var(--act); background: var(--raised); }
+.activity .row .title:focus { outline-offset: 3px; }
+#activity-preview { background: var(--page); color: var(--ink); border: 1px solid var(--line); border-radius: .8rem; width: min(35rem, 85vw); overflow-wrap: anywhere; }
+#activity-preview::backdrop { background: #0007; }
+#activity-preview form { float: right; margin-left: .7rem; }
+#activity-preview h3 { font-size: .9rem; color: var(--soft); }
+#activity-preview p { white-space: pre-wrap; }
 .activity .row:hover { background: var(--raised); }
-.activity .row .activity-actions { grid-area: 1 / 2 / 3 / 3; display: flex; align-items: center; gap: .6rem; font-variant-numeric: tabular-nums; }
+.activity .row .activity-actions { grid-area: 1 / 2 / 3 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; font-variant-numeric: tabular-nums; }
 .activity .kind { grid-area: auto; font-weight: 600; }
 .activity .closed { color: var(--soft); }
 @media (max-width: 600px) {

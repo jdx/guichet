@@ -533,10 +533,13 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
     assert.equal(await get(url, "/syntax.js", headers), 401);
     assert.equal(await get(url, "/activity", headers), 401);
     assert.equal(await get(url, "/sync", headers), 401);
-    for (const path of ["/merge/plan", "/merge/auto", "/merge/now"]) {
+    for (const path of ["/activity/preview", "/merge/plan", "/merge/auto", "/merge/now"]) {
       assert.equal((await fetch(url + path, { method: "POST", headers, body: "{}" })).status, 401);
     }
   }
+  const preview = (origin, body) => fetch(signedIn + "/activity/preview", { method: "POST", headers: { origin }, body });
+  assert.equal((await preview("https://example.org", "https://github.com/example/app/issues/1")).status, 403);
+  assert.equal((await preview(signedIn, "https://example.org/example/app/issues/1")).status, 400);
   assert.equal(await get(signedIn, "/syntax.js"), 200);
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {

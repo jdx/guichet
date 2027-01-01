@@ -390,6 +390,16 @@ pub async fn api(
                 json(&report)
             }
             "/list" => json(&store.in_progress().await?),
+            "/activity-pr" => json(
+                &copy::answer(
+                    &needed_app(&host)?,
+                    &store,
+                    &request(&body)?,
+                    &settings_in(&env),
+                    clock,
+                )
+                .await?,
+            ),
             "/pr" => {
                 let app = needed_app(&host)?;
                 let settings = settings_in(&env);
