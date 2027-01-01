@@ -933,6 +933,50 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`!document.getElementById("w1") && !document.getElementById("w2")`);
   });
 
+  for (const first of ["refresh", "tap"]) {
+    test(`dismissing a focused row keeps the fold when the ${first} finishes first`, async (t) => {
+      // Hold the first snapshot of each kind until both requests are in flight.
+      const world = await visit(t, many(10), { script: `
+        window.now = 100000;
+        Date.now = () => window.now;
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await original(...args);
+          const key = args[1]?.method === "POST" ? "tap" : "refresh";
+          if (!window[key]) {
+            const snapshot = await response.json();
+            response.json = () => new Promise(resolve => { window[key] = () => resolve(snapshot); });
+          }
+          return response;
+        };
+      ` });
+      const { run, until } = world.tab;
+      const expanded = 'document.querySelector("#more-waiting button").getAttribute("aria-expanded")';
+      const focus = 'document.activeElement.closest(".row")?.id';
+      world.items = [item(100), ...world.items];
+      await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+      await until("!!window.refresh");
+      await run('document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()');
+      await until("!!window.tap");
+      await run(`window.${first}()`);
+      const refreshed = '!document.getElementById("state").disabled';
+      const dismissed = '!!document.querySelector(".toast-undo") && !!document.getElementById("w100")';
+      await until(first === "tap" ? dismissed : refreshed);
+      await run(first === "tap" ? "window.refresh()" : "window.tap()");
+      await until(`${refreshed} && ${dismissed}`);
+      assert.equal(await run(expanded), "false");
+      assert.equal(await run(focus), "w5");
+
+      await run('document.querySelector("#more-waiting button").click()');
+      await until('!!document.getElementById("w7")');
+      assert.equal(await run('!!document.getElementById("w6")'), false);
+      await run('document.querySelector("#w7 button").focus(); document.querySelector("#w7 button").click()');
+      await until('!document.getElementById("w7")');
+      assert.equal(await run(expanded), "true");
+      assert.equal(await run(focus), "w8");
+    });
+  }
+
   test("no update gets in the way of a slow tap", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
