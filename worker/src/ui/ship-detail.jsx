@@ -1,0 +1,860 @@
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { fetchShipDetail } from "./api.js";
+import {
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconChevronsUpDown,
+  IconExternal,
+  IconFileText,
+  IconGitHub,
+  IconGitMerge,
+  IconLayers,
+} from "./icons.jsx";
+
+const CHECK_INTERVAL = 60_000;
+const LOCKFILE = /(?:^|\/)(?:[^/]+\.lock|(?:pnpm|aube)-lock\.yaml|package-lock\.json)$/;
+const num = (n) => Number(n ?? 0).toLocaleString("en");
+
+function Prose({ block }) {
+  if (!block) return null;
+  if (block.html != null) {
+    // HTML is produced server-side by markdown-it with html: false, images disabled, and http(s) link validation.
+    return <div class="prose" dangerouslySetInnerHTML={{ __html: block.html }} />;
+  }
+  return <p>{block.plain}</p>;
+}
+
+function ReportBody({ report, stale }) {
+  const stamp = `Submitted ${report.submitted}${stale ? ` · Base ${report.base.slice(0, 8)} · Head ${report.head.slice(0, 8)}` : ""}`;
+  return (
+    <>
+      <p class="note">{stamp}</p>
+      {report.sections.map((section) => (
+        <section key={section.key} class={section.key}>
+          <h3>{section.label}</h3>
+          <Prose block={section} />
+        </section>
+      ))}
+      {report.walkthrough?.length > 0 && (
+        <section class="tour">
+          <h3>Code tour</h3>
+          <ol>
+            {report.walkthrough.map((step, i) => (
+              <li key={i}>
+                <small>
+                  Step {i + 1} of {report.walkthrough.length}
+                </small>
+                <h3>{step.symbol}</h3>
+                <Prose block={step.why} />
+                <code class="location">
+                  {step.file} · {step.side} line {step.line}
+                  {step.end && step.end !== step.line ? `–${step.end}` : ""}
+                </code>
+                {!stale && (
+                  <div
+                    class="excerpt"
+                    data-file={step.file}
+                    data-line={step.line}
+                    data-side={step.side}
+                    data-end={step.end ?? ""}
+                  >
+                    Excerpt unavailable until the file loads.
+                  </div>
+                )}
+                {step.annotations?.map((note, n) => (
+                  <div key={n} class="tour-note" data-start={note.start} data-end={note.end}>
+                    <button type="button" disabled>
+                      {n + 1} · L{note.start}
+                      {note.start === note.end ? "" : `–${note.end}`}
+                    </button>
+                    <Prose block={note.body} />
+                  </div>
+                ))}
+                <div class="note">
+                  Verification · <Prose block={step.test} />
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+    </>
+  );
+}
+
+export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
+  const name = `${repo}#${number}`;
+  const matchesInitial = initial?.view === "ship-detail" && initial.name === name;
+  const [data, setData] = useState(() => (matchesInitial ? initial : null));
+  const [loading, setLoading] = useState(() => !matchesInitial);
+  const [stale, setStale] = useState(false);
+  const [plan, setPlan] = useState(null);
+  const [mergeMode, setMergeMode] = useState("idle"); // idle | confirm-now | confirm-auto | submitted
+  const [mergeMessage, setMergeMessage] = useState({ text: "", error: false });
+  const [checks, setChecks] = useState({ text: "Reading checks and review threads…", tone: "note", bar: null });
+  const [diffStatus, setDiffStatus] = useState({ text: "Loading changes…", tone: "note", loaded: 0, more: false, retry: false });
+  const [allExpanded, setAllExpanded] = useState(false);
+
+  const reportRef = useRef(null);
+  const patchesRef = useRef(null);
+  const mountedRef = useRef(true);
+  const initialRef = useRef(initial);
+  const staleRef = useRef(false);
+  const submittedRef = useRef(false);
+  const cancelBtnRef = useRef(null);
+  const mergeBtnRef = useRef(null);
+  const diffCtrlRef = useRef({ page: 1, loading: false, load: null, highlighter: null, jobs: Promise.resolve(), excerpts: new WeakMap() });
+
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
+
+  // Reset and fetch PR detail when navigating to another PR.
+  useEffect(() => {
+    staleRef.current = false;
+    submittedRef.current = false;
+    setStale(false);
+    setPlan(null);
+    setMergeMode("idle");
+    setMergeMessage({ text: "", error: false });
+    setChecks({ text: "Reading checks and review threads…", tone: "note", bar: null });
+    setDiffStatus({ text: "Loading changes…", tone: "note", loaded: 0, more: false, retry: false });
+    setAllExpanded(false);
+    if (patchesRef.current) patchesRef.current.replaceChildren();
+    diffCtrlRef.current.page = 1;
+    diffCtrlRef.current.loading = false;
+    diffCtrlRef.current.excerpts = new WeakMap();
+
+    const boot = initialRef.current;
+    if (boot?.view === "ship-detail" && boot.name === name) {
+      initialRef.current = null;
+      setData(boot);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setData(null);
+    fetchShipDetail(repo, number, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setData(next);
+        setLoading(false);
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setData({ view: "ship-detail", name, repo, number, url: `https://github.com/${repo}/pull/${number}`, error: error.message, pull: null, report: null });
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [name, number, repo]);
+
+  const markOutdated = useCallback(() => {
+    if (staleRef.current) return;
+    staleRef.current = true;
+    setStale(true);
+    if (!submittedRef.current) {
+      setMergeMessage({ text: "Reload to review the current revision before merging.", error: false });
+    }
+  }, []);
+
+  const requestMerge = useCallback(
+    async (action, revision) => {
+      if (!data?.pull) throw new Error("Pull request not loaded.");
+      const response = await fetch(`/merge/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          pull: data.name,
+          id: data.pull.node_id,
+          head: data.pull.head,
+          base: data.pull.base,
+          revision,
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(50_000),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Merging is unavailable.");
+      return result;
+    },
+    [data],
+  );
+
+  // Load merge plan whenever PR detail loads.
+  useEffect(() => {
+    if (!data?.pull) return;
+    let cancelled = false;
+    requestMerge("plan")
+      .then((nextPlan) => {
+        if (cancelled || staleRef.current) return;
+        setPlan(nextPlan);
+        if (nextPlan.blocked) {
+          setMergeMessage({ text: nextPlan.blocked, error: false });
+        }
+      })
+      .catch((error) => {
+        if (!cancelled && !staleRef.current) {
+          setMergeMessage({ text: error.message, error: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.pull, requestMerge]);
+
+  // Poll /ship-status while visible, stopping if the head changes.
+  useEffect(() => {
+    if (!data?.pull) return;
+    const pullName = data.name;
+    const expectedHead = data.pull.head;
+    let cancelled = false;
+    let nextRead = 0;
+    let reading = false;
+    let timer;
+    let busyReads = 0;
+    let lastCounts = "";
+
+    const showChecks = async () => {
+      clearTimeout(timer);
+      if (cancelled || staleRef.current || document.hidden || reading) return;
+      const wait = nextRead - Date.now();
+      if (wait > 0) {
+        timer = setTimeout(showChecks, wait);
+        return;
+      }
+      reading = true;
+      let delay = CHECK_INTERVAL;
+      try {
+        const response = await fetch("/ship-status", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(pullName),
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (cancelled || staleRef.current) return;
+        if (result.busy) {
+          if (++busyReads <= 3) delay = 3000;
+          else {
+            setChecks({ text: lastCounts + "Still waiting for updated checks and review threads…", tone: "doubt", bar: null });
+          }
+          return;
+        }
+        if (result.head !== expectedHead) {
+          markOutdated();
+          setChecks({ text: "Checks are for another revision. Reload to check again.", tone: "doubt", bar: null });
+          return;
+        }
+        const { total, failed, running, open } = result;
+        const summary = total
+          ? `${total - running} of ${total} checks finished · ${failed} failed · ${running} pending`
+          : "No checks reported";
+        const text = `${summary} · ${open} open review threads · Read ${new Date(result.read).toLocaleString()}`;
+        lastCounts = `${text} · `;
+        setChecks({
+          text,
+          tone: failed || open ? "doubt" : "note",
+          bar: total ? { max: total, value: total - running, state: failed ? "failed" : running ? "pending" : "passed" } : null,
+        });
+      } catch {
+        if (cancelled) return;
+        lastCounts = "";
+        setChecks({ text: "Checks and review threads unavailable. Check GitHub.", tone: "doubt", bar: null });
+      } finally {
+        reading = false;
+        if (delay === CHECK_INTERVAL) busyReads = 0;
+        nextRead = Date.now() + delay;
+        if (!cancelled && !staleRef.current && !document.hidden) {
+          timer = setTimeout(showChecks, delay);
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", showChecks);
+    addEventListener("pageshow", showChecks);
+    showChecks();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", showChecks);
+      removeEventListener("pageshow", showChecks);
+    };
+  }, [data?.name, data?.pull, markOutdated]);
+
+  // Render Mermaid diagrams in a dedicated Web Worker into safe blob: images.
+  useEffect(() => {
+    if (!data?.report || data.report.stale || stale || !window.Worker || !reportRef.current) return;
+    let cancelled = false;
+    const renderDiagrams = async () => {
+      const blocks = reportRef.current?.querySelectorAll("#current-report .prose pre > code.language-mermaid") ?? [];
+      for (const code of [...blocks].slice(0, 6)) {
+        if (cancelled) return;
+        const source = code.textContent.trim();
+        if (source.length > 4096 || !/^(sequenceDiagram|graph|flowchart)\b/.test(source)) continue;
+        let worker;
+        try {
+          worker = new Worker("/diagram.js");
+        } catch {
+          return;
+        }
+        const svg = await new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(null), 5000);
+          worker.onerror = () => {
+            clearTimeout(timer);
+            resolve(null);
+          };
+          worker.onmessage = ({ data: out }) => {
+            clearTimeout(timer);
+            resolve(out);
+          };
+          worker.postMessage({ source, dark: matchMedia("(prefers-color-scheme: dark)").matches });
+        });
+        worker.terminate();
+        if (cancelled || !svg) continue;
+        const image = new Image();
+        image.alt = "Mermaid diagram. Expand the source below for text.";
+        image.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+        try {
+          await image.decode();
+          if (cancelled) return;
+          const pre = code.parentElement;
+          if (!pre?.parentElement) continue;
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = "Diagram source";
+          details.append(summary);
+          pre.replaceWith(image, details);
+          details.append(pre);
+        } catch {
+          // Invalid image; keep source fence.
+        } finally {
+          URL.revokeObjectURL(image.src);
+        }
+      }
+    };
+    renderDiagrams();
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.report, stale]);
+
+  // Progressive diff loading, tour excerpt extraction, and lazy Web Worker syntax highlighting.
+  useEffect(() => {
+    if (!data?.pull || !patchesRef.current) return;
+    const pullInfo = data.pull;
+    const pullName = data.name;
+    const snapshot = JSON.stringify([pullInfo.head, pullInfo.base, Number(pullInfo.changed_files)]);
+    const filesEl = patchesRef.current;
+    const ctrl = diffCtrlRef.current;
+    let cancelled = false;
+
+    const addEl = (parent, tag, text = "") => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+
+    const tokenize = (file) =>
+      new Promise((resolve) => {
+        ctrl.highlighter ??= new Worker("/syntax.js");
+        const stop = () => {
+          clearTimeout(timer);
+          ctrl.highlighter?.terminate();
+          ctrl.highlighter = null;
+          resolve([]);
+        };
+        const timer = setTimeout(stop, 3000);
+        ctrl.highlighter.onerror = stop;
+        ctrl.highlighter.onmessage = ({ data: ranges }) => {
+          clearTimeout(timer);
+          resolve(ranges);
+        };
+        ctrl.highlighter.postMessage({ filename: file.filename, previous: file.previous_filename, patch: file.patch });
+      });
+
+    const paint = (code, ranges) => {
+      const lines = [...code.children];
+      let line, text, offset, fragment;
+      const finish = () => {
+        if (!line) return;
+        fragment.append(text.slice(offset));
+        for (const copy of ctrl.excerpts.get(line) ?? []) copy.replaceChildren(fragment.cloneNode(true));
+        line.replaceChildren(fragment);
+      };
+      for (const [index, start, end, type] of ranges) {
+        if (line !== lines[index]) {
+          finish();
+          line = lines[index];
+          text = line.textContent;
+          offset = 0;
+          fragment = document.createDocumentFragment();
+        }
+        if (start > offset) fragment.append(text.slice(offset, start));
+        addEl(fragment, "span", text.slice(start, end)).className = "token " + type;
+        offset = end;
+      }
+      finish();
+    };
+
+    const highlight = (file, fold, code) => {
+      if (file.patch.length > 100_000 || !window.Worker) return;
+      const schedule = () => {
+        ctrl.jobs = ctrl.jobs
+          .then(async () => {
+            if (cancelled) return;
+            paint(code, await tokenize(file));
+          })
+          .catch(() => {});
+      };
+      if (fold.open || [...code.children].some((line) => ctrl.excerpts.has(line))) schedule();
+      else fold.addEventListener("toggle", schedule, { once: true });
+    };
+
+    const illustrate = (file, fold, code) => {
+      const steps = [...(reportRef.current?.querySelectorAll("#current-report .excerpt") ?? [])].filter(
+        (step) => step.dataset.file === file.filename,
+      );
+      if (!steps.length) return;
+      for (const step of steps) step.textContent = "No matching patch line available.";
+      if (!code) return;
+      const lines = [...code.children];
+      const positions = [];
+      const anchors = new Map();
+      let hunk, oldLine, newLine;
+      for (const [index, span] of lines.entries()) {
+        const text = span.textContent;
+        const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+        if (header) {
+          hunk = index;
+          oldLine = Number(header[1]);
+          newLine = Number(header[2]);
+          continue;
+        }
+        if (oldLine === undefined) continue;
+        if (text.startsWith("\\ ")) positions[index] = { hunk };
+        if (text.startsWith(" ")) {
+          positions[index] = { hunk, old: oldLine++, new: newLine++ };
+          continue;
+        }
+        const side = text.startsWith("+") ? "new" : text.startsWith("-") ? "old" : null;
+        if (!side) continue;
+        const lineNum = side === "new" ? newLine++ : oldLine++;
+        positions[index] = { hunk, [side]: lineNum };
+        anchors.set(side + lineNum, index);
+      }
+      for (const step of steps) {
+        const { side, line, end } = step.dataset;
+        const index = anchors.get(side + line);
+        if (index === undefined) continue;
+        const span = lines[index];
+        let first = index;
+        let last = index;
+        if (end) {
+          while (positions[last]?.hunk === positions[index].hunk && positions[last][side] !== Number(end)) last++;
+          if (positions[last]?.hunk !== positions[index].hunk) continue;
+        } else {
+          while (first > 0 && first > index - 5 && !lines[first - 1].classList.contains("hunk")) first--;
+          while (last + 1 < lines.length && last < index + 5 && !lines[last + 1].classList.contains("hunk")) last++;
+        }
+        step.replaceChildren();
+        const excerpt = addEl(step, "pre");
+        for (let i = first; i <= last; i++) {
+          const lineNum = positions[i]?.[side];
+          if (end && lineNum === undefined) continue;
+          const copy = lines[i].cloneNode(true);
+          if (lineNum !== undefined) copy.dataset.number = lineNum;
+          if (!ctrl.excerpts.has(lines[i])) ctrl.excerpts.set(lines[i], []);
+          ctrl.excerpts.get(lines[i]).push(copy);
+          if (i === index) copy.classList.add("focus-line");
+          excerpt.append(copy);
+        }
+        const notes = step.parentElement.querySelectorAll(".tour-note");
+        notes.forEach((note, n) => {
+          const button = note.querySelector("button");
+          const { start, end: noteEnd } = note.dataset;
+          const marked = [...excerpt.children].filter((row) => {
+            const at = Number(row.dataset.number);
+            return at >= Number(start) && at <= Number(noteEnd);
+          });
+          if (!marked.length) return;
+          const row = marked[0];
+          row.dataset.notes = [row.dataset.notes, n + 1].filter(Boolean).join(",");
+          button.disabled = false;
+          const focus = () => {
+            for (const l of excerpt.children) l.classList.toggle("annotated", marked.includes(l));
+          };
+          button.onfocus = button.onmouseenter = focus;
+          button.onclick = () => {
+            focus();
+            row.scrollIntoView({ block: "nearest" });
+          };
+        });
+        addEl(step, "button", "See in full diff").onclick = () => {
+          fold.open = true;
+          fold.querySelector("summary").focus({ preventScroll: true });
+          span.scrollIntoView({ block: "center" });
+        };
+      }
+    };
+
+    const loadPage = async () => {
+      if (ctrl.loading) return;
+      ctrl.loading = true;
+      setDiffStatus((prev) => ({ ...prev, text: "Loading changes…", more: false, retry: false }));
+      try {
+        const response = await fetch("/diff", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pull: pullName, page: ctrl.page }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const payload = await response.json();
+        if (cancelled) return;
+        if (!response.ok) throw new Error(payload.error);
+        const key = JSON.stringify([payload.head, payload.base, payload.total]);
+        if (snapshot !== key) {
+          markOutdated();
+          setDiffStatus({
+            text: "The pull request changed. Reload the page to see the new revision.",
+            tone: "doubt",
+            loaded: filesEl.childElementCount,
+            more: false,
+            retry: false,
+          });
+          return;
+        }
+        for (const file of payload.files) {
+          const fold = addEl(filesEl, "details");
+          const path = file.previous_filename ? `${file.previous_filename} → ${file.filename}` : file.filename;
+          const summary = addEl(fold, "summary");
+          addEl(summary, "span", path).className = "diff-filename";
+          const stats = addEl(summary, "span");
+          stats.className = "diff-file-meta";
+          addEl(stats, "span", file.status).className = "meta";
+          addEl(stats, "span", `+${file.additions}`).className = "stat-add";
+          addEl(stats, "span", `−${file.deletions}`).className = "stat-del";
+          fold.open = filesEl.childElementCount === 1 && !LOCKFILE.test(file.filename);
+          if (!file.patch) {
+            illustrate(file, fold);
+            addEl(fold, "p", "GitHub supplied no text patch for this file.");
+            continue;
+          }
+          const code = addEl(fold, "pre");
+          let plus = 0;
+          let minus = 0;
+          for (const line of file.patch.split("\n")) {
+            const span = addEl(code, "span", line + "\n");
+            if (line.startsWith("+")) {
+              span.className = "addition";
+              plus++;
+            } else if (line.startsWith("-")) {
+              span.className = "deletion";
+              minus++;
+            } else if (line.startsWith("@@")) {
+              span.className = "hunk";
+            }
+          }
+          illustrate(file, fold, code);
+          highlight(file, fold, code);
+          if (plus !== file.additions || minus !== file.deletions) {
+            addEl(fold, "p", "The patch looks incomplete. Check Files on GitHub.");
+          }
+        }
+        if (!payload.more) {
+          for (const step of reportRef.current?.querySelectorAll("#current-report .excerpt") ?? []) {
+            if (!step.childElementCount) step.textContent = "No matching patch line available.";
+          }
+        }
+        ctrl.page++;
+        const loaded = filesEl.childElementCount;
+        let text = payload.total ? `${loaded} of ${payload.total} files` : "No changed files.";
+        if (!payload.more && loaded < payload.total) text += " · GitHub limited the file list.";
+        setDiffStatus({ text, tone: "note", loaded, more: Boolean(payload.more), retry: false });
+      } catch (error) {
+        if (cancelled) return;
+        setDiffStatus((prev) => ({
+          ...prev,
+          text: `Couldn't load changes. ${error.message}`,
+          tone: "note",
+          more: false,
+          retry: true,
+        }));
+      } finally {
+        ctrl.loading = false;
+      }
+    };
+
+    ctrl.load = loadPage;
+    loadPage();
+
+    return () => {
+      cancelled = true;
+      ctrl.loading = false;
+      ctrl.highlighter?.terminate();
+      ctrl.highlighter = null;
+    };
+  }, [data?.name, data?.pull, markOutdated]);
+
+  // Focus cancel button when entering merge confirmation.
+  useEffect(() => {
+    if (mergeMode === "confirm-now" || mergeMode === "confirm-auto") {
+      cancelBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [mergeMode]);
+
+  const executeMerge = async (action) => {
+    if (staleRef.current || !plan) return;
+    submittedRef.current = true;
+    setMergeMode("submitted");
+    setMergeMessage({ text: "Sending request to GitHub…", error: false });
+    try {
+      const result = await requestMerge(action, plan.revision);
+      if (!mountedRef.current) return;
+      setMergeMessage({ text: result.message, error: false });
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setMergeMessage({ text: `Result unconfirmed. ${error.message} Reload to check.`, error: true });
+    }
+  };
+
+  const toggleExpandAll = () => {
+    const details = [...(patchesRef.current?.querySelectorAll("details") ?? [])];
+    if (!details.length) return;
+    const nextOpen = !allExpanded;
+    for (const fold of details) {
+      if (fold.open !== nextOpen) {
+        fold.open = nextOpen;
+        if (nextOpen) fold.dispatchEvent(new Event("toggle"));
+      }
+    }
+    setAllExpanded(nextOpen);
+  };
+
+  const handleBack = (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onBack();
+  };
+
+  const handleStackClick = (targetRepo, targetNum) => (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onOpenPull(targetRepo, targetNum);
+  };
+
+  const reportIsStale = Boolean(stale || data?.report?.stale);
+  const scope = plan?.stack ? ` stack (${plan.members.length})` : "";
+  const confirmList = plan?.members?.map((p) => `#${p.number} at ${p.head.slice(0, 8)}`).join(", ") ?? "";
+
+  return (
+    <div class="ship-detail">
+      <div class="ship-crumb">
+        <a class="btn ghost" href="/#ship" onClick={handleBack}>
+          <IconArrowLeft size={14} />
+          <span>Ship</span>
+        </a>
+        <span class="repo-id">{name}</span>
+        <a
+          class="icon-btn github"
+          href={data?.url ?? `https://github.com/${repo}/pull/${number}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open ${name} on GitHub in a new tab`}
+        >
+          <IconGitHub size={17} />
+        </a>
+      </div>
+
+      {loading && !data ? (
+        <p class="empty">Loading pull request…</p>
+      ) : data?.error ? (
+        <div class="doubt" role="alert">
+          <div class="doubt-head">
+            <IconAlertTriangle size={16} />
+            <b>Couldn&apos;t read this pull request</b>
+          </div>
+          <p>{data.error}</p>
+        </div>
+      ) : data?.pull ? (
+        <div class="change">
+          <section class="pr-card">
+            <h1>{data.pull.title}</h1>
+            <div class="links">
+              <span class="diff-stat pr-stat">
+                <span class="stat-add">+{num(data.pull.additions)}</span>{" "}
+                <span class="stat-del">−{num(data.pull.deletions)}</span>
+              </span>
+              <span class="meta sha-chip" title={`${data.pull.base} → ${data.pull.head}`}>
+                Base <code>{data.pull.base.slice(0, 8)}</code> · Head <code>{data.pull.head.slice(0, 8)}</code>
+              </span>
+              <a class="pill" href="#report">
+                <IconFileText size={13} />
+                <span>Agent report</span>
+              </a>
+              <a class="pill" href="#files">
+                <span>Files changed ({num(data.pull.changed_files)})</span>
+              </a>
+            </div>
+
+            <div id="merge" data-id={data.pull.node_id}>
+              {plan?.stack && (
+                <div id="layers" class="layers-bar">
+                  <small>
+                    <IconLayers size={13} />
+                    <span>Stack #{plan.stack}</span>
+                  </small>
+                  {plan.members.map((member, idx) => (
+                    <span key={member.number} class="layer-step">
+                      <a
+                        href={`/ship/${repo}/${member.number}`}
+                        aria-current={member.number === number ? "page" : undefined}
+                        onClick={handleStackClick(repo, member.number)}
+                      >
+                        #{member.number} · {member.head.slice(0, 8)}
+                      </a>
+                      {idx + 1 < plan.members.length && <span class="meta">→</span>}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div class="merge-actions">
+                {!stale && plan && !plan.blocked && mergeMode === "idle" && (
+                  <>
+                    <button
+                      ref={mergeBtnRef}
+                      type="button"
+                      class="btn primary main"
+                      onClick={() => setMergeMode("confirm-now")}
+                    >
+                      <IconGitMerge size={14} />
+                      <span>Merge{scope}…</span>
+                    </button>
+                    {plan.automatic ? (
+                      <span class="meta">Auto-merge on</span>
+                    ) : plan.canEnable ? (
+                      <button type="button" class="btn" onClick={() => setMergeMode("confirm-auto")}>
+                        <span>Auto-merge{scope}…</span>
+                      </button>
+                    ) : (
+                      <span class="meta">Auto-merge unavailable</span>
+                    )}
+                    <span class="meta">
+                      {plan.stack ? "One squash per PR" : "Squash"} into {plan.branch}
+                    </span>
+                  </>
+                )}
+
+                {!stale && plan && (mergeMode === "confirm-now" || mergeMode === "confirm-auto") && (
+                  <div class="merge-confirm">
+                    <p>
+                      {mergeMode === "confirm-auto" ? "Enable auto-merge for " : "Squash and merge "}
+                      {confirmList} into {plan.branch}?
+                    </p>
+                    {mergeMode === "confirm-auto" && (
+                      <div class="note">
+                        GitHub waits for its merge rules. Later pushes can still merge automatically.
+                      </div>
+                    )}
+                    <div class="merge-confirm-btns">
+                      <button
+                        type="button"
+                        class="btn primary main"
+                        onClick={() => executeMerge(mergeMode === "confirm-auto" ? "auto" : "now")}
+                      >
+                        {mergeMode === "confirm-auto" ? "Enable auto-merge" : "Confirm merge"}
+                      </button>
+                      <button
+                        ref={cancelBtnRef}
+                        type="button"
+                        class="btn"
+                        onClick={() => {
+                          setMergeMode("idle");
+                          requestAnimationFrame(() => mergeBtnRef.current?.focus());
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {mergeMessage.text && (
+                <p class={mergeMessage.error ? "doubt" : "note"} role="status">
+                  {mergeMessage.text}
+                </p>
+              )}
+            </div>
+
+            <p id="checks" class={checks.tone} role="status">
+              <span>{checks.text}</span>
+              {checks.bar && (
+                <progress
+                  max={checks.bar.max}
+                  value={checks.bar.value}
+                  class={checks.bar.state}
+                  aria-label="Checks finished"
+                />
+              )}
+            </p>
+          </section>
+
+          <article id="report" ref={reportRef}>
+            <h2>Local agent report</h2>
+            {!data.report ? (
+              <p class="note">No agent report yet.</p>
+            ) : reportIsStale ? (
+              <details class="doubt">
+                <summary>
+                  Outdated report · {stale ? "The pull request changed" : "The head or base changed"}
+                </summary>
+                <ReportBody report={data.report} stale={true} />
+              </details>
+            ) : (
+              <div id="current-report">
+                <ReportBody report={data.report} stale={false} />
+              </div>
+            )}
+          </article>
+
+          <div
+            class="diff"
+            id="files"
+            data-pull={data.name}
+            data-head={data.pull.head}
+            data-base={data.pull.base}
+            data-total={data.pull.changed_files}
+          >
+            <div class="diff-header">
+              <h2>
+                Files changed{" "}
+                <a href={`${data.url}/files`} target="_blank" rel="noopener noreferrer">
+                  Files on GitHub <IconExternal size={13} />
+                </a>
+              </h2>
+              <div class="diff-tools">
+                {diffStatus.loaded > 1 && (
+                  <button type="button" class="btn ghost" id="toggle-all-files" onClick={toggleExpandAll}>
+                    <IconChevronsUpDown size={14} />
+                    <span>{allExpanded ? "Collapse all" : "Expand all"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <div id="patches" ref={patchesRef} />
+            <p class={diffStatus.tone} role="status">{diffStatus.text}</p>
+            {(diffStatus.more || diffStatus.retry) && (
+              <button type="button" class="btn" id="load-more-files" onClick={() => diffCtrlRef.current.load?.()}>
+                {diffStatus.retry ? "Try again" : "Load more files"}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

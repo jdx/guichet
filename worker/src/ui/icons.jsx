@@ -113,6 +113,15 @@ export const IconXCircle = ({ size = 15 }) =>
     size,
   );
 
+export const IconEye = ({ size = 15 }) =>
+  svg(
+    <>
+      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>,
+    size,
+  );
+
 export const IconEyeOff = ({ size = 15 }) =>
   svg(
     <>
@@ -250,3 +259,71 @@ export function IconGitHub({ size = 17 }) {
     </svg>
   );
 }
+
+export const IconFilter = ({ size = 15 }) =>
+  svg(<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />, size);
+
+export const IconBookmark = ({ size = 14 }) =>
+  svg(<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />, size);
+
+export const IconPause = ({ size = 14 }) =>
+  svg(
+    <>
+      <rect x="6" y="4" width="4" height="16" rx="1" />
+      <rect x="14" y="4" width="4" height="16" rx="1" />
+    </>,
+    size,
+  );
+
+export const IconPlay = ({ size = 14 }) =>
+  svg(<polygon points="6 4 20 12 6 20 6 4" />, size);
+
+export const IconArrowLeft = ({ size = 15 }) =>
+  svg(
+    <>
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <polyline points="12 19 5 12 12 5" />
+    </>,
+    size,
+  );
+
+export const IconGitMerge = ({ size = 15 }) =>
+  svg(
+    <>
+      <circle cx="18" cy="18" r="3" />
+      <circle cx="6" cy="6" r="3" />
+      <path d="M6 21V9a9 9 0 0 0 9 9" />
+    </>,
+    size,
+  );
+
+export const IconChevronsUpDown = ({ size = 15 }) =>
+  svg(
+    <>
+      <polyline points="7 15 12 20 17 15" />
+      <polyline points="7 9 12 4 17 9" />
+    </>,
+    size,
+  );
+
+export const IconDatabase = ({ size = 15 }) =>
+  svg(
+    <>
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+      <path d="M3 12a9 3 0 0 0 18 0" />
+    </>,
+    size,
+  );
+
+export const IconZap = ({ size = 15 }) =>
+  svg(<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />, size);
+
+export const IconCheckSquare = ({ size = 15 }) =>
+  svg(
+    <>
+      <polyline points="9 11 12 14 22 4" />
+      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+    </>,
+    size,
+  );

@@ -14,7 +14,7 @@ import { repoOf } from "./api.js";
 
 const num = (n) => Number(n ?? 0).toLocaleString("en");
 
-export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRepo, onUnpark, onIgnoreUnseen, onIgnoreRepo }) {
+export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRepo, onUnpark, onIgnoreUnseen, onIgnoreRepo, onNavigate, onOpenPull }) {
   const doneRows = data.done?.rows ?? [];
   const ignoredRows = data.ignored?.rows ?? [];
   const ignoredRepos = data.ignored_repositories ?? [];
@@ -153,7 +153,16 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
           <ul class="settings-list">
             {parkedRows.map((pull) => (
               <li key={pull.name} class="row settings-row">
-                <a class="title" href={`/ship/${pull.name.replace("#", "/")}`}>
+                <a
+                  class="title"
+                  href={`/ship/${pull.name.replace("#", "/")}`}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0 || !onOpenPull) return;
+                    e.preventDefault();
+                    const [repo, numStr] = pull.name.split("#");
+                    onOpenPull(repo, Number(numStr));
+                  }}
+                >
                   {pull.title}
                 </a>
                 <span class="meta">{pull.meta}</span>
@@ -251,7 +260,14 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
           </h2>
           <p class="note">
             How guichet verifies that nothing is missing.{" "}
-            <a href="/sync">
+            <a
+              href="/sync"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0 || !onNavigate) return;
+                e.preventDefault();
+                onNavigate("sync");
+              }}
+            >
               Open Feed sync <IconExternal size={13} />
             </a>
           </p>

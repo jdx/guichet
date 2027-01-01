@@ -108,15 +108,17 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.ok(latency_ms >= 10000);
   assert.deepEqual([progress.pending, progress.backfilled, progress.failed], [998, 1, 0]);
   assert.ok(progress.last_reconciled && progress.last_event_hour);
+  const embedded = (html) => JSON.parse(/<script id="initial-data" type="application\/json">([\s\S]*?)<\/script>/.exec(html)[1]);
   const dashboard = await fetch(`${url}/sync`);
   assert.equal(dashboard.status, 200);
   assert.equal(dashboard.headers.get("cache-control"), "no-store");
-  const sync = await dashboard.text();
-  assert.match(sync, /1 of 999/);
-  assert.match(sync, /4,031 of 5,000/);
-  assert.match(sync, /Rows read<\/dt><dd>[1-9]/);
-  assert.match(sync, /Last queue batch<\/dt><dd>20/);
-  assert.match(sync, /Delivery to refresh<\/dt><dd>\d+\.\d s/);
+  const sync = embedded(await dashboard.text());
+  const syncFact = (id, label) => sync.panels.find((p) => p.id === id).facts.find(([k]) => k === label)[1];
+  assert.deepEqual([sync.coverage.backfilled, sync.coverage.repositories], [1, 999]);
+  assert.equal(syncFact("graphql", "Points remaining"), "4,031 of 5,000");
+  assert.match(syncFact("d1", "Rows read"), /^[1-9]/);
+  assert.match(syncFact("queue", "Last queue batch"), /^20/);
+  assert.match(syncFact("queue", "Delivery to refresh"), /^\d+\.\d s$/);
   for (const open of [true, false]) {
     const response = await fetch(`${url}/feed`, {
       method: "POST",
@@ -140,10 +142,10 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.deepEqual(feed.entries.map((e) => [e.repo, e.number, e.comments]), [["example/widget", 1, 0]]);
   const page = await fetch(`${url}/activity?owner=example&search=edit&state=unanswered`);
   assert.equal(page.status, 200);
-  const html = await page.text();
-  assert.match(html, /1 of 999 repositories included/);
-  assert.match(html, /example\/widget\/issues\/1/);
-  assert.doesNotMatch(html, /example\/widget\/discussions/);
+  const act = embedded(await page.text());
+  assert.deepEqual([act.coverage.included, act.coverage.repositories], [1, 999]);
+  assert.equal(act.entries[0].url, "https://github.com/example/widget/issues/1");
+  assert.ok(act.entries.every((e) => e.kind !== "discussion"));
   const complete = async (run_attempt, conclusion) => {
     const body = JSON.stringify({ action: "completed",
       repository: { id: 1000, full_name: "example/widget", private: false },
@@ -197,7 +199,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const activity = await (await fetch(`${url}/activity`)).text();
   assert.match(activity, /example\/widget\/pull\/7/);
   assert.match(activity, /example\/widget\/actions\/runs\/987/);
-  assert.match(activity, /Fix &#60;build&#62;/);
+  assert.match(activity, /Fix \\u003cbuild\\u003e/);
   const failed = await inbox();
   assert.match(failed.headline, /1 failed workflow on main/);
   assert.equal(failed.failures.rows[0].url, "https://github.com/example/widget/actions/runs/987/attempts/1");

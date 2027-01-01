@@ -31,7 +31,10 @@ const LOOKS_AN_HOUR = 900;
  */
 export function page(row, timeZone, settings, now = Date.now() / 1000) {
   const nonce = crypto.randomUUID();
-  return respond(200, nonce, render(row, now, timeZone, nonce, settings));
+  const response = respond(200, nonce, render(row, now, timeZone, nonce, settings));
+  const policy = "content-security-policy";
+  response.headers.set(policy, response.headers.get(policy).replace("img-src 'self'", "img-src 'self' blob:"));
+  return response;
 }
 
 /** The same for `guichet inbox` and `/ui/inbox`, as JSON. */
@@ -495,7 +498,7 @@ export function view(row, now, timeZone, settings = {}) {
   };
 }
 
-function safeJson(value) {
+export function safeJson(value) {
   return JSON.stringify(value)
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")
@@ -504,26 +507,38 @@ function safeJson(value) {
     .replaceAll("\u2029", "\\u2029");
 }
 
-export function render(row, now, timeZone, nonce, settings = {}) {
-  // Legacy approval links are still part of the CLI response.
-  const seen = view(row, now, timeZone, { ...settings, APPROVALS: undefined });
-  if (row?.failures === null) seen.failures = null;
+export function renderSpaHtml(title, initial, nonce) {
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<title>${escape(seen.headline)} · guichet</title>
+<title>${escape(title)} · guichet</title>
 <style nonce="${nonce}">${STYLE}</style>
 <body>
 <div id="app"></div>
 <noscript><main class="wrap"><header class="top"><b>${BRAND_MARK}guichet</b></header><div class="doubt"><b>JavaScript is required</b><p>Enable JavaScript to use the guichet web dashboard, or run <code>guichet inbox</code> in a terminal.</p></div></main></noscript>
-<script id="initial-data" type="application/json">${safeJson(seen)}</script>
+<script id="initial-data" type="application/json">${safeJson(initial)}</script>
 <script type="module" src="/app.js"></script>
 </body>
 </html>
 `;
+}
+
+export function spaResponse(title, initial, status = 200) {
+  const nonce = crypto.randomUUID();
+  const response = respond(status, nonce, renderSpaHtml(title, initial, nonce));
+  const policy = "content-security-policy";
+  response.headers.set(policy, response.headers.get(policy).replace("img-src 'self'", "img-src 'self' blob:"));
+  return response;
+}
+
+export function render(row, now, timeZone, nonce, settings = {}) {
+  // Legacy approval links are still part of the CLI response.
+  const seen = view(row, now, timeZone, { ...settings, APPROVALS: undefined });
+  if (row?.failures === null) seen.failures = null;
+  return renderSpaHtml(seen.headline, seen, nonce);
 }
 
 export function renderError(error, now, timeZone, nonce) {

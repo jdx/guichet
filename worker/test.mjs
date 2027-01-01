@@ -631,7 +631,9 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
     assert.equal(await get(url, "/app.js", headers), 401);
     assert.equal(await get(url, "/preview/report", headers), 401);
     assert.equal(await get(url, "/ship/example/widget/7", headers), 401);
-    assert.equal(await get(url, "/diff.js", headers), 401);
+    assert.equal(await get(url, "/ui/activity", headers), 401);
+    assert.equal(await get(url, "/ui/sync", headers), 401);
+    assert.equal(await get(url, "/ui/ship/example/widget/7", headers), 401);
     assert.equal(await get(url, "/syntax.js", headers), 401);
     assert.equal(await get(url, "/activity", headers), 401);
     assert.equal(await get(url, "/sync", headers), 401);
@@ -669,14 +671,9 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   const uiInbox = await fetch(`${signedIn}/ui/inbox`);
   assert.equal(uiInbox.status, 200);
   assert.match(uiInbox.headers.get("content-type"), /^application\/json/);
+  assert.equal(await get(signedIn, "/ui/sync"), 200);
+  assert.equal(await get(signedIn, "/ui/activity"), 503);
   for (const [base, status] of [[url, 401], [signedIn, 200]]) assert.equal(await get(base, "/app.js"), status);
-  assert.equal(await get(url, "/sync-live.js"), 401);
-  assert.equal(await get(url, "/activity-live.js"), 401);
-  const activityLive = await fetch(`${signedIn}/activity-live.js`);
-  assert.equal(await activityLive.text(), await readFile("worker/src/activity-live.js", "utf8"));
-  assert.equal(await get(url, "/saved-views.js"), 401);
-  const views = await fetch(`${signedIn}/saved-views.js`);
-  assert.equal(await views.text(), await readFile("worker/src/saved-views.js", "utf8"));
   const app = await fetch(`${signedIn}/app.js`);
   assert.equal(await app.text(), await readFile("worker/build/app.txt", "utf8"));
   assert.match(app.headers.get("content-type"), /^text\/javascript/);
