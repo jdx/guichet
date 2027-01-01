@@ -277,8 +277,33 @@ impl Store {
         Ok(!results[0].is_empty())
     }
 
-    /// Save what a search found. What isn't in there is closed or a draft now, unless
-    /// the search was `partial`. What changed is due once GitHub shows all of the change.
+    /// Show a fresh signed event while GitHub indexes the pull request. Never
+    /// replace a previous look or move its deadline on a duplicate delivery.
+    pub async fn pull_opened(&self, author: &str, pull: &Found, now: Timestamp) -> Result<()> {
+        let due = pull.updated_at + CHANGE_SETTLES;
+        if due <= now {
+            return Ok(());
+        }
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO pulls (repo, number, title, updated_at, due_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5 FROM app_login
+                 WHERE me = ?6 COLLATE NOCASE AND me_at > ?7
+                 ON CONFLICT (repo, number) DO NOTHING",
+                pull.repo,
+                pull.number,
+                pull.title,
+                pull.updated_at.as_second(),
+                due.as_second(),
+                author,
+                (now - SignedDuration::from_hours(1)).as_second(),
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// A complete search drops missing pulls once they have had time to appear.
+    /// What changed is due once GitHub shows all of the change.
     pub async fn searched(
         &self,
         found: &[Found],
@@ -303,11 +328,15 @@ impl Store {
                     now.as_second(),
                     CHANGE_SETTLES.as_secs(),
                 ),
+                // A search can start before the event arrives or before GitHub
+                // indexes it. Allow the first look its usual settling time.
                 sql!(
-                    "DELETE FROM pulls WHERE ?2 = 0 AND (repo, number) NOT IN
+                    "DELETE FROM pulls WHERE ?2 = 0 AND (facts IS NOT NULL OR updated_at <= ?3)
+                     AND (repo, number) NOT IN
                        (SELECT e.value ->> '$.repo', e.value ->> '$.number' FROM json_each(?1) e)",
                     list,
                     i64::from(partial),
+                    (now - CHANGE_SETTLES).as_second(),
                 ),
                 sql!(
                     "UPDATE pull_search SET found_at = ?1, partial = ?2, next_at = ?3, error = NULL",

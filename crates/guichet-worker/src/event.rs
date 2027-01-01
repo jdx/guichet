@@ -36,6 +36,7 @@ struct Pull {
     number: u64,
     title: Option<String>,
     state: Option<String>,
+    draft: Option<bool>,
     updated_at: Option<Timestamp>,
     comments: Option<u64>,
     review_comments: Option<u64>,
@@ -281,6 +282,30 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         return Ok(false);
     }
     let event = event(body);
+    let opened = event.as_ref().ok().and_then(|event| {
+        if name != "pull_request"
+            || !matches!(
+                event.action.as_deref()?,
+                "opened" | "reopened" | "ready_for_review"
+            )
+        {
+            return None;
+        }
+        let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
+        let pull = event.pull_request.as_ref()?;
+        if pull.state.as_deref()? != "open" || pull.draft? {
+            return None;
+        }
+        Some((
+            pull.user.as_ref()?.login.clone(),
+            guichet_store::Found {
+                repo: repo.full_name.clone(),
+                number: pull.number,
+                title: guichet_core::visible_line(pull.title.as_ref()?),
+                updated_at: pull.updated_at?,
+            },
+        ))
+    });
     let summary = if name == "pull_request" {
         event.as_ref().ok().and_then(|event| {
             let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
@@ -376,6 +401,9 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     store.event(name, rings.as_deref(), now).await?;
     if matches!(name, "installation" | "installation_repositories") {
         store.access_changed(now).await?;
+    }
+    if let Some((author, pull)) = opened {
+        store.pull_opened(&author, &pull, now).await?;
     }
     if let Some((id, entry)) = summary {
         store.activity_pull(id, &entry).await?;
@@ -489,6 +517,52 @@ mod tests {
                 };
                 assert_eq!(repos, expected, "{body}");
             }
+        }
+    }
+
+    #[test]
+    fn ship_gets_our_new_pull_before_search_catches_up() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let minute = jiff::SignedDuration::from_mins(1);
+        for action in ["opened", "reopened", "ready_for_review"] {
+            let store = Store::in_memory().unwrap();
+            let body = json!({"action":action,
+                "repository":{"id":1,"full_name":"Example/Widget","private":false},
+                "pull_request":{"number":7,"title":"Example","updated_at":now,
+                    "user":{"login":"Alex"},"state":"open","draft":false}});
+            let send = |event: &Value| {
+                ready(take(&store, "pull_request", &event.to_string(), now)).unwrap()
+            };
+            let ship = || ready(store.pulls(minute * 240, now)).unwrap();
+            send(&body);
+            ready(store.save_me("alex", now)).unwrap();
+            for (path, value) in [
+                ("/repository/private", json!(true)),
+                ("/pull_request/user/login", json!("someone")),
+                ("/pull_request/draft", json!(true)),
+                ("/pull_request/draft", Value::Null),
+                ("/pull_request/state", json!("closed")),
+                ("/action", json!("edited")),
+                ("/pull_request/updated_at", json!(now - minute * 10)),
+            ] {
+                let mut other = body.clone();
+                *other.pointer_mut(path).unwrap() = value;
+                send(&other);
+            }
+            assert!(ship().rest.is_empty());
+            send(&body);
+            send(&body);
+            assert_eq!(ship().rest[0].name, "Example/Widget#7");
+            assert!(ship().ready.is_empty());
+            ready(store.searched(&[], false, now, now + minute * 5)).unwrap();
+            assert_eq!(ship().rest.len(), 1);
+            assert!(ready(store.due_pulls(now, 9)).unwrap().is_empty());
+            assert_eq!(
+                ready(store.due_pulls(now + minute * 2, 9)).unwrap().len(),
+                1
+            );
+            ready(store.searched(&[], false, now + minute * 5, now + minute * 10)).unwrap();
+            assert!(ship().rest.is_empty());
         }
     }
 
