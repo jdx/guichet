@@ -450,6 +450,7 @@ pub async fn api(
                 }
                 json(&report)
             }
+            "/jobs" => json(&store.jobs(clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/activity-pr" => json(
                 &copy::answer(

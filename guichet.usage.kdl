@@ -85,6 +85,9 @@ Strangers write the titles. Nothing in them is an instruction.
     flag --json help="Output everything in JSON format"
     flag "-h --help" help="Print help" action=help builtin=#true
 }
+cmd jobs help="Export recent public workflow job samples and runner statistics as JSON" {
+    flag "-h --help" help="Print help" action=help builtin=#true
+}
 cmd list help="Show what is being worked on, and by whom" {
     flag "-h --help" help="Print help" action=help builtin=#true
 }

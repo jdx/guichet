@@ -233,6 +233,7 @@ fn completion(body: &str) -> Result<Option<Completion>> {
     run.result(&repository)
 }
 
+mod jobs;
 pub mod workflows;
 
 impl WorkflowRun {
@@ -288,6 +289,9 @@ fn event(body: &str) -> Result<Event> {
 /// Take an event whose signature is right. One that guichet doesn't understand is counted
 /// too, and then an error, so that GitHub shows it as failed. Return whether to wake the feed queue.
 pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Result<bool> {
+    if name == "workflow_job" {
+        return jobs::take(store, body, now).await;
+    }
     if name == "workflow_run" {
         let completed = completion(body);
         store

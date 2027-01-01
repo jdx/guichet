@@ -90,6 +90,7 @@ impl Store {
     pub async fn forget_events(&self, now: Timestamp) -> Result<()> {
         self.db
             .batch(&[
+                sql!("DELETE FROM job_samples WHERE rowid IN (SELECT rowid FROM job_samples WHERE finished < ?1 ORDER BY finished LIMIT 500)",(now-KEPT).as_second()),
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
                 sql!(
                     "DELETE FROM activity_comments WHERE reviewed=0 AND updated < ?1",

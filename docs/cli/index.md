@@ -15,6 +15,7 @@
 - [`guichet feed [FLAGS] [REPO]`](./feed.md)
 - [`guichet ignore [--undo] <LINK>`](./ignore.md)
 - [`guichet inbox [--all] [--json]`](./inbox.md)
+- [`guichet jobs`](./jobs.md)
 - [`guichet list`](./list.md)
 - [`guichet park [--undo] <LINK>`](./park.md)
 - [`guichet pr [FLAGS] <LINK>`](./pr.md)

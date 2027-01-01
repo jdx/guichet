@@ -38,6 +38,7 @@ enum Commands {
     Feed(ShowFeed),
     Ignore(IgnoreItem),
     Inbox(ShowInbox),
+    Jobs(Jobs),
     List(List),
     Park(ParkPull),
     Pr(ShowPull),
@@ -118,6 +119,10 @@ struct IgnoreItem {
     #[usage(long)]
     undo: bool,
 }
+
+/// Export recent public workflow job samples and runner statistics as JSON
+#[derive(Debug, usage_rs::Args)]
+struct Jobs {}
 
 /// Show what is being worked on, and by whom
 #[derive(Debug, usage_rs::Args)]
@@ -426,6 +431,12 @@ pub fn run() -> Result<()> {
         Commands::Feed(args) => show_feed(args),
         Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
+        Commands::Jobs(_) => {
+            let mut report = client()?.get::<serde_json::Value>("jobs")?;
+            report["groups"] = crate::jobs::groups(&report["jobs"]);
+            println!("{report}");
+            Ok(())
+        }
         Commands::List(_) => list(),
         Commands::Park(args) => park(args),
         Commands::Pr(args) => show_pull(args),
