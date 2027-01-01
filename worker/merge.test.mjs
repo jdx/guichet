@@ -303,7 +303,18 @@ test("the default GitHub caller uses manual redirects and rejects 3xx responses"
 
 test("the default GitHub caller runs under the Worker's Wrangler runtime", { timeout: 30000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "guichet-merge-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let child;
+  let stopped;
+  t.after(async () => {
+    try {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await stopped;
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   const configText = readFileSync(resolve(import.meta.dirname, "wrangler.jsonc"), "utf8");
   const date = /"compatibility_date"\s*:\s*"([^"]+)"/.exec(configText)?.[1];
   assert.ok(date, "worker/wrangler.jsonc must declare compatibility_date");
@@ -359,18 +370,14 @@ test("the default GitHub caller runs under the Worker's Wrangler runtime", { tim
       },
     };
   `);
-  const child = spawn("wrangler", [
+  child = spawn("wrangler", [
     "dev", join(dir, "entry.js"), "--config", join(dir, "wrangler.jsonc"),
     "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0",
   ], {
     env: { ...process.env, WRANGLER_REGISTRY_PATH: join(dir, "registry") },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const stopped = once(child, "exit");
-  t.after(() => {
-    child.kill();
-    return stopped;
-  });
+  stopped = once(child, "exit");
   let log = "";
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { log += chunk; });
   let base;
