@@ -535,7 +535,7 @@ pub async fn run(
     site: &Asked<impl Site>,
     clock: impl Fn() -> Timestamp,
 ) -> Result<()> {
-    let started = clock();
+    let check = store.begin_site_check().await?;
     let mut repos = Vec::new();
     let mut error = None;
     if let Some(address) = site.site.address() {
@@ -549,7 +549,7 @@ pub async fn run(
         }
     }
     let due = store
-        .release_waiting(&repos, error, started, clock(), MOST_REPOS)
+        .release_waiting(&repos, error, check, clock(), MOST_REPOS)
         .await?;
     if due.is_empty() {
         return Ok(());
