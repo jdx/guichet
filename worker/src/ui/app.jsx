@@ -60,7 +60,7 @@ function routeFromLocation() {
     if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
     if (/^(agents|work|claim-.+)$/.test(fragment)) return { view: "agents", search: "" };
     if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return { view: "settings", search: "" };
-    if (/^(inbox|incidents|inventory|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
+    if (/^(inbox|(?:more-|s-)?incidents|incident-\d+|inventory|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
   }
   if (path === "/ship") return { view: "ship", search: "" };
   if (path === "/agents") return { view: "agents", search: "" };
@@ -122,6 +122,7 @@ function findFoldForKey(data, key) {
     return rows.length > initialCount + 2 && idx >= initialCount ? id : "visible";
   };
   return (
+    check("incidents", data.incidents?.rows, 6, (it) => `incident-${it.item}`) ??
     check("deployments", data.deployments?.rows, 6, (it) => `run-${it.run.split("/").pop()}-${encodeURIComponent(it.environment)}`) ??
     check("failures", data.failures?.rows, 6, (it) => `failure-${it.runId}`) ??
     check("security", data.security?.rows, 6, (it) => `report-${it.url.split("/").pop()}`) ??
@@ -464,7 +465,7 @@ function App({ initial }) {
     if (fragment === "rest") setRestOpen(true);
     const moreMatch = /^more-(.+)$/.exec(fragment);
     if (moreMatch) setExpandedFolds((prev) => ({ ...prev, [moreMatch[1]]: true }));
-    if (/^(inventory-.+#|pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
+    if (/^(inventory-.+#|incident-\d+|pr-|run-|failure-|claim-|w\d+|report-)/.test(fragment)) {
       setSelectedKey(fragment, null);
       if (expandBookmarkFold(fragment, dataRef.current)) {
         pendingBookmarkRef.current = null;
@@ -1034,7 +1035,7 @@ function App({ initial }) {
                   initialCount={6}
                   expanded={Boolean(expandedFolds.incidents)}
                   onToggle={() => toggleFold("incidents")}
-                  filtering={filtering}
+                  filtering={Boolean(q)}
                   renderRow={(item) => (
                     <div class="row" id={`incident-${item.item}`} key={item.item}>
                       <span class="title">{item.title}</span>
