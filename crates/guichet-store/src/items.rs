@@ -87,16 +87,15 @@ impl Store {
         {
             jdx_err::bail!("invalid session or waiting reason")
         }
-        let statements =
-            if let Some(to) = &change.to {
-                // A reply can be lost. Keep a single successor and acknowledge a
-                // retry only while that successor still owns the reservation.
-                vec![
+        let statements = if let Some(to) = &change.to {
+            // A reply can be lost. Keep a single successor and acknowledge a
+            // retry only while that successor still owns the reservation.
+            vec![
                 sql!("UPDATE claims SET ended_at=?4,handed_to=?5
                       WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL",
                       change.claim,by.agent,by.session,now.as_second(),to),
-                sql!("INSERT INTO claims(item_id,agent,session,started_at,previous_claim,waiting)
-                      SELECT item_id,agent,handed_to,ended_at,id,?5 FROM claims
+                sql!("INSERT INTO claims(item_id,agent,session,started_at,active_at,previous_claim,waiting)
+                      SELECT item_id,agent,handed_to,started_at,ended_at,id,?5 FROM claims
                       WHERE id=?1 AND agent=?2 AND session=?3 AND handed_to=?4
                         AND NOT EXISTS (SELECT 1 FROM claims WHERE previous_claim=?1)",
                       change.claim,by.agent,by.session,to,change.waiting),
@@ -105,17 +104,17 @@ impl Store {
                         AND c.session=?4 AND c.ended_at IS NULL",
                       change.claim,by.agent,by.session,to)
             ]
-            } else {
-                vec![sql!(
-                    "UPDATE claims SET active_at=max(?4,coalesce(active_at,started_at)),waiting=?5
+        } else {
+            vec![sql!(
+                "UPDATE claims SET active_at=max(?4,coalesce(active_at,started_at)),waiting=?5
                        WHERE id=?1 AND agent=?2 AND session=?3 AND ended_at IS NULL RETURNING id",
-                    change.claim,
-                    by.agent,
-                    by.session,
-                    now.as_second(),
-                    change.waiting
-                )]
-            };
+                change.claim,
+                by.agent,
+                by.session,
+                now.as_second(),
+                change.waiting
+            )]
+        };
         Ok(self
             .db
             .batch(&statements)
@@ -470,6 +469,8 @@ mod tests {
         let owner = ready(store.owners(at(20004))).unwrap().remove(0);
         assert_eq!(owner["session_url"], "codex://threads/two");
         assert_eq!(owner["waiting"], "ci");
+        assert_eq!(owner["started_at"], 1);
+        assert_eq!(owner["activity"], 20002);
         assert_eq!(owner["stale"], 0);
     }
     use super::*;

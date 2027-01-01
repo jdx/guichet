@@ -504,7 +504,8 @@ Run `guichet activity 42 --waiting review` from the owning session to record
 activity without restarting work. Omit the reason when work resumes.
 `guichet activity 42 --to session-two --waiting ci` transfers directly to
 another known session of the same agent in one transaction. Read the new ID
-after transfer. Starting again also creates a new interval and clears waiting.
+after transfer. The reservation keeps its original start so earlier replies and
+closures still count. The transfer updates activity. Starting again also creates a new interval and clears waiting.
 This relies on clients sharing a trusted Worker token and declaring session
 IDs honestly. End work with `stop`. If a session disappears, verify that it
 ended and get explicit authorization before using the existing takeover
