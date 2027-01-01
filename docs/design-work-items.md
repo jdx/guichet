@@ -365,7 +365,16 @@ left. One is for GraphQL, which has an hourly limit
 of its own. Looks leave a third of that too, for those who [ask](pull-requests.md). Without an app,
 it is about seven requests, and three if nothing was written since the last look. A
 list of more than 300 checks or comments counts as unreadable then, so that one pull request can't
-use up the budget. When guichet looks again depends on what it found:
+use up the budget.
+
+With [events](start.md#events), each scheduled run checks for changes by pull request
+number and by the commit it last saw. That covers reviews, comments, pushes, closing
+and checks, including a commit status that names no pull request. After ten seconds
+for GitHub to catch up, a burst of events takes one look. An event during a look
+can lead to another. The Worker keeps the usual request budget and leaves the first
+look and retries after errors on their existing schedules.
+
+Without events, or if one goes missing, the next look depends on what guichet found:
 
 | | Next look |
 | --- | --- |
