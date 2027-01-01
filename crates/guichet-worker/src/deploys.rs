@@ -126,6 +126,9 @@ impl<S: Site> Asked<S> {
 /// A run of a workflow, as GitHub's REST API lists it.
 #[derive(Debug, Deserialize)]
 struct Run {
+    /// Seen only before the recheck.
+    #[serde(skip)]
+    previous: bool,
     id: u64,
     repository: Option<Repository>,
     name: Option<String>,
@@ -217,7 +220,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         let mut found = Deployments::default();
         let (mut waiting, others): (Vec<_>, Vec<_>) =
             (runs.into_iter()).partition(|run| run.status.as_deref() == Some("waiting"));
-        let going = |run: &&Run| run.status.as_deref() != Some("completed");
+        let going = |run: &&Run| !run.previous && run.status.as_deref() != Some("completed");
         found.running = others.iter().filter(going).count();
         // A sibling job can keep the workflow in progress while signing waits.
         // Check waiting runs first so busy CI cannot crowd them out.
@@ -226,6 +229,8 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 .into_iter()
                 .filter(|r| r.status.as_deref() == Some("in_progress")),
         );
+        // Older candidates must not crowd out either current list.
+        waiting.sort_by_key(|run| run.previous);
         if waiting.len() > MOST_RUNS {
             found.error = Some(format!(
                 "{} waiting or active workflow runs there, and guichet only checks {MOST_RUNS}",
@@ -565,8 +570,9 @@ async fn runs(
     }
     // A run can leave in_progress for waiting after we listed waiting runs.
     // Even a consistent recheck cannot tell us whether it needs approval.
-    for run in previous {
+    for mut run in previous {
         if !workflow_runs.iter().any(|r| r.id == run.id) {
+            run.previous = true;
             workflow_runs.push(run);
         }
     }
@@ -655,6 +661,10 @@ pub async fn run(
                     .await
                     {
                         Ok(active) => {
+                            listed.retain(|old| {
+                                !old.previous
+                                    || !active.iter().any(|run| !run.previous && run.id == old.id)
+                            });
                             for run in active {
                                 if !listed.iter().any(|r| r.id == run.id) {
                                     listed.push(run);
@@ -1173,6 +1183,44 @@ pub(crate) mod tests {
         assert!(found.failed.is_empty());
         assert_eq!(found.waiting.len(), 1);
         assert!(world.github.requests.borrow().iter().any(|p| p == PENDING));
+    }
+
+    #[test]
+    fn current_active_runs_take_priority_over_first_only_waits() {
+        let world = World::new(github(pending(0, user("me"))));
+        let old: Vec<_> = (2..=12)
+            .map(|id| workflow_run(id, "abc", "waiting"))
+            .collect();
+        world
+            .github
+            .first
+            .borrow_mut()
+            .insert(WAITING.into(), short(&old));
+        world.github.set(WAITING, list(&[]));
+        world.github.set(
+            ACTIVE,
+            list(&[
+                workflow_run(1, "abc", "in_progress"),
+                workflow_run(12, "abc", "in_progress"),
+            ]),
+        );
+        for id in 2..=12 {
+            world.github.set(
+                &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
+                json!([]),
+            );
+        }
+        let found = world.look(&Fake::default(), 0);
+        assert_eq!(found.waiting.len(), 1);
+        assert!(found.failed[0].why.contains("12 waiting or active"));
+        let requests = world.github.requests.borrow();
+        let checked: Vec<_> = requests
+            .iter()
+            .filter(|p| p.ends_with("/pending_deployments"))
+            .collect();
+        assert_eq!(checked.len(), MOST_RUNS);
+        assert_eq!(checked[0], PENDING);
+        assert!(checked[1].ends_with("/12/pending_deployments"));
     }
 
     #[test]
