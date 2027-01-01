@@ -1,4 +1,4 @@
-# guichet
+# <img src="docs/public/favicon.svg" width="48" align="absmiddle" alt=""> guichet
 
 > [!CAUTION]
 > ## This is a personal project. It isn't meant for others to use yet.

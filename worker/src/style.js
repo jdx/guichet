@@ -42,7 +42,8 @@ ul { list-style: none; }
 .top, .bar { justify-content: space-between; gap: 1rem; }
 .top { border-bottom: 1px solid var(--line); }
 .top b { font-size: 1.15rem; letter-spacing: -.04em; display: flex; align-items: center; gap: .5rem; }
-.brand-mark { width: 1.3rem; height: 1.3rem; flex: none; color: var(--act); }
+.brand-mark { width: 1.3rem; height: 1.3rem; flex: none; fill: light-dark(#1b1158, #c3c0ff); }
+.brand-mark rect { fill: light-dark(#ff4c0a, #ff7842); }
 nav { gap: 1.35rem; margin: 0 auto 0 1.75rem; }
 nav a { gap: .38rem; color: var(--soft); padding: .85rem 0; font-size: .88rem; font-weight: 550; text-decoration: none; border-bottom: 2px solid transparent; transition: color .12s ease; }
 nav span { font-size: .74rem; font-weight: 500; color: var(--soft); font-variant-numeric: tabular-nums; }

@@ -1,25 +1,21 @@
 // Shared brand mark and favicon for guichet's web UI.
 
-const ARCH_PATH =
-  "M8 2h16a6 6 0 0 1 6 6v14H2V8a6 6 0 0 1 6-6Zm0 14a8 8 0 0 1 16 0v6H8v-6Z";
-const COUNTER_PATH = "M2 24h28a6 6 0 0 1-6 6H8a6 6 0 0 1-6-6Z";
+const BELL =
+  '<path d="M14.5 8h3v2C24 10.7 29 15.5 29.5 22h-27C3 15.5 8 10.7 14.5 10ZM2 24h28l2 4H0Z"/>' +
+  '<rect x="11" y="4" width="10" height="3" rx="1.5"/>';
 
-/** Inline mark styled via `color: var(--act)` so it stays CSP-safe and follows theme colors. */
-export const BRAND_MARK =
-  `<svg class="brand-mark" aria-hidden="true" viewBox="0 0 32 32" width="22" height="22" fill="none">` +
-  `<path fill-rule="evenodd" d="${ARCH_PATH}" fill="currentColor"/>` +
-  `<path d="${COUNTER_PATH}" fill="currentColor" opacity=".45"/>` +
-  `</svg>`;
+export const BRAND_MARK = `<svg class="brand-mark" aria-hidden="true" viewBox="0 0 32 32" width="24" height="24">${BELL}</svg>`;
 
-/** Standalone SVG favicon adapting to the browser's light/dark color scheme. */
-export const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+/** Also used in the README and docs as docs/public/favicon.svg. */
+export const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <style>
-    path { fill: #4543b5; }
+    path { fill: #1b1158; }
+    rect { fill: #ff4c0a; }
     @media (prefers-color-scheme: dark) {
-      path { fill: #b7b5ff; }
+      path { fill: #c3c0ff; }
+      rect { fill: #ff7842; }
     }
   </style>
-  <path fill-rule="evenodd" d="${ARCH_PATH}"/>
-  <path d="${COUNTER_PATH}" opacity=".45"/>
+  ${BELL}
 </svg>
 `;
