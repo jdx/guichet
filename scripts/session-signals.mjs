@@ -1,0 +1,85 @@
+// One local pass. The host supplies its existing sessions and persists the returned
+// checkpoints after accepting the notices. Nothing here starts or contacts an agent.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+function guichet(...args) {
+  return JSON.parse(execFileSync("guichet", args, {
+    encoding: "utf8", timeout: 60000, maxBuffer: 8000000, stdio: ["ignore", "pipe", "pipe"],
+  }));
+}
+
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const item = /^(?!\.)[\w.-]+\/[\w.-]+#[1-9]\d*$/;
+
+function snapshot(data, runs, truncated) {
+  const feedback = [data.comments, data.threads, data.reviews];
+  const result = {};
+  if (feedback.some(rows => rows?.length)) result[data.head ? "review" : "reply"] = digest(feedback);
+  if (!data.head) return result;
+  const failed = data.checks.filter(c => c.ended && !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.state));
+  if (failed.length) result.failure = digest([data.head, failed]);
+  if (!truncated && !data.draft && data.state === "OPEN" && data.mergeable === "MERGEABLE" &&
+      data.merge_state === "CLEAN" && (!data.review || data.review === "APPROVED") &&
+      data.checks.every(c => c.ended) && !failed.length && !runs.some(r => r.phase < 3))
+    result.ready = data.head;
+  return result;
+}
+
+export function collect(routes, read = guichet, now = Date.now()) {
+  if (!Array.isArray(routes) || routes.length > 32) throw Error("expected at most 32 routes");
+  const { rings, runs, truncated } = read("signals");
+  const owners = () => read("list", "--json");
+  const current = owners();
+  const owns = (list, r) => list.find(o => o.claim === r.claim && o.agent === "codex" &&
+    o.session === r.session && !o.stale && o.repo.toLowerCase() + "#" + o.number === r.item);
+  const results = [];
+  for (const route of routes) {
+    const { claim, session, item: key, dependency, release, previous } = route;
+    if (!Number.isSafeInteger(claim) || !item.test(key) || typeof session !== "string" || !/^[\w-]+$/.test(session) ||
+        (dependency && !item.test(dependency)) || (release && !item.test(release + "#1")))
+      throw Error("invalid route");
+    const owner = owns(current, route);
+    if (!owner) continue;
+    const [repo, number] = key.split("#");
+    const relevant = rings.filter(e => (e.repo === repo && (e.what === "#" + number || e.what === previous?.head)) ||
+      (dependency && e.repo + e.what === dependency) || (e.repo === release && e.what.startsWith("release:")));
+    const latest = Math.max(0, ...relevant.map(e => e.rung_at));
+    const same = previous?.route === digest([claim, session, key, dependency, release]);
+    if (same && now >= previous.checked && now - previous.checked < 300000 &&
+        (latest <= previous.latest || latest > now - 15000)) {
+      results.push({ claim, session, previous, reasons: [] });
+      continue;
+    }
+    try {
+      const pull = owner.type === "PullRequest";
+      const data = read(pull ? "pr" : "read", key, "--fresh", "--json");
+      if (data.repo.toLowerCase() !== repo || String(data.number) !== number || !!data.head !== pull)
+        throw Error("item changed");
+      const matching = runs.filter(r => r.repo === repo && r.head === data.head);
+      const state = snapshot(data, matching, truncated);
+      if (dependency && read("pr", dependency, "--fresh", "--json").state === "MERGED")
+        state.dependency = true;
+      const releases = relevant.filter(e => release && e.repo === release && /^release:\d+$/.test(e.what));
+      // A draft can be published after a newer release. IDs are identities, not clocks.
+      const seen = new Set(same ? previous.releases : []);
+      const reasons = same ? Object.keys(state).filter(k => state[k] !== previous.state[k]) : [];
+      if (same && releases.some(e => !seen.has(e.what))) reasons.push("release");
+      for (const e of releases.reverse()) seen.add(e.what);
+      results.push({ claim, session, reasons, previous: {
+        route: digest([claim, session, key, dependency, release]), head: data.head,
+        state, latest, checked: now, releases: [...seen].slice(-256),
+      } });
+    } catch {
+      results.push({ claim, session, error: "refresh_failed", reasons: [], previous });
+    }
+  }
+  const confirmed = owners();
+  return { truncated, results: results.filter(r => owns(confirmed, routes.find(t => t.claim === r.claim && t.session === r.session))) };
+}
+
+if (import.meta.main) {
+  try { console.log(JSON.stringify(collect(JSON.parse(readFileSync(0, "utf8"))))); }
+  catch { console.error("Cannot read sessions or signals"); process.exitCode = 1; }
+}

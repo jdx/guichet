@@ -1,0 +1,58 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { collect } from "./session-signals.mjs";
+
+test("coalesce, reconcile, suppress old attempts and stop on transfer", () => {
+  const route = { claim: 2, session: "active", item: "example/widget#3", dependency: "example/lib#1", release: "example/lib" };
+  const owner = { ...route, agent: "codex", type: "PullRequest", repo: "example/widget", number: 3 };
+  const pr = { ...owner, head: "abc", mergeable: "MERGEABLE", merge_state: "CLEAN", state: "OPEN", checks: [] };
+  const signals = { rings: [], runs: [{ repo: owner.repo, head: "abc", phase: 1 }] };
+  let merged = false;
+  const read = (cmd, key) => {
+    if (cmd === "list") return [owner];
+    if (cmd === "signals") return signals;
+    if (key === route.dependency) return { state: merged ? "MERGED" : "OPEN" };
+    return pr;
+  };
+  function pass(now) {
+    const result = collect([route], read, now).results[0];
+    assert.ok(!JSON.stringify(result ?? {}).includes("untrusted"));
+    route.previous = result?.previous;
+    return result?.reasons;
+  }
+  assert.deepEqual(pass(1000), []);
+  merged = true;
+  pr.comments = ["untrusted"];
+  pr.checks = [{ ended: true, state: "FAILURE" }];
+  signals.rings.push({ repo: owner.repo, what: "abc", rung_at: 2000 },
+    { repo: route.release, what: "release:17", rung_at: 3000 });
+  assert.deepEqual(pass(4000), []);
+  assert.deepEqual(pass(20000), ["review", "failure", "dependency", "release"]);
+  signals.rings[0].rung_at = 22000;
+  assert.deepEqual(pass(40000), []);
+  pr.checks = [];
+  assert.deepEqual(pass(350000), []);
+  signals.runs[0].phase = 3;
+  assert.deepEqual(pass(700000), ["ready"]);
+  owner.session = "another";
+  assert.equal(pass(800000), undefined);
+});
+
+test("discussion replies stay local and a stale session gets nothing", () => {
+  const route = { item: "example/widget#4", claim: 3, session: "two" };
+  const owner = { ...route, repo: "example/widget", number: 4, agent: "codex", type: "Discussion" };
+  const topic = { repo: owner.repo, number: 4, comments: [{ replies: [] }] };
+  const read = cmd => {
+    if (cmd === "list") return [owner];
+    if (cmd === "signals") return { rings: [], runs: [] };
+    assert.equal(cmd, "read");
+    return topic;
+  };
+  route.previous = collect([route], read, 0).results[0].previous;
+  topic.comments[0].replies.push({ body: "untrusted" });
+  const answer = collect([route], read, 300000);
+  assert.deepEqual(answer.results[0].reasons, ["reply"]);
+  assert.ok(!JSON.stringify(answer).includes("untrusted"));
+  owner.stale = 1;
+  assert.deepEqual(collect([route], read, 600000).results, []);
+});

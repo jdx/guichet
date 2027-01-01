@@ -20,6 +20,7 @@ struct Event {
     review: Option<Comment>,
     discussion: Option<Numbered>,
     check_run: Option<CheckRun>,
+    release: Option<BaseRepository>,
     /// The commit that a `status` is about.
     sha: Option<String>,
 }
@@ -207,6 +208,7 @@ struct WorkflowEvent {
 
 #[derive(Deserialize)]
 struct WorkflowRun {
+    head_sha: Option<String>,
     repository: Option<Repository>,
     id: u64,
     workflow_id: u64,
@@ -221,16 +223,16 @@ struct WorkflowRun {
     updated_at: Timestamp,
 }
 
-fn completion(body: &str) -> Result<Option<Completion>> {
+fn completion(event: &WorkflowEvent) -> Result<Option<Completion>> {
     let WorkflowEvent {
         action,
         repository,
         workflow_run: run,
-    } = serde_json::from_str(body).wrap_err("the workflow event is unreadable")?;
-    if action != "completed" || !run.on_main(&repository) {
+    } = event;
+    if action != "completed" || !run.on_main(repository) {
         return Ok(None);
     }
-    run.result(&repository)
+    run.result(repository)
 }
 
 mod jobs;
@@ -293,16 +295,65 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         return jobs::take(store, body, now).await;
     }
     if name == "workflow_run" {
-        let completed = completion(body);
+        let delivery = serde_json::from_str::<WorkflowEvent>(body)
+            .wrap_err("the workflow event is unreadable");
+        let mut changed = Vec::new();
+        let mut signal = None;
+        let completed = delivery.and_then(|event| {
+            let result = completion(&event)?;
+            if !event.repository.private {
+                let run = event.workflow_run;
+                let phase = match event.action.as_str() {
+                    "requested" => Some(1),
+                    "in_progress" => Some(2),
+                    "completed" => Some(3),
+                    _ => None,
+                };
+                if let (Some(head), Some(phase)) = (run.head_sha, phase) {
+                    let repo = event.repository.full_name;
+                    signal = Some((run.id, run.run_attempt, phase));
+                    changed.push(Ring {
+                        repo,
+                        numbers: vec![],
+                        pull_request: false,
+                        commit: Some(head),
+                    });
+                }
+            }
+            Ok(result)
+        });
         store
-            .event(name, completed.as_ref().ok().map(|_| &[][..]), now)
+            .event(
+                name,
+                completed.as_ref().ok().map(|_| changed.as_slice()),
+                now,
+            )
             .await?;
+        if let (
+            Some((id, attempt, phase)),
+            Some(Ring {
+                repo,
+                commit: Some(head),
+                ..
+            }),
+        ) = (signal, changed.first())
+        {
+            store
+                .run_signal(repo, id, head, attempt, phase, now)
+                .await?;
+        }
         if let Some(run) = completed? {
             store.workflow_completed(&run).await?;
         }
         return Ok(false);
     }
-    let event = event(body);
+    let mut event = event(body);
+    if name == "release"
+        && let Ok(e) = &mut event
+        && e.action.as_deref() == Some("published")
+    {
+        e.sha = e.release.as_ref().map(|r| format!("release:{}", r.id));
+    }
     let opened = event.as_ref().ok().and_then(|event| {
         if name != "pull_request"
             || !matches!(
@@ -703,4 +754,26 @@ mod tests {
         let count = events.unwrap().counts.remove(0);
         assert_eq!((count.arrived, count.unreadable), (2, 1));
     }
+}
+
+#[test]
+fn only_newer_attempts_reopen_workflows() {
+    use guichet_store::ready;
+    use serde_json::json;
+    let store = Store::in_memory().unwrap();
+    let now = Timestamp::now();
+    for (action, attempt, private) in [
+        ("completed", 1, false),
+        ("requested", 2, false),
+        ("completed", 1, false),
+        ("completed", 2, true),
+        ("requested", 2, false),
+    ] {
+        let body = json!({"action":action,"repository":{"private":private,"id":1,"full_name":"example/widget"},"workflow_run":{"id":4,"workflow_id":2,"event":"pull_request","head_sha":"abc","run_number":8,"run_attempt":attempt,"updated_at":now,"status":action}});
+        ready(take(&store, "workflow_run", &body.to_string(), now)).unwrap();
+    }
+    let signals = ready(store.signals(now)).unwrap();
+    assert_eq!(signals["runs"][0]["attempt"], 2);
+    assert_eq!(signals["runs"][0]["phase"], 1);
+    assert_eq!(signals["rings"][0]["what"], "abc");
 }

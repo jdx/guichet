@@ -46,6 +46,7 @@ enum Commands {
     Read(ShowTopic),
     Report(SendReport),
     Run(ShowRun),
+    Signals(Signals),
     Start(StartWork),
     Status(ShowStatus),
     Stop(StopWork),
@@ -120,6 +121,10 @@ struct IgnoreItem {
     #[usage(long)]
     undo: bool,
 }
+
+/// Export recent public change hints and workflow attempts as JSON
+#[derive(Debug, usage_rs::Args)]
+struct Signals {}
 
 /// Export recent public workflow job samples and runner statistics as JSON
 #[derive(Debug, usage_rs::Args)]
@@ -502,6 +507,10 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Commands::Run(args) => show_run(args),
+        Commands::Signals(_) => {
+            println!("{}", client()?.get::<serde_json::Value>("signals")?);
+            Ok(())
+        }
         Commands::Start(args) => start(args),
         Commands::Stop(args) => stop(args),
         Commands::Wait(args) => wait_for_pull(args),

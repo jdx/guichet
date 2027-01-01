@@ -526,3 +526,42 @@ cancellations contribute measured times. For each run, attempt and target,
 take the earliest assigned start minus the earliest creation to measure time
 to first runner. Workflow concurrency before creation is outside this measure.
 This sample misses undelivered events and unfinished jobs.
+
+### Optional local session notices
+
+Use the signed events above, including Workflow run, Check run, Pull request,
+reviews, review comments, issue comments and discussion comments. For notices
+when a dependency publishes a release, optionally grant **Contents** read-only
+and subscribe to **Release**. See [GitHub's event permissions](https://docs.github.com/en/webhooks/webhook-events-and-payloads#release).
+The consumer needs no GitHub credentials.
+
+`guichet signals` returns public change hints for the last hour, up to 2,000
+item or commit keys and 2,000 run records. Check `truncated`. Phase 1 means
+requested, 2 in progress, 3 completed. Run ordering uses repository, run ID,
+head, attempt and phase. A newer attempt can reopen a run. The Worker keeps
+ordering information for seven days and removes up to 500 expired runs per
+cleanup. Workflow events also invalidate shared copies even without a consumer.
+
+For an opt-in local adapter with Node 24 and the matching guichet on PATH,
+run `node scripts/session-signals.mjs` with a JSON array on standard input.
+Supply only existing live Codex sessions approved for those public items.
+Get IDs from `guichet list --json`. Use lower-case repository names.
+Both dependency fields are optional.
+
+```json
+[{"claim":42,"session":"session-two","item":"example/widget#7","dependency":"example/lib#8","release":"example/lib"}]
+```
+
+The first pass establishes a baseline. The host can run one pass per minute
+for up to 32 routes. Save each returned `previous` object locally after
+processing and pass it back in the same route. Missing results mean stop
+routing and inspect ownership. Retry errors without advancing the checkpoint.
+The host must check session liveness again before delivery. The script never
+sends anything, starts work or executes event text.
+
+Changes settle for 15 seconds. A fresh read through guichet checks for failure,
+changed feedback or replies, clean merge state and dependency merge. A five
+minute refresh catches missed changes. Readiness is a hint, never authorization
+to merge. Missing events and runs older than the window can hide pending jobs.
+Release notices rely on published events within the window and remember the
+last 256 release IDs. Verify details independently before acting.
