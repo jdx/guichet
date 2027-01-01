@@ -121,10 +121,8 @@ jobs:
     timeout-minutes: 1
     permissions: {}
     steps:
-      - name: Fail if the run was cancelled
-        if: cancelled()
-        run: exit 1
       - name: Check the results
+        if: always()
         env:
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
@@ -133,3 +131,6 @@ jobs:
         run: |
           echo "lint=$LINT test=$TEST test-worker=$TEST_WORKER docs=$DOCS"
           [[ "$LINT" == success && "$TEST" == success && "$TEST_WORKER" == success && "$DOCS" == success ]]
+      - name: Fail if the run was cancelled
+        if: cancelled()
+        run: exit 1
