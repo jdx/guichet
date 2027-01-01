@@ -822,6 +822,12 @@ mod tests {
         ready(store.update_catalog(&[], &renamed, &[], at(NOW + 4))).unwrap();
         ready(store.catalog(&[], at(NOW + 5))).unwrap();
         assert_eq!(page(), (0, 0));
+        // A replacement outside the installation is known from a pull lookup.
+        let mut replacement = facts;
+        replacement.repo_id = 6;
+        ready(store.looked_at_pull(&due(&store, NOW + 600)[0], &replacement, at(NOW + 900)))
+            .unwrap();
+        assert_eq!(page().1, 1);
     }
 
     #[test]

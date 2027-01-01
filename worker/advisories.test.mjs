@@ -270,6 +270,32 @@ test("a late advisory response cannot restore an archive", async (t) => {
   }
 });
 
+test("a newer listing can restore reports after unarchiving", async (t) => {
+  const { env } = await github(t, {
+    "/users/example/installation": { id: 5, repository_selection: "all" },
+    "/app/installations/5/access_tokens": granted("five"),
+    "/installation/repositories": { repositories: [repository("example/widget", { id: 1 })] },
+    "/repos/example/widget/security-advisories": [advisory(1, "triage")],
+  });
+  const send = globalThis.fetch;
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let first = true;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (!first || !String(url).includes("/installation/repositories")) return send(url, options);
+    first = false;
+    started.resolve();
+    return pending.promise;
+  });
+  const repos = [asked("example/widget", 1)];
+  const slow = openReports(env, repos);
+  await started.promise;
+  assert.equal((await openReports(env, repos)).open.length, 1);
+  pending.resolve(Response.json({ repositories: [repository("example/widget", { id: 1, archived: true })] }));
+  assert.equal((await slow).open.length, 1);
+  assert.equal((await openReports(env, repos)).open.length, 1);
+});
+
 test("a slow failure doesn't replace what another request has read", async (t) => {
   const list = "/repos/example/widget/security-advisories";
   const { env, requests } = await github(t, {

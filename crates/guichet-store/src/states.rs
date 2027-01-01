@@ -240,7 +240,8 @@ macro_rules! ignored {
           WHERE ignored_at IS NOT NULL AND moved_to IS NULL AND subject_id IS NOT NULL
           UNION ALL SELECT i.subject_id FROM items here INDEXED BY items_ignored
             CROSS JOIN items i INDEXED BY items_by_new_place ON i.moved_to = here.id
-          WHERE here.ignored_at IS NOT NULL AND i.subject_id IS NOT NULL)"
+          WHERE here.ignored_at IS NOT NULL AND i.subject_id IS NOT NULL
+          UNION ALL SELECT subject_id FROM moved_to_archive)"
     };
 }
 
@@ -682,6 +683,7 @@ impl Store {
                      WHERE (NOT st.waiting OR c.id IS NULL
                        OR (st.word_at > c.started_at AND c.started_at <= ?2))
                        AND here.ignored_at IS NULL AND s.repo_id NOT IN (SELECT repo_id FROM archived)
+                       AND st.subject_id NOT IN (SELECT subject_id FROM moved_to_archive)
                      -- The old and the new place of a moved issue are one. The other
                      -- columns are from the row with the latest word.
                      GROUP BY coalesce(i.moved_to, i.id)
@@ -699,7 +701,8 @@ impl Store {
                         ignored!(),
                         ") AS failed,
                            iif(behind, (SELECT count(*) FROM states JOIN subjects s ON s.id=subject_id
-                             WHERE s.repo_id NOT IN (SELECT repo_id FROM archived)), NULL) AS total
+                             WHERE s.repo_id NOT IN (SELECT repo_id FROM archived)
+                               AND subject_id NOT IN (SELECT subject_id FROM moved_to_archive)), NULL) AS total
                          FROM (SELECT count(*) AS behind FROM states CROSS JOIN subjects s ON s.id=subject_id
                            WHERE due_at <= ?1
                              AND s.repo_id NOT IN (SELECT repo_id FROM archived)
@@ -1583,6 +1586,31 @@ mod tests {
         let plan = format!("{plan:?}");
         assert!(plan.contains("items_by_new_place"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");
+    }
+
+    #[test]
+    fn archived_destination_hides_the_old_place_too() {
+        let store = Store::in_memory().unwrap();
+        notify(&store, 1, 100);
+        let due = ready(store.due(at(100), 1)).unwrap().remove(0);
+        ready(store.looked(&due, &waits(90), Some(at(900)), at(100))).unwrap();
+        let check = ready(store.begin_check(Kind::Quick, at(101))).unwrap();
+        let body = format!(
+            r#"[{{"id":"2","updated_at":"{}","reason":"mention",
+          "subject":{{"type":"Issue","url":"https://api.github.com/repos/example/new/issues/2"}},
+          "repository":{{"id":6,"full_name":"example/new"}}}}]"#,
+            at(101)
+        );
+        ready(store.save_page(check, &body, at(101))).unwrap();
+        let new = ready(store.find(&Link::parse("example/new#2").unwrap()))
+            .unwrap()
+            .unwrap();
+        ready(store.moved(&Link::parse("example/widget#1").unwrap(), new.id, at(102))).unwrap();
+        assert_eq!(listed(&store, 103).len(), 1);
+        ready(store.update_catalog(&[], &[("example/new".into(), 6)], &[], at(104))).unwrap();
+        let page = ready(store.waiting(at(2000))).unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.behind, 0);
     }
 
     #[test]
