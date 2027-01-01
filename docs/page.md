@@ -12,11 +12,18 @@ The page, `guichet inbox` and the activity feed leave out archived repositories.
 refreshes the app’s repository list every ten minutes. It keeps saved notifications and
 claims, so they can appear again if you unarchive the repository.
 
-The headline says how much there is, and each part of it leads to its list. A long list
-shows its first rows, and a line with the number of the others. The page updates itself
+The toolbar summarizes the active view with jump links to each section, a text filter,
+and repository filter pills when a view spans multiple repositories. A long list
+shows its first rows, and a button to reveal the rest. The page updates itself
 every minute and leaves open what you have opened. If the page is at least ten
-seconds old, returning to the tab or switching between Inbox, Ship and Agents
-also triggers a refresh once you stop scrolling or typing.
+seconds old, returning to the tab or switching between Inbox, Ship, Agents and Settings
+also triggers a refresh once you stop scrolling or typing. You can also click the status
+pill in the header or press **r** to refresh right away.
+
+Keyboard shortcuts work across the dashboard: **j** / **k** to move between rows, **Enter**
+to open the selected row, **d** (Done) and **i** (Ignore) in Inbox, **h** (Hide) in Ship,
+**/** to focus the filter, **Esc** to clear filters or selection, **r** to refresh, and
+**1**–**6** to switch views.
 
 If guichet can't be sure that everything is there, a yellow box says what may be missing,
 and the headline says "At least". That is also where it says if
@@ -59,8 +66,9 @@ and no agent has claimed it. If they wrote after an agent claimed it, it is list
 soon as the claim is 4 hours old, and says who has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
 
 Some last words need no answer. **Done** takes them off the list until someone else
-writes again. A line at the end of the page has what you took off in the last 10 minutes, with
-Undo, and `guichet done --undo` works after that too. It changes nothing on GitHub.
+writes again, and shows a brief **Undo** toast at the bottom of the screen. Everything you
+took off in the last 10 minutes is also listed under **Settings** (`/settings`) with Undo,
+and `guichet done --undo` works after that too. It changes nothing on GitHub.
 
 In a terminal, or when you go through the list with an agent:
 
@@ -75,8 +83,8 @@ in `guichet inbox --json`. What guichet hasn't seen on GitHub yet brings the ite
 as it has.
 
 **Ignore** is for what you never want to hear about again: it stays off this list whoever
-writes there, also if they mention you. What you ignore is behind a line at the end of the
-page, where you can stop ignoring it. Your own pull requests stay in their lists, unless you [hide](#your-pull-requests) them. The command
+writes there, also if they mention you. What you ignore is listed under **Settings**
+(`/settings`), where you can stop ignoring it. Your own pull requests stay in their lists, unless you [hide](#your-pull-requests) them. The command
 also works for what isn't on the page:
 
 ```bash
@@ -111,13 +119,13 @@ reports are. GitHub's notification doesn't say which report it is about, or whet
 
 **Something in a private repository** is listed like anything else if guichet's app
 [may look there](start.md#private-repositories). The page then says that the text is private, because
-guichet doesn't save it. What guichet can't look into is behind a line of its own, with the reason and what
-you can do about it. Choose **Hide** there to ignore that item, even if someone writes again.
+guichet doesn't save it. What guichet can't look into is listed under **Settings** (`/settings`),
+with the reason and what you can do about it. Choose **Hide** there to ignore that item, even if someone writes again.
 
 **Ignore repository** is available there and under **Waiting for you**. It hides current and future
 items from that repository in both lists, including in `guichet inbox`. Security reports, deployments,
 failed workflows and Ship stay visible. Guichet keeps collecting notifications. To undo either choice,
-expand the ignored items or ignored repositories at the bottom of Inbox and choose **Stop ignoring**.
+open **Settings** (`/settings`) and choose **Stop ignoring**.
 Restoring a repository keeps any individual ignores.
 
 ## Your pull requests
@@ -183,8 +191,8 @@ bot reviews, even when it becomes ready to merge.
 
 - **Whoever writes there waits for you as usual.** When guichet sees a new unanswered comment,
   reply or review from another person, it puts the pull request back in its current list.
-- **Nothing is hidden without a count.** A line below your pull requests has what is hidden, with the reasons
-  and **Show again**. In `guichet inbox --json`, that is `hidden`.
+- **Nothing is hidden without a count.** Hidden pull requests are listed under **Settings** (`/settings`),
+  with the reasons and **Show again**. In `guichet inbox --json`, that is `hidden`.
 
 The command does the same:
 
@@ -201,8 +209,7 @@ In `guichet inbox --json`, each pull request has a `state`: `working`, `settling
 mean that only CI is left: those are in the list `ci`.
 
 Pull requests with the label `release` aren't listed, whatever their state, because you release
-when you choose. How many there are is at the end of the page, under "How guichet checks that
-nothing is missing".
+when you choose. How many there are is listed under **Settings** (`/settings`) in **Coverage & health checks**.
 
 More settings are for these lists, and are set the same way:
 

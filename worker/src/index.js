@@ -24,9 +24,9 @@ import { Host } from "./host.js";
 import { shipMerge } from "./merge.js";
 import { shipPage } from "./ship.js";
 import DIFF from "./diff.js";
+import APP from "../build/app.txt";
 import DIAGRAM from "../build/diagram.txt";
 import SYNTAX from "../build/syntax.txt";
-import LIVE from "./live.js";
 import ACTIVITY_LIVE from "./activity-live.js";
 import VIEWS from "./saved-views.js";
 import { FAVICON_SVG } from "./brand.js";
@@ -45,7 +45,8 @@ const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "PO
 /** The name of a pull request, as "Hide" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 
-const SCRIPTS = { "GET /sync-live.js": SYNC_LIVE, "GET /live.js": LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
+const SCRIPTS = { "GET /app.js": APP, "GET /sync-live.js": SYNC_LIVE, "GET /diff.js": DIFF, "GET /saved-views.js": VIEWS, "GET /activity-live.js": ACTIVITY_LIVE, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
+const SPA_ROUTES = new Set(["GET /", "GET /ship", "GET /agents", "GET /settings"]);
 
 export default {
   async scheduled(_controller, env) {
@@ -108,7 +109,14 @@ export default {
         return answer(200, JSON.parse(await api(new Host(env), pathname, await request.text(), settings(env))));
       }
       if (route === "GET /preview/report" && (await isSignedIn(ctx))) return reportPreview();
-      if (route === "GET /" && (await isSignedIn(ctx))) {
+      if (route === "GET /ui/inbox" && (await isSignedIn(ctx))) {
+        try {
+          return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
+        } catch (error) {
+          return answer(500, { error: String(error?.message ?? error) });
+        }
+      }
+      if (SPA_ROUTES.has(route) && (await isSignedIn(ctx))) {
         try {
           return page(await lists(env), request.cf?.timezone, env);
         } catch (error) {
@@ -139,6 +147,9 @@ export default {
           return answer(400, { error: "the request is unreadable" });
         }
         await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, repo, pull }));
+        if (request.headers.get("accept")?.includes("application/json")) {
+          return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
+        }
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
       }
       if (route === INBOX && (await hasToken(request, env.TOKEN_SHA256))) {

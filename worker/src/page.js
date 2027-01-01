@@ -174,20 +174,6 @@ function waitingView(item, now) {
   return { id, repo_id: item.repo_id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, private: Boolean(item.private), closed, claim: claim ?? null, meta };
 }
 
-const form = (path, label, field, value, title, more = "") =>
-  `<form method="post" action="${path}"><input type="hidden" name="${field}" value="${escape(value)}">${more}<button aria-label="${label}: ${escape(title)}">${label}</button></form>`;
-
-function ignoreRepository(id, name) {
-  return form("/ignore-repository", "Ignore repository", "repo", id, name.split("#")[0]);
-}
-
-function waitingRow({ id, repo_id, name, why, title, url, since, meta, text, private: hidden }) {
-  const said = text ? `<q class="said">${escape(text)}</q>` : hidden ? `<span class="meta">The text is private, so it is only on GitHub.</span>` : "";
-  const until = `<input type="hidden" name="until" value="${seconds(since)}">`;
-  const does = (path, label, more) => form(path, label, "item", id, title, more);
-  return `<div class="row wait" id="w${escape(id)}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta"><span class="kind">${why}</span> · ${escape(meta)}</span>${said}<div class="does">${does("/nothing-to-do", "Done", until)}${does("/ignore", "Ignore")}${ignoreRepository(repo_id, name)}</div></div>`;
-}
-
 /** The worst come first. What nobody has rated yet can be bad too, so it comes right after them. */
 const SEVERITIES = ["critical", "high", null, "medium", "low"];
 
@@ -195,10 +181,6 @@ const SEVERITIES = ["critical", "high", null, "medium", "low"];
 function securityView({ repo, state, severity, since, url }, now) {
   const why = `${severity ? `Severity ${severity}` : "No severity yet"}, ${state === "triage" ? "in triage" : state}`;
   return { title: `Security report in ${repo}`, name: repo, url, repo, state, severity, since, why, meta: `${repo} · open for ${lasted(seconds(since), now)}` };
-}
-
-function securityRow({ title, url, why, meta }) {
-  return `<div class="row wait reports" id="report-${escape(url.split("/").pop())}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta"><span class="kind">${escape(why)}</span> · ${escape(meta)}</span></div>`;
 }
 
 /** Reports that guichet can't read. GitHub's notification doesn't say which one it is about, or
@@ -214,11 +196,6 @@ function reportsView(security, now) {
     repos: security.map(({ repo, url, count, why }) => ({ repo, url, count, why: why ?? null })),
     meta: [`the newest ${ago(newest, now)}`, ...new Set(security.map(({ why }) => why).filter(Boolean))].join(" · "),
   };
-}
-
-function reportsRow({ why, title, repos, meta }) {
-  const links = repos.map(({ repo, url, count }) => `<a href="${escape(url)}">${escape(repo)}</a> (${number(count)})`);
-  return `<div class="row wait reports" id="reports"><span class="title">${escape(title)}</span><span class="meta"><span class="kind">${why}</span> · ${links.join(", ")} · ${escape(meta)}</span></div>`;
 }
 
 // Keep each status section intact. Order a stack from its base, at the
@@ -248,11 +225,6 @@ function deploymentView({ repo, workflow, environment, commit, pull, since, url,
   return { title: `${workflow} wants to deploy to ${environment}`, name: repo, repo, workflow, environment, commit, pull, since, url, run, note, meta, next: { label: note ? "Look" : "Approve", url } };
 }
 
-function deploymentRow({ title, environment, run, meta, next }) {
-  const id = `run-${run.split("/").pop()}-${encodeURIComponent(environment)}`;
-  return `<div class="row" id="${escape(id)}"><a class="title" href="${escape(run)}">${escape(title)}</a><span class="meta">${escape(meta)}</span><a class="button" href="${escape(next.url)}" aria-label="${next.label}: ${escape(title)}">${next.label}</a></div>`;
-}
-
 /** The pull requests that have to be approved for this one, with those below it. */
 const unapproved = ({ url, approved, below }) =>
   approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
@@ -271,45 +243,12 @@ function readyView(pull, approvals, now) {
     : links.length
     ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
     : { label: "Merge on GitHub", url };
-  return { title, name, url, state, updated, approved, auto_merge, report_current, check_counts, stack, meta: parts.join(" · "), next };
+  return { title, name, url, state, updated, approved, auto_merge, report_current, check_counts, stack, size: size ?? null, meta: parts.join(" · "), next };
 }
 
 export function githubIcon(url, name) {
   const label = "Open " + escape(name) + " on GitHub in a new tab";
   return `<a class="github" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.4 3.3 1.2a11.6 11.6 0 0 1 5.9 0c2.2-1.6 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1.7.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg></a>`;
-}
-
-function checkBadge(counts) {
-  if (!counts?.total) return "";
-  const { total, running, failed } = counts;
-  const done = total - running;
-  const state = failed ? "failed" : running ? "pending" : "passed";
-  const label = `${done} of ${total} checks finished, ${failed} failed, ${running} pending`;
-  const mark = failed ? "×" : running ? "◷" : "✓";
-  return `<span class="check-badge ${state}" role="img" data-done="${done}" data-total="${escape(total)}" aria-label="${escape(label)}" title="${escape(label)}"><b>${mark}</b> ${done}/${escape(total)}${failed ? " · " + escape(failed) + " failed" : ""}</span>`;
-}
-
-function shipTags({ stack, report_current }) {
-  const tags = [];
-  if (stack) tags.push(`<span class="layer">Stack #${escape(stack.number)} · ${escape(stack.position)}/${escape(stack.size)}</span>`);
-  if (report_current != null) {
-    tags.push(report_current ? '<span class="report-tag">Agent report</span>' : '<span class="report-tag outdated">Outdated report</span>');
-  }
-  return tags.length ? ` ${tags.join(" ")}` : "";
-}
-
-function shipContent(pull, metaHtml, action) {
-  const { name, title, url, check_counts } = pull;
-  return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${escape(title)}</a>`
-    + `<span class="meta">${metaHtml}${shipTags(pull)}</span>`
-    + `<div class="ship-end">${action}${checkBadge(check_counts)}${githubIcon(url, name)}</div>`;
-}
-
-const hidePull = (name, title) => form("/hide", "Hide", "pull", name, title);
-
-function readyRow(pull) {
-  const { title, name, meta } = pull;
-  return `<div class="row" id="${pullId(name)}">${shipContent(pull, escape(meta), hidePull(name, title))}</div>`;
 }
 
 /** One that isn't ready, or that GitHub merges by itself, with all the reasons. */
@@ -327,21 +266,9 @@ function restText(rest) {
   return `${count(rest.length, "other pull request")} of yours, ${which}`;
 }
 
-function ciRow(pull) {
-  const { name, title, meta } = pull;
-  return `<div class="row" id="${pullId(name)}">${shipContent(pull, escape(meta), hidePull(name, title))}</div>`;
-}
-
 function stuckView({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack }, now) {
   return { title, name, url, state, updated, auto_merge, report_current, check_counts, stack, why: `${why.join(", ")}, and nobody has worked on it for ${lasted(seconds(updated), now)}` };
 }
-
-function stuckRow(pull) {
-  const { name, title, why } = pull;
-  return `<div class="row" id="${pullId(name)}">${shipContent(pull, `${escape(name)} · <span class="bad">${escape(why)}</span>`, hidePull(name, title))}</div>`;
-}
-
-const pullId = (name) => `pr-${escape(name)}`;
 
 /** The large button: approve what can be approved, as far as it fits. */
 function approveAll(ready, approvals) {
@@ -372,19 +299,8 @@ function listView(rows, shown, text) {
   return { count: total, rows, more: { from: shown, text: text(total - shown) } };
 }
 
-function listRows(id, { rows, more }, row) {
-  const html = (some) => some.map(row).join("");
-  if (!more) return html(rows);
-  return `${html(rows.slice(0, more.from))}${fold(`more-${id}`, more.text, html(rows.slice(more.from)))}`;
-}
-
 const fold = (id, summary, body, open = false) =>
   `<details class="fold" id="${id}"${open ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
-
-const list = (rows, key) => `<ul class="day">${rows.map((row, i) => {
-  const id = key?.(i);
-  return `<li${id ? ` id="${escape(id)}"` : ""}>${row}</li>`;
-}).join("")}</ul>`;
 
 /** What the independent check found, in a few words. */
 function found({ missing, late, unread }) {
@@ -575,80 +491,35 @@ export function view(row, now, timeZone, settings = {}) {
   };
 }
 
+function safeJson(value) {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
 export function render(row, now, timeZone, nonce, settings = {}) {
   // Legacy approval links are still part of the CLI response.
   const seen = view(row, now, timeZone, { ...settings, APPROVALS: undefined });
-  const { failures, deployments, security, waiting, ready, ci, stuck, unseen, hidden, rest, work, done, ignored, proof } = seen;
-  const paragraphs = (texts) => texts.map((text) => `<p>${escape(text)}</p>`).join("");
-  const doubt = seen.doubt
-    ? `<div class="doubt" id="doubt" role="status"><b>${seen.doubt.title}</b>${paragraphs(seen.doubt.reasons)}<p><a href="${NOTIFICATIONS}">Look at GitHub's own list</a></p></div>`
-    : "";
-  const wrong = seen.problems.length
-    ? `<div class="doubt" id="settings"><b>A setting is wrong</b>${paragraphs(seen.problems)}</div>`
-    : "";
-
-  const section = (id, name, body, total) => (body ? `<section id="s-${id}"><h2 id="${id}">${name}${total ? `<span class="count">${number(total)}</span>` : ""}</h2>${body}</section>` : "");
-  const deploys = listRows("deployments", deployments, deploymentRow);
-  const failed = listRows("failures", failures, ({ runId, url, title, meta }) =>
-    `<div class="row" id="failure-${runId}"><a class="title" href="${escape(url)}">${escape(title)}</a><span class="meta">${escape(meta)}</span></div>`,
-  );
-  const reported = listRows("security", security, securityRow);
-  const waits = (waiting.reports ? reportsRow(waiting.reports) : "") + listRows("waiting", waiting, waitingRow);
-  const merge = listRows("ready", ready, readyRow);
-  const running = listRows("ci", ci, ciRow);
-  const halted = listRows("stuck", stuck, stuckRow);
-
-  const links = (rows) =>
-    rows.map(({ url, title, meta }) => `<a href="${escape(url)}">${escape(title)}</a><br><span class="meta">${escape(meta)}</span>`);
-  const repositories = seen.ignored_repositories;
-  const blocked = repositories.length ? fold("ignored-repositories",
-    `${number(repositories.length)} ignored ${repositories.length === 1 ? "repository" : "repositories"}`,
-    `<p class="note">Current and future items here stay out of Waiting for you and the list guichet can't look into. Security reports and Ship are unaffected.</p>` +
-    list(repositories.map(({ repo_id, repo }) => `<a href="https://github.com/${escape(repo)}">${escape(repo)}</a>` + form("/unignore-repository", "Stop ignoring", "repo", repo_id, repo)))) : "";
-  let unknown = "";
-  const undoable = (id, { text, note, rows }, path, label, field = "item", key = "id") => {
-    const items = field === "pull"
-      ? rows.map((row) => shipContent(row, escape(row.meta), form(path, label, field, row[key], row.title)))
-      : links(rows).map((link, i) => link + form(path, label, field, rows[i][key], rows[i].title));
-    return fold(id, text, `<p class="note">${note}</p>${list(items)}`);
-  };
-  const removed = done ? undoable("done", done, "/undo", "Undo") : "";
-  const muted = ignored ? undoable("ignored", ignored, "/unignore", "Stop ignoring") : "";
-  const quiet = hidden ? undoable("hidden", hidden, "/unhide", "Show again", "pull", "name") : "";
-  let pending = "";
-  if (unseen) {
-    const rows = links(unseen.rows).map((link, i) => {
-      const { id, repo_id, title, name } = unseen.rows[i];
-      const hide = id == null ? "" : form("/ignore", "Hide", "item", id, title);
-      return link + `<div class="does">${hide}${ignoreRepository(repo_id, name)}</div>`;
-    });
-    unknown = fold("unseen", unseen.text, `<p class="note">${unseen.note}</p>${list(rows)}`);
-  }
-  if (rest) {
-    const rows = rest.rows.map((row) => shipContent(row, escape(row.meta), hidePull(row.name, row.title)));
-    pending = fold("rest", rest.text, list(rows, (i) => rest.rows[i] && `pr-${rest.rows[i].name}`));
-  }
-  const agents = work ? fold("work", work.text, list(links(work.rows), (i) => `claim-${work.rows[i].name}`), work.open) : `<p class="empty" id="work">Nothing is being worked on.</p>`;
-  const facts = proof.facts.map(({ text, bad }) => (bad ? `<span class="bad">${escape(text)}</span>` : escape(text)));
-  const checks = fold("proof", `How guichet checks that nothing is missing${proof.overdue ? `. <span class="bad">One check is overdue</span>` : ""}`, list(facts));
-
-  const old = `<div class="doubt" id="old" role="status" hidden><b>This page is old</b><p>It is from ${escape(seen.time)} and couldn't be updated. What changed after that isn't here.</p><p><a href="/">Load it again</a></p></div>`;
-  const linked = headline(seen, (text, id) => `<a href="#${id}">${text}</a>`);
-  const tab = (id, label, total) =>
-    `<a href="#${id}">${label}${total ? `<span>${number(total)}</span>` : ""}</a>`;
-  const nav = `<nav aria-label="Work">${tab("inbox", "Inbox", deployments.count + failures.count + security.count + waiting.count)}${tab("ship", "Ship", ready.count + ci.count + stuck.count + (rest?.rows.length ?? 0))}${tab("agents", "Agents", work?.rows.length ?? 0)}<a href="/activity">Activity</a><a href="/sync">Sync</a></nav>`;
-  const empty = (text) => `<p class="empty">${seen.sure ? text : "No results yet. Coverage is incomplete."}</p>`;
-  const inbox = `<div id="inbox">${section("deployments", "Deployments to approve", deploys, deployments.count)}${section("failures", "Failed workflows on main", failed, failures.count)}${section("security", "Open security reports", reported, security.count)}${section("waiting", "Waiting for you", waits, waiting.count) || (deploys || failed || reported ? "" : empty("No visible items waiting for you."))}</div>`;
-  const ship = `<div id="ship">${section("ready", "Ready to merge", merge, ready.count)}${section("ci", "Only CI is left", running, ci.count)}${section("stuck", "Stuck", halted, stuck.count)}${pending || quiet || merge || running || halted ? "" : empty("No visible pull requests.")}</div>`;
-  const claims = `<div id="agents"><h2>Agent claims${work ? `<span class="count">${number(work.rows.length)}</span>` : ""}</h2>${agents}<p class="note">guichet can't see whether a session still runs. If you have answered and no pull request linked there is open, a claim ends after a quiet day. An agent that goes on can start again.</p></div>`;
-  return whole(
-    seen.headline,
-    nonce,
-    `<header class="top"><b>${BRAND_MARK}guichet</b>${nav}<span id="state">${seen.state}</span></header>${old}${doubt}${wrong}` +
-    `<div class="bar"><h1 id="headline">${linked}</h1><input id="filter" type="search" placeholder="Filter   /" aria-label="Filter this view"></div>` +
-    `<div id="lists">${inbox}${ship}${removed}${unknown}${pending}${quiet}${claims}${muted}${blocked}<p id="no-results" class="empty" hidden>No matches in this view.</p></div>${checks}` +
-    `<footer><kbd>J</kbd> <kbd>K</kbd> Navigate　<kbd>Enter</kbd> Open　<kbd>/</kbd> Filter　<kbd>Esc</kbd> Clear</footer>`,
-  );
+  if (row?.failures === null) seen.failures = null;
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<title>${escape(seen.headline)} · guichet</title>
+<style nonce="${nonce}">${STYLE}</style>
+<body>
+<div id="app"></div>
+<noscript><main class="wrap"><header class="top"><b>${BRAND_MARK}guichet</b></header><div class="doubt"><b>JavaScript is required</b><p>Enable JavaScript to use the guichet web dashboard, or run <code>guichet inbox</code> in a terminal.</p></div></main></noscript>
+<script id="initial-data" type="application/json">${safeJson(seen)}</script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
+`;
 }
 
 export function renderError(error, now, timeZone, nonce) {
@@ -657,10 +528,11 @@ export function renderError(error, now, timeZone, nonce) {
     "guichet can't show your lists",
     nonce,
     `<div class="top"><b>${BRAND_MARK}guichet</b></div><h1 id="headline">guichet can't show your lists</h1><p>Nothing that was saved is lost, but this page doesn't know what needs you.</p><div class="buttons"><a class="button main" href="/">Try again</a><a class="button" href="${NOTIFICATIONS}">Look at GitHub's own list</a></div>${fold("why", "What exactly failed", `<p class="meta">${escape(error)}, at ${escape(time)}</p>`)}`,
+    true,
   );
 }
 
-export function whole(title, nonce, body, live = true) {
+export function whole(title, nonce, body, live = false) {
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -669,8 +541,7 @@ export function whole(title, nonce, body, live = true) {
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>${title} · guichet</title>
 <style nonce="${nonce}">${STYLE}</style>
-${live ? '<script type="module" src="/live.js"></script>' : ""}
-${live ? '<noscript><meta http-equiv="refresh" content="60"></noscript>' : ""}
+${live ? '<script type="module" src="/app.js"></script>' : ""}
 <body><main class="wrap" id="page">${body}</main></body>
 </html>
 `;

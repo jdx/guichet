@@ -1,4 +1,4 @@
-// Tests of `live.js` in a real browser, where a minute takes a second.
+// Browser tests for the dashboard SPA, Activity, Sync and Ship pages, where a minute takes a second.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { FAVICON_SVG } from "./src/brand.js";
 import { findBrowser, open } from "./browser.mjs";
 import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { shipPage } from "./src/ship.js";
-import { errorPage, page } from "./src/page.js";
+import { errorPage, inbox, page } from "./src/page.js";
 
 const program = findBrowser();
 // CI has one. A test that is skipped there would go unnoticed.
@@ -40,7 +40,14 @@ after(() => browser?.close());
 
 /** The Worker's page with these items, for one tab. */
 async function visit(t, items, size) {
-  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], rest: [], work: [], ignored: [] };
+  const world = { items, down: false, slow: 0, asked: 0, loads: 0, sent: [], origins: [], ready: [], stuck: [], hidden: [], rest: [], work: [], ignored: [], unseen: [], repositories: [] };
+  const currentRow = () =>
+    row({
+      failures: world.failures,
+      waiting: waiting(world.items, { ignored: world.ignored, unseen: world.unseen, ignored_repositories: world.repositories }),
+      work: world.work,
+      pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden, rest: world.rest }),
+    });
   const answer = async (request, body) => {
     if (request.url === "/ship/example/widget/7") {
       return shipPage("example/widget", 7, async () => ({
@@ -52,7 +59,7 @@ async function visit(t, items, size) {
         pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
       }));
     }
-    if (request.url === "/syntax.js" || request.url === "/diagram.js") {
+    if (request.url === "/app.js" || request.url === "/syntax.js" || request.url === "/diagram.js") {
       return new Response(await readFile(new URL("build" + request.url.replace(".js", ".txt"), import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/sync") {
@@ -62,7 +69,7 @@ async function visit(t, items, size) {
     if (request.url === "/favicon.svg") {
       return new Response(FAVICON_SVG, { headers: { "content-type": "image/svg+xml; charset=utf-8" } });
     }
-    if (["/sync-live.js", "/live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
+    if (["/sync-live.js", "/diff.js", "/saved-views.js", "/activity-live.js"].includes(request.url)) {
       return new Response(await readFile(new URL("src" + request.url, import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
     if (request.url === "/ship-status") {
@@ -100,35 +107,61 @@ async function visit(t, items, size) {
     world.asked++;
     if (world.down) {
       await new Promise((done) => setTimeout(done, world.slow));
+      if (request.url === "/ui/inbox" || request.headers.accept?.includes("application/json")) {
+        return Response.json({ error: "made up" }, { status: 503 });
+      }
       return errorPage("made up", "UTC", NOW);
     }
     if (request.method === "POST") {
       world.origins.push(request.headers.origin);
-      const name = new URLSearchParams(body).get("pull");
+      const params = new URLSearchParams(body);
+      const name = params.get("pull");
+      const wantsJson = request.headers.accept?.includes("application/json");
+      const reply = () => {
+        world.loads++;
+        return wantsJson
+          ? Response.json(inbox(currentRow(), "UTC", {}, NOW))
+          : new Response(null, { status: 303, headers: { location: "/" } });
+      };
       if (name) {
         const [from, to] = request.url === "/hide" ? ["stuck", "hidden"] : ["hidden", "stuck"];
-        world[to] = [...world[to], ...world[from].filter((pull) => pull.name === name)];
-        world[from] = world[from].filter((pull) => pull.name !== name);
-        return new Response(null, { status: 303, headers: { location: "/" } });
+        if (request.url === "/hide" && world.ready.some((p) => p.name === name)) {
+          world.hidden = [...world.hidden, ...world.ready.filter((p) => p.name === name).map((p) => ({ ...p, hidden: at(NOW) }))];
+          world.ready = world.ready.filter((p) => p.name !== name);
+        } else {
+          world[to] = [...world[to], ...world[from].filter((p) => p.name === name).map((p) => request.url === "/hide" ? { ...p, hidden: at(NOW) } : p)];
+          world[from] = world[from].filter((p) => p.name !== name);
+        }
+        return reply();
       }
-      const id = Number(new URLSearchParams(body).get("item"));
-      world.sent.push([id, Number(new URLSearchParams(body).get("until"))]);
+      const id = Number(params.get("item"));
+      world.sent.push([id, Number(params.get("until"))]);
       const { loads } = world;
       await new Promise((done) => setTimeout(done, world.slow));
       world.meanwhile = world.loads - loads;
       if (request.url === "/ignore-repository") {
-        world.repositories = [{ repo_id: Number(new URLSearchParams(body).get("repo")), repo: "example/widget" }];
+        world.repositories = [{ repo_id: Number(params.get("repo")), repo: "example/widget" }];
         world.items = [];
+      } else if (request.url === "/unignore-repository") {
+        world.repositories = world.repositories.filter((r) => r.repo_id !== Number(params.get("repo")));
+      } else if (request.url === "/ignore") {
+        world.ignored = [...world.ignored, ...world.items.filter((it) => it.id === id), ...world.unseen.filter((it) => it.id === id)];
+        world.items = world.items.filter((it) => it.id !== id);
+        world.unseen = world.unseen.filter((it) => it.id !== id);
+      } else if (request.url === "/unignore") {
+        const back = world.ignored.filter((it) => it.id === id);
+        world.ignored = world.ignored.filter((it) => it.id !== id);
+        world.items = [...world.items, ...back];
+      } else {
+        world.items = world.items.map((it) => (it.id === id ? { ...it, done: request.url === "/nothing-to-do" } : it));
       }
-      if (request.url === "/ignore") {
-        world.ignored = world.items.filter((item) => item.id === id);
-        world.items = world.items.filter((item) => item.id !== id);
-      }
-      world.items = world.items.map((item) => (item.id === id ? { ...item, done: request.url === "/nothing-to-do" } : item));
-      return new Response(null, { status: 303, headers: { location: "/" } });
+      return reply();
     }
     world.loads++;
-    return page(row({ failures: world.failures, waiting: waiting(world.items, { ignored: world.ignored, ignored_repositories: world.repositories }), work: world.work, pulls: pulls({ ready: world.ready, stuck: world.stuck, hidden: world.hidden, rest: world.rest }) }), "UTC", {}, NOW);
+    if (request.url === "/ui/inbox") {
+      return Response.json(inbox(currentRow(), "UTC", {}, NOW));
+    }
+    return page(currentRow(), "UTC", {}, NOW);
   };
   const server = createServer(async (request, response) => {
     let body = "";
@@ -574,7 +607,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('window.now += 12000; dispatchEvent(new Event("focus"))');
     await until("window.requests === 1");
     await run('window.now += 12000; location.hash = "ship"');
-    await until('document.querySelector("nav [aria-current]")?.hash === "#ship"');
+    await until('document.querySelector("nav [aria-current]")?.pathname === "/ship"');
     await run('window.release()');
     await until('!!document.getElementById("pr-example/widget#7")');
     assert.equal(await run("window.requests"), 1);
@@ -594,16 +627,19 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector("#w1 button").click()');
     await until("!!window.failTap");
     await run('window.now += 12000; location.hash = "ship"');
-    await until('document.querySelector("nav [aria-current]")?.hash === "#ship"');
+    await until('document.querySelector("nav [aria-current]")?.pathname === "/ship"');
     await run('window.failTap()');
     await until('!!document.getElementById("pr-example/widget#7")');
   });
 
-  test("filtering, folding and selection follow the subject through a refresh", async (t) => {
-    const world = await visit(t, many(12));
+  test("filtering, folding, repo pills and selection work across SPA views", async (t) => {
+    const world = await visit(t, [
+      ...many(11),
+      item(12, { repo: "example/gadget", title: "Gadget issue" }),
+    ]);
     const { run, until } = world.tab;
     const selectedTitle = 'document.querySelector(".selected a")?.textContent';
-    assert.equal(await run('document.getElementById("more-waiting").open'), false);
+    assert.equal(await run('document.querySelector("#more-waiting button").getAttribute("aria-expanded")'), "false");
     assert.equal(await run('document.querySelector(".selected")'), null);
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
     assert.equal(await run(selectedTitle), "Example 1");
@@ -611,28 +647,31 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(selectedTitle), "Example 2");
     world.items = [item(20), ...world.items.map((it) => it.id === 2 ? item(2, { title: "<new>" }) : it)];
     await until(`${selectedTitle} === "<new>"`);
-    world.items = world.items.map((it) => it.id === 2 ? { ...it, id: 31 } : it);
-    await until('document.querySelector("#w31.selected") !== null');
-    await run(`{ const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    assert.equal(await run('document.getElementById("more-waiting").open'), true);
-    assert.equal(await run('document.getElementById("w12").hidden'), false);
+    // Repo filter pill narrows to gadget and clears on Escape.
+    await run(`document.querySelector('.repo-pills button[title="example/gadget"]').click()`);
+    assert.equal(await run('document.querySelectorAll(".wait").length'), 1);
+    assert.equal(await run('document.querySelector(".wait a.title").textContent'), "Gadget issue");
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    assert.equal(await run('document.querySelectorAll(".wait").length'), 6);
+    // Text filter reveals folded items and restores fold on clear.
+    await run(`{ const input = document.getElementById("filter"); input.value = "Gadget issue"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    assert.equal(await run('!!document.getElementById("w12")'), true);
     await run(`{ const input = document.getElementById("filter"); input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    assert.equal(await run('document.getElementById("more-waiting").open'), false);
-    assert.equal(await run('document.querySelector("#w31.selected") !== null'), true);
+    assert.equal(await run('document.querySelector("#more-waiting button").getAttribute("aria-expanded")'), "false");
     world.ready = [pull(5)];
     world.work = [{ name: "example/widget#7", url: item(7).url, by: { agent: "helper", session: "abc" }, since: at(NOW) }];
-    await until('!!document.querySelector("#work li")');
-    await run(`document.querySelector('nav a[href="#ship"]').click()`);
-    await until('!document.getElementById("ship").hidden && !!document.getElementById("pr-example/widget#5")');
-    assert.equal(await run('document.getElementById("filter").value'), "");
-    await run('location.hash = "agents"');
-    await until('document.getElementById("work").open && !!document.querySelector("#work li")');
-    assert.match(await run('document.getElementById("work").textContent'), /helper.*abc/);
-    assert.equal(await run('document.getElementById("detail")'), null);
+    await until('document.querySelector(\'nav a[href="/agents"] .nav-count\')?.textContent === "1"');
+    await run(`document.querySelector('nav a[href="/ship"]').click()`);
+    await until('location.pathname === "/ship" && !!document.getElementById("pr-example/widget#5")');
+    assert.equal(await run('document.getElementById("pr-example/widget#5").querySelector(".stat-add").textContent'), "+41");
+    assert.equal(await run('document.getElementById("pr-example/widget#5").querySelector(".stat-del").textContent'), "−9");
+    await run(`document.querySelector('nav a[href="/agents"]').click()`);
+    await until('location.pathname === "/agents" && !!document.querySelector("#s-work .agent-row")');
+    assert.match(await run('document.getElementById("s-work").textContent'), /helper.*abc/);
   });
 
-  test("Enter follows the selected match and a filtered dismissal keeps Undo", async (t) => {
-    const world = await visit(t, many(2));
+  test("Enter follows the selected match and triage hotkeys show Undo toasts", async (t) => {
+    const world = await visit(t, many(3));
     const { run, until } = world.tab;
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
@@ -642,28 +681,52 @@ describe("in a browser", { concurrency: true, skip }, () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
       search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
     assert.equal(await run('document.activeElement.closest(".row").id'), "w2");
-    await run(`document.querySelector("#w2 button").click();
-      document.getElementById("filter").value = "answered";
-      document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))`);
-    await until('document.querySelector("#done button")?.checkVisibility()');
-    assert.equal(await run('document.querySelector("#done button").textContent'), "Undo");
-    world.down = true;
-    await run('document.querySelector("#done button").click()');
-    await until(`document.querySelector("#done button").textContent.includes("Try again")`);
-    await run('document.getElementById("filter").dispatchEvent(new Event("input", { bubbles: true }))');
-    assert.equal(await run('document.querySelector("#done button").checkVisibility()'), true);
+    // Press 'd' to mark w2 done, then Undo from the floating toast.
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true }))`);
+    await until('!document.getElementById("w2") && !!document.querySelector(".toast-undo")');
+    await run('document.querySelector(".toast-undo").click()');
+    await until('!!document.getElementById("w2")');
+    // Press 'i' to ignore selected item, verify it appears in Settings and can be restored there.
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }))`);
+    await until('!!document.querySelector(".toast-undo")');
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "6", bubbles: true }))`);
+    await until('location.pathname === "/settings" && document.querySelectorAll("#ignored li").length === 1');
+    await run('document.querySelector("#ignored button").click()');
+    await until('document.querySelectorAll("#ignored li").length === 0');
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }))`);
+    await until('location.pathname === "/" && document.querySelectorAll(".wait").length === 3');
   });
 
-  test("a filter matching a removed title keeps the repository restore button visible", async (t) => {
-    const { tab: { run, until } } = await visit(t, [item(1)]);
-    await run(`{
-      const input = document.getElementById("filter");
-      input.value = "Example 1";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      document.querySelector('#w1 [action="/ignore-repository"] button').click();
-    }`);
-    await until('document.querySelector("#ignored-repositories button")?.checkVisibility()');
-    assert.equal(await run("document.activeElement.textContent"), "1 ignored repository");
+  test("Settings shows ignored repositories, hidden PRs, unseen items and coverage checks", async (t) => {
+    const world = await visit(t, [item(1)]);
+    world.unseen = [{ id: 9, repo_id: 6, name: "example/private#9", url: "https://github.com/example/private/issues/9", title: "Private thread", why: "private" }];
+    world.stuck = [pull(4, { why: ["it has a conflict"] })];
+    const { run, until } = world.tab;
+    await run('document.getElementById("state").click()');
+    await until('document.querySelector(\'nav a[href="/ship"] .nav-count\')?.textContent === "1"');
+    // Ignore repository from Inbox.
+    await run(`document.querySelector('#w1 button[aria-label^="Ignore repository"]').click()`);
+    await until('!document.getElementById("w1") && !!document.querySelector(".toast-undo")');
+    // Navigate to Ship and hide the stuck PR with 'h'.
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }))`);
+    await until('!!document.getElementById("pr-example/widget#4")');
+    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }))`);
+    await until('!document.getElementById("pr-example/widget#4") && !!document.querySelector(".toast-undo")');
+    // Open Settings and verify every card is populated and restorable.
+    await run(`document.querySelector('nav a[href="/settings"]').click()`);
+    await until('location.pathname === "/settings" && !!document.querySelector("#ignored-repositories li")');
+    assert.equal(await run('document.querySelectorAll("#ignored-repositories li").length'), 1);
+    assert.equal(await run('document.querySelectorAll("#hidden li").length'), 1);
+    assert.equal(await run('document.querySelectorAll("#unseen li").length'), 1);
+    assert.ok(await run('document.querySelectorAll("#proof li").length > 0'));
+    await run('document.querySelector("#ignored-repositories button").click()');
+    await until('document.querySelectorAll("#ignored-repositories li").length === 0');
+    await run('document.querySelector("#hidden button").click()');
+    await until('document.querySelectorAll("#hidden li").length === 0');
+    await run('document.querySelector("#unseen button").click()');
+    await until('document.querySelectorAll("#unseen li").length === 0 && document.querySelectorAll("#ignored li").length === 1');
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {
@@ -679,38 +742,30 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const world = await visit(t, []);
     const { run, until } = world.tab;
     await run('location.hash = "pr-example/widget%237"');
-    await until('!document.getElementById("ship").hidden');
+    await until('!!document.getElementById("ship")');
     world.ready = [pull(1), pull(7)];
     await until('document.querySelector(".selected")?.id === "pr-example/widget#7"');
   });
 
-  test("old list links open the right view and keyboard focus follows an agent claim", async (t) => {
+  test("old list links open the right view and keyboard navigation works in Agents", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
     const claim = (n) => ({ name: item(n).name, url: item(n).url, by: { agent: "agent" }, since: at(NOW) });
     world.work = [claim(1), claim(2)];
     world.ready = Array.from({ length: 12 }, (_, i) => pull(i + 1));
     await run('location.hash = "more-ready"');
-    await until('document.getElementById("more-ready")?.open && document.getElementById("more-ready").checkVisibility()');
+    await until('document.querySelector("#more-ready button")?.getAttribute("aria-expanded") === "true"');
     await run('location.hash = "s-ready"');
     await until('Math.abs(document.getElementById("s-ready").getBoundingClientRect().top) < 2');
     for (const hash of ["pr-example/widget#7", "pr-example/widget%238"]) {
       await run(`location.hash = "${hash}"`);
       await until(`document.querySelector(".selected")?.id === "${decodeURIComponent(hash)}"`);
     }
-    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-      const filterRows = value => {
-        const field = document.getElementById("filter");
-        field.value = value;
-        field.dispatchEvent(new Event("input", { bubbles: true }));
-      };
-      filterRows("no results"); filterRows("")`);
-    assert.equal(await run('document.querySelector(".selected")?.id'), "pr-example/widget#9");
     await run('location.hash = "work"');
-    await until('document.querySelector("#work li")?.checkVisibility()');
+    await until('document.querySelectorAll("#s-work .agent-row").length === 2');
     await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true })); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))');
     world.work.unshift(claim(3));
-    await until('document.querySelectorAll("#work li").length === 3');
+    await until('document.querySelectorAll("#s-work .agent-row").length === 3');
     assert.equal(await run('document.activeElement.textContent'), item(2).name);
   });
 
@@ -722,126 +777,52 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.rest = [pull(2, { state: "settling", why: ["reviewer is still reviewing"] })];
     await run('location.hash = "ship"');
     await until('!!document.getElementById("pr-example/widget#1") && !!document.getElementById("rest")');
-    assert.equal(await run('document.getElementById("rest").open'), false);
-    assert.equal(await run('document.querySelector("#rest > summary").checkVisibility()'), true);
+    assert.equal(await run('document.querySelector("#rest .rest-toggle").getAttribute("aria-expanded")'), "false");
     await run(`{ const input = document.getElementById("filter"); input.value = "Example 2"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    assert.equal(await run('document.getElementById("rest").open'), true);
+    assert.equal(await run('document.querySelector("#rest .rest-toggle").getAttribute("aria-expanded")'), "true");
+    assert.equal(await run('!!document.getElementById("pr-example/widget#2")'), true);
     await run(`{ const input = document.getElementById("filter"); input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    assert.equal(await run('document.getElementById("rest").open'), false);
+    assert.equal(await run('document.querySelector("#rest .rest-toggle").getAttribute("aria-expanded")'), "false");
     await run(`document.querySelector('nav a[href="/activity"]').click()`);
     await until('location.pathname === "/activity"');
     await run(`document.querySelector('nav a[href="/sync"]').click()`);
     await until('location.pathname === "/sync"');
   });
 
-  test("Ship Hide reveals on hover and keyboard selection on desktop", async (t) => {
+  test("Ship Hide brightens on hover and keyboard selection on desktop", async (t) => {
     const world = await visit(t, [], { width: 1280, height: 800 });
     const { run, until, point } = world.tab;
     world.ready = [pull(1)];
     await run('location.hash = "ship"');
-    await until('!!document.querySelector("#ship .ship-end form")');
-    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "0"');
+    await until('!!document.querySelector("#ship .hide-btn")');
+    await until('Number(getComputedStyle(document.querySelector("#ship .hide-btn")).opacity) < 0.6');
     const box = await run('document.querySelector("#ship .row").getBoundingClientRect().toJSON()');
     await point(box.left + 20, box.top + 10);
-    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "1"');
+    await until('getComputedStyle(document.querySelector("#ship .hide-btn")).opacity === "1"');
     await point(0, 0);
-    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "0"');
+    await until('Number(getComputedStyle(document.querySelector("#ship .hide-btn")).opacity) < 0.6');
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
-    await until('getComputedStyle(document.querySelector("#ship .ship-end form")).opacity === "1"');
-  });
-
-  test("id-less rows keep URL selection, closed folds stay closed and tap focus reaches buttonless rows", async (t) => {
-    const world = await visit(t, many(12));
-    const { run, until } = world.tab;
-    // Selecting a filter-opened match and clearing the filter re-closes the fold instead of reopening it.
-    await run(`{ const input = document.getElementById("filter"); input.value = "Example 12"; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
-    assert.equal(await run('document.querySelector(".selected")?.id'), "w12");
-    await run(`{ const input = document.getElementById("filter"); input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    assert.equal(await run('document.getElementById("more-waiting").open'), false);
-    assert.equal(await run('document.querySelector(".selected")'), null);
-
-    // Manually collapsing a fold around a selected row stays closed across refreshes,
-    // and keeps the remembered subject if list changes bring it back out of the fold.
-    await run(`document.getElementById("more-waiting").open = true;
-      for (let i = 0; i < 7; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));`);
-    assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
-    await run(`document.getElementById("more-waiting").open = false`);
-    world.items = [item(200), ...world.items];
-    await until('!!document.getElementById("w200")');
-    assert.equal(await run('document.getElementById("more-waiting").open'), false);
-    world.items = world.items.filter(({ id }) => id >= 7 && id <= 12);
-    await until('!document.getElementById("w200") && !document.getElementById("more-waiting")');
-    assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
-
-    // When a refresh pushes the focused & selected row into a closed fold, inFocus opens the fold
-    // and selection stays aligned so the next j moves to the following row.
-    world.items = many(12);
-    await until('!!document.getElementById("more-waiting") && !!document.getElementById("w6")');
-    await run(`for (let i = 0; i < 6; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
-    assert.equal(await run('document.querySelector(".selected")?.id'), "w6");
-    world.items = [item(201), ...world.items];
-    await until('!!document.querySelector("#more-waiting #w6")');
-    assert.equal(await run('document.getElementById("more-waiting").open'), true);
-    assert.equal(await run('document.querySelector(".selected")?.id'), "w6");
-    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }))`);
-    assert.equal(await run('document.querySelector(".selected")?.id'), "w7");
-
-    // Id-less rows in #hidden follow their URL instead of jumping to the first id-less row.
-    world.hidden = [pull(10, { why: ["conflict"], hidden: at(NOW) }), pull(11, { why: ["conflict"], hidden: at(NOW) })];
-    await run('location.hash = "ship"');
-    await until('document.querySelectorAll("#hidden li").length === 2');
-    await run(`document.getElementById("hidden").open = true;
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));`);
-    assert.match(await run('document.querySelector(".selected a").href'), /\/ship\/example\/widget\/11$/);
-    world.ready = [pull(99)];
-    await until('!!document.getElementById("pr-example/widget#99")');
-    assert.match(await run('document.querySelector(".selected a").href'), /\/ship\/example\/widget\/11$/);
-
-    // Tapping the last waiting row moves focus to a remaining buttonless failure row.
-    world.items = many(1);
-    world.failures = [{ run: 55, name: "Build", repo: "example/widget", attempt: 1, updated: NOW }];
-    await run('location.hash = "inbox"');
-    await until('!!document.getElementById("failure-55") && document.querySelectorAll("#inbox .wait").length === 1');
-    await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
-    await until('!document.getElementById("w1")');
-    assert.equal(await run('document.activeElement.closest(".row")?.id'), "failure-55");
+    await until('getComputedStyle(document.querySelector("#ship .hide-btn")).opacity === "1"');
   });
 
   test("an update keeps what is open and where the user is", async (t) => {
     const world = await visit(t, many(20));
     const { run, until } = world.tab;
-    await run(`document.getElementById("more-waiting").open = true; document.getElementById("w12").scrollIntoView()`);
-    await run(`document.querySelector("#w12 button").focus({ preventScroll: true })`);
+    await run(`document.querySelector("#more-waiting button").click()`);
+    await until(`!!document.getElementById("w12")`);
+    await run(`document.getElementById("w12").scrollIntoView(); document.querySelector("#w12 button").focus({ preventScroll: true })`);
     const before = await run(top("w12"));
     world.items = [item(100), ...world.items.filter(({ id }) => id !== 3 && id !== 11), item(101)];
     world.ready = [pull(7)];
     await until(`!!document.getElementById("w101")`);
     assert.ok(Math.abs((await run(top("w12"))) - before) < 1.5, "the row stays in its place");
-    assert.equal(await run(`document.getElementById("more-waiting").open`), true);
+    assert.equal(await run(`document.querySelector("#more-waiting button").getAttribute("aria-expanded")`), "true");
     assert.equal(await run(`document.activeElement.closest(".row").id`), "w12");
     assert.equal(await run(`document.getElementById("w3")`), null);
     assert.equal(await run("window.same"), true);
     assert.equal(await run("document.title"), "20 waiting for you and 1 ready to merge · guichet");
     const order = await run(`[...document.querySelectorAll(".row")].map(({ id }) => id).join()`);
-    const expected = [...world.items.map(({ id }) => `w${id}`), "pr-example/widget#7"];
-    assert.equal(order, expected.join());
-  });
-
-  test("the row that the user reads stays, not the heading above it", async (t) => {
-    const world = await visit(t, many(3));
-    const { run, until } = world.tab;
-    const ready = Array.from({ length: 30 }, (_, i) => pull(i + 1));
-    world.ready = ready;
-    const first = "pr-example/widget#1";
-    await run(`location.hash = "ship"`);
-    await until(`!!document.getElementById("${first}")`);
-    await run(`document.getElementById("more-ready").open = true; document.getElementById("ready").scrollIntoView()`);
-    const before = await run(top(first));
-    world.ready = [pull(100), pull(101), ...ready];
-    await until(`!!document.getElementById("pr-example/widget#100")`);
-    assert.ok(Math.abs((await run(top(first))) - before) < 1.5, "the row stays in its place");
+    assert.equal(order, world.items.map(({ id }) => `w${id}`).join());
   });
 
   test("on Ship, the row under the pointer stays", async (t) => {
@@ -851,8 +832,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.ready = ready;
     const read = "pr-example/widget#9";
     await run(`location.hash = "ship"`);
+    await until(`!!document.querySelector("#more-ready button")`);
+    await run(`document.querySelector("#more-ready button").click()`);
     await until(`!!document.getElementById("${read}")`);
-    await run(`for (const id of ["more-waiting", "more-ready"]) document.getElementById(id).open = true; document.getElementById("${read}").scrollIntoView({ block: "center" })`);
+    await run(`document.getElementById("${read}").scrollIntoView({ block: "center" })`);
     const left = await run(`document.getElementById("${read}").getBoundingClientRect().left`);
     const before = await run(top(read));
     await point(left + 20, before + 10);
@@ -861,20 +844,6 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.ready = [pull(100), pull(101), pull(102), ...ready];
     await until(`!!document.getElementById("pr-example/widget#100")`);
     assert.ok(Math.abs((await run(top(read))) - before) < 1.5, "the row stays in its place");
-  });
-
-  test("what the user closes stays closed", async (t) => {
-    // Without anything to do, the page opens what is being worked on.
-    const world = await visit(t, many(9));
-    const { run, until } = world.tab;
-    await run(`document.getElementById("proof").open = true`);
-    world.items = [];
-    await until(`document.querySelector("h1").textContent === "Nothing needs you"`);
-    assert.equal(await run(`document.getElementById("proof").open`), true);
-    await run(`document.getElementById("proof").open = false`);
-    world.items = many(1);
-    await until(`!!document.getElementById("w1")`);
-    assert.equal(await run(`document.getElementById("proof").open`), false);
   });
 
   test("nothing changes while the user touches the page", async (t) => {
@@ -886,7 +855,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until(`!(${visible("state")})`);
     await sleep(300);
     assert.equal(await run(`document.getElementById("w3")`), null);
-    assert.equal(await run(visible("old")), false, "nothing moves under their finger");
+    assert.equal(await run(`!!document.getElementById("old")`), false, "nothing moves under their finger");
     await run("clearInterval(touching)");
     await until(`!!document.getElementById("w3")`);
     assert.equal(await run(visible("state")), true);
@@ -902,41 +871,34 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(TOUCH);
     await until(`!(${visible("state")})`);
     await sleep(500);
-    assert.equal(await run(visible("old")), false, "nothing moves under their finger");
+    assert.equal(await run(`!!document.getElementById("old")`), false, "nothing moves under their finger");
     await run("clearInterval(touching)");
-    await until(visible("old"));
+    await until(`!!document.getElementById("old")`);
   });
 
-  test("nothing to do, and undo", async (t) => {
+  test("nothing to do, undo toast, and Settings recovery", async (t) => {
     const world = await visit(t, many(10));
     const { run, until } = world.tab;
     const press = (id) => run(`document.querySelector("#w${id} button").click()`);
     await Promise.all([press(2), press(3)]);
-    await until(`document.querySelectorAll("#done li").length === 2`);
-    assert.equal(await run(`document.getElementById("w2") ?? document.getElementById("w3")`), null);
-    assert.equal(await run(`document.activeElement.closest(".row").id`), "w4", "the focus is on the nearest row");
-    assert.equal(await run(`document.querySelector("h1").textContent`), "8 waiting for you");
-    const undo = `document.querySelector("#done").open = true; document.querySelector("#done button").focus(); document.querySelector("#done button").click()`;
-    await run(undo);
-    await until(`document.querySelectorAll("#done li").length === 1 && !!document.getElementById("w2")`);
-    const focused = `document.activeElement.closest("[id]").id + document.activeElement.textContent`;
-    assert.match(await run(focused), /^done1 just/, "the focus isn't on another Undo");
-    assert.equal(await run(`document.querySelector("h1").textContent`), "9 waiting for you");
+    await until(`!document.getElementById("w2") && !document.getElementById("w3")`);
+    assert.equal(await run(`document.querySelector("#headline").textContent`), "8 waiting");
     assert.equal(await run("window.same"), true);
-
-    // The line is gone after the last one, so the focus goes to the next line.
-    await run(undo);
-    await until(`!document.getElementById("done") && !!document.getElementById("w3")`);
-    assert.match(await run(focused), /^proof/);
-
+    // Undo the latest tap from the toast.
+    await run(`document.querySelector(".toast-undo").click()`);
+    await until(`!!document.getElementById("w3")`);
+    assert.equal(await run(`document.querySelector("#headline").textContent`), "9 waiting");
+    // Undo the other one from Settings.
+    await run(`document.querySelector('nav a[href="/settings"]').click()`);
+    await until(`document.querySelectorAll("#done li").length === 1`);
+    await run(`document.querySelector("#done button").click()`);
+    await until(`!document.getElementById("done")`);
+    await run(`document.querySelector('nav a[href="/"]').click()`);
+    await until(`!!document.getElementById("w2")`);
     // The page still updates itself after several taps.
     world.items = [...world.items, item(50)];
-    await until(`!!document.getElementById("w50")`);
-
-    // The same without the script. The browser has to say where the form is from.
-    await run(`HTMLFormElement.prototype.submit.call(document.querySelector("#w5 form"))`);
-    await until(`!window.same && document.querySelectorAll("#done li").length === 1`);
-    assert.deepEqual(world.origins, Array(5).fill(world.origin));
+    await until(`document.querySelector("#headline").textContent === "11 waiting"`);
+    assert.deepEqual(world.origins, Array(4).fill(world.origin));
   });
 
   test("a tap is about what the user saw, also if others are still on their way", async (t) => {
@@ -946,125 +908,22 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run(`for (const id of [1, 2, 3]) document.querySelector("#w" + id + " button").click()`);
     // Someone writes before the answers to the first ones arrive.
     world.items = world.items.map((it) => (it.id === 3 ? { ...it, since: at(NOW - 60) } : it));
-    await until(`document.querySelectorAll("#done li").length === 3`);
+    await until(`!document.getElementById("w1") && !document.getElementById("w2") && !document.getElementById("w3")`);
     assert.deepEqual(world.sent, [1, 2, 3].map((id) => [id, NOW - 3600]));
-  });
-
-  test("the focus stays on a row that is folded away", async (t) => {
-    const world = await visit(t, many(9));
-    const { run, until } = world.tab;
-    const focused = `(({ nodeName, id }) => [nodeName, id])(document.activeElement).concat(document.activeElement.closest(".row")?.id).join()`;
-    await run(`document.querySelector("#w6 button").focus({ preventScroll: true })`);
-    world.items = [item(100), ...world.items];
-    await until(`!!document.querySelector("#more-waiting #w6")`);
-    assert.equal(await run(focused), "BUTTON,,w6");
-    assert.equal(await run(`document.getElementById("more-waiting").open`), true, "it can be seen");
-    // The same for the other control of a row, and the fold is left alone from now on.
-    await run(`document.querySelector("#w5 a.title").focus({ preventScroll: true })`);
-    world.items = [item(101), ...world.items];
-    await until(`!!document.querySelector("#more-waiting #w5")`);
-    assert.equal(await run(focused), "A,,w5");
   });
 
   test("the answer to a tap waits while the user touches something else", async (t) => {
     const world = await visit(t, many(4));
     const { run, until } = world.tab;
-    const gone = `document.querySelectorAll("#done li").length`;
     const { loads } = world;
     world.slow = 200;
     await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click(); ${TOUCH}`);
     await eventually(() => world.loads > loads, "the answer is there");
     await sleep(300);
-    assert.equal(await run(gone), 0, "nothing moves under their finger");
+    assert.equal(await run(`!!document.getElementById("w1")`), true, "nothing moves under their finger");
     // The next tap doesn't wait for that, and shows both.
     await run(`clearInterval(touching); document.querySelector("#w2 button").click()`);
-    await until(`${gone} === 2`);
-
-    // The same if it fails.
-    world.down = true;
-    const failed = `document.querySelector("#w3 button").textContent.startsWith("Didn't work")`;
-    await run(`document.querySelector("#w3 button").click(); ${TOUCH}`);
-    await until(`!(${visible("state")})`);
-    await sleep(300);
-    assert.deepEqual([await run(failed), await run(visible("old"))], [false, false]);
-    await run("clearInterval(touching)");
-    await until(`${failed} && ${visible("old")}`);
-  });
-
-  test("a tap takes the focus along, unless the user moves it", async (t) => {
-    const world = await visit(t, many(3));
-    const { run, until } = world.tab;
-    const focused = `document.activeElement.closest(".row")?.id`;
-    const tap = (id) => `document.querySelector("#w${id} button").focus(); document.querySelector("#w${id} button").click()`;
-    const { loads } = world;
-    world.slow = 200;
-    // Also if the answer has to wait.
-    await run(`${tap(1)}; ${TOUCH}`);
-    await eventually(() => world.loads > loads, "the answer is there");
-    await sleep(100);
-    await run("clearInterval(touching)");
-    await until(`document.querySelectorAll("#done li").length === 1`);
-    assert.equal(await run(focused), "w2");
-    await run(`${tap(2)}; document.querySelector("#w3 a.title").focus()`);
-    await until(`document.querySelectorAll("#done li").length === 2`);
-    assert.equal(await run(focused), "w3");
-    // The title of the row that they tapped goes away with it.
-    await run(`document.querySelector("#w3 button").click(); document.querySelector("#w3 a.title").focus()`);
-    await until(`document.querySelectorAll("#done li").length === 3`);
-    assert.equal(await run(`document.activeElement.closest("[id]").id`), "done");
-  });
-
-  test("after a tap, focus stays visible when folded and follows when expanded", async (t) => {
-    const world = await visit(t, many(10));
-    const { run, until } = world.tab;
-    world.slow = 200;
-    await run(`document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()`);
-    world.items = [item(100), ...world.items];
-    await until(`!!document.querySelector("#more-waiting #w7") && !!document.getElementById("w100")`);
-    assert.equal(await run(`document.getElementById("more-waiting").open`), false);
-    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w5");
-    await run(`document.getElementById("more-waiting").open = true; document.querySelector("#w7 button").focus(); document.querySelector("#w7 button").click()`);
-    await until(`!document.getElementById("w7")`);
-    assert.equal(await run(`document.activeElement.closest("[id]").id`), "w8");
-  });
-
-  test("after the last row, the focus is on the line where the tap can be taken back", async (t) => {
-    const world = await visit(t, many(1));
-    const { run, until } = world.tab;
-    world.ready = [pull(1)];
-    await until(`!!document.querySelector("#ship .row")`);
-    await run(`document.querySelector("#w1 button").focus(); document.querySelector("#w1 button").click()`);
-    await until(`!document.getElementById("w1")`);
-    assert.equal(await run(`document.activeElement.textContent`), "1 just taken off the list");
-
-    // Also with both lines there.
-    const other = await visit(t, [...many(1), item(2, { done: true })]);
-    await other.tab.run(`document.querySelector('#w1 [action="/ignore"] button').click()`);
-    await other.tab.until(`!document.getElementById("w1")`);
-    assert.equal(await other.tab.run(`!!document.getElementById("done")`), true);
-    assert.equal(await other.tab.run(`document.activeElement.textContent`), "1 ignored");
-  });
-
-  test("a stuck pull request can be hidden and shown again", async (t) => {
-    const world = await visit(t, []);
-    const { run, until } = world.tab;
-    const since = { why: ["it has a conflict"], hidden: at(NOW) };
-    world.stuck = [pull(1, since), pull(2, since)];
-    await until(`document.querySelectorAll("#ship .row").length === 2`);
-    await run(`location.hash = "ship"`);
-    const hide = () => run(`{ const button = document.querySelector('#ship .row:nth-of-type(1) form button'); button.focus(); button.click(); }`);
-    await hide();
-    await until(`document.querySelectorAll("#hidden li").length === 1`);
-    // It stays closed, and the focus goes to the next row.
-    assert.equal(await run(`document.getElementById("hidden").open`), false);
-    assert.equal(await run(visible("hidden")), true);
-    assert.equal(await run(`document.activeElement.closest(".row").id`), "pr-example/widget#2");
-    await hide();
-    await until(`document.querySelectorAll("#hidden li").length === 2`);
-    assert.equal(await run(`document.activeElement.textContent`), "2 pull requests of yours hidden");
-    await run(`document.getElementById("hidden").open = true; document.querySelector("#hidden button").click()`);
-    await until(`document.querySelectorAll("#ship .row").length === 1`);
-    assert.equal(await run(`document.activeElement.textContent`), "1 pull request of yours hidden");
+    await until(`!document.getElementById("w1") && !document.getElementById("w2")`);
   });
 
   test("no update gets in the way of a slow tap", async (t) => {
@@ -1073,7 +932,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Longer than the time between two updates.
     world.slow = 1500;
     await run(`document.querySelector("#w1 button").click()`);
-    await until(`document.querySelectorAll("#done li").length === 1`);
+    await until(`!document.getElementById("w1")`);
     assert.equal(world.meanwhile, 0, "it would show the list from before the tap");
     // Afterwards, it goes on.
     world.items = many(3);
@@ -1083,31 +942,29 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("a page that can't be updated says so, and recovers", async (t) => {
     const world = await visit(t, many(2));
     const { run, until } = world.tab;
-    assert.deepEqual([await run(visible("old")), await run(visible("state"))], [false, true]);
+    assert.deepEqual([await run(`!!document.getElementById("old")`), await run(visible("state"))], [false, true]);
     world.down = true;
-    await until(visible("old"));
+    await until(`!!document.getElementById("old")`);
     assert.equal(await run(visible("state")), false, "it doesn't say that nothing was missed");
     assert.equal(await run(`document.querySelectorAll(".wait").length`), 2, "the lists stay");
     await run(`document.querySelector("#w1 button").click()`);
-    await until(`document.querySelector("#w1 button").textContent.startsWith("Didn't work")`);
+    await until(`document.querySelector(".toast.error")?.textContent.includes("failed")`);
     assert.equal(await run(`document.querySelector("#w1 button").disabled`), false);
     world.down = false;
-    await until(`!(${visible("old")})`);
+    await until(`!document.getElementById("old")`);
     assert.equal(await run(visible("state")), true);
-    assert.equal(await run(`document.querySelector("#w1 button").textContent`), "Done");
   });
 
   test("nothing jumps when the page recovers", async (t) => {
     const world = await visit(t, many(20), { height: 115 });
     const { run, until } = world.tab;
-    const hidden = `document.getElementById("old").hidden`;
     world.down = true;
-    await until(`!${hidden}`);
+    await until(`!!document.getElementById("old")`);
     // Only the end of the banner is on the screen, above the headline.
     await run(`scrollTo(0, document.getElementById("old").getBoundingClientRect().bottom + scrollY - 10)`);
     const before = await run(top("headline"));
     world.down = false;
-    await until(hidden);
+    await until(`!document.getElementById("old")`);
     assert.ok(Math.abs((await run(top("headline"))) - before) < 1.5, "the headline stays in its place");
   });
 

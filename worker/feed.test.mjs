@@ -196,8 +196,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.match(failed.headline, /1 failed workflow on main/);
   assert.equal(failed.failures.rows[0].url, "https://github.com/example/widget/actions/runs/987/attempts/1");
   const home = await (await fetch(url)).text();
-  assert.match(home, /Failed workflows on main/);
-  assert.match(home, /&#60;Build&#62;/);
+  assert.match(home, /1 failed workflow on main/);
+  assert.match(home, /\\u003cBuild\\u003e/);
   const unanswered = () => timeline({ kind: "pull_request", unanswered: true });
   await pull("Fix <build>", 60000);
   assert.equal((await unanswered()).length, 1);
