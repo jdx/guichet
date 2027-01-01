@@ -153,24 +153,24 @@ pub enum Ignored {
     Unknown,
 }
 
-/// `guichet hide`, as the Worker gets it. It is sent to the same address as an [`IgnoreRequest`]. An
+/// `guichet park`, as the Worker gets it. It is sent to the same address as an [`IgnoreRequest`]. An
 /// older Worker must not take it for one, because ignoring also silences people. So it has no
 /// `link`, which makes that Worker refuse it.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct HideRequest {
-    pub hide: String,
+pub struct ParkRequest {
+    pub park: String,
     /// Take it back instead.
     pub undo: bool,
 }
 
-/// The Worker's answer to a [`HideRequest`].
+/// The Worker's answer to a [`ParkRequest`].
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
-pub enum Hidden {
-    Hidden {
+pub enum Parked {
+    Parked {
         name: String,
     },
-    NotHidden {
+    NotParked {
         name: String,
     },
     /// guichet doesn't know it as an open pull request of the user, or hasn't looked at it yet.

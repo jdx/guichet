@@ -13,10 +13,10 @@
 
 - [`guichet done [--seen <TIME>] [--undo] <LINK>`](./done.md)
 - [`guichet feed [FLAGS] [REPO]`](./feed.md)
-- [`guichet hide [--undo] <LINK>`](./hide.md)
 - [`guichet ignore [--undo] <LINK>`](./ignore.md)
 - [`guichet inbox [--all] [--json]`](./inbox.md)
 - [`guichet list`](./list.md)
+- [`guichet park [--undo] <LINK>`](./park.md)
 - [`guichet pr [FLAGS] <LINK>`](./pr.md)
 - [`guichet read [FLAGS] <LINK>`](./read.md)
 - [`guichet report [FLAGS] <LINK>`](./report.md)

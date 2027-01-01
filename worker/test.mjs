@@ -181,31 +181,31 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   assert.ok(isReady(await snap()));
   const send = async (path, name, origin = signedIn) =>
     (await fetch(signedIn + path, { method: "POST", body: new URLSearchParams({ pull: name }), headers: { origin }, redirect: "manual" })).status;
-  assert.equal(await send("/hide", "example/quiet#9"), 303);
-  const hiddenReady = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
-  assert.equal(hiddenReady.ready.count, 0);
-  assert.equal(hiddenReady.hidden.rows[0].name, "example/quiet#9");
-  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.equal(await send("/park", "example/quiet#9"), 303);
+  const parkedReady = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+  assert.equal(parkedReady.ready.count, 0);
+  assert.equal(parkedReady.parked.rows[0].name, "example/quiet#9");
+  assert.equal(await send("/unpark", "example/quiet#9"), 303);
   assert.ok(isReady(await snap()));
   // Search has listed the pull, but the first full look is still due.
   db.exec("UPDATE pulls SET facts = NULL, due_at = 0");
   github.pages["/repos/example/quiet/issues/9"] = { html_url: "https://github.com/example/quiet/pull/9" };
   github.pages["/repos/example/quiet"] = { id: 7, full_name: "example/quiet", private: false };
-  assert.equal(await send("/hide", "example/quiet#9"), 303);
-  const isHiddenSnap = (seen) =>
-    seen.hidden?.text === "1 pull request of yours hidden" && seen.hidden.rows[0].title === "Quiet <fix>";
-  assert.ok(isHiddenSnap(await snap()));
+  assert.equal(await send("/park", "example/quiet#9"), 303);
+  const isParkedSnap = (seen) =>
+    seen.parked?.text === "1 pull request of yours parked" && seen.parked.rows[0].title === "Quiet <fix>";
+  assert.ok(isParkedSnap(await snap()));
   assert.equal(await check(), 200);
-  assert.ok(isHiddenSnap(await snap()));
-  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.ok(isParkedSnap(await snap()));
+  assert.equal(await send("/unpark", "example/quiet#9"), 303);
   assert.ok(isReady(await snap()));
   // The search still lists the old name, but GitHub redirects it already.
   db.exec("UPDATE pulls SET repo = 'example/old', facts = NULL");
   github.pages["/repos/example/old/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
-  assert.equal(await send("/hide", "example/old#9"), 303);
-  assert.ok(isHiddenSnap(await snap()));
+  assert.equal(await send("/park", "example/old#9"), 303);
+  assert.ok(isParkedSnap(await snap()));
   db.exec("UPDATE pulls SET repo = 'example/quiet'");
-  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.equal(await send("/unpark", "example/quiet#9"), 303);
   delete github.pages["/repos/example/old/issues/9"];
   delete github.pages["/repos/example/quiet/issues/9"];
   delete github.pages["/repos/example/quiet"];
@@ -213,43 +213,56 @@ test("the Worker checks GitHub by itself", { skip: !url }, async (t) => {
   Object.assign(pull, { mergeable: false, mergeable_state: "dirty" });
   db.exec("UPDATE pulls SET due_at = 0, updated_at = 0, facts = NULL");
   assert.equal(await check(), 200);
-  const hiding = async () => {
+  const parking = async () => {
     const seen = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
-    return [seen.stuck.count, seen.hidden?.rows.map(({ name }) => name)];
+    return [seen.stuck.count, seen.parked?.rows.map(({ name }) => name)];
   };
-  const [isStuck, isHidden] = [[1, undefined], [0, ["example/quiet#9"]]];
-  assert.deepEqual(await hiding(), isStuck);
-  assert.equal(await send("/hide", "example/quiet#9", "https://example.com"), 403);
-  for (const wrong of ["", "9", "example/quiet", "https://github.com/example/quiet/pull/9"]) assert.equal(await send("/hide", wrong), 400);
-  assert.deepEqual(await hiding(), isStuck);
+  const [isStuck, isParked] = [[1, undefined], [0, ["example/quiet#9"]]];
+  assert.deepEqual(await parking(), isStuck);
+  assert.equal(await send("/park", "example/quiet#9", "https://example.com"), 403);
+  for (const wrong of ["", "9", "example/quiet", "https://github.com/example/quiet/pull/9"]) assert.equal(await send("/park", wrong), 400);
+  assert.deepEqual(await parking(), isStuck);
+  assert.equal(await send("/park", "example/quiet#9"), 303);
+  assert.deepEqual(await parking(), isParked);
+  const parkedConflict = await snap();
+  assert.ok(isParkedSnap(parkedConflict));
+  assert.match(parkedConflict.parked.rows[0].meta, /it has a conflict · parked just now/);
+  assert.match((await guichet("one", "inbox")).stdout, /\n1 pull request of yours parked\n/);
+  assert.equal(await send("/unpark", "example/quiet#9"), 303);
+  assert.deepEqual(await parking(), isStuck);
+  assert.match((await guichet("one", "park", "https://github.com/example/quiet/pull/9")).stdout, /^Parked: example\/quiet#9 stays parked until another person writes there\./);
+  assert.deepEqual(await parking(), isParked);
+  assert.equal((await guichet("one", "park", "--undo", "example/quiet#9")).stdout, "example/quiet#9 isn't parked.\n");
+  assert.deepEqual(await parking(), isStuck);
+  // Older `guichet hide` CLI binaries and already-open tabs still work against the deployed Worker.
+  const legacyHide = await fetch(`${url}/ignore`, { method: "POST", headers: { authorization }, body: JSON.stringify({ hide: "example/quiet#9", undo: false }) });
+  assert.deepEqual(await legacyHide.json(), { result: "hidden", name: "example/quiet#9" });
+  const transitional = JSON.parse((await guichet("one", "inbox", "--json")).stdout);
+  assert.deepEqual(transitional.hidden, transitional.parked);
+  assert.deepEqual(await parking(), isParked);
+  const legacyUnhide = await fetch(`${url}/ignore`, { method: "POST", headers: { authorization }, body: JSON.stringify({ hide: "example/quiet#9", undo: true }) });
+  assert.deepEqual(await legacyUnhide.json(), { result: "not_hidden", name: "example/quiet#9" });
+  assert.deepEqual(await parking(), isStuck);
   assert.equal(await send("/hide", "example/quiet#9"), 303);
-  assert.deepEqual(await hiding(), isHidden);
-  const hiddenConflict = await snap();
-  assert.ok(isHiddenSnap(hiddenConflict));
-  assert.match(hiddenConflict.hidden.rows[0].meta, /it has a conflict · hidden just now/);
-  assert.match((await guichet("one", "inbox")).stdout, /\n1 pull request of yours hidden\n/);
+  assert.deepEqual(await parking(), isParked);
   assert.equal(await send("/unhide", "example/quiet#9"), 303);
-  assert.deepEqual(await hiding(), isStuck);
-  assert.match((await guichet("one", "hide", "https://github.com/example/quiet/pull/9")).stdout, /^Hidden: example\/quiet#9 stays hidden until another person writes there\./);
-  assert.deepEqual(await hiding(), isHidden);
-  assert.equal((await guichet("one", "hide", "--undo", "example/quiet#9")).stdout, "example/quiet#9 isn't hidden.\n");
-  assert.deepEqual(await hiding(), isStuck);
+  assert.deepEqual(await parking(), isStuck);
   // The page is from before the repository got a new name.
   github.pages["/repos/example/loud/issues/9"] = "https://api.github.com/repos/example/quiet/issues/9";
   github.pages["/repos/example/quiet/issues/9"] = { html_url: "https://github.com/example/quiet/pull/9" };
   github.pages["/repos/example/quiet"] = { id: 7, full_name: "example/quiet", private: false };
-  assert.equal(await send("/hide", "example/loud#9"), 303);
-  assert.deepEqual(await hiding(), isHidden);
-  assert.equal(await send("/hide", "example/quiet#10"), 500);
+  assert.equal(await send("/park", "example/loud#9"), 303);
+  assert.deepEqual(await parking(), isParked);
+  assert.equal(await send("/park", "example/quiet#10"), 500);
   // It becomes a draft while the page still shows it.
   db.exec("DELETE FROM pulls");
-  assert.equal(await send("/unhide", "example/quiet#9"), 303);
+  assert.equal(await send("/unpark", "example/quiet#9"), 303);
   assert.equal(db.prepare("SELECT count(*) AS n FROM hidden_pulls").get().n, 0);
   delete github.pages["/repos/example/loud/issues/9"];
   delete github.pages["/repos/example/quiet/issues/9"];
   delete github.pages["/repos/example/quiet"];
   db.exec("UPDATE pull_search SET next_at = 0");
-  const unknown = await guichet("one", "hide", "example/quiet#10");
+  const unknown = await guichet("one", "park", "example/quiet#10");
   assert.equal(unknown.code, 1);
   assert.match(unknown.stderr, /doesn't know "example\/quiet#10" as an open pull request of yours/);
   Object.assign(pull, { mergeable: true, mergeable_state: "clean" });
@@ -583,7 +596,7 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
       ...(snap.done?.rows ?? []),
       ...(snap.unseen?.rows ?? []),
       ...(snap.rest?.rows ?? []),
-      ...(snap.hidden?.rows ?? []),
+      ...(snap.parked?.rows ?? []),
       ...(snap.work?.rows ?? []),
       ...(snap.ignored?.rows ?? []),
     ].map((r) => `${r.title} ${r.url}`);
@@ -640,7 +653,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/run", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/hide", "/unhide"] : [])]) {
+      for (const path of ["/saved", "/compared", "/run", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/park", "/unpark", "/hide", "/unhide"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }

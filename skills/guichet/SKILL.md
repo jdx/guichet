@@ -410,19 +410,19 @@ seen is taken off too. Always pass on what `done` prints.
 
 Both only change who is waiting. The user's own pull requests stay in the ready and stuck lists.
 
-### Hide a pull request
+### Park a pull request
 
 ```bash
-guichet hide example/widget#7          # hidden until another person writes there
-guichet hide --undo example/widget#7
+guichet park example/widget#7          # parked until another person writes there
+guichet park --undo example/widget#7
 ```
 
-This works for any of the user's own listed pull requests. Only hide one if the user
+This works for any of the user's own listed pull requests. Only park one if the user
 says so. That you can't solve a conflict or a failed check isn't a reason: tell the user instead. People
-who write there still wait for the user, but becoming ready to merge leaves it hidden.
+who write there still wait for the user, but becoming ready to merge leaves it parked.
 
-`guichet inbox` counts the hidden ones, `--all` lists them, and in the JSON they are in `hidden`. Mention
-how many there are when you report on the user's pull requests.
+`guichet inbox` counts the parked ones, `--all` lists them, and in the JSON they are in `parked`
+(or `hidden` on an older Worker). Mention how many there are when you report on the user's pull requests.
 
 ## Is anything missing?
 

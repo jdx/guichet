@@ -25,7 +25,9 @@ struct Inbox {
     unseen: Option<Fold>,
     done: Option<Fold>,
     ignored: Option<Fold>,
-    /// An older Worker doesn't have it.
+    /// An older Worker doesn't have it, and sends `hidden` instead.
+    parked: Option<Fold>,
+    /// Legacy alias sent by older Workers (and alongside `parked` during transition).
     hidden: Option<Fold>,
     rest: Option<Fold>,
     work: Option<Fold>,
@@ -251,13 +253,14 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     });
 
     out.blank();
+    let parked = inbox.parked.as_ref().or(inbox.hidden.as_ref());
     let folds = [
-        &inbox.done,
-        &inbox.unseen,
-        &inbox.rest,
-        &inbox.hidden,
-        &inbox.work,
-        &inbox.ignored,
+        inbox.done.as_ref(),
+        inbox.unseen.as_ref(),
+        inbox.rest.as_ref(),
+        parked,
+        inbox.work.as_ref(),
+        inbox.ignored.as_ref(),
     ];
     for fold in folds.into_iter().flatten() {
         out.line(0, &fold.text);
@@ -485,5 +488,32 @@ mod tests {
         assert!(!json.chars().any(|c| c != '\n' && is_hidden(c)), "{json}");
         // It is still the same.
         assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), answer);
+    }
+
+    #[test]
+    fn parked_and_legacy_hidden_folds_do_not_conflict() {
+        let fold = json!({
+            "text": "1 pull request of yours parked",
+            "note": "They stay parked until another person writes there.",
+            "rows": [{
+                "title": "Example 7",
+                "name": "example/widget#7",
+                "meta": "example/widget#7 · it has a conflict · parked just now",
+                "url": "https://github.com/example/widget/pull/7",
+            }],
+        });
+        for keys in [&["parked"][..], &["hidden"][..], &["parked", "hidden"][..]] {
+            let mut value = answer();
+            for key in keys {
+                value[*key] = fold.clone();
+            }
+            let shown = text(value, true).unwrap();
+            assert_eq!(
+                shown.matches("1 pull request of yours parked").count(),
+                1,
+                "{keys:?}"
+            );
+            assert_eq!(shown.matches("Example 7").count(), 1, "{keys:?}");
+        }
     }
 }

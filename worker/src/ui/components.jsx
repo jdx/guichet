@@ -16,6 +16,7 @@ import {
   IconInbox,
   IconLayers,
   IconMessage,
+  IconParking,
   IconRocket,
   IconSearch,
   IconSettings,
@@ -502,7 +503,7 @@ function ShipTags({ pull }) {
   );
 }
 
-export function ShipRow({ pull, stuck, selected, stackPos, busy, onHide }) {
+export function ShipRow({ pull, stuck, selected, stackPos, busy, onPark }) {
   const id = `pr-${pull.name}`;
   const diffUrl = `/ship/${pull.name.replace("#", "/")}`;
   const classes = [
@@ -531,17 +532,17 @@ export function ShipRow({ pull, stuck, selected, stackPos, busy, onHide }) {
       <div class="ship-end">
         <button
           type="button"
-          class="btn ghost hide-btn"
+          class="btn ghost park-btn"
           disabled={busy}
-          aria-label={`Hide: ${pull.title}`}
-          title="Hide pull request (H)"
+          aria-label={`Park: ${pull.title}`}
+          title="Park pull request (P)"
           onClick={(e) => {
             e.stopPropagation();
-            onHide(pull);
+            onPark(pull);
           }}
         >
-          <IconEyeOff size={14} />
-          <span>Hide</span>
+          <IconParking size={14} />
+          <span>Park</span>
         </button>
         <CheckBadge counts={pull.check_counts} />
         <a

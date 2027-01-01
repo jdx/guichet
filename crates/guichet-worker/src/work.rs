@@ -1,7 +1,7 @@
-//! What `guichet start`, `stop`, `list`, `done`, `ignore` and `hide` ask for.
+//! What `guichet start`, `stop`, `list`, `done`, `ignore` and `park` ask for.
 
 use guichet_core::{
-    Done, DoneRequest, Hidden, HideRequest, IgnoreRequest, Ignored, Item, Link, Start,
+    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, ParkRequest, Parked, Start,
     StartRequest, Started, StopRequest, Stopped, Subject,
 };
 use guichet_github::{GitHub, Response};
@@ -94,18 +94,18 @@ pub async fn ignore(
     Ok(Ignored::Ignored { item })
 }
 
-/// Do what "Hide" and "Show again" on the page do.
-pub async fn hide(
+/// Do what "Park" and "Unpark" on the page do.
+pub async fn park(
     github: &impl GitHub,
     store: &Store,
-    request: &HideRequest,
+    request: &ParkRequest,
     now: Timestamp,
-) -> Result<Hidden> {
+) -> Result<Parked> {
     let change = async |repo: &str, number| match request.undo {
-        true => store.show_pull(repo, number).await,
-        false => store.hide_pull(repo, number, now).await,
+        true => store.unpark_pull(repo, number).await,
+        false => store.park_pull(repo, number, now).await,
     };
-    let link = link(&request.hide)?;
+    let link = link(&request.park)?;
     let mut name = change(&link.repo, link.number).await?;
     // The repository may have a new name.
     if name.is_none()
@@ -136,14 +136,14 @@ pub async fn hide(
                 number,
                 ..
             } = subject;
-            store.show_unlisted_pull(repo_id, number).await?;
+            store.unpark_unlisted_pull(repo_id, number).await?;
             name = Some(format!("{repo}#{number}"));
         }
     }
     Ok(match name {
-        Some(name) if request.undo => Hidden::NotHidden { name },
-        Some(name) => Hidden::Hidden { name },
-        None => Hidden::Unknown,
+        Some(name) if request.undo => Parked::NotParked { name },
+        Some(name) => Parked::Parked { name },
+        None => Parked::Unknown,
     })
 }
 
@@ -398,9 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn an_older_worker_doesnt_take_hiding_for_ignoring() {
-        let ask = HideRequest {
-            hide: "example/widget#7".into(),
+    fn an_older_worker_doesnt_take_parking_for_ignoring() {
+        let ask = ParkRequest {
+            park: "example/widget#7".into(),
             undo: false,
         };
         let ask = serde_json::to_string(&ask).unwrap();
@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_can_be_shown_again() {
+    fn a_draft_can_be_unparked() {
         let store = Store::in_memory().unwrap();
         let at = |second| Timestamp::from_second(second).unwrap();
         let search = |found: &[Found], now| {
@@ -424,7 +424,7 @@ mod tests {
                 ready(store.looked_at_pull(&due, &facts, at(now))).unwrap();
             }
             let pulls = ready(store.pulls(jiff::SignedDuration::ZERO, at(now))).unwrap();
-            (pulls.stuck.len(), pulls.hidden.len())
+            (pulls.stuck.len(), pulls.parked.len())
         };
         let found = [Found {
             repo: "example/widget".into(),
@@ -434,19 +434,19 @@ mod tests {
         }];
         let github = Fake(vec![ISSUE, REPO], Default::default());
         let ask = |undo| {
-            let request = HideRequest {
-                hide: "example/widget#7".into(),
+            let request = ParkRequest {
+                park: "example/widget#7".into(),
                 undo,
             };
-            ready(hide(&github, &store, &request, at(1000))).unwrap()
+            ready(park(&github, &store, &request, at(1000))).unwrap()
         };
         assert_eq!(search(&found, 1000), (1, 0));
         let name = "example/widget#7".to_string();
-        assert_eq!(ask(false), Hidden::Hidden { name: name.clone() });
+        assert_eq!(ask(false), Parked::Parked { name: name.clone() });
         assert_eq!(search(&found, 1100), (0, 1));
         assert_eq!(search(&[], 1200), (0, 0));
-        assert_eq!(ask(false), Hidden::Unknown);
-        assert_eq!(ask(true), Hidden::NotHidden { name });
+        assert_eq!(ask(false), Parked::Unknown);
+        assert_eq!(ask(true), Parked::NotParked { name });
         assert_eq!(search(&found, 1300), (1, 0));
     }
 

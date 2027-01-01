@@ -198,11 +198,11 @@ kbd { font: .75rem ui-monospace, monospace; border: 1px solid var(--line); paddi
   .wait .row-actions,
   .failure-row .row-actions,
   .agent-row .row-actions,
-  .ship-row .hide-btn { opacity: .45; transition: opacity .12s ease; }
+  .ship-row .park-btn { opacity: .45; transition: opacity .12s ease; }
   .wait:is(:hover, :focus-within, .selected) > .row-actions,
   .failure-row:is(:hover, :focus-within, .selected) > .row-actions,
   .agent-row:is(:hover, :focus-within, .selected) > .row-actions,
-  .ship-row:is(:hover, :focus-within, .selected) .hide-btn { opacity: 1; }
+  .ship-row:is(:hover, :focus-within, .selected) .park-btn { opacity: 1; }
 }
 
 /* Shared styles for Sync, Ship Diff & Activity pages (until PR 2 migrates them) */
