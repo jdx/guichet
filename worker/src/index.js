@@ -5,7 +5,8 @@
 // They change guichet's own database and nothing on GitHub.
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
-// page. It, `/feed`, `/pr` and `/read` are the only ones that show titles. `/pr` reads a public pull
+// page. The CLI token also reads incident history. A provider key can only report
+// its own work at POST /integrations/v1/work. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do, and
 // `/ignore` also what "Park" does.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
@@ -18,6 +19,7 @@ import { api, check, collect, happened, initSync, refresh, report, tapped } from
 import { syncData, syncPage } from "./sync.js";
 import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
+import { incident, providers } from "./providers.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
 import { shipMerge } from "./merge.js";
@@ -169,6 +171,24 @@ export default {
           return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
         }
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
+      }
+      if (route === "POST /integrations/v1/work") {
+        const name = request.headers.get("x-guichet-provider");
+        const connection = providers(env)?.get(name);
+        if (!connection || !(await hasToken(request, connection.sha256))) {
+          return answer(401, { error: "unauthorized" });
+        }
+        const report = await incident(request);
+        if (!report) return answer(400, { error: "invalid incident report" });
+        const body = JSON.stringify({ provider: name, delay: connection.delay, report });
+        const accepted = JSON.parse(await api(new Host(env), "/provider-work", body, settings(env)));
+        return accepted ? answer(200, { accepted }) : answer(409, { error: "stale or conflicting report" });
+      }
+      if ((route === "GET /integrations/v1/history" && (await hasToken(request, env.TOKEN_SHA256))) ||
+          (route === "GET /ui/incidents" && (await isSignedIn(ctx)))) {
+        const before = Number(searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
+        if (!Number.isSafeInteger(before) || before < 1) return answer(400, { error: "invalid cursor" });
+        return answer(200, JSON.parse(await api(new Host(env), "/provider-history", String(before), settings(env))));
       }
       if (route === INBOX && (await hasToken(request, env.TOKEN_SHA256))) {
         return answer(200, inbox(await lists(env), request.cf?.timezone, env));

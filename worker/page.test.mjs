@@ -689,3 +689,24 @@ test("ignored open work stays counted without stale reminders", () => {
   assert.deepEqual(seen.inventory.groups[0].rows.map((r) => r.name), ["example/gadget#3"]);
   assert.deepEqual(seen.inventory.groups[3].rows.map((r) => r.why), ["Ignored", "Repository ignored"]);
 });
+
+test("provider settings fail closed and never reuse an existing key", async () => {
+  const { providers, incident } = await import("./src/providers.js");
+  const key = "a".repeat(64);
+  const fleet = { name: "fleet", sha256: key, delay_seconds: 600 };
+  const config = (...rows) => ({ WORK_PROVIDERS: JSON.stringify(rows) });
+  assert.equal(providers(config(fleet)).get("fleet").delay, 600);
+  assert.equal(providers(config(fleet, { ...fleet, name: "other" })), null);
+  assert.equal(providers({ ...config(fleet), TOKEN_SHA256: key.toUpperCase() }), null);
+  assert.equal(providers(config({ ...fleet, delay_seconds: -1 })), null);
+  assert.equal(providers({ WORK_PROVIDERS: "broken" }), null);
+  const data = { id: "disk/1", resource: "oak", kind: "disk-pressure", state: "open", seq: 1, title: "Disk full" };
+  const parse = (patch, length = 128) => incident(new Request("https://example.org", {
+    method: "POST", body: JSON.stringify({ ...data, ...patch }), headers: { "content-length": String(length) },
+  }));
+  assert.deepEqual(await parse({}), data);
+  for (const patch of [{ seq: 0 }, { state: "assigned" }, { title: "abc\u202edef" }, { instructions: "test" }, { delay_seconds: 0 }]) {
+    assert.equal(await parse(patch), null);
+  }
+  assert.equal(await parse({}, 8192), null);
+});

@@ -762,3 +762,36 @@ test("the sample report fills its own page and simulates a new push", { skip: !u
   await run('document.getElementById("push").click()');
   assert.equal(await run('document.querySelectorAll("[data-merge]:enabled").length'), 2);
 });
+
+test("a provider can withdraw only its own work and cannot read the inbox or history", { skip: !url }, async () => {
+  const key = "Bearer made-up-fleet-key";
+  const work = { id: "disk/482", resource: "oak", kind: "disk-pressure", seq: 1, state: "open", title: "Low disk space" };
+  const send = (patch, provider = "fleet", auth = key) => fetch(`${url}/integrations/v1/work`, {
+    method: "POST", headers: { authorization: auth, "x-guichet-provider": provider },
+    body: JSON.stringify({ ...work, ...patch }),
+  }).then(r => r.status);
+  const history = `${url}/integrations/v1/history`;
+  const get = path => fetch(path, { headers: { authorization } }).then(r => r.json());
+  assert.equal(await send({}, "monitor"), 401);
+  assert.equal(await send({}, "fleet", authorization), 401);
+  for (const path of [history, `${url}/inbox`]) {
+    assert.equal((await fetch(path, { headers: { authorization: key } })).status, 401);
+  }
+  assert.equal(await send({ provider: "other" }), 400);
+  assert.equal(await send({ delay: 0 }), 400);
+  assert.equal(await send({ seq: -1 }), 400);
+  assert.equal(await send({ title: "one\ntwo" }), 400);
+  assert.equal(await send({}), 200);
+  assert.equal(await send({}), 200);
+  assert.equal(await send({ title: "Different" }), 409);
+  const monitor = patch => send(patch, "monitor", "Bearer made-up-monitor-key");
+  assert.equal(await monitor({}), 200);
+  assert.equal(await monitor({ seq: 2, state: "cancelled" }), 200);
+  assert.equal(await send({ seq: 2, state: "cancelled", title: "Recovered" }), 200);
+  assert.equal(await send({}), 409);
+  assert.equal((await fetch(`${url}/ui/incidents`)).status, 401);
+  const events = await get(history);
+  assert.deepEqual(await fetch(`${signedIn}/ui/incidents`).then(r => r.json()), events);
+  assert.deepEqual(events.map(row => row.state), ["cancelled", "cancelled", "open", "open"]);
+  assert.deepEqual(await get(`${history}?before=${events[0].event}`), events.slice(1));
+});
