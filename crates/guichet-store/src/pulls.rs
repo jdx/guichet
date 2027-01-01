@@ -88,6 +88,7 @@ pub struct Pull {
     pub onto: Option<String>,
     /// Whether the saved agent report matches both commits. None if absent.
     pub report_current: Option<bool>,
+    pub check_counts: Option<guichet_core::CheckCounts>,
     pub stack: Option<guichet_core::Stack>,
     /// The open pull requests that it is on top of, the nearest first. Its commits contain
     /// theirs.
@@ -700,6 +701,10 @@ impl Store {
                 auto_merge: facts.as_ref().and_then(|f| f.auto_merge),
                 merges_itself: false,
                 onto: facts.as_ref().and_then(|f| f.onto.clone()),
+                check_counts: facts
+                    .as_ref()
+                    .filter(|_| !around.changed && around.error.is_none())
+                    .and_then(|f| f.check_counts),
                 report_current: row.report_current.map(|matches| matches != 0),
                 stack: facts.as_ref().and_then(|f| f.stack),
                 below: Vec::new(),
@@ -775,6 +780,7 @@ mod tests {
             stack: None,
             size: None,
             release: false,
+            check_counts: None,
             finished: true,
             approved: false,
             needs_approval: Some(false),

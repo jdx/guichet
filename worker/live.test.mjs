@@ -393,6 +393,22 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.deepEqual(await run('[...document.querySelectorAll(".diff pre")].map(p => p.textContent)'), files.map(f => f.patch + "\n"));
   });
 
+  test("Ship updates the selected check badge and progress without changing the title", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const withChecks = (running, failed) => pull(7, { check_counts: { total: 8, running, failed } });
+    world.ready = [withChecks(3, 0)];
+    await run('location.hash = "ship"');
+    await until('document.querySelector("#detail progress.pending")?.value === 5');
+    assert.equal(await run('document.querySelector("#detail h3").textContent'), "Example 7");
+    world.ready = [withChecks(0, 1)];
+    await until('document.querySelector("#detail progress.failed")?.value === 8');
+    assert.match(await run('document.querySelector("#ship .check-badge").textContent'), /8\/8 · 1 failed/);
+    world.ready = [pull(7)];
+    await until('!document.querySelector("#detail progress")');
+    assert.equal(await run('document.querySelector("#ship .check-badge")'), null);
+  });
+
   test("Ship keeps the last counts while another reader refreshes them", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;
@@ -421,20 +437,24 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelector("#checks.doubt")?.textContent.includes("2 failed")');
     await run(`Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"))`);
+    assert.equal(await run('document.querySelector("#checks progress.failed").value'), 4);
     const before = world.statusReads;
     await sleep(1200);
     assert.equal(world.statusReads, before);
     world.checks = () => new Response("offline", { status: 503 });
     await run('delete document.hidden; document.dispatchEvent(new Event("visibilitychange"))');
     await until('document.querySelector("#checks").textContent.includes("unavailable")');
-    const status = (head) => Response.json({ head, total: 4, failed: 0, running: 0, open: 0, read: at(NOW) });
+    assert.equal(await run('document.querySelector("#checks progress")'), null);
+    const status = (head) => Response.json({ head, total: 4, failed: 0, running: 1, open: 0, read: at(NOW) });
     world.checks = () => status("abcdef123");
     await until('document.querySelector("#checks.note")?.textContent.includes("0 failed")');
+    assert.equal(await run('document.querySelector("#checks progress.pending").position'), 0.75);
     await run('document.querySelector(".merge-actions button").click()');
     world.checks = () => status("another");
     await until('document.querySelector("#checks").textContent.includes("another revision")');
     assert.equal(await run('document.querySelector(".merge-actions button")'), null);
     assert.match(await run('document.querySelector("#report summary").textContent'), /Outdated/);
+    assert.equal(await run('document.querySelector("#checks progress")'), null);
     const stopped = world.statusReads;
     await sleep(1200);
     assert.equal(world.statusReads, stopped);

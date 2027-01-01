@@ -261,7 +261,7 @@ const unapproved = ({ url, approved, below }) =>
   approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
 
 function readyView(pull, approvals, now) {
-  const { name, url, title, state, updated, approved, auto_merge, report_current, stack, onto, below, size } = pull;
+  const { name, url, title, state, updated, approved, auto_merge, report_current, check_counts, stack, onto, below, size } = pull;
   const parts = [name];
   if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
   if (below.length) parts.push(`on top of #${below[0].number}`);
@@ -274,7 +274,7 @@ function readyView(pull, approvals, now) {
     : links.length
     ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
     : { label: "Merge on GitHub", url };
-  return { title, name, url, state, updated, approved, auto_merge, report_current, stack, meta: parts.join(" · "), next };
+  return { title, name, url, state, updated, approved, auto_merge, report_current, check_counts, stack, meta: parts.join(" · "), next };
 }
 
 export function githubIcon(url, name) {
@@ -282,12 +282,22 @@ export function githubIcon(url, name) {
   return `<a class="github" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.4 3.3 1.2a11.6 11.6 0 0 1 5.9 0c2.2-1.6 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1.7.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg></a>`;
 }
 
-function shipLinks({ name, title, url, stack, report_current }) {
+function checkBadge(counts) {
+  if (!counts?.total) return "";
+  const { total, running, failed } = counts;
+  const done = total - running;
+  const state = failed ? "failed" : running ? "pending" : "passed";
+  const label = `${done} of ${total} checks finished, ${failed} failed, ${running} pending`;
+  const mark = failed ? "×" : running ? "◷" : "✓";
+  return `<span class="check-badge ${state}" role="img" data-done="${done}" data-total="${escape(total)}" aria-label="${escape(label)}" title="${escape(label)}"><b>${mark}</b> ${done}/${escape(total)}${failed ? " · " + escape(failed) + " failed" : ""}</span> `;
+}
+
+function shipLinks({ name, title, url, stack, report_current, check_counts }) {
   const report = report_current == null ? "" : report_current
     ? '<span class="report-tag">Agent report</span> '
     : '<span class="report-tag outdated">Outdated report</span> ';
   const badge = stack ? `<span class="layer">Stack #${escape(stack.number)} · ${escape(stack.position)}/${escape(stack.size)}</span> ` : "";
-  return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${badge}${report}${escape(title)}</a>` + githubIcon(url, name);
+  return `<a class="title" href="/ship/${escape(name.replace("#", "/"))}">${checkBadge(check_counts)}${badge}${report}${escape(title)}</a>` + githubIcon(url, name);
 }
 
 const hidePull = (name, title) => form("/hide", "Hide", "pull", name, title);
@@ -299,8 +309,8 @@ function readyRow(pull) {
 }
 
 /** One that isn't ready, or that GitHub merges by itself, with all the reasons. */
-const unreadyView = ({ name, url, title, state, why, updated, auto_merge, report_current, stack, merges_itself }) =>
-  ({ title, name, url, state, updated, auto_merge, report_current, stack, merges_itself, why, meta: [name, ...why].join(" · ") });
+const unreadyView = ({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack, merges_itself }) =>
+  ({ title, name, url, state, updated, auto_merge, report_current, check_counts, stack, merges_itself, why, meta: [name, ...why].join(" · ") });
 
 /** What the line says that the others are behind. */
 function restText(rest) {
@@ -318,8 +328,8 @@ function ciRow(pull) {
   return `<div class="row" id="${pullId(name)}">${shipLinks(pull)}<span class="meta">${escape(meta)}</span>${hidePull(name, title)}${inspect(title, "Only CI is left", { Pull: name, Updated: updated, Reason: why.join(", ") })}</div>`;
 }
 
-function stuckView({ name, url, title, state, why, updated, auto_merge, report_current, stack }, now) {
-  return { title, name, url, state, updated, auto_merge, report_current, stack, why: `${why.join(", ")}, and nobody has worked on it for ${lasted(seconds(updated), now)}` };
+function stuckView({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack }, now) {
+  return { title, name, url, state, updated, auto_merge, report_current, check_counts, stack, why: `${why.join(", ")}, and nobody has worked on it for ${lasted(seconds(updated), now)}` };
 }
 
 function stuckRow(pull) {
@@ -518,7 +528,7 @@ export function view(row, now, timeZone, settings = {}) {
       ? {
           text: `${count(hidden.length, "pull request")} of yours hidden`,
           note: "They stay hidden until another person writes there. Whoever does is waiting for you, as usual.",
-          rows: hidden.map(({ name, url, title, state, why, updated, auto_merge, report_current, stack, hidden: since }) => ({ title, name, url, state, updated, auto_merge, report_current, stack, why, since, meta: [name, ...why, `hidden ${ago(seconds(since), now)}`].join(" · ") })),
+          rows: hidden.map(({ name, url, title, state, why, updated, auto_merge, report_current, check_counts, stack, hidden: since }) => ({ title, name, url, state, updated, auto_merge, report_current, check_counts, stack, why, since, meta: [name, ...why, `hidden ${ago(seconds(since), now)}`].join(" · ") })),
         }
       : null,
     rest: rest.length

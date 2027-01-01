@@ -133,6 +133,12 @@ string or template starts outside the patch.
 Unrecognized file types and patches over 100,000 characters keep their plain text
 and the usual added and deleted line colors.
 
+The badge on each row shows how many checks have finished. **✓** means all
+finished without failure, **◷** means some are pending, and **×** shows how
+many failed, even if others are still running. Open the diff for a progress bar.
+Failed, skipped and neutral checks all count as finished. If guichet has no
+check counts yet, it leaves the badge off.
+
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 Ship only shows public pull requests. Each section groups GitHub stacks from
 bottom to top. **Stack #12 · 2/3** means the middle pull request in a stack

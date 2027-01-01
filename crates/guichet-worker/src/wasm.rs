@@ -378,12 +378,13 @@ pub async fn api(
                 let guichet_core::ReadAnswer::Read { pull, .. } = found else {
                     bail!("checks and reviews aren't available yet");
                 };
+                let counts = pull.check_counts();
                 json(&serde_json::json!({
                     "head": pull.head,
                     "read": pull.read_at,
-                    "total": pull.checks.len(),
-                    "failed": pull.checks.iter().filter(|check| check.failed()).count(),
-                    "running": pull.checks.iter().filter(|check| !check.ended).count(),
+                    "total": counts.total,
+                    "failed": counts.failed,
+                    "running": counts.running,
                     "open": pull.threads.iter().filter(|thread| !thread.resolved).count(),
                 }))
             }

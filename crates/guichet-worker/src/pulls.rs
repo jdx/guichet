@@ -286,7 +286,11 @@ async fn look(
         _ => talk(github, at, people, settings, now).await?,
     };
     let mut blockers = std::mem::take(&mut checks.blockers);
-    let changed = || Blocker::Unknown("it changed while guichet looked".into());
+    let mut check_counts = Some(copy.as_ref().map_or(checks.counts, PullCopy::check_counts));
+    let mut changed = || {
+        check_counts = None;
+        Blocker::Unknown("it changed while guichet looked".into())
+    };
     if (copy.as_ref()).is_some_and(|copy| copy.head != pull.head.sha) {
         blockers.push(changed());
     }
@@ -399,6 +403,7 @@ async fn look(
         size: Some(pull.size),
         release: pull.labels.iter().any(|label| label.name == "release"),
         onto,
+        check_counts,
         finished: checks.finished,
         approved: checks.approved == Some(true),
         needs_approval,
@@ -524,6 +529,7 @@ fn obstacle(pull: &PullRequest, checks: &Checks) -> Option<Blocker> {
 /// What checks and commit statuses say about a commit.
 #[derive(Default)]
 struct Checks {
+    counts: guichet_core::CheckCounts,
     blockers: Vec<Blocker>,
     finished: bool,
     passed: Vec<Named>,
@@ -663,6 +669,12 @@ async fn checks(
             continue;
         }
         let conclusion = run.conclusion.as_deref();
+        checks.counts.total += 1;
+        match conclusion {
+            None => checks.counts.running += 1,
+            Some("success" | "neutral" | "skipped") => {}
+            Some(_) => checks.counts.failed += 1,
+        }
         let slug = run.app.as_ref().map_or("", |app| &app.slug);
         let app = run.app.as_ref().map(|app| app.id);
         if run.name == settings.approval_check {
@@ -706,6 +718,9 @@ async fn checks(
         }
     }
     for Status { context, state } in statuses.statuses {
+        checks.counts.total += 1;
+        checks.counts.running += usize::from(state == "pending");
+        checks.counts.failed += usize::from(!matches!(state.as_str(), "success" | "pending"));
         checks.finished |= state != "pending";
         match state.as_str() {
             "pending" => checks.unfinished.push(Named {
@@ -1892,6 +1907,37 @@ pub(crate) mod tests {
         let answer = [comment("me", -70)];
         assert_eq!(with(std::slice::from_ref(&against), &answer), waits);
         assert_eq!(with(&[against, review(-60, "APPROVED")], &answer).0, Ready);
+    }
+
+    #[test]
+    fn ship_counts_checks_and_statuses_even_while_reviews_run() {
+        let world = World::new();
+        world.answer(
+            RUNS,
+            runs(&[
+                test_run(Some("skipped")),
+                test_run(Some("failure")),
+                rabbit(None, ""),
+            ]),
+        );
+        world.answer(
+            STATUS,
+            json!({"total_count": 2, "statuses": [
+                {"context": "build", "state": "pending"},
+                {"context": "docs", "state": "error"}
+            ]}),
+        );
+        world.run(0).unwrap();
+        let pulls = world.pulls(0);
+        let pull = pulls.rest.iter().chain(&pulls.stuck).next().unwrap();
+        assert_eq!(
+            pull.check_counts,
+            Some(guichet_core::CheckCounts {
+                total: 5,
+                running: 2,
+                failed: 2
+            })
+        );
     }
 
     #[test]

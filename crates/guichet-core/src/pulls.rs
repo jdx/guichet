@@ -126,6 +126,15 @@ pub struct Stack {
     pub size: usize,
 }
 
+/// Check runs and commit statuses reported for the head. A failed check
+/// counts as finished. Merge requirements are assessed separately.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckCounts {
+    pub total: usize,
+    pub running: usize,
+    pub failed: usize,
+}
+
 /// What a look at GitHub found. It is saved, and read by later versions of guichet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
@@ -153,6 +162,9 @@ pub struct Facts {
     /// It has the label `release`.
     #[serde(default)]
     pub release: bool,
+    /// Older snapshots have no counts.
+    #[serde(default)]
+    pub check_counts: Option<CheckCounts>,
     /// At least one check or review of the newest commit has ended.
     pub finished: bool,
     /// The user has approved the newest commit.
@@ -319,6 +331,7 @@ mod tests {
             stack: None,
             size: None,
             release: false,
+            check_counts: None,
             finished: true,
             approved: false,
             needs_approval: Some(false),

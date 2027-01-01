@@ -24,8 +24,8 @@ pub use deploys::{Approval, DeployedPull, Deployment, Deployments, PullAnswer};
 pub use links::Links;
 pub use needs::{Findings, Need, NeedKind};
 pub use pulls::{
-    Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, Facts, PullState, Size, Stack, Talk,
-    is_only_ci, is_stuck, judge,
+    Around, Blocker, CHANGE_SETTLES, COMMIT_SETTLES, CheckCounts, Facts, PullState, Size, Stack,
+    Talk, is_only_ci, is_stuck, judge,
 };
 pub use runs::{RunCheck, WorkflowRun, WorkflowRuns, replaced, workflow_runs_of};
 pub use topic::{TopicAnswer, TopicComment, TopicCopy, TopicKind, TopicRequest};
