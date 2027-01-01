@@ -108,6 +108,12 @@ test("a complete window of published releases stays acknowledged", () => {
     repo: route.release, what: "release:" + i, rung_at: 3000 - i,
   })), runs: [] };
   const read = cmd => cmd === "list" ? [owner] : cmd === "signals" ? signals : owner;
-  route.previous = collect([route], read, 20000).results[0].previous;
-  assert.deepEqual(collect([route], read, 340000).results[0].reasons, []);
+  const first = collect([route], read, 20000).results[0];
+  assert.equal(first.error, undefined);
+  assert.deepEqual(new Set(first.previous.releases), new Set(signals.rings.map(e => e.what)));
+  route.previous = first.previous;
+  const refreshed = collect([route], read, 340000).results[0];
+  assert.equal(refreshed.error, undefined);
+  assert.equal(refreshed.previous.checked, 340000);
+  assert.deepEqual(refreshed.reasons, []);
 });
