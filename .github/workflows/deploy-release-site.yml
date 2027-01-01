@@ -63,6 +63,7 @@ jobs:
             echo "::error::communique $version isn't an immutable release of commit $commit."
             exit 1
           fi
+          guichet/.github/scripts/check-communique-release.sh "$version" "$commit"
           echo "commit=$commit" >>"$GITHUB_OUTPUT"
           echo "Release site of [communique $version](https://github.com/jdx/communique/tree/$commit/release-site)" >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
