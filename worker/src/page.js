@@ -431,8 +431,8 @@ export function view(row, now, timeZone, settings = {}) {
   const failing = failures.filter((it) => !it.done);
   const doneRows = [
     ...done.map(({ id, name, url, private: hidden, title, by, since }) => ({ id, title: inboxTitle(name, url, title, hidden), name, url, by, since, meta: `${name} · ${by}, ${ago(seconds(since), now)}` })),
-    ...failures.filter((it) => it.done).map(({ item, runId, attempt, updated, title, name, url }) => ({
-      failure: item, runId, attempt, title, name, url, since: new Date(updated * 1000).toISOString(),
+    ...failures.filter((it) => it.done).map(({ runId, attempt, updated, title, name, url }) => ({
+      failure: true, runId, attempt, title, name, url, since: new Date(updated * 1000).toISOString(),
       meta: `${name} · failed on main, ${ago(updated, now)}`,
     })),
   ];

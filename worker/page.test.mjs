@@ -927,7 +927,7 @@ test("a failed workflow that is done only stays for Undo", async () => {
     assert.equal(faviconHref(seen), "/favicon.svg");
     assert.equal(seen.done.text, "1 just taken off the list");
     assert.deepEqual(seen.done.rows, [{
-      failure: 7, runId: 123, attempt: 2, title: "<Build>", name: "example/widget",
+      failure: true, runId: 123, attempt: 2, title: "<Build>", name: "example/widget",
       url: "https://github.com/example/widget/actions/runs/123/attempts/2", since: at(NOW - 3600),
       meta: "example/widget · failed on main, 1 h ago",
     }]);

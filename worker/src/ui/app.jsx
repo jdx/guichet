@@ -690,23 +690,31 @@ function App({ initial }) {
     );
   }, [mutate]);
 
+  const onUndoFailure = useCallback((item) => {
+    mutate("/undo-failure", { link: item.url }, (next) => {
+      // A success or a newer failure can have replaced it since.
+      const rows = [...(next?.failures?.rows ?? []), ...(next?.handling?.rows ?? [])];
+      return { message: `${rows.some((r) => r.url === item.url) ? "Restored" : "Already changed"} — ${item.title}` };
+    });
+  }, [mutate]);
+
   const onFailureDone = useCallback((item) => {
     mutate(
       "/failure-done",
-      { item: item.item },
+      { link: item.url },
       (next) => {
         // A newer failure or a success can have replaced it since the page was loaded.
-        if (!next?.done?.rows?.some((r) => r.failure === item.item)) {
+        if (!next?.done?.rows?.some((r) => r.failure && r.url === item.url)) {
           return { message: `Already changed — ${item.title}` };
         }
         return {
           message: `Done — ${item.title}`,
-          undo: () => mutate("/undo-failure", { item: item.item }, { message: `Restored — ${item.title}` }),
+          undo: () => onUndoFailure(item),
         };
       },
       `failure-${item.runId}`,
     );
-  }, [mutate]);
+  }, [mutate, onUndoFailure]);
 
   const onIgnore = useCallback((item) => {
     mutate(
@@ -746,9 +754,9 @@ function App({ initial }) {
   }, [mutate]);
 
   const onUndoDone = useCallback((item) => {
-    const [path, id] = item.failure ? ["/undo-failure", item.failure] : ["/undo", item.id];
-    mutate(path, { item: id }, { message: `Restored — ${item.title}` });
-  }, [mutate]);
+    if (item.failure) onUndoFailure(item);
+    else mutate("/undo", { item: item.id }, { message: `Restored — ${item.title}` });
+  }, [mutate, onUndoFailure]);
 
   const onUnignore = useCallback((item) => {
     mutate("/unignore", { item: item.id }, { message: `Stopped ignoring — ${item.title}` });
@@ -957,7 +965,7 @@ function App({ initial }) {
       el?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter" && current && event.target === document.body) {
       document.getElementById(current.key)?.querySelector("a.title")?.click();
-    } else if (key === "d" && !event.repeat && (current?.type === "waiting" || (current?.type === "failure" && !current.item.quiet && current.item.item != null)) && !pendingKeys.has(current.key)) {
+    } else if (key === "d" && !event.repeat && (current?.type === "waiting" || (current?.type === "failure" && !current.item.quiet)) && !pendingKeys.has(current.key)) {
       event.preventDefault();
       const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
       setSelectedKey(next?.key ?? null, next?.url ?? null);

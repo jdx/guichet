@@ -327,14 +327,14 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const tap = (path, fields, from = url) => fetch(url + path, {
     method: "POST", redirect: "manual", headers: { origin: from }, body: new URLSearchParams(fields),
   }).then(r => r.status);
-  const shown = (await inbox()).failures.rows[0].item;
-  assert.equal(await tap("/failure-done", { item: shown }, "https://other.example"), 403);
-  assert.equal(await tap("/failure-done", { item: "x" }), 400);
-  assert.equal(await tap("/failure-done", { item: shown }), 303);
+  const shown = (await inbox()).failures.rows[0].url;
+  assert.equal(await tap("/failure-done", { link: shown }, "https://other.example"), 403);
+  assert.equal(await tap("/failure-done", { link }), 400);
+  assert.equal(await tap("/failure-done", { link: shown }), 303);
   assert.equal((await inbox()).failures.count, 0);
-  assert.equal(await tap("/undo-failure", { item: shown }), 303);
+  assert.equal(await tap("/undo-failure", { link: shown }), 303);
   assert.equal((await inbox()).failures.count, 1);
-  assert.equal(await tap("/failure-done", { item: shown }), 303);
+  assert.equal(await tap("/failure-done", { link: shown }), 303);
   await complete(7, "failure");
   assert.equal((await inbox()).failures.rows[0].attempt, 7);
 });

@@ -322,7 +322,7 @@ guichet done --undo https://github.com/example/widget/actions/runs/123/attempts/
   If the link names another attempt than the listed one, the failure stays on the list and the
   command exits with 1. Without an attempt, the link stands for the one that is listed.
 - It no longer counts in the headline or the icon, and isn't under **Workflows being handled**.
-  Undo works as for [what waits for you](#who-is-waiting): for 10 minutes in the toast and under
+  Undo works as for [what waits for you](#who-is-waiting): in a brief toast, for 10 minutes under
   **Settings**, and with `--undo` for as long as the failure could be listed. It stays in
   [Activity](#repository-activity).
 - `guichet inbox --agent` doesn't offer it. If an agent is investigating it, its next

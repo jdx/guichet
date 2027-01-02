@@ -188,7 +188,8 @@ async function visit(t, items, size) {
       }
       const id = Number(params.get("item"));
       if (["/failure-done", "/undo-failure"].includes(request.url)) {
-        world.failures = world.failures.map((it) => (it.item === id ? { ...it, done_at: request.url === "/failure-done" ? NOW : null } : it));
+        const link = params.get("link");
+        world.failures = world.failures.map((it) => (link === `https://github.com/${it.repo}/actions/runs/${it.run}/attempts/${it.attempt}` ? { ...it, done_at: request.url === "/failure-done" ? NOW : null } : it));
         return reply();
       }
       world.sent.push([id, Number(params.get("until"))]);
@@ -1209,6 +1210,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.querySelector(".toast-undo")');
     await run('document.querySelector(".toast-undo").click()');
     await until('!!document.getElementById("failure-1")');
+    await until('document.body.innerText.includes("Restored — Build 1")');
     // The same with the keyboard, and from Settings.
     await run('location.hash = "failure-2"');
     await until('document.querySelector(".selected")?.id === "failure-2"');
@@ -1219,6 +1221,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector("#done button").click()');
     await until('!document.getElementById("done")');
     assert.equal(world.failures.some((it) => it.done_at), false);
+    // A success can end it before Undo.
+    await run('location.hash = "failure-1"');
+    await until('!!document.querySelector("#failure-1 button")');
+    await run('document.querySelector("#failure-1 button").click()');
+    await until('!!document.querySelector(".toast-undo")');
+    world.failures = [];
+    await run('document.querySelector(".toast-undo").click()');
+    await until('document.body.innerText.includes("Already changed — Build 1")');
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {

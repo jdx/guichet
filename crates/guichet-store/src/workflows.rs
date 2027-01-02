@@ -300,7 +300,7 @@ impl Store {
 
     /// The same, by the item of the attempt. This doesn't resolve the incident, because the
     /// workflow still fails.
-    pub async fn failure_item_done(&self, item: i64, now: Timestamp) -> Result<bool> {
+    async fn failure_item_done(&self, item: i64, now: Timestamp) -> Result<bool> {
         let rows = self
             .db
             .batch(&[sql!(
@@ -316,20 +316,13 @@ impl Store {
 
     /// Take [`Store::failure_done`] back. Returns whether there was something to take back.
     pub async fn undo_failure(&self, failure: &Failure) -> Result<bool> {
-        match failure.item {
-            Some(item) => self.undo_failure_item(item).await,
-            None => Ok(false),
-        }
-    }
-
-    pub async fn undo_failure_item(&self, item: i64) -> Result<bool> {
         let rows = self
             .db
             .batch(&[sql!(
                 "UPDATE provider_work SET done_at=NULL
                  WHERE item=?1 AND provider='@main' AND state='open' AND done_at IS NOT NULL
                  RETURNING item",
-                item
+                failure.item
             )])
             .await?;
         Ok(!rows[0].is_empty())
@@ -458,4 +451,32 @@ fn identifying_a_later_attempt_closes_the_legacy_incident() {
     let history = ready(store.incident_history(100)).unwrap();
     assert_eq!(history[0]["state"], "resolved");
     assert_eq!(history[1]["state"], "open");
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+#[test]
+fn a_failure_without_an_incident_can_be_done() {
+    use crate::{Memory, ready};
+    let db = Memory::new(Default::default()).unwrap();
+    let store = ready(Store::open(Box::new(db))).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    let failure = || ready(store.failure("Example/Widget", 22, now));
+    assert!(failure().is_err(), "access isn't known yet");
+    ready(store.db.batch(&[
+        sql!("UPDATE feed_catalog SET checked=0"),
+        sql!("INSERT INTO feed_repositories(repo,github_id) VALUES('example/widget',7)"),
+        sql!("INSERT INTO workflow_results(repo,workflow,number,run,attempt,updated,name,failed,event) VALUES('example/widget',9,2,22,1,0,'Build',1,'push')"),
+    ]))
+    .unwrap();
+    let found = failure().unwrap().unwrap();
+    assert!(found.item.is_none());
+    assert!(ready(store.failure_done(&found, now)).unwrap());
+    assert!(!ready(store.failure_done(&found, now)).unwrap());
+    let found = failure().unwrap().unwrap();
+    assert_eq!(found.done_at, Some(0));
+    assert!(ready(store.undo_failure(&found)).unwrap());
+    assert_eq!(
+        ready(store.workflow_failures(now)).unwrap().unwrap().len(),
+        1
+    );
 }

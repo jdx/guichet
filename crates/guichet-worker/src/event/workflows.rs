@@ -503,18 +503,20 @@ mod tests {
         );
     }
 
+    fn mark(store: &Store, path: &str, seen: Option<i64>, undo: bool) -> Done {
+        let request = guichet_core::DoneRequest {
+            link: format!("https://github.com/Example/widget/actions/runs/{path}"),
+            seen: seen.map(time),
+            undo,
+        };
+        let github = Lookups::new(Pages::default(), None, time(0));
+        ready(crate::work::done(&github, store, &request, time(1))).unwrap()
+    }
+
     #[test]
     fn done_covers_one_failed_attempt() {
         let store = failed();
-        let ask = |path: &str, seen: Option<i64>, undo| {
-            let request = guichet_core::DoneRequest {
-                link: format!("https://github.com/Example/widget/actions/runs/{path}"),
-                seen: seen.map(time),
-                undo,
-            };
-            let github = Lookups::new(Pages::default(), None, time(0));
-            ready(crate::work::done(&github, &store, &request, time(1))).unwrap()
-        };
+        let ask = |path: &str, seen, undo| mark(&store, path, seen, undo);
         let listed = |second| ready(store.workflow_status(time(second))).unwrap().unwrap();
         let shown = |second| {
             ready(store.workflow_failures(time(second)))
@@ -567,20 +569,27 @@ mod tests {
     #[test]
     fn done_withdraws_the_investigation_until_undo() {
         let store = failed();
+        let done = || {
+            matches!(
+                mark(&store, "102/attempts/1", None, false),
+                Done::FailureDone { .. }
+            )
+        };
+        let undone = || mark(&store, "102/attempts/1", None, true) == Done::Undone;
         let offered = || ready(store.agent_inbox(time(1))).unwrap().len();
         let item = ready(store.agent_inbox(time(0))).unwrap()[0]["item"]
             .as_i64()
             .unwrap();
-        assert!(ready(store.failure_item_done(item, time(1))).unwrap());
-        assert!(!ready(store.failure_item_done(item, time(2))).unwrap());
+        assert!(done());
+        assert!(!done());
         assert_eq!(offered(), 0);
         assert!(!act(&store, item, "a", "claim", None, 1));
-        assert!(ready(store.undo_failure_item(item)).unwrap());
-        assert!(!ready(store.undo_failure_item(item)).unwrap());
+        assert!(undone());
+        assert!(!undone());
         assert_eq!(offered(), 1);
 
         assert!(act(&store, item, "a", "claim", None, 1));
-        assert!(ready(store.failure_item_done(item, time(2))).unwrap());
+        assert!(done());
         for (action, note) in [
             ("claim", None),
             ("check", None),
@@ -591,11 +600,11 @@ mod tests {
             assert!(!act(&store, item, "a", action, note, 3), "{action}");
         }
         // The claim goes on after Undo, until its old deadline.
-        assert!(ready(store.undo_failure_item(item)).unwrap());
+        assert!(undone());
         assert!(act(&store, item, "a", "check", None, 4));
         assert!(!act(&store, item, "a", "check", None, 901));
         // A successful retry still resolves the incident.
-        assert!(ready(store.failure_item_done(item, time(5))).unwrap());
+        assert!(done());
         send(&store, run(2, 2, "completed", Some("success")));
         assert_eq!(
             ready(store.incident_history(100)).unwrap()[0]["state"],
