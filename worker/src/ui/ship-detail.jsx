@@ -903,10 +903,12 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
               <span class="meta sha-chip" title={`${data.pull.base} → ${data.pull.head}`}>
                 Base <code>{data.pull.base.slice(0, 8)}</code> · Head <code>{data.pull.head.slice(0, 8)}</code>
               </span>
-              <a class="pill" href="#report">
-                <IconFileText size={13} />
-                <span>Agent report</span>
-              </a>
+              {data.report && (
+                <a class="pill" href="#report">
+                  <IconFileText size={13} />
+                  <span>{reportIsStale ? "Outdated report" : "Agent report"}</span>
+                </a>
+              )}
               <a class="pill" href="#files">
                 <span>Files changed ({num(data.pull.changed_files)})</span>
               </a>
@@ -949,31 +951,31 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
             </p>
           </section>
 
-          <article id="report" ref={reportRef}>
-            <div class="report-header">
-              <h2>
-                <IconFileText size={14} />
-                <span>Local agent report</span>
-              </h2>
-              {data.report && !reportIsStale && (
-                <span class="meta">Submitted {data.report.submitted}</span>
-              )}
-            </div>
-            {!data.report ? (
-              <p class="empty">No agent report yet.</p>
-            ) : reportIsStale ? (
-              <details class="doubt">
-                <summary>
-                  Outdated report · {stale ? "The pull request changed" : "The head or base changed"}
-                </summary>
-                <ReportBody report={data.report} stale={true} />
-              </details>
-            ) : (
-              <div id="current-report">
-                <ReportBody report={data.report} stale={false} />
+          {data.report && (
+            <article id="report" ref={reportRef}>
+              <div class="report-header">
+                <h2>
+                  <IconFileText size={14} />
+                  <span>Local agent report</span>
+                </h2>
+                {!reportIsStale && (
+                  <span class="meta">Submitted {data.report.submitted}</span>
+                )}
               </div>
-            )}
-          </article>
+              {reportIsStale ? (
+                <details class="doubt">
+                  <summary>
+                    Outdated report · {stale ? "The pull request changed" : "The head or base changed"}
+                  </summary>
+                  <ReportBody report={data.report} stale={true} />
+                </details>
+              ) : (
+                <div id="current-report">
+                  <ReportBody report={data.report} stale={false} />
+                </div>
+              )}
+            </article>
+          )}
 
           <div
             class="diff"
