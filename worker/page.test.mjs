@@ -643,6 +643,39 @@ test("open work is partitioned once even without a notification", () => {
   }
 });
 
+test("an issue that an open pull request of the user's will close doesn't wait for an answer", () => {
+  const issue = { title: "Lever sticks", kind: "issue", author: "visitor", updated: at(NOW), linked: [] };
+  const fix = { ...issue, kind: "pr", author: "Example", created: at(NOW - 1800), linked: ["example/widget#1"] };
+  const seen = ({ word = {}, pr = {}, scan = {}, rows = {} } = {}) => data(row({
+    waiting: waiting([item(1, { repo: "Example/Widget", ...word })]),
+    // As from the database, so what is undefined is missing.
+    inventory: JSON.parse(JSON.stringify({ owner: "example", checked: NOW, private_checked: NOW, private_issues: { all: true, rows: [], failed: 0 },
+      rows: { "example/widget#1": issue, "example/widget#2": { ...fix, ...pr }, ...rows }, ...scan })),
+  }));
+  const hidden = seen();
+  assert.equal(hidden.waiting.count, 0);
+  assert.equal(hidden.sure, true);
+  // It isn't dropped: the open work still has it, with the pull request.
+  const progress = hidden.inventory.groups.find((g) => g.label === "In progress").rows;
+  assert.deepEqual(progress.map((r) => [r.name, r.why]), [["example/widget#1", "Linked to example/widget#2"]]);
+  // A second one that was opened after the comment answers it too.
+  const second = { "example/widget#3": { ...fix, created: at(NOW - 60) } };
+  assert.equal(seen({ word: { since: at(NOW - 600) }, rows: second }).waiting.count, 0);
+  for (const change of [
+    { word: { since: at(NOW - 600) } },
+    { word: { closed: true } },
+    { word: { private: true } },
+    { pr: { author: "visitor" } },
+    { pr: { author: null } },
+    { pr: { linked: [] } },
+    { pr: { created: undefined } },
+    { scan: { failed: 1 } },
+    { scan: { checked: NOW - 901 } },
+    { scan: { checked: null } },
+    { rows: { "example/widget#1": undefined } },
+  ]) assert.equal(seen(change).waiting.count, 1, JSON.stringify(change));
+});
+
 test("open inventory warns about disagreements and leaves auto-merge folded", () => {
   const rows = { "example/widget#9": { kind: "pr", linked: [], updated: at(NOW), title: "Fix" } };
   const seen = data(row({

@@ -475,6 +475,11 @@ JSON. Pass on the link. Never write in a public place that a report exists or wh
 `private: true` and no `text`. Read it with `gh` and the user's login if you need it. Under
 `--all`, what guichet can't look into has the reason and what the user can do about it.
 
+**An issue that an open pull request of the user's will close isn't in `waiting`,** unless someone wrote
+after that was opened. It is in `inventory`, normally under **In progress** and after a week without updates
+under **Needs you**, with the pull request in `linked_pulls`.
+This only works for public repositories of the user's own, and a mention without `Fixes` isn't enough.
+
 If the first lines say that something may be missing, pass that on. The list isn't
 complete then. Even without such a warning, it never has the user's pull requests in
 private repositories, and it leaves out their release pull requests. Say so when you report

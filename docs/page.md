@@ -100,7 +100,9 @@ A stale claim stays claimed until it ends, even when the reminder appears.
 
 Someone is waiting if they had the last word in an issue, pull request or discussion,
 and no agent has claimed it. If they wrote after an agent claimed it, it is listed too as
-soon as the claim is 4 hours old, and says who has claimed it. [Work items](design-work-items.md#who-is-waiting) has the details.
+soon as the claim is 4 hours old, and says who has claimed it. An issue in your own public
+repositories isn't listed while an open pull request of yours will close it, unless someone
+wrote after you opened that. [Work items](design-work-items.md#who-is-waiting) has the details.
 
 Some last words need no answer. **Done** takes them off the list until someone else
 writes again, and shows a brief **Undo** toast at the bottom of the screen. Everything you

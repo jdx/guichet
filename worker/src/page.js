@@ -10,7 +10,7 @@
 
 import { BRAND_MARK, faviconHref } from "./brand.js";
 import { deploymentSite } from "./deployments.js";
-import { inventory } from "./inventory.js";
+import { fixUnderway, inventory } from "./inventory.js";
 import { STYLE } from "./style.js";
 
 const NOTIFICATIONS = "https://github.com/notifications";
@@ -404,7 +404,8 @@ export function view(row, now, timeZone, settings = {}) {
   const worst = ({ severity }) => SEVERITIES.includes(severity) ? SEVERITIES.indexOf(severity) : SEVERITIES.length;
   const reports = reported.toSorted((a, b) => worst(a) - worst(b) || seconds(a.since) - seconds(b.since));
   // What is done is only there for Undo.
-  const [items, done] = [listed.filter(({ done }) => !done), listed.filter(({ done }) => done)];
+  const underway = fixUnderway(row.inventory, now);
+  const [items, done] = [listed.filter((item) => !item.done && !underway(item)), listed.filter(({ done }) => done)];
   // The user releases when they choose, so a release never needs them here.
   const { releases, ready, ci, stuck, parked, rest } = withoutReleases(row.pulls);
   const work = row.work ?? [];
