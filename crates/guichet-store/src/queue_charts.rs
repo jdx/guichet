@@ -110,7 +110,7 @@ impl Store {
         struct Waited {
             age: usize,
             profile: String,
-            /// `None` for those that never got a runner.
+            /// `None` for those that never got a runner, and if nobody knows.
             wait: Option<i64>,
             jobs: i64,
         }
@@ -129,20 +129,32 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT sample->>'profile' AS profile,sample->>'created' AS created,
-                       sample->>'start' AS start,finished,sample->>'assigned' AS assigned
-                     FROM job_samples WHERE finished>=?1 ORDER BY finished DESC LIMIT ?2",
+                    "SELECT sample->>'profile' AS profile,sample->>'start' AS start,finished,
+                       iif(h.job IS NULL,sample->>'created',min(
+                         coalesce(h.queued,sample->>'start',finished),
+                         coalesce(sample->>'start',finished))) AS created,
+                       sample->>'assigned' AS assigned
+                     FROM job_samples s LEFT JOIN held_jobs h
+                       ON h.repository=s.repository AND h.job=s.job
+                     WHERE finished>=?1 ORDER BY finished DESC LIMIT ?2",
                     from,
                     most
                 ),
                 sql!(
-                    "SELECT details,state,created,started FROM queued_jobs
-                     WHERE state>0 AND repository IN (SELECT github_id FROM feed_repositories)"
+                    "SELECT details,state,started,iif(h.job IS NULL,created,
+                         coalesce(h.queued,started,created)) AS created
+                     FROM queued_jobs q LEFT JOIN held_jobs h
+                       ON h.repository=q.repository AND h.job=q.job
+                     WHERE state>0 AND q.repository IN (SELECT github_id FROM feed_repositories)"
                 ),
                 sql!(
                     "SELECT (?1-finished)/?2 AS age,sample->>'profile' AS profile,
-                       sample->>'queue' AS wait,count(*) AS jobs
-                     FROM job_samples WHERE finished>?1-?2*?3
+                       iif(h.job IS NULL,sample->>'queue',
+                         iif(h.queued<=sample->>'start',sample->>'start'-h.queued,NULL)) AS wait,
+                       count(*) AS jobs
+                     FROM job_samples s LEFT JOIN held_jobs h
+                       ON h.repository=s.repository AND h.job=s.job
+                     WHERE finished>?1-?2*?3
                      GROUP BY 1,2,3",
                     now,
                     DAY,
@@ -153,14 +165,14 @@ impl Store {
             .await?;
         // Nothing is known of the time before the first event, so that isn't zero.
         let mut since = match results[3].first() {
-            Some(row) => parse::<First>(row)?.finished.unwrap_or(end),
-            None => end,
+            Some(row) => parse::<First>(row)?.finished,
+            None => None,
         };
         // They are in order, so what is left out ended before the last one.
         if results[0].len() == most
             && let Some(oldest) = results[0].last()
         {
-            since = since.max(parse::<Ended>(oldest)?.finished);
+            since = since.max(Some(parse::<Ended>(oldest)?.finished));
         }
         let mut jobs = BTreeMap::<String, Vec<Job>>::new();
         for row in &results[0] {
@@ -203,6 +215,11 @@ impl Store {
         let charts: BTreeMap<_, _> = jobs
             .into_iter()
             .map(|(name, jobs)| {
+                // If none has ended yet, only those that still wait or run tell something, and
+                // only about their own runner.
+                let since = since
+                    .or_else(|| jobs.iter().map(|job| job.created).min())
+                    .unwrap_or(end);
                 let waiting = jobs
                     .iter()
                     .map(|job| (job.created, job.started.unwrap_or(job.ended)));
@@ -276,6 +293,69 @@ mod tests {
         ready(store.sample_job(1, id, at(end), &sample)).unwrap();
     }
 
+    fn live(job: u64, state: JobState, created: i64) -> LiveJob {
+        LiveJob {
+            job,
+            run: 2,
+            attempt: None,
+            state,
+            created: at(created),
+            started: None,
+            details: JobDetails {
+                labels: vec!["large".into()],
+                ..JobDetails::default()
+            },
+        }
+    }
+
+    #[test]
+    fn the_time_before_an_approval_is_not_a_wait_for_a_runner() {
+        let store = Store::in_memory().unwrap();
+        ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();
+        sample(&store, 1, "small", -80000, Some(-80000), -79900);
+        // All were created ten hours ago. The first one was approved an hour ago.
+        ready(store.unqueue_job(1, 2, at(-36000))).unwrap();
+        ready(store.queue_job(1, live(2, JobState::Queued, -36000), at(-3600))).unwrap();
+        let since = || ready(store.queues(at(0))).unwrap().runners[0].waiting[0].since;
+        assert_eq!(since(), NOW - 3600);
+        sample(&store, 2, "large", -36000, Some(-1800), -900);
+        // Nobody knows when this one was, and the last one never was.
+        ready(store.unqueue_job(1, 3, at(-36000))).unwrap();
+        sample(&store, 3, "large", -36000, Some(-1800), -900);
+        ready(store.unqueue_job(1, 4, at(-36000))).unwrap();
+        sample(&store, 4, "large", -36000, None, -900);
+        // Another run held this one until half an hour ago, and it still waits.
+        ready(store.queue_job(1, live(5, JobState::Held, -36000), at(-36000))).unwrap();
+        ready(store.queue_job(1, live(5, JobState::Queued, -36000), at(-1800))).unwrap();
+        ready(store.refresh_queue_charts(at(0))).unwrap();
+        let chart = ready(store.queue_charts(at(0)))
+            .unwrap()
+            .remove("large")
+            .unwrap();
+        assert_eq!(chart.waiting[45..], [Some(0.0), Some(1.0), Some(1.0)]);
+        assert!(
+            chart.waiting[28..46]
+                .iter()
+                .all(|count| *count == Some(0.0))
+        );
+        let today = DayOfWaits {
+            jobs: 1,
+            median: 1800,
+            slow: 1800,
+        };
+        assert_eq!(chart.days[6], Some(today));
+    }
+
+    #[test]
+    fn a_job_that_waits_is_charted_before_any_has_ended() {
+        let store = Store::in_memory().unwrap();
+        ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();
+        ready(store.queue_job(1, live(1, JobState::Queued, -5400), at(-5400))).unwrap();
+        ready(store.refresh_queue_charts(at(0))).unwrap();
+        let chart = &ready(store.queue_charts(at(0))).unwrap()["large"];
+        assert_eq!(chart.waiting[44..], [None, Some(1.0), Some(1.0), Some(1.0)]);
+    }
+
     #[test]
     fn a_chart_has_what_ended_and_what_still_waits() {
         let store = Store::in_memory().unwrap();
@@ -286,19 +366,7 @@ mod tests {
         sample(&store, 2, "large;cache=a", -3600, Some(-1800), -900);
         // Someone cancelled it before it got a runner.
         sample(&store, 3, "large", -1800, None, -900);
-        let waits = LiveJob {
-            job: 4,
-            run: 2,
-            attempt: None,
-            state: JobState::Queued,
-            created: at(-2700),
-            started: None,
-            details: JobDetails {
-                labels: vec!["large".into()],
-                ..JobDetails::default()
-            },
-        };
-        ready(store.queue_job(1, waits, at(-2700))).unwrap();
+        ready(store.queue_job(1, live(4, JobState::Queued, -2700), at(-2700))).unwrap();
         ready(store.refresh_queue_charts(at(60))).unwrap();
         let charts = ready(store.queue_charts(at(60))).unwrap();
         let large = &charts["large"];

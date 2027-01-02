@@ -167,6 +167,11 @@ impl Store {
                     (now - DAY).as_second(),
                     (now - KEPT).as_second()
                 ),
+                // GitHub gives up on an approval after 30 days, and the charts show 7 more.
+                sql!(
+                    "DELETE FROM held_jobs WHERE held<?1",
+                    (now - DAY * 40).as_second()
+                ),
                 sql!("DELETE FROM run_signals WHERE (repo,run) IN (SELECT repo,run FROM run_signals WHERE seen<?1 LIMIT 500)",(now-KEPT).as_millisecond()),
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
                 sql!(

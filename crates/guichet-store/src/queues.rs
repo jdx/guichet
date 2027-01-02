@@ -172,10 +172,17 @@ pub fn runner(labels: &[String]) -> String {
 }
 
 /// The median for each kind of runner.
-fn usual(jobs: &Value) -> BTreeMap<String, i64> {
+fn usual(jobs: &Value, held: &BTreeMap<u64, Option<i64>>) -> BTreeMap<String, i64> {
     let mut waits = BTreeMap::<String, Vec<i64>>::new();
     for job in jobs.as_array().into_iter().flatten() {
-        let Some(wait) = job["queue"].as_i64() else {
+        let wait = match job["job"].as_u64().and_then(|job| held.get(&job)) {
+            // Only from when it wasn't held anymore.
+            Some(queued) => queued
+                .and_then(|queued| Some(job["start"].as_i64()? - queued))
+                .filter(|wait| *wait >= 0),
+            None => job["queue"].as_i64(),
+        };
+        let Some(wait) = wait else {
             continue;
         };
         let labels: Vec<String> =
@@ -252,17 +259,48 @@ impl Store {
         ))
     }
 
+    /// Since when those that were held wait for a runner.
+    fn holds(repository: u64, jobs: &[LiveJob], seen: Timestamp) -> Result<Vec<Statement>> {
+        let in_state = |state| -> Vec<u64> {
+            let jobs = jobs.iter().filter(|job| job.state == state);
+            jobs.map(|job| job.job).collect()
+        };
+        let (held, queued) = (in_state(JobState::Held), in_state(JobState::Queued));
+        let mut statements = Vec::new();
+        if !held.is_empty() {
+            statements.push(sql!(
+                "INSERT INTO held_jobs(repository,job,held) SELECT ?1,value,?3 FROM json_each(?2)
+                 WHERE NOT EXISTS(
+                   SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=value AND state>0)
+                 ON CONFLICT DO NOTHING",
+                repository,
+                serde_json::to_string(&held)?,
+                seen.as_second()
+            ));
+        }
+        if !queued.is_empty() {
+            statements.push(sql!(
+                "UPDATE held_jobs SET queued=?3 WHERE repository=?1 AND queued IS NULL
+                 AND job IN (SELECT value FROM json_each(?2))",
+                repository,
+                serde_json::to_string(&queued)?,
+                seen.as_second()
+            ));
+        }
+        Ok(statements)
+    }
+
     /// An event about a job that hasn't ended.
     pub async fn queue_job(&self, repository: u64, job: LiveJob, now: Timestamp) -> Result<()> {
         let (run, attempt) = (job.run, job.attempt);
-        let statement = Self::joins_queue(repository, &[job], now)?;
-        self.db
-            .batch(&[
-                statement,
-                Self::has_jobs(repository, now),
-                Self::has_begun(repository, Some(run), attempt),
-            ])
-            .await?;
+        let jobs = [job];
+        let mut statements = vec![
+            Self::joins_queue(repository, &jobs, now)?,
+            Self::has_jobs(repository, now),
+            Self::has_begun(repository, Some(run), attempt),
+        ];
+        statements.extend(Self::holds(repository, &jobs, now)?);
+        self.db.batch(&statements).await?;
         Ok(())
     }
 
@@ -275,6 +313,13 @@ impl Store {
                     "DELETE FROM queued_jobs WHERE repository=?1 AND job=?2 AND state<2",
                     repository,
                     job
+                ),
+                sql!(
+                    "INSERT INTO held_jobs(repository,job,held) VALUES(?1,?2,?3)
+                     ON CONFLICT(repository,job) DO UPDATE SET queued=NULL",
+                    repository,
+                    job,
+                    now.as_second()
                 ),
                 Self::has_jobs(repository, now),
                 sql!(
@@ -387,6 +432,7 @@ impl Store {
             ),
         ];
         statements.extend(latest.map(|at| Self::has_jobs(repository, at)));
+        statements.extend(Self::holds(repository, &found.jobs, started)?);
         self.db.batch(&statements).await?;
         Ok(())
     }
@@ -403,7 +449,21 @@ impl Store {
         if !rows[0].is_empty() {
             return Ok(());
         }
-        let waits = usual(&self.jobs(now).await?["jobs"]);
+        #[derive(Deserialize)]
+        struct Hold {
+            job: u64,
+            queued: Option<i64>,
+        }
+        let held = self
+            .db
+            .batch(&[sql!("SELECT job,queued FROM held_jobs")])
+            .await?
+            .remove(0);
+        let held = held
+            .iter()
+            .map(|row| parse::<Hold>(row).map(|hold| (hold.job, hold.queued)))
+            .collect::<Result<_>>()?;
+        let waits = usual(&self.jobs(now).await?["jobs"], &held);
         self.db
             .batch(&[sql!(
                 "INSERT INTO queue_usual VALUES(1,?1,?2)
@@ -442,9 +502,11 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT f.repo,q.job,q.run,q.attempt,q.state,q.created,q.started,q.details
+                    "SELECT f.repo,q.job,q.run,q.attempt,q.state,
+                       coalesce(h.queued,q.created) AS created,q.started,q.details
                      FROM queued_jobs q JOIN feed_repositories f ON f.github_id=q.repository
-                     ORDER BY q.state,q.created,q.job LIMIT ?1",
+                     LEFT JOIN held_jobs h ON h.repository=q.repository AND h.job=q.job
+                     ORDER BY q.state,coalesce(h.queued,q.created),q.job LIMIT ?1",
                     MOST_JOBS + 1
                 ),
                 // An old failure can leave jobs in the list that have ended.
@@ -858,6 +920,12 @@ mod tests {
         }
         let sample = json!({"profile": ["small"], "queue": 1});
         ready(store.sample_job(1, 9, at(0), &sample)).unwrap();
+        // Five more were held for hours, and nobody knows until when.
+        for id in 20..25 {
+            ready(store.unqueue_job(1, id, at(0))).unwrap();
+            let sample = json!({"job": id, "profile": ["large"], "start": 9000, "queue": 9000});
+            ready(store.sample_job(1, id, at(0), &sample)).unwrap();
+        }
         ready(store.refresh_usual_waits(at(1))).unwrap();
         for (id, label) in [(11, "large"), (12, "small")] {
             let mut job = job(id, 3, JobState::Queued);
