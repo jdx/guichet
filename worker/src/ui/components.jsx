@@ -32,7 +32,7 @@ import { repoOf, shortRepo } from "./api.js";
 const NOTIFICATIONS = "https://github.com/notifications";
 const num = (n) => Number(n ?? 0).toLocaleString("en");
 
-export function Header({ view, onNavigate, data, stale, refreshing, onRefresh }) {
+export function Header({ view, onNavigate, data, stale, refreshing, live, onRefresh }) {
   const inboxCount =
     (data?.incidents?.count ?? 0) +
     (data?.deployments?.count ?? 0) +
@@ -103,9 +103,10 @@ export function Header({ view, onNavigate, data, stale, refreshing, onRefresh })
           type="button"
           id="state"
           class={`state-btn${stale ? " old" : ""}${data.sure ? "" : " unsure"}`}
+          data-live={live ? "true" : "false"}
           onClick={onRefresh}
           disabled={refreshing}
-          title="Refresh now (R)"
+          title={live ? "Live updates connected · Refresh now (R)" : "Refresh now (R)"}
         >
           <IconSync size={14} spin={refreshing} />
           <span>{data.state}</span>

@@ -635,11 +635,12 @@ test("open work is partitioned once even without a notification", () => {
 test("open inventory warns about disagreements and leaves auto-merge folded", () => {
   const rows = { "example/widget#9": { kind: "pr", linked: [], updated: at(NOW), title: "Fix" } };
   const seen = data(row({
-    inventory: { owner: "example", checked: NOW, rows },
+    inventory: { owner: "example", checked: NOW - 120, rows },
     pulls: pulls({ rest: [pull(9, { merges_itself: true })], ready: [pull(10)] }),
     waiting: waiting([item(11, { private: true })]),
   }));
   assert.deepEqual(seen.inventory.missing, ["example/widget#10"]);
+  assert.equal(seen.inventory.warning, "1 open item seen elsewhere is missing from the last inventory snapshot (2027-01-15 07:58:00 UTC).");
   assert.equal(seen.inventory.complete, false);
   assert.equal(seen.inventory.groups[3].rows[0].why, "Auto-merge");
   assert.equal(seen.ready.count, 1);
@@ -650,9 +651,11 @@ test("inventory keeps parked and release status and checks repository names lite
   const seen = data(row({
     inventory: { owner: "example", checked: NOW, rows: { "example/widget#1": pr, "example/widget#2": pr } },
     pulls: pulls({ ready: [pull(1, { release: true })], parked: [pull(2, { parked: at(NOW) })] }),
-    waiting: waiting([item(3, { repo: "example/discussions" }), item(4, { path: "discussions" })]),
+    waiting: waiting([item(3, { repo: "example/discussions" }), item(4, { path: "discussions" }), item(5)]),
   }));
-  assert.deepEqual(seen.inventory.missing, ["example/discussions#3"]);
+  assert.deepEqual(seen.inventory.missing, ["example/discussions#3", "example/widget#5"]);
+  assert.equal(seen.inventory.warning, "2 open items seen elsewhere are missing from the last inventory snapshot (2027-01-15 08:00:00 UTC).");
+  assert.equal(seen.inventory.complete, false);
   assert.match(seen.inventory.groups[0].rows[0].meta, /Release · Ready to merge/);
   assert.match(seen.inventory.groups[3].rows[0].why, /Parked · ready/);
   assert.equal(seen.ready.count, 0);
