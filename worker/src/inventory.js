@@ -40,14 +40,15 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
     ["Needs you", "Unclaimed", "In progress", "Waiting", "Deferred"].map((label) =>
       [label, { label, rows: [] }]),
   );
-  const { ready = [], stuck = [], ci = [], rest = [], parked = [] } = states ?? {};
+  const { ready = [], unreviewed = [], stuck = [], ci = [], rest = [], parked = [] } = states ?? {};
   const index = (items) => new Map(items.map((item) => [item.name.toLowerCase(), item]));
   const claims = index(work);
   const waiting = index(replies);
   const muted = index(ignored);
   const mutedRepos = new Set(ignoredRepositories.map(({ repo }) => repo.toLowerCase()));
-  const status = index([...ready, ...stuck, ...ci, ...rest, ...parked]);
+  const status = index([...ready, ...unreviewed, ...stuck, ...ci, ...rest, ...parked]);
   const readyByName = index(ready);
+  const unreviewedByName = index(unreviewed);
   const stuckByName = index(stuck);
   const running = index(ci);
   const parkedByName = index(parked);
@@ -92,6 +93,7 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
       groups[group].rows.push({ ...item, ...extra, name, url, meta, why, state: pull?.state ?? null, parked: parkedByName.has(name), release: Boolean(pull?.release), claim: claim ?? null, linked_pulls: linked });
     };
     if (readyByName.has(name)) put("Needs you", "Ready to merge");
+    else if (unreviewedByName.has(name)) put("Needs you", ["Only a review is missing", ...unreviewedByName.get(name).why].join(" · "));
     else if (stuckByName.has(name)) put("Needs you", stuckByName.get(name).why.join(", ") || "Stuck");
     else if (muted.has(name)) put("Waiting", "Ignored");
     else if (mutedRepos.has(repo)) put("Waiting", "Repository ignored");

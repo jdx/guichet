@@ -3,7 +3,8 @@
 use crate::database::sql;
 use crate::{Statement, Store, deploys, one, parse};
 use guichet_core::{
-    Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_only_ci, is_stuck, judge,
+    Around, Blocker, CHANGE_SETTLES, Facts, Item, PullState, Size, is_only_ci, is_only_unreviewed,
+    is_stuck, judge,
 };
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
@@ -60,6 +61,9 @@ pub struct Pulls {
     pub ready: Vec<Pull>,
     /// Only checks that are still running are left.
     pub ci: Vec<Pull>,
+    /// Only the review of a bot is left that won't come by itself, because the bot is paused or
+    /// has used up its limit. They aren't ready: the user decides if they can do without it.
+    pub unreviewed: Vec<Pull>,
     pub stuck: Vec<Pull>,
     /// The user has parked these. They stay parked until another person writes there.
     pub parked: Vec<Pull>,
@@ -125,6 +129,7 @@ pub struct Lower {
 enum List {
     Ready,
     Ci,
+    Unreviewed,
     Stuck,
     Parked,
     Rest,
@@ -146,9 +151,19 @@ struct Placed {
 /// Which list one belongs to because of what is below it, and why. `None` if that is ready.
 type Unready = Option<(List, String)>;
 
+/// The list for one that has the reasons of both. With CI and a review left, it isn't only one
+/// of them.
+fn both(one: List, other: List) -> List {
+    match (one, other) {
+        (List::Ready, list) | (list, List::Ready) => list,
+        (one, other) if one == other => one,
+        _ => List::Rest,
+    }
+}
+
 /// Say what each pull request is on top of. One that is on top of something that isn't
 /// known to be ready isn't ready either, because approving or merging it takes the other one
-/// along. If only CI is left there, only CI is left here too. Drafts and those of others are
+/// along. If only CI or only a review is left there, that is left here too. Drafts and those of others are
 /// never in `pulls`.
 fn stack(pulls: &mut [Placed]) {
     let stacks: Vec<(Vec<Lower>, Unready)> = {
@@ -156,11 +171,12 @@ fn stack(pulls: &mut [Placed]) {
             .iter()
             .map(|p| ((p.repo.as_str(), p.number), p))
             .collect();
-        // The first reason stays, but anything else counts for more than CI.
+        // The first reason stays, but anything else counts for more than only CI or a review.
         let add = |unready: &mut Unready, list, why| {
-            let is_worse = |(before, _): &(List, String)| *before == List::Ci && list != List::Ci;
+            let is_worse = |(before, _): &(List, String)| *before != List::Rest && *before != list;
             if unready.as_ref().is_none_or(is_worse) {
-                *unready = Some((list, why));
+                let before = unready.as_ref().map(|(before, _)| *before);
+                *unready = Some((both(before.unwrap_or(list), list), why));
             }
         };
         let stack = |upper: &Placed| {
@@ -183,6 +199,12 @@ fn stack(pulls: &mut [Placed]) {
                         Some(List::Ci) => {
                             let why = format!("it is on top of #{number}, where only CI is left");
                             add(&mut unready, List::Ci, why);
+                        }
+                        Some(List::Unreviewed) => {
+                            let why = format!(
+                                "it is on top of #{number}, where only a review is missing"
+                            );
+                            add(&mut unready, List::Unreviewed, why);
                         }
                         _ => {
                             let why = format!("it is on top of #{number}, which isn't ready");
@@ -216,10 +238,13 @@ fn stack(pulls: &mut [Placed]) {
     };
     for (placed, (below, unready)) in pulls.iter_mut().zip(stacks) {
         placed.pull.below = below;
-        if let Some((list, why)) = unready.filter(|_| matches!(placed.list, List::Ready | List::Ci))
-        {
-            placed.list = list;
-            placed.pull.state = PullState::Settled;
+        let is_close = matches!(placed.list, List::Ready | List::Ci | List::Unreviewed);
+        if let Some((list, why)) = unready.filter(|_| is_close) {
+            placed.pull.state = match [placed.list, list].contains(&List::Unreviewed) {
+                true => PullState::Settling,
+                false => PullState::Settled,
+            };
+            placed.list = both(placed.list, list);
             placed.pull.why.push(why);
         }
     }
@@ -375,7 +400,7 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
 /// top of one isn't worse off for it.
 fn let_go(pulls: &mut [Placed]) {
     for placed in pulls {
-        if placed.is_automatic && matches!(placed.list, List::Ready | List::Ci) {
+        if placed.is_automatic && matches!(placed.list, List::Ready | List::Ci | List::Unreviewed) {
             placed.list = List::Rest;
             placed.pull.merges_itself = true;
             let why = "it merges by itself, because auto-merge is on";
@@ -1108,6 +1133,7 @@ impl Store {
         let mut pulls = Pulls {
             ready: Vec::new(),
             ci: Vec::new(),
+            unreviewed: Vec::new(),
             stuck: Vec::new(),
             parked: Vec::new(),
             rest: Vec::new(),
@@ -1137,6 +1163,7 @@ impl Store {
             let list = match state {
                 PullState::Ready => List::Ready,
                 PullState::Settled if is_only_ci(&blockers) => List::Ci,
+                PullState::Settling if is_only_unreviewed(&blockers) => List::Unreviewed,
                 _ if is_stuck(&blockers, claimed, updated, stuck_after, now) => List::Stuck,
                 _ => List::Rest,
             };
@@ -1152,7 +1179,10 @@ impl Store {
                 url: item.url(),
                 title: row.title,
                 state,
-                why: blockers.iter().map(Blocker::to_string).collect(),
+                why: match &facts {
+                    Some(facts) if list == List::Unreviewed => vec![facts.who_reviewed(&blockers)],
+                    _ => blockers.iter().map(Blocker::to_string).collect(),
+                },
                 updated,
                 approved: facts.as_ref().is_some_and(|f| f.approved),
                 needs_approval: facts.as_ref().and_then(|f| f.needs_approval),
@@ -1193,6 +1223,7 @@ impl Store {
             match list {
                 List::Ready => pulls.ready.push(pull),
                 List::Ci => pulls.ci.push(pull),
+                List::Unreviewed => pulls.unreviewed.push(pull),
                 List::Stuck => pulls.stuck.push(pull),
                 List::Parked => pulls.parked.push(pull),
                 List::Rest => pulls.rest.push(pull),
@@ -1631,6 +1662,42 @@ mod tests {
         let ci = "it is on top of #2, where only CI is left";
         assert_eq!(some.ci[1].why, [ci]);
         assert_eq!(some.ci[1].state, PullState::Settled);
+
+        // The same with a review that won't come, but not with both.
+        let paused = || Blocker::GaveUp("coderabbitai".into(), "Review paused".into());
+        let some = lists(&|f, n| {
+            if n == 2 {
+                f.checks.push(paused());
+            }
+        });
+        assert_eq!(names(&some.ready), ["example/widget#1"]);
+        assert_eq!(
+            names(&some.unreviewed),
+            ["example/widget#2", "example/widget#3"]
+        );
+        let reviewed = "CodeRabbit paused, reviewer reviewed this commit";
+        assert_eq!(some.unreviewed[0].why, [reviewed]);
+        let why = "it is on top of #2, where only a review is missing";
+        assert_eq!(some.unreviewed[1].why, [why]);
+        assert_eq!(some.unreviewed[1].state, PullState::Settling);
+        for (ci, review) in [(1, 2), (2, 1)] {
+            let some = lists(&|f, n| {
+                if n == ci {
+                    f.checks.push(Blocker::ChecksRunning(1));
+                } else if n == review {
+                    f.checks.push(paused());
+                }
+            });
+            assert_eq!(
+                (some.ci.len(), some.unreviewed.len()),
+                match ci {
+                    1 => (1, 0),
+                    _ => (0, 1),
+                }
+            );
+            assert!(some.ready.is_empty());
+            assert_eq!(names(&some.rest), ["example/widget#2", "example/widget#3"]);
+        }
 
         // Only CI is left in the upper two, but something else is in the way below.
         for blocker in [Blocker::Conflict, Blocker::Threads(1)] {

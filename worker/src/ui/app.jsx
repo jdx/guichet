@@ -64,7 +64,7 @@ function routeFromLocation() {
 
   const fragment = decodeHash();
   if (fragment) {
-    if (/^(ship|rest|(?:more-|s-)?(?:ready|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
+    if (/^(ship|rest|(?:more-|s-)?(?:ready|unreviewed|ci|stuck)|pr-.+)$/.test(fragment)) return { view: "ship", search: "" };
     if (/^(agents|work|claim-.+)$/.test(fragment)) return { view: "agents", search: "" };
     if (/^(settings|done|ignored|ignored-repositories|parked|hidden|unseen|proof)$/.test(fragment)) return { view: "settings", search: "" };
     if (/^(inbox|(?:more-|s-)?incidents|incident-\d+|inventory|deployments|failures|security|waiting|more-waiting|run-|failure-|report-|w\d+)/.test(fragment)) return { view: "inbox", search: "" };
@@ -136,6 +136,7 @@ function findFoldForKey(data, key) {
     check("security", data.security?.rows, 6, (it) => `report-${it.url.split("/").pop()}`) ??
     check("waiting", data.waiting?.rows, 6, (it) => `w${it.id}`) ??
     check("ready", data.ready?.rows, 7, (it) => `pr-${it.name}`) ??
+    check("unreviewed", data.unreviewed?.rows, 7, (it) => `pr-${it.name}`) ??
     check("ci", data.ci?.rows, 7, (it) => `pr-${it.name}`) ??
     check("stuck", data.stuck?.rows, 6, (it) => `pr-${it.name}`) ??
     ((data.work?.rows ?? []).some((it) => `claim-${it.name}` === key) ? "visible" : null) ??
@@ -790,6 +791,7 @@ function App({ initial }) {
     if (view === "ship") {
       return countRepos([
         ...(data.ready?.rows ?? []),
+        ...(data.unreviewed?.rows ?? []),
         ...(data.ci?.rows ?? []),
         ...(data.stuck?.rows ?? []),
         ...(data.rest?.rows ?? []),
@@ -822,6 +824,7 @@ function App({ initial }) {
       inventory: data.inventory?.groups.map((group) => ({ ...group, rows: f(group.rows) })),
       waiting: f(data.waiting?.rows),
       ready: f(data.ready?.rows),
+      unreviewed: f(data.unreviewed?.rows),
       ci: f(data.ci?.rows),
       stuck: f(data.stuck?.rows),
       rest: f(data.rest?.rows),
@@ -863,6 +866,9 @@ function App({ initial }) {
       }
     } else if (view === "ship") {
       for (const it of slice("ready", filtered.ready, 7)) {
+        items.push({ key: `pr-${it.name}`, url: `/ship/${it.name.replace("#", "/")}`, type: "ship", item: it });
+      }
+      for (const it of slice("unreviewed", filtered.unreviewed, 7)) {
         items.push({ key: `pr-${it.name}`, url: `/ship/${it.name.replace("#", "/")}`, type: "ship", item: it });
       }
       for (const it of slice("ci", filtered.ci, 7)) {
@@ -1095,8 +1101,9 @@ function App({ initial }) {
     filtered.incidents.length + filtered.deployments.length + filtered.failures.length + filtered.security.length + filtered.waiting.length > 0 ||
     (!filtering && Boolean(data.waiting?.reports));
   const hasShipItems =
-    filtered.ready.length + filtered.ci.length + filtered.stuck.length + filtered.rest.length > 0;
+    filtered.ready.length + filtered.unreviewed.length + filtered.ci.length + filtered.stuck.length + filtered.rest.length > 0;
   const readyStacks = stackPositions(filtered.ready);
+  const unreviewedStacks = stackPositions(filtered.unreviewed);
   const ciStacks = stackPositions(filtered.ci);
   const stuckStacks = stackPositions(filtered.stuck);
   const restStacks = stackPositions(filtered.rest);
@@ -1229,7 +1236,7 @@ function App({ initial }) {
                 {data.inventory.pending?.length > 0 && (
                   <p class="meta">Awaiting the next scan · {data.inventory.pending.join(", ")}</p>
                 )}
-                <p class="meta"><a href="/ship">{data.ready.count} ready · {data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
+                <p class="meta"><a href="/ship">{data.ready.count} ready · {data.unreviewed?.count ? `${data.unreviewed.count} missing a review · ` : ""}{data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
                 {filtered.inventory.map(({ label, rows }) => {
                   const id = inventoryFold(label);
                   const open = filtering ? rows.length > 0 : Boolean(expandedFolds[id]);
@@ -1304,6 +1311,32 @@ function App({ initial }) {
                         pull={pull}
                         selected={selectedKey === key}
                         stackPos={readyStacks[i]}
+                        busy={pendingKeys.has(key)}
+                        onPark={onPark}
+                        onOpenPull={openPull}
+                      />
+                    );
+                  }}
+                />
+              </Section>
+            )}
+            {filtered.unreviewed.length > 0 && (
+              <Section id="unreviewed" title="Only a review is missing" count={filtered.unreviewed.length} icon={SECTION_ICONS.unreviewed}>
+                <FoldableRows
+                  id="unreviewed"
+                  rows={filtered.unreviewed}
+                  initialCount={7}
+                  expanded={Boolean(expandedFolds.unreviewed)}
+                  onToggle={() => toggleFold("unreviewed")}
+                  filtering={filtering}
+                  renderRow={(pull, i) => {
+                    const key = `pr-${pull.name}`;
+                    return (
+                      <ShipRow
+                        key={key}
+                        pull={pull}
+                        selected={selectedKey === key}
+                        stackPos={unreviewedStacks[i]}
                         busy={pendingKeys.has(key)}
                         onPark={onPark}
                         onOpenPull={openPull}

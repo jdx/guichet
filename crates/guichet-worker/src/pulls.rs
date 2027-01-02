@@ -149,7 +149,7 @@ fn again(facts: &Facts, now: Timestamp) -> SignedDuration {
         (quiet / 6).clamp(SOON, OTHERWISE)
     } else if !facts.finished {
         (quiet / 6).clamp(SOON, WHILE_QUIET)
-    } else if facts.checks.is_empty() && facts.talk.blockers.is_empty() {
+    } else if facts.checks.iter().all(Blocker::gave_up) && facts.talk.blockers.is_empty() {
         WHILE_READY
     } else {
         (quiet / 12).clamp(OTHERWISE, WHILE_QUIET)
@@ -310,10 +310,11 @@ async fn look(
     if let Some(blocker) = obstacle(&pull, &checks) {
         blockers.push(blocker);
     }
-    // What else is in the way has to be known too if only CI seems to be left.
+    // What else is in the way has to be known too if only CI seems to be left, or a review that
+    // won't come by itself.
     let is_ci = |blocker: &Blocker| matches!(blocker, Blocker::ChecksRunning(_));
-    let only_ci = blockers.iter().all(is_ci) && talk.blockers.is_empty();
-    let ready = only_ci && blockers.is_empty();
+    let only_ci = blockers.iter().all(|b| is_ci(b) || b.gave_up()) && talk.blockers.is_empty();
+    let ready = only_ci && blockers.iter().all(Blocker::gave_up);
     let state = pull.mergeable_state.as_deref();
     // Without the approval, GitHub would say that merging is blocked. It can also have been taken
     // back where nothing requires it.
@@ -711,13 +712,19 @@ async fn checks(
             let (title, summary) = (output.title.as_deref(), output.summary.as_deref());
             let unfinished = match conclusion {
                 None => Some(Blocker::Reviewing(name.into())),
-                Some(conclusion) => unreviewed(slug, conclusion, title, summary)
-                    .map(|why| Blocker::Unreviewed(name.into(), why)),
+                Some(conclusion) => unreviewed(slug, conclusion, title, summary).map(|why| {
+                    match gives_up(slug, conclusion, title) {
+                        true => Blocker::GaveUp(name.into(), why),
+                        false => Blocker::Unreviewed(name.into(), why),
+                    }
+                }),
             };
+            // GitHub counts it as passed.
+            let gave_up = unfinished.as_ref().is_some_and(Blocker::gave_up);
             // GitHub's rules can require it too.
             if unfinished.is_none() && conclusion == Some("failure") {
                 failed.push(run.name);
-            } else if unfinished.is_none() {
+            } else if unfinished.is_none() || gave_up {
                 checks.passed.push(Named {
                     name: run.name,
                     app,
@@ -796,6 +803,14 @@ pub(crate) fn unreviewed(
     };
     let why = if title.is_empty() { conclusion } else { title };
     (!done).then(|| why.chars().take(100).collect())
+}
+
+/// Whether a review that didn't happen stays like that until someone asks for it. CodeRabbit
+/// doesn't come back by itself after these. Anything else could still change, or is unknown.
+fn gives_up(app: &str, conclusion: &str, title: Option<&str>) -> bool {
+    app == "coderabbitai"
+        && matches!(conclusion, "neutral" | "skipped")
+        && matches!(title, Some("Review paused" | "Review rate limited"))
 }
 
 /// GitHub doesn't allow merging, although no check has failed. That is fine if only the
@@ -1397,6 +1412,7 @@ pub(crate) mod tests {
         fn now(&self, minute: i64) -> (PullState, String) {
             let pulls = self.pulls(minute);
             let mut all = (pulls.ready.into_iter().chain(pulls.ci))
+                .chain(pulls.unreviewed)
                 .chain(pulls.stuck)
                 .chain(pulls.rest);
             let pull = all.next().unwrap();
@@ -1672,7 +1688,13 @@ pub(crate) mod tests {
             ("failure", "Something new"),
             ("skipped", "Something new"),
         ] {
-            let why = format!("coderabbitai didn't finish: {title}");
+            let why = match title {
+                "Review rate limited" => {
+                    "CodeRabbit reached its limit, no other bot reviewed this commit".into()
+                }
+                "Review paused" => "CodeRabbit paused, no other bot reviewed this commit".into(),
+                _ => format!("coderabbitai didn't finish: {title}"),
+            };
             assert_eq!(with(rabbit(Some(conclusion), title)), (Settling, why));
         }
         assert_eq!(bugbot("neutral", "Bugbot is out of credits.").0, Settling);
@@ -2277,6 +2299,70 @@ pub(crate) mod tests {
         ] {
             assert_eq!(with(json!({ "reviewDecision": review })).0, state);
         }
+    }
+
+    #[test]
+    fn a_review_that_wont_come_has_its_own_list() {
+        let greptile = |conclusion| run("greptile-apps", "Greptile Review", conclusion, "Review");
+        let paused = || rabbit(Some("skipped"), "Review paused");
+        let good = || greptile(Some("success"));
+        let listed = |checks: &[Value], change: &dyn Fn(&World)| {
+            let world = World::new();
+            world.answer(RUNS, runs(checks));
+            change(&world);
+            let (state, why) = world.state();
+            let all = world.pulls(5);
+            // It never counts as ready.
+            assert!(all.ready.is_empty() && state != Ready, "{why}");
+            (all.unreviewed.len() == 1, why)
+        };
+        let passed = || test_run(Some("success"));
+        let none = |_: &World| ();
+        for (run, why) in [
+            (paused(), "CodeRabbit paused, Greptile reviewed this commit"),
+            (
+                rabbit(Some("neutral"), "Review rate limited"),
+                "CodeRabbit reached its limit, Greptile reviewed this commit",
+            ),
+        ] {
+            assert_eq!(listed(&[passed(), run, good()], &none), (true, why.into()));
+        }
+
+        // Anything else in the way still holds it back.
+        for checks in [
+            vec![passed(), paused(), greptile(None)],
+            vec![passed(), paused(), greptile(Some("cancelled"))],
+            vec![test_run(None), paused(), good()],
+            vec![test_run(Some("failure")), paused(), good()],
+            vec![passed(), rabbit(None, "Review paused"), good()],
+            vec![passed(), rabbit(Some("cancelled"), "Review paused"), good()],
+            vec![passed(), rabbit(Some("skipped"), "Review paused?"), good()],
+            vec![passed(), rabbit(Some("success"), "Done"), {
+                let title = "Review paused";
+                run("cursor", "Cursor Bugbot", Some("skipped"), title)
+            }],
+        ] {
+            let (is_listed, why) = listed(&checks, &none);
+            assert!(!is_listed, "{why}");
+        }
+        let merge_state = |state: &'static str| {
+            move |world: &World| {
+                let mut pull = pull();
+                pull["mergeable_state"] = state.into();
+                world.answer(PULL, pull);
+            }
+        };
+        let checks = [passed(), paused(), good()];
+        for state in ["dirty", "behind", "unknown", "unstable"] {
+            let (is_listed, why) = listed(&checks, &merge_state(state));
+            assert!(!is_listed, "{state}: {why}");
+        }
+        // GitHub's rules are read for it too.
+        let (is_listed, why) = listed(&checks, &|world| {
+            merge_state("blocked")(world);
+            world.answer(RULES, json!([{ "type": "merge_queue" }]));
+        });
+        assert!(!is_listed && why.contains("merge_queue"), "{why}");
     }
 
     #[test]

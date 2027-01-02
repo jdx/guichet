@@ -173,7 +173,7 @@ async function inspect(response, repo, input, planning) {
 // cleared the inbox review and check gates before acting on the whole stack.
 function stackBlock({ plan, members, top }, pulls, repo, number) {
   const name = repo + "#" + number;
-  const selected = [...pulls.ready, ...pulls.ci, ...pulls.stuck, ...pulls.rest, ...pulls.parked]
+  const selected = [...pulls.ready, ...pulls.unreviewed ?? [], ...pulls.ci, ...pulls.stuck, ...pulls.rest, ...pulls.parked]
     .find((p) => p.name.toLowerCase() === name);
   if (plan.stack == null && !selected?.stack && !selected?.stack_changed) return;
   const ready = pulls.ready.find((p) => p.name.toLowerCase() === repo + "#" + top.number);

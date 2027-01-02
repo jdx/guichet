@@ -41,6 +41,7 @@ export function Header({ view, onNavigate, data, stale, refreshing, live, onRefr
     (data?.waiting?.count ?? 0);
   const shipCount =
     (data?.ready?.count ?? 0) +
+    (data?.unreviewed?.count ?? 0) +
     (data?.ci?.count ?? 0) +
     (data?.stuck?.count ?? 0) +
     (data?.rest?.rows?.length ?? 0);
@@ -185,6 +186,7 @@ export function Toolbar({ view, data, query, onQuery, filterRef, onJump }) {
     if (data.inventory?.total) parts.push({ id: "inventory", label: `${num(data.inventory.total)} open` });
   } else if (view === "ship") {
     if (data.ready?.count) parts.push({ id: "ready", label: `${num(data.ready.count)} ready`, good: true });
+    if (data.unreviewed?.count) parts.push({ id: "unreviewed", label: `${num(data.unreviewed.count)} missing a review` });
     if (data.ci?.count) parts.push({ id: "ci", label: `${num(data.ci.count)} CI only` });
     if (data.stuck?.count) parts.push({ id: "stuck", label: `${num(data.stuck.count)} stuck`, bad: true });
     if (data.rest?.rows?.length) parts.push({ id: "rest", label: `${num(data.rest.rows.length)} other` });
@@ -648,6 +650,7 @@ export const SECTION_ICONS = {
   security: <IconShieldAlert size={15} />,
   waiting: <IconMessage size={15} />,
   ready: <IconCheckCircle size={15} />,
+  unreviewed: <IconMessage size={15} />,
   ci: <IconClock size={15} />,
   stuck: <IconAlertTriangle size={15} />,
   agents: <IconAgents size={15} />,

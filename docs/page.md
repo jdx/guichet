@@ -241,6 +241,13 @@ that haven't begun. The exception is if [guichet can't see](design-work-items.md
 that a review is required. One with a failed check, a conflict or a rule
 in the way isn't in this list. It is stuck, or behind the line with those that aren't ready.
 
+**Only a review is missing** has those that would be ready, but CodeRabbit is paused or has reached its limit, and
+won't review the newest commit by itself. The reason says who did, such as "CodeRabbit paused, Greptile reviewed this
+commit", or that no other bot has. They aren't **Ready to merge**, so Ship doesn't merge a stack with one in it. One
+that isn't in a stack can be [merged from its diff](#merge-from-ship).
+Decide if the other reviews are enough, or ask CodeRabbit for one. A review that is still running, or any open
+finding, keeps a pull request out of this list. In `guichet inbox --json`, the list is `unreviewed`.
+
 **With GitHub's auto-merge on,** a pull request needs nothing from you once it is ready or has only CI
 left. So it is behind the line with the others, with the reason "it merges by itself, because auto-merge is
 on". It stays in its list if it still needs [your approval](#link-to-approvals), or if guichet doesn't

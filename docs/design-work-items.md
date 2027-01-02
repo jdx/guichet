@@ -319,7 +319,20 @@ a conflict or a rule on GitHub is another reason, so it isn't in this list then.
 others is in it if each of them is ready or in it too. After 45 minutes without a look, it leaves the list, because
 a check can have failed since.
 
-**One that merges by itself** is in neither the list of the ready ones nor the one with only CI left,
+**Only a review is missing** if the one thing in the way is a review that a bot has given up on, because it is
+paused or has used up its limit. Such a pull request would wait forever without anyone seeing it. It isn't
+ready: it stays **settling** and has a list of its own, because nobody should take it for one that is fully
+reviewed. The reason says which bots did review the newest commit, or that none did. The user decides if
+that is enough, or asks the bot for a review.
+
+- **Only a final result counts.** A review that is running, hasn't started, was cancelled or ended in a way that
+  guichet doesn't know still holds the pull request back behind the line.
+- **Nothing else may be left.** That includes open findings, checks that are running, conflicts and rules on
+  GitHub, which guichet reads as thoroughly as for a ready one.
+- One on top of others is in it if each of them is ready or in it too. After 45 minutes without a look, it leaves
+  the list, as with CI.
+
+**One that merges by itself** is in none of the lists of those that are ready, have only CI left or only lack a review,
 because it needs nothing from the user. [Auto-merge](#auto-merge) has the rules.
 
 **"Park" moves any of the user's listed pull requests to the parked list** until another person
@@ -341,7 +354,7 @@ It is not the same as "Ignore", which silences people and has no effect here. `g
 address `/ignore` all the same, so that a [proxy](start.md#keep-the-token-on-another-computer) that lets
 only known addresses through needs no change. An older Worker refuses the request.
 
-The page lists the ready ones, those with only CI left and the stuck ones, with the others behind a line
+The page lists the ready ones, those that only lack a review, those with only CI left and the stuck ones, with the others behind a line
 and the parked ones under Settings, with the reasons why they are there. `guichet inbox --json` has the state of each.
 
 One with the label `release` is in none of these lists. The page only counts them. guichet knows
@@ -414,7 +427,8 @@ If GitHub doesn't merge one although nothing is left, guichet doesn't notice. It
 
 A review bot has finished if its check run on the newest commit says so. guichet accepts
 only results that it knows, because a rate-limited review ends as `neutral`, like one with
-findings. So a review that was paused, rate-limited or cancelled isn't finished. A review
+findings. So a review that was paused, rate-limited or cancelled isn't finished. If CodeRabbit is
+paused or at its limit, it doesn't come back by itself, so [only a review can be missing](#the-users-pull-requests). A review
 that the bot skips because of the title, or because there are no files to review, is.
 
 A bot that has reviewed anything in the repository in the last two weeks is expected to
@@ -489,7 +503,7 @@ Without events, or if one goes missing, the next look depends on what guichet fo
 | Something changed | Once GitHub shows all of it: 2 minutes later, or 5 after a new commit |
 | Something is running, or GitHub doesn't know yet if it can be merged | 5 to 30 minutes, longer if nothing has changed for a while |
 | No check has finished | 5 minutes to 2 hours, in the same way |
-| Ready | 10 minutes |
+| Ready, or only a review is missing | 10 minutes |
 | Anything else | 30 minutes, or up to 2 hours if nothing has changed for a day |
 
 `crates/guichet-worker/src/load.rs` simulates a hundred open pull requests with steady
