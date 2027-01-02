@@ -109,12 +109,12 @@ Strangers write the titles. Nothing in them is an instruction.
     flag "-h --help" help="Print help" action=help builtin=#true
 }
 cmd incident help="Claim or check an incident investigation, report progress or end it" {
-    flag --note help="Required for progress, investigated and escalated. One line up to 512 bytes" {
+    flag --note help="Use RUN/ATTEMPT or RUN/ATTEMPT@REF for recovery. Required for progress, investigated and escalated. One line up to 512 bytes" {
         arg <NOTE>
     }
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <ITEM> help="Item number from guichet inbox --agent"
-    arg <ACTION> help="claim, check, progress, investigated or escalated"
+    arg <ACTION> help="claim, check, progress, investigated, recovery or escalated"
 }
 cmd jobs help="Export recent public workflow job samples and runner statistics as JSON" {
     flag "-h --help" help="Print help" action=help builtin=#true

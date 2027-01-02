@@ -1,10 +1,16 @@
 //! Completed workflows on main, observed through signed GitHub events.
-use crate::{Row, Store, database::sql};
+use crate::{
+    Row, Store,
+    database::{Statement, sql},
+};
 use jdx_err::Result;
 use jiff::Timestamp;
 
 #[derive(serde::Deserialize)]
 pub struct DueWorkflow {
+    pub recovery: Option<u64>,
+    pub recovery_ref: Option<String>,
+    pub recovery_attempt: Option<u64>,
     pub repo: String,
     pub repository_id: u64,
     pub workflow: u64,
@@ -33,7 +39,11 @@ impl Store {
     // Keep the pre-upgrade ordering until the old row has a known trigger.
     // Otherwise a delayed failure can undo a recovery recorded before the upgrade.
     pub async fn workflow_completed(&self, run: &Completion) -> Result<()> {
-        self.db.batch(&[sql!(
+        let mut batch=vec![sql!(
+            "INSERT INTO replacing_failures SELECT item FROM main_failures
+             WHERE repo=?1 AND workflow=?2 AND event IN (?3,'') AND item IS NOT NULL",
+            run.repo,run.workflow,run.event
+        ),sql!(
             "INSERT INTO workflow_results(repo,workflow,number,run,attempt,updated,name,failed,event)
              SELECT repo,?3,?4,?5,?6,?7,?8,?9,?10 FROM feed_repositories WHERE repo=?1 AND github_id=?2
                AND NOT EXISTS(SELECT 1 FROM workflow_results WHERE repo=?1 AND workflow=?3
@@ -47,16 +57,54 @@ impl Store {
             "DELETE FROM workflow_results WHERE repo=?1 AND workflow=?2 AND event='' AND run=?3
              AND attempt<=?4 AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?5)",
             run.repo,run.workflow,run.run,run.attempt,run.repository_id
-        )]).await?;
+        ),sql!(
+            "INSERT INTO provider_history(item,seq,state,title,received)
+             SELECT w.item,2,?1,w.title,?2 FROM replacing_failures r JOIN provider_work w ON w.item=r.item
+             WHERE w.state='open' AND NOT EXISTS(SELECT 1 FROM main_failures f
+               WHERE f.repo=?3 AND f.workflow=?4 AND f.item=w.item)",
+            if run.failed {"cancelled"} else {"resolved"},run.updated.as_second(),run.repo,run.workflow
+        ),sql!(
+            "UPDATE provider_work SET seq=2,state=?1,updated=?2
+             WHERE item IN (SELECT item FROM replacing_failures) AND state='open'
+             AND EXISTS(SELECT 1 FROM provider_history h WHERE h.item=provider_work.item AND h.seq=2)",
+            if run.failed {"cancelled"} else {"resolved"},run.updated.as_second()
+        ),sql!("DELETE FROM replacing_failures")];
+        if run.failed {
+            batch.extend(Self::offer(
+                run.repository_id,
+                run.run,
+                run.attempt,
+                &run.repo,
+                run.workflow,
+            ));
+        }
+        self.db.batch(&batch).await?;
         Ok(())
+    }
+
+    // Only the winning attempt can open a reservation. Keep all three rows
+    // in the same D1 transaction as the workflow result and prior closure.
+    fn offer(repository: u64, run: u64, attempt: u64, repo: &str, workflow: u64) -> [Statement; 3] {
+        let resource = format!("{run}/{attempt}");
+        let id = format!("{repository}/{resource}");
+        let key = serde_json::json!(["@main", id]).to_string();
+        [sql!("INSERT OR IGNORE INTO items(provider_key,created_at)
+             SELECT ?1,w.updated FROM workflow_results w JOIN feed_repositories f USING(repo)
+             WHERE repo=?2 AND f.github_id=?3 AND w.workflow=?4 AND run=?5 AND attempt=?6 AND failed=1",
+             key,repo,repository,workflow,run,attempt),
+         sql!("INSERT OR IGNORE INTO provider_work(item,provider,external_id,resource,kind,due,seq,state,title,updated,agent_until,shared)
+             SELECT id,'@main',?2,?3,'workflow',created_at,1,'open',?4,created_at,created_at+604800,1
+             FROM items WHERE provider_key=?1",key,id,resource,format!("Main workflow run {run}, attempt {attempt}")),
+         sql!("INSERT OR IGNORE INTO provider_history(item,seq,state,title,received)
+             SELECT item,seq,state,title,updated FROM provider_work WHERE item=(SELECT id FROM items WHERE provider_key=?1)",key)]
     }
 
     pub async fn due_workflows(&self, now: Timestamp) -> Result<Vec<DueWorkflow>> {
         let rows = self
             .db
             .batch(&[sql!(
-                "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name
-             FROM workflow_results JOIN feed_repositories USING(repo)
+                "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,recovery,recovery_ref,recovery_attempt,item
+             FROM main_failures JOIN feed_repositories USING(repo)
              WHERE failed=1 AND updated>=?1 AND (checked IS NULL OR checked<=?2)
                AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?3 AND dirty IS NULL)
              ORDER BY checked,updated LIMIT 5",
@@ -65,7 +113,23 @@ impl Store {
                 now.as_millisecond() - 86_400_000
             )])
             .await?;
-        rows[0].iter().map(crate::parse).collect()
+        let mut due = vec![];
+        for row in &rows[0] {
+            let job: DueWorkflow = crate::parse(row)?;
+            if row["item"].is_null() {
+                self.db
+                    .batch(&Self::offer(
+                        job.repository_id,
+                        job.run,
+                        job.attempt,
+                        &job.repo,
+                        job.workflow,
+                    ))
+                    .await?;
+            }
+            due.push(job);
+        }
+        Ok(due)
     }
 
     // Never hide a new failure that arrived while the request was in flight.
@@ -92,16 +156,95 @@ impl Store {
         Ok(())
     }
 
-    /// None when recent failures cannot safely be shown until the next catalog refresh.
+    // Check the session before spending an app request. The final write in
+    // investigate checks it again after the lookup, including the deadline.
+    pub async fn recovery_candidate(
+        &self,
+        request: &crate::provider::Investigation,
+        now: Timestamp,
+    ) -> Result<Option<(DueWorkflow, i64)>> {
+        let Some((run, attempt, reference)) = request.target() else {
+            return Ok(None);
+        };
+        // Publish the candidate before reading GitHub. A completion during
+        // the lookup clears it, so the final compare-and-set cannot succeed.
+        // Every lookup gets a new generation, even when the same session
+        // switches away from a target and then back while a read is pending.
+        let rows=self.db.batch(&[sql!(
+            "UPDATE provider_work SET validation=validation+1,recovery=?5,recovery_attempt=?6,recovery_ref=?7
+             WHERE item=?1 AND provider='@main' AND state='open' AND outcome IS NULL
+               AND agent_until>?2 AND agent=?3 AND session=?4
+               AND item IN (SELECT item FROM main_failures WHERE run<>?5)
+               AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)
+             RETURNING validation",
+            request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000
+        ),sql!(
+            "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,
+             ?5 AS recovery,?6 AS recovery_attempt,?7 AS recovery_ref
+             FROM main_failures JOIN feed_repositories USING(repo)
+             WHERE item=?1 AND run<>?5 AND outcome IS NULL AND agent_until>?2 AND agent=?3
+             AND item IN (SELECT item FROM provider_work WHERE item=?1 AND session=?4 AND state='open')
+             AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
+            request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000)]).await?;
+        let Some(generation) = rows[0].first().and_then(|row| row["validation"].as_i64()) else {
+            return Ok(None);
+        };
+        Ok(Some((crate::one(&rows[1])?, generation)))
+    }
+
+    pub async fn verify_recovery(
+        &self,
+        due: &DueWorkflow,
+        now: Timestamp,
+        active: Option<bool>,
+    ) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE provider_work SET recovery_checked=?9,verified_until=min(?1,activity+1800),
+            recovery=CASE WHEN ?8 OR activity+1800<=?7 THEN NULL ELSE recovery END
+            WHERE recovery=?2 AND recovery_attempt=?3 AND (recovery_checked IS NULL OR recovery_checked<?9) AND item IN
+              (SELECT item FROM main_failures WHERE repo=?4 AND run=?5 AND attempt=?6)",
+                (active == Some(true)).then_some(now.as_second() + 600),
+                due.recovery,
+                due.recovery_attempt,
+                due.repo,
+                due.run,
+                due.attempt,
+                now.as_second(),
+                i64::from(active == Some(false)),now.as_millisecond()
+            )])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn end_recovery(&self, run: u64, attempt: u64) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE provider_work SET verified_until=NULL,recovery=NULL
+            WHERE recovery=?1 AND recovery_attempt<=?2",
+                run,
+                attempt
+            )])
+            .await?;
+        Ok(())
+    }
+
     pub async fn workflow_failures(&self, now: Timestamp) -> Result<Option<Vec<Row>>> {
+        Ok(self.workflow_status(now).await?.map(|mut rows| {
+            rows.retain(|r| r["quiet"] == 0);
+            rows
+        }))
+    }
+
+    /// None when recent failures cannot safely be shown until the next catalog refresh.
+    pub async fn workflow_status(&self, now: Timestamp) -> Result<Option<Vec<Row>>> {
         let since = now.as_second() - 7 * 86400;
         let fresh = now.as_millisecond() - 86_400_000;
         let mut rows=self.db.batch(&[
             sql!("SELECT 1 FROM feed_catalog WHERE (checked IS NULL OR checked<?2 OR dirty IS NOT NULL)
                   AND EXISTS(SELECT 1 FROM workflow_results WHERE failed=1 AND updated>=?1)",since,fresh),
-            sql!("SELECT repo,name,run,attempt,updated FROM workflow_results
+            sql!("SELECT repo,name,run,attempt,updated,item,agent,note,outcome,agent_until,recovery,recovery_attempt,verified_until,retry_until,quiet_until,quiet_until>?3 AS quiet FROM main_failures
                   WHERE failed=1 AND updated>=?1
-                  AND (retry_until IS NULL OR retry_until<=?3)
                   AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?2 AND dirty IS NULL)
                   ORDER BY updated DESC,run DESC",since,fresh,now.as_second())
         ]).await?;
@@ -165,4 +308,47 @@ fn old_failures_keep_their_identity_until_the_trigger_is_known() {
         ready(store.workflow_failures(now)).unwrap().unwrap()[0]["attempt"],
         3
     );
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+#[test]
+fn identifying_a_later_attempt_closes_the_legacy_incident() {
+    use crate::{Memory, ready};
+    let db = Memory::new(Default::default()).unwrap();
+    let store = ready(Store::open(Box::new(db))).unwrap();
+    ready(store.db.batch(&[
+        sql!("UPDATE feed_catalog SET checked=0"),
+        sql!("INSERT INTO feed_repositories(repo,github_id) VALUES('example/widget',7)"),
+        sql!("INSERT INTO workflow_results(repo,workflow,number,run,attempt,updated,name,failed,event) VALUES('example/widget',9,2,22,1,0,'Build',1,'')"),
+    ])).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    ready(store.due_workflows(now)).unwrap();
+    let success = Completion {
+        repo: "example/widget".into(),
+        repository_id: 7,
+        workflow: 9,
+        number: 2,
+        run: 22,
+        attempt: 2,
+        updated: now,
+        name: "Build".into(),
+        failed: false,
+        event: "push".into(),
+    };
+    ready(store.db.batch(&[sql!(
+        "CREATE TRIGGER interrupted BEFORE INSERT ON provider_history
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+    )]))
+    .unwrap();
+    assert!(ready(store.workflow_completed(&success)).is_err());
+    assert_eq!(
+        ready(store.workflow_failures(now)).unwrap().unwrap().len(),
+        1
+    );
+    ready(store.db.batch(&[sql!("DROP TRIGGER interrupted")])).unwrap();
+    ready(store.workflow_completed(&success)).unwrap();
+    ready(store.workflow_completed(&success)).unwrap();
+    let history = ready(store.incident_history(100)).unwrap();
+    assert_eq!(history[0]["state"], "resolved");
+    assert_eq!(history[1]["state"], "open");
 }

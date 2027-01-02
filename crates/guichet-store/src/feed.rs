@@ -573,8 +573,8 @@ impl Store {
                 "SELECT repo,'workflow' AS kind,run AS number,updated*1000 AS updated,
                    1 AS closed,name AS title,NULL AS comments,
                    EXISTS(SELECT 1 FROM feed_reads m WHERE m.repo=workflow_results.repo AND m.kind='workflow'
-                     AND m.number=workflow_results.run AND m.updated=workflow_results.updated*1000) AS was_read FROM workflow_results
-                 WHERE failed=1 AND updated BETWEEN ?5 AND ?6 AND (retry_until IS NULL OR retry_until<=?8)
+                     AND m.number=workflow_results.run AND m.updated=workflow_results.updated*1000) AS was_read FROM main_failures AS workflow_results
+                 WHERE failed=1 AND updated BETWEEN ?5 AND ?6 AND quiet_until<=?8
                   AND (updated*1000,repo,run,'workflow')<(?1,?2,?3,?4)
                   AND (?7 IS NULL OR substr(repo,1,instr(repo,'/')-1)=?7)
                  ORDER BY workflow_results.updated DESC,repo DESC,run DESC LIMIT 501",

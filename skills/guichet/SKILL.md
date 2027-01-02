@@ -410,6 +410,19 @@ the same trigger temporarily hides a failure. Success clears it. Cancellation le
 Check the linked run before acting. Missed webhook
 deliveries can leave this list incomplete or outdated.
 
+For `@main` in `guichet inbox --agent`, resource is RUN/ATTEMPT in `repo`.
+Use the same incident claim and check commands. A claim lasts at most 15 minutes,
+including progress. Escalate immediately for owner action. See `handling.rows`
+or `guichet inbox --all` for work in progress. Never claim a second item for it.
+Only after confirming a specific manual recovery in another workflow
+(for example from the failed step and exact release tag), use
+`guichet incident 42 recovery --note 123/2@v1.2.3` to end the claim and monitor run 123
+attempt 2 on v1.2.3. Omitting the ref selects main. Repository and timing alone are insufficient. Check the inbox again.
+If linking fails, check ownership before correcting the link or escalating.
+The app verifies run state for at most 30 minutes. If the failure returns,
+report any remaining retry. Publication does not prove a merge back succeeded.
+These commands grant no permission to rerun workflows.
+
 For a linked stack, only the top appears in `ready` once the entire stack is ready.
 Use `--all` to see member details and blockers. Never suggest merging a lower member alone.
 Only offer approval links that guichet returns for required approvals.

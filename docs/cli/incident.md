@@ -7,8 +7,8 @@ Claim or check an incident investigation, report progress or end it
 
 ## Arguments
 - **`<ITEM>`** — Item number from guichet inbox --agent
-- **`<ACTION>`** — claim, check, progress, investigated or escalated
+- **`<ACTION>`** — claim, check, progress, investigated, recovery or escalated
 
 ## Flags
-- **`--note <NOTE>`** — Required for progress, investigated and escalated. One line up to 512 bytes
+- **`--note <NOTE>`** — Use RUN/ATTEMPT or RUN/ATTEMPT@REF for recovery. Required for progress, investigated and escalated. One line up to 512 bytes
 - **`-h --help`** — Print help

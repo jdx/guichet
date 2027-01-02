@@ -285,6 +285,29 @@ the inbox and feed hide the failure. If the lookup fails or the evidence is
 more than ten minutes old, the failure shows again. For failures saved before
 guichet tracked triggers, GitHub must first identify the original run.
 
+Runs waiting for approval or without updates for 30 minutes leave the failure
+visible. Expand **Workflows being handled** or use `guichet inbox --all` to
+see active investigations and retries. JSON keeps these in `handling.rows`
+outside the actionable count. Settings shows the incident history.
+
+`guichet inbox --agent` offers each failed attempt once under `@main`.
+For example, `guichet incident 42 claim` reserves item 42 for one session
+for up to 15 minutes. Progress cannot extend the deadline. Use
+`guichet incident 42 escalated --note "Needs approval"` to alert the owner
+immediately. A new failed attempt gets its own item.
+
+If the session verifies that a manual run of another workflow on the same
+repository is recovering this specific failure, it can hand
+off to monitoring with `guichet incident 42 recovery --note 123/2@v1.2.3` for run
+123, attempt 2 on v1.2.3. Omitting the ref selects main. The session establishes the relationship, for example by
+checking the exact release tag and failed step. The app checks the
+repository, workflow, trigger, ref, attempt and active state. If validation
+fails, the session can correct the link or escalate before its claim expires.
+The link
+expires after 30 minutes at most. A failed lookup or a completed linked
+run brings the original failure back unless its own workflow recovered.
+Publishing an artifact alone cannot confirm a successful merge back.
+
 Failures disappear seven days after GitHub's update time for the run. This list relies on webhook deliveries
 after guichet discovers the repository. A missed event can leave a failure
 missing or out of date. Check GitHub Actions to confirm the current state.

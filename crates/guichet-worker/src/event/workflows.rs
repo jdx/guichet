@@ -13,6 +13,38 @@ struct Runs {
     workflow_runs: Vec<WorkflowRun>,
 }
 
+// Only the session holding the incident can attest to the relationship.
+// The app independently verifies identity, origin, attempt and live state.
+pub async fn link_active(github: &impl GitHub, due: &DueWorkflow, now: Timestamp) -> Option<bool> {
+    if let (Some(id), Some(attempt)) = (due.recovery, due.recovery_attempt) {
+        let path = format!("repos/{}/actions/runs/{id}", due.repo);
+        return github
+            .get(&path, None)
+            .await
+            .ok()
+            .and_then(|response| read::<WorkflowRun>(&response).ok())
+            .map(|run| {
+                run.id == id
+                    && run.run_attempt == attempt
+                    && run.workflow_id != due.workflow
+                    && run.repository.as_ref().is_some_and(|repo| {
+                        repo.id == due.repository_id
+                            && repo.full_name.eq_ignore_ascii_case(&due.repo)
+                            && !repo.private
+                            && run
+                                .head_repository
+                                .as_ref()
+                                .is_some_and(|head| head.id == repo.id)
+                            && run.head_branch.is_some()
+                            && run.head_branch == due.recovery_ref
+                    })
+                    && run.event == "workflow_dispatch"
+                    && run.active(now)
+            });
+    }
+    None
+}
+
 pub async fn refresh(
     github: &Lookups<impl GitHub>,
     store: &Store,
@@ -27,9 +59,19 @@ pub async fn refresh(
         if remaining == 0 || github.is_quarter_spent(now) {
             break;
         }
+        // Leave both checks due for the next tick if only one request
+        // remains. Neither source nor link evidence should be discarded.
+        if due.recovery.is_some() {
+            if remaining < 2 {
+                break;
+            }
+            remaining -= 1;
+            let active = link_active(github, &due, now).await;
+            store.verify_recovery(&due, now, active).await?;
+        }
         remaining -= 1;
         let active = match recent(github, &due, &mut remaining, &clock).await {
-            Ok(page) => reconcile(store, &mut due, page.workflow_runs).await?,
+            Ok(page) => reconcile(store, &mut due, page.workflow_runs, now).await?,
             Err(_) => false,
         };
         store.checked_workflow(&due, now, active).await?;
@@ -63,10 +105,23 @@ async fn recent(
     Ok(page)
 }
 
+impl WorkflowRun {
+    fn active(&self, now: Timestamp) -> bool {
+        self.conclusion.is_none()
+            && matches!(
+                self.status.as_str(),
+                "queued" | "in_progress" | "pending" | "requested"
+            )
+            && self.updated_at.as_second() > now.as_second() - 1800
+            && self.updated_at.as_second() <= now.as_second() + 30
+    }
+}
+
 async fn reconcile(
     store: &Store,
     due: &mut DueWorkflow,
     mut runs: Vec<WorkflowRun>,
+    now: Timestamp,
 ) -> Result<bool> {
     runs.retain(|r| {
         r.workflow_id == due.workflow
@@ -113,11 +168,7 @@ async fn reconcile(
         }
         if position > latest {
             latest = position;
-            active = run.conclusion.is_none()
-                && matches!(
-                    run.status.as_str(),
-                    "queued" | "in_progress" | "pending" | "requested" | "waiting"
-                );
+            active = run.active(now);
         }
         match run.result(run.repository.as_ref().unwrap()) {
             Ok(Some(completed)) => {
@@ -237,7 +288,7 @@ mod tests {
             let mut remaining = budget;
             let page = ready(recent(&github, &due, &mut remaining, || time(0))).unwrap();
             assert_eq!(remaining, 0);
-            ready(reconcile(&store, &mut due, page.workflow_runs)).unwrap();
+            ready(reconcile(&store, &mut due, page.workflow_runs, time(0))).unwrap();
             assert_eq!(visible(&store, 0).is_empty(), budget == 1);
         }
     }
@@ -331,5 +382,241 @@ mod tests {
         manual["event"] = json!("workflow_dispatch");
         send(&store, manual);
         assert_eq!(visible(&store, 0).len(), 2);
+    }
+    fn act(
+        store: &Store,
+        item: i64,
+        session: &str,
+        action: &str,
+        note: Option<&str>,
+        second: i64,
+    ) -> bool {
+        let request = guichet_store::provider::Investigation {
+            item,
+            by: guichet_core::Worker {
+                agent: "agent".into(),
+                session: session.into(),
+            },
+            action: action.into(),
+            note: note.map(String::from),
+        };
+        if action == "recovery" {
+            let Some((_, validation)) =
+                ready(store.recovery_candidate(&request, time(second))).unwrap()
+            else {
+                return false;
+            };
+            return ready(store.investigate_after_lookup(&request, time(second), Some(validation)))
+                .unwrap();
+        }
+        ready(store.investigate(&request, time(second))).unwrap()
+    }
+
+    #[test]
+    fn completion_during_validation_preserves_the_claim() {
+        let store = failed();
+        let item = claim(&store);
+        let request = guichet_store::provider::Investigation {
+            item,
+            by: guichet_core::Worker {
+                agent: "agent".into(),
+                session: "a".into(),
+            },
+            action: "recovery".into(),
+            note: Some("103/1".into()),
+        };
+        let (_, validation) = ready(store.recovery_candidate(&request, time(1)))
+            .unwrap()
+            .unwrap();
+        assert!(
+            ready(store.due_workflows(time(1))).unwrap()[0]
+                .recovery
+                .is_none()
+        );
+        let mut done = dispatch();
+        done["status"] = json!("completed");
+        done["conclusion"] = json!("cancelled");
+        send(&store, done);
+        let finish =
+            || ready(store.investigate_after_lookup(&request, time(2), Some(validation))).unwrap();
+        assert!(!finish());
+        ready(store.recovery_candidate(&request, time(2)))
+            .unwrap()
+            .unwrap();
+        assert!(!finish(), "a newer lookup restored the same target");
+        assert!(act(&store, item, "a", "check", None, 3));
+        assert!(act(
+            &store,
+            item,
+            "a",
+            "escalated",
+            Some("Retry still needed"),
+            4
+        ));
+        assert_eq!(visible(&store, 4).len(), 1);
+    }
+
+    fn claim(store: &Store) -> i64 {
+        let available = ready(store.agent_inbox(time(0))).unwrap();
+        assert_eq!(available.len(), 1);
+        assert_eq!(available[0]["resource"], "102/1");
+        assert_eq!(available[0]["repo"], "example/widget");
+        let item = available[0]["item"].as_i64().unwrap();
+        assert!(act(store, item, "a", "claim", None, 0));
+        assert!(visible(store, 0).is_empty());
+        assert!(ready(store.incidents(time(0))).unwrap().is_empty());
+        assert!(ready(store.agent_inbox(time(0))).unwrap().is_empty());
+        item
+    }
+
+    #[test]
+    fn only_the_current_attempt_can_be_reserved_and_escalation_wins() {
+        let store = failed();
+        let item = claim(&store);
+        assert!(!act(&store, item, "b", "claim", None, 1));
+        assert!(act(&store, item, "a", "progress", Some("Reading logs"), 2));
+        assert!(act(&store, item, "a", "claim", None, 100));
+        assert_eq!(visible(&store, 900).len(), 1);
+        assert!(!act(&store, item, "a", "check", None, 900));
+        send(&store, run(2, 2, "completed", Some("failure")));
+        assert_eq!(visible(&store, 1), [json!([102, 2])]);
+        assert!(!act(&store, item, "a", "check", None, 2));
+        let next = ready(store.agent_inbox(time(2))).unwrap()[0]["item"]
+            .as_i64()
+            .unwrap();
+        assert_ne!(next, item);
+        assert!(act(&store, next, "b", "claim", None, 2));
+        check(&store, 3, Some(json!([run(2, 3, "in_progress", None)])));
+        assert!(act(
+            &store,
+            next,
+            "b",
+            "escalated",
+            Some("Needs approval"),
+            4
+        ));
+        assert_eq!(visible(&store, 4).len(), 1);
+        assert_eq!(
+            ready(store.workflow_status(time(4))).unwrap().unwrap()[0]["note"],
+            "Needs approval"
+        );
+    }
+
+    fn dispatch() -> Value {
+        let mut other = run(3, 1, "in_progress", None);
+        other["event"] = json!("workflow_dispatch");
+        other["workflow_id"] = json!(6);
+        other
+    }
+
+    fn lookup(store: &Store, second: i64, other: Value) {
+        let pages = Pages::default();
+        pages.set("repos/example/widget/actions/runs/103", other);
+        let github = Lookups::new(Pages::default(), Some(pages), time(second));
+        ready(refresh(&github, store, || time(second))).unwrap();
+    }
+
+    #[test]
+    fn cross_workflow_requires_a_link_and_success_never_clears_the_source() {
+        let store = failed();
+        lookup(&store, 0, dispatch());
+        assert_eq!(visible(&store, 0).len(), 1);
+        let item = claim(&store);
+        assert!(!act(&store, item, "b", "recovery", Some("103/1"), 1));
+        assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+        lookup(&store, 300, dispatch());
+        assert!(visible(&store, 300).is_empty());
+        assert_eq!(visible(&store, 900).len(), 1);
+        let mut done = dispatch();
+        done["status"] = json!("completed");
+        done["conclusion"] = json!("success");
+        lookup(&store, 901, done);
+        assert_eq!(visible(&store, 901), [json!([102, 1])]);
+        send(&store, run(2, 2, "completed", Some("success")));
+        assert!(visible(&store, 902).is_empty());
+    }
+
+    #[test]
+    fn the_last_request_cannot_displace_a_retry_check() {
+        let store = failed();
+        let item = claim(&store);
+        assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+        let due = ready(store.due_workflows(time(2))).unwrap().pop().unwrap();
+        ready(store.checked_workflow(&due, time(2), true)).unwrap();
+        for id in 6..10 {
+            let mut other = run(id, 1, "completed", Some("failure"));
+            other["workflow_id"] = json!(id);
+            send(&store, other);
+        }
+        check(&store, 302, None);
+        let due = ready(store.due_workflows(time(303))).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].run, 102);
+        assert_eq!(visible(&store, 303).len(), 4);
+        lookup(&store, 303, dispatch());
+        assert!(ready(store.due_workflows(time(304))).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_transient_lookup_error_shows_the_failure_but_rechecks_the_link() {
+        let store = failed();
+        let item = claim(&store);
+        assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+        lookup(&store, 2, dispatch());
+        assert!(visible(&store, 2).is_empty());
+        let stale = ready(store.due_workflows(time(302)))
+            .unwrap()
+            .pop()
+            .unwrap();
+        check(&store, 302, None);
+        ready(store.verify_recovery(&stale, time(301), Some(true))).unwrap();
+        assert_eq!(visible(&store, 302).len(), 1);
+        lookup(&store, 602, dispatch());
+        ready(store.verify_recovery(&stale, time(601), None)).unwrap();
+        assert!(visible(&store, 602).is_empty());
+        let mut fresh = dispatch();
+        fresh["updated_at"] = json!(time(1799));
+        lookup(&store, 1799, fresh);
+        assert_eq!(
+            ready(store.workflow_failures(time(1801)))
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn unrelated_or_stalled_recovery_and_terminal_events_cannot_hide_work() {
+        for (path, value) in [
+            ("/repository/id", json!(2)),
+            ("/head_branch", json!("dev")),
+            ("/run_attempt", json!(2)),
+            ("/id", json!(104)),
+            ("/status", json!("waiting")),
+            ("/updated_at", json!(time(-1800))),
+        ] {
+            let store = failed();
+            let item = claim(&store);
+            assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+            let mut other = dispatch();
+            *other.pointer_mut(path).unwrap() = value;
+            lookup(&store, 2, other);
+            assert_eq!(visible(&store, 2).len(), 1, "{path}");
+        }
+        let store = failed();
+        let item = claim(&store);
+        assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+        lookup(&store, 2, dispatch());
+        let stale = ready(store.due_workflows(time(302)))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut done = dispatch();
+        done["status"] = json!("completed");
+        done["conclusion"] = json!("cancelled");
+        send(&store, done);
+        ready(store.verify_recovery(&stale, time(302), Some(true))).unwrap();
+        assert_eq!(visible(&store, 303).len(), 1);
     }
 }

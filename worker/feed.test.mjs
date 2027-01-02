@@ -23,6 +23,12 @@ test("a feed without a personal token uses the app and serves subsequent reads f
       });
       return [200, { total_count: 1000, repositories }];
     }
+    if (path === "/repos/example/widget/actions/runs/988") {
+      assert.equal(authorization, "Bearer feed-app");
+      return [200, { id: 988, workflow_id: 6, run_number: 1, run_attempt: 1,
+        repository: { id: 1000, full_name: "example/widget", private: false }, head_repository: { id: 1000 },
+        head_branch: "v1.2.3", event: "workflow_dispatch", status: "in_progress", updated_at: new Date() }];
+    }
     if (path === "/repos/example/widget/actions/workflows/5/runs") {
       assert.equal(authorization, "Bearer feed-app");
       return [200, { workflow_runs: [{ id: 987, workflow_id: 5, run_number: 11, run_attempt: 4,
@@ -266,4 +272,23 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal(refresh.status, 200, await refresh.text());
   assert.equal((await inbox()).failures.count, 0);
   assert.deepEqual(await timeline({ kind: "workflow" }), []);
+  await complete(5, "failure");
+  const headers = { authorization: `Bearer ${process.env.GUICHET_TEST_TOKEN}` };
+  const offers = await fetch(url + "/agent-inbox", { headers }).then(r => r.json());
+  assert.equal(offers.rows.length, 1);
+  const { item, resource } = offers.rows[0];
+  assert.equal(resource, "987/5");
+  const investigate = (action, note) => fetch(url + "/incident", {
+    method: "POST", headers, body: JSON.stringify({ item, action, note, by: { agent: "bot", session: "one" } }),
+  }).then(r => r.json());
+  assert.equal(await investigate("claim"), true);
+  assert.equal((await inbox()).failures.count, 0);
+  assert.equal(await investigate("recovery", "988/1@wrong"), false);
+  assert.equal(await investigate("check"), true);
+  assert.equal(await investigate("recovery", "988/1@v1.2.3"), true);
+  const linked = await inbox();
+  assert.equal(linked.failures.count, 0);
+  assert.match(linked.handling.rows[0].meta, /Recovery running/);
+  await complete(6, "failure");
+  assert.equal((await inbox()).failures.rows[0].attempt, 6);
 });

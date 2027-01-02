@@ -881,3 +881,13 @@ test("Actions build identity requires the pinned workflow, repository and branch
     assert.equal(await verify(patch), null);
   }
 });
+
+test("investigations stay available without counting as actionable failures", () => {
+  const source = row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW,
+    item: 7, agent: "bot", agent_until: NOW + 600, quiet: 1 }] });
+  for (const seen of [data(source), inbox(source, "UTC", {}, NOW)]) {
+    assert.equal(seen.failures.count, 0);
+    assert.doesNotMatch(seen.headline, /failed workflow/);
+    assert.match(seen.handling.rows[0].meta, /incident 7 · bot \(investigating\)/);
+  }
+});
