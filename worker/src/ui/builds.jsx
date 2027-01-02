@@ -84,8 +84,8 @@ export function BuildsView({ initial }) {
   }, [revision, initial]);
 
   const q = query.trim().toLowerCase();
-  const rows = (data?.rows ?? []).filter(({ provider, build: b }) =>
-    [provider, b.repo, b.task, b.id, b.state].some(v => v.toLowerCase().includes(q)));
+  const rows = (data?.rows ?? []).filter(({ provider, stale, build: b }) =>
+    [provider, b.repo, b.task, b.id, b.state, b.state.replaceAll("_", " "), stale ? "stale" : ""].some(v => v.toLowerCase().includes(q)));
   return (
     <section class="builds">
       <div class="bar">
