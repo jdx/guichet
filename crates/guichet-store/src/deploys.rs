@@ -534,6 +534,7 @@ mod tests {
             let pulls = list
                 .iter()
                 .map(|&(repo, number)| Found {
+                    created_at: None,
                     repo: repo.into(),
                     number,
                     title: String::new(),
@@ -669,6 +670,7 @@ mod tests {
         ready(store.save_me("Example", at(0))).unwrap();
         let search_some = |repos: &[&str], partial, second| {
             let found = repos.iter().zip(1..).map(|(repo, number)| Found {
+                created_at: None,
                 repo: repo.to_string(),
                 number,
                 title: String::new(),
