@@ -24,6 +24,8 @@ const CHANGED: SignedDuration = SignedDuration::from_mins(2);
 
 /// GitHub may not show a change yet when it sends the event.
 pub(crate) const EVENT_SETTLES: SignedDuration = SignedDuration::from_secs(10);
+/// How long a closed, merged or draft pull request is kept out of lagging search results.
+const CLOSED_HOLDS: SignedDuration = SignedDuration::from_mins(15);
 
 /// An open pull request of the user, as GitHub's search lists it.
 #[derive(Debug, Clone, Serialize)]
@@ -286,26 +288,257 @@ impl Store {
         if due <= now {
             return Ok(());
         }
+        let updated = pull.updated_at.as_second();
+        let cutoff = (now - SignedDuration::from_hours(1)).as_second();
         self.db
-            .batch(&[sql!(
-                "INSERT INTO pulls (repo, number, title, updated_at, due_at, created_at)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?8 FROM app_login
-                 WHERE me = ?6 COLLATE NOCASE AND me_at > ?7
-                 ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
-                   updated_at = excluded.updated_at, due_at = excluded.due_at,
-                   created_at = coalesce(excluded.created_at, pulls.created_at),
-                   facts = NULL, error = NULL
-                 WHERE excluded.updated_at > pulls.updated_at",
-                pull.repo,
-                pull.number,
-                pull.title,
-                pull.updated_at.as_second(),
-                due.as_second(),
+            .batch(&[
+                sql!(
+                    "DELETE FROM closed_pulls
+                     WHERE repo = lower(?1) AND number = ?2 AND closed_at <= ?3
+                       AND EXISTS (SELECT 1 FROM app_login WHERE me = ?4 COLLATE NOCASE AND me_at > ?5)",
+                    pull.repo,
+                    pull.number as i64,
+                    updated,
+                    author,
+                    cutoff,
+                ),
+                sql!(
+                    "INSERT INTO pulls (repo, number, title, updated_at, due_at, created_at)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?9 FROM app_login
+                     WHERE me = ?6 COLLATE NOCASE AND me_at > ?7
+                       AND NOT EXISTS (
+                         SELECT 1 FROM closed_pulls c
+                         WHERE c.repo = lower(?1) AND c.number = ?2
+                           AND c.closed_at > ?4 AND c.expires_at > ?8
+                       )
+                     ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
+                       updated_at = excluded.updated_at, due_at = excluded.due_at,
+                       created_at = coalesce(excluded.created_at, pulls.created_at),
+                       facts = NULL, error = NULL
+                     WHERE excluded.updated_at > pulls.updated_at",
+                    pull.repo,
+                    pull.number,
+                    pull.title,
+                    updated,
+                    due.as_second(),
+                    author,
+                    cutoff,
+                    now.as_second(),
+                    pull.created_at,
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
+    /// A pull request was closed, merged or turned back into a draft. Drop it from Ship
+    /// right away when this event is strictly newer than what is saved, and remember the
+    /// close briefly so a lagging GitHub search doesn't put it back. If the saved row has
+    /// the exact same second-level timestamp (e.g., an out-of-order close after a same-second
+    /// reopen), pull its next look forward instead of deleting or tombstoning so GitHub's
+    /// authoritative state decides.
+    pub async fn pull_closed(
+        &self,
+        author: Option<&str>,
+        repo: &str,
+        number: u64,
+        updated_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<()> {
+        let updated = updated_at.as_second();
+        let mut statements = Vec::with_capacity(3);
+        if updated_at + CLOSED_HOLDS > now {
+            let expires = (now + CLOSED_HOLDS).as_second();
+            let cutoff = (now - SignedDuration::from_hours(1)).as_second();
+            statements.push(sql!(
+                "INSERT INTO closed_pulls (repo, number, closed_at, expires_at)
+                 SELECT lower(?1), ?2, ?3, ?4
+                 WHERE EXISTS (
+                     SELECT 1 FROM pulls
+                     WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at < ?3
+                   )
+                   OR (?5 IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM app_login WHERE me = ?5 COLLATE NOCASE AND me_at > ?6)
+                     AND NOT EXISTS (
+                       SELECT 1 FROM pulls
+                       WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at >= ?3
+                     ))
+                 ON CONFLICT (repo, number) DO UPDATE SET
+                   closed_at = max(closed_at, excluded.closed_at),
+                   expires_at = max(expires_at, excluded.expires_at)",
+                repo,
+                number as i64,
+                updated,
+                expires,
                 author,
-                (now - SignedDuration::from_hours(1)).as_second(),
-                pull.created_at,
+                cutoff,
+            ));
+        }
+        statements.push(sql!(
+            "DELETE FROM pulls
+             WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at < ?3",
+            repo,
+            number as i64,
+            updated,
+        ));
+        statements.push(sql!(
+            "UPDATE pulls SET due_at = iif(due_at = ?4, ?4 + 1, ?4)
+             WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at = ?3",
+            repo,
+            number as i64,
+            updated,
+            (now + EVENT_SETTLES).as_second(),
+        ));
+        self.db.batch(&statements).await?;
+        Ok(())
+    }
+
+    /// Read the saved `(updated_at, due_at)` snapshot for a pull request before a live
+    /// GitHub check, so a subsequent confirmation can tell whether an intervening reopen
+    /// updated the row while the check was in flight.
+    pub async fn pull_snapshot(&self, repo: &str, number: u64) -> Result<Option<(i64, i64)>> {
+        #[derive(Deserialize)]
+        struct SnapshotRow {
+            updated_at: i64,
+            due_at: i64,
+        }
+        let results = self
+            .db
+            .batch(&[sql!(
+                "SELECT updated_at, due_at FROM pulls
+                 WHERE lower(repo) = lower(?1) AND number = ?2",
+                repo,
+                number as i64,
             )])
             .await?;
+        results[0]
+            .first()
+            .map(|row| {
+                let row: SnapshotRow = parse(row)?;
+                Ok((row.updated_at, row.due_at))
+            })
+            .transpose()
+    }
+
+    /// A live GitHub read confirmed this pull request is closed or a draft. Drop it from
+    /// Ship immediately when strictly newer than saved, or when an equal-second row still
+    /// matches the `before` snapshot captured before the read (protecting an intervening
+    /// reopen from being discarded). If an equal-second row changed while the read was in
+    /// flight, pull `due_at` forward so the next authoritative look settles the tie.
+    pub async fn pull_closed_confirmed(
+        &self,
+        repo: &str,
+        number: u64,
+        updated_at: Timestamp,
+        before: Option<(i64, i64)>,
+        now: Timestamp,
+    ) -> Result<()> {
+        let updated = updated_at.as_second();
+        let (before_updated, before_due) = before.unzip();
+        let mut statements = Vec::with_capacity(3);
+        if updated_at + CLOSED_HOLDS > now {
+            let expires = (now + CLOSED_HOLDS).as_second();
+            statements.push(sql!(
+                "INSERT INTO closed_pulls (repo, number, closed_at, expires_at)
+                 SELECT lower(?1), ?2, ?3, ?4
+                 WHERE EXISTS (
+                   SELECT 1 FROM pulls
+                   WHERE lower(repo) = lower(?1) AND number = ?2
+                     AND (updated_at < ?3
+                       OR (updated_at = ?3 AND updated_at = ?5 AND due_at = ?6))
+                 )
+                 ON CONFLICT (repo, number) DO UPDATE SET
+                   closed_at = max(closed_at, excluded.closed_at),
+                   expires_at = max(expires_at, excluded.expires_at)",
+                repo,
+                number as i64,
+                updated,
+                expires,
+                before_updated,
+                before_due,
+            ));
+        }
+        statements.push(sql!(
+            "DELETE FROM pulls
+             WHERE lower(repo) = lower(?1) AND number = ?2
+               AND (updated_at < ?3
+                 OR (updated_at = ?3 AND updated_at = ?4 AND due_at = ?5))",
+            repo,
+            number as i64,
+            updated,
+            before_updated,
+            before_due,
+        ));
+        statements.push(sql!(
+            "UPDATE pulls SET due_at = iif(due_at = ?4, ?4 + 1, ?4)
+             WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at = ?3",
+            repo,
+            number as i64,
+            updated,
+            (now + EVENT_SETTLES).as_second(),
+        ));
+        self.db.batch(&statements).await?;
+        Ok(())
+    }
+
+    /// Confirm that these pull requests merged on GitHub. Remove them from Ship,
+    /// guard against a lagging search, and optionally invalidate cached copies immediately.
+    pub async fn pulls_merged(
+        &self,
+        repo: &str,
+        numbers: &[u64],
+        invalidate_copies: bool,
+        now: Timestamp,
+    ) -> Result<()> {
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        let list = serde_json::to_string(numbers)?;
+        let repo = repo.to_ascii_lowercase();
+        let closed_at = (now + crate::CLOCKS).as_second();
+        let expires = (now + CLOSED_HOLDS).as_second();
+        let now_ms = now.as_millisecond();
+        let mut statements = vec![
+            sql!(
+                "DELETE FROM pulls
+                 WHERE lower(repo) = ?1
+                   AND number IN (SELECT value FROM json_each(?2))",
+                repo,
+                list,
+            ),
+            sql!(
+                "INSERT INTO closed_pulls (repo, number, closed_at, expires_at)
+                 SELECT ?1, value, ?3, ?4 FROM json_each(?2) WHERE true
+                 ON CONFLICT (repo, number) DO UPDATE SET
+                   closed_at = max(closed_at, excluded.closed_at),
+                   expires_at = max(expires_at, excluded.expires_at)",
+                repo,
+                list,
+                closed_at,
+                expires,
+            ),
+        ];
+        if invalidate_copies {
+            statements.push(sql!(
+                "INSERT INTO rings (repo, what, rung_at)
+                 SELECT ?1, '#' || value, ?3 FROM json_each(?2) WHERE true
+                 ON CONFLICT (repo, what) DO UPDATE SET rung_at = excluded.rung_at
+                 WHERE excluded.rung_at > rung_at",
+                repo,
+                list,
+                now_ms,
+            ));
+            statements.push(sql!(
+                "INSERT INTO copies (repo, number, read_at)
+                 SELECT ?1, value, ?3 FROM json_each(?2) WHERE true
+                 ON CONFLICT (repo, number) DO UPDATE SET copy = NULL, error = NULL,
+                   busy_until = 0, read_at = max(coalesce(read_at, 0), excluded.read_at)",
+                repo,
+                list,
+                now_ms,
+            ));
+        }
+        self.db.batch(&statements).await?;
         Ok(())
     }
 
@@ -322,11 +555,30 @@ impl Store {
         self.db
             .batch(&[
                 sql!(
+                    "DELETE FROM closed_pulls WHERE expires_at <= ?1",
+                    now.as_second(),
+                ),
+                sql!(
+                    "DELETE FROM closed_pulls
+                     WHERE EXISTS (
+                       SELECT 1 FROM json_each(?1) e
+                       WHERE closed_pulls.repo = lower(e.value ->> '$.repo')
+                         AND closed_pulls.number = (e.value ->> '$.number')
+                         AND (e.value ->> '$.updated_at') > closed_pulls.closed_at
+                     )",
+                    list,
+                ),
+                sql!(
                     "INSERT INTO pulls (repo, number, title, updated_at, due_at, created_at)
                      SELECT e.value ->> '$.repo', e.value ->> '$.number', e.value ->> '$.title',
                        e.value ->> '$.updated_at', max(?2, (e.value ->> '$.updated_at') + ?3),
                        e.value ->> '$.created_at'
-                     FROM json_each(?1) e WHERE true
+                     FROM json_each(?1) e
+                     WHERE NOT EXISTS (
+                       SELECT 1 FROM closed_pulls c
+                       WHERE c.repo = lower(e.value ->> '$.repo')
+                         AND c.number = (e.value ->> '$.number')
+                     )
                      ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
                        created_at = coalesce(excluded.created_at, pulls.created_at),
                        updated_at = max(updated_at, excluded.updated_at),
@@ -502,17 +754,43 @@ impl Store {
     }
 
     /// It is closed or a draft now. This does nothing if it changed after that look began,
-    /// because it may be open again.
-    pub async fn forget_pull(&self, at: &DuePull) -> Result<()> {
+    /// because it may be open again. Otherwise remove it and record a brief hold at the
+    /// newer of the saved timestamp and the closed response's `closed_at` so a lagging
+    /// GitHub search doesn't put it back.
+    pub async fn forget_pull(
+        &self,
+        at: &DuePull,
+        closed_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<()> {
+        let closed_at = closed_at.as_second();
+        let expires = (now + CLOSED_HOLDS).as_second();
         self.db
-            .batch(&[sql!(
-                "DELETE FROM pulls
-                 WHERE repo = ?1 AND number = ?2 AND due_at = ?3 AND updated_at = ?4",
-                at.repo,
-                at.number as i64,
-                at.due_at,
-                at.updated_at,
-            )])
+            .batch(&[
+                sql!(
+                    "INSERT INTO closed_pulls (repo, number, closed_at, expires_at)
+                     SELECT lower(repo), number, max(updated_at, ?5), ?6
+                     FROM pulls
+                     WHERE repo = ?1 AND number = ?2 AND due_at = ?3 AND updated_at = ?4
+                     ON CONFLICT (repo, number) DO UPDATE SET
+                       closed_at = max(closed_at, excluded.closed_at),
+                       expires_at = max(expires_at, excluded.expires_at)",
+                    at.repo,
+                    at.number as i64,
+                    at.due_at,
+                    at.updated_at,
+                    closed_at,
+                    expires,
+                ),
+                sql!(
+                    "DELETE FROM pulls
+                     WHERE repo = ?1 AND number = ?2 AND due_at = ?3 AND updated_at = ?4",
+                    at.repo,
+                    at.number as i64,
+                    at.due_at,
+                    at.updated_at,
+                ),
+            ])
             .await?;
         Ok(())
     }
@@ -865,7 +1143,7 @@ mod tests {
             updated_at: at(NOW),
         };
         ready(store.pull_opened("alex", &reopened, at(NOW))).unwrap();
-        ready(store.forget_pull(checking)).unwrap();
+        ready(store.forget_pull(checking, at(NOW), at(NOW))).unwrap();
         ready(store.looked_at_pull(checking, &facts, at(NOW + 600))).unwrap();
         search(&store, &[1], old, NOW);
         search(&store, &[], NOW, NOW + 1);
@@ -1332,9 +1610,9 @@ mod tests {
         let slow = due(&store, 1000).remove(0);
         // It is still due since then, but has changed.
         search(&store, &[1], 900, 1000);
-        ready(store.forget_pull(&slow)).unwrap();
+        ready(store.forget_pull(&slow, at(1000), at(1000))).unwrap();
         let again = due(&store, 1000).remove(0);
-        ready(store.forget_pull(&again)).unwrap();
+        ready(store.forget_pull(&again, at(1000), at(1000))).unwrap();
         assert!(due(&store, 1000).is_empty());
     }
 
@@ -1368,7 +1646,7 @@ mod tests {
         let slow = due(&store, 1000).remove(0);
         ready(store.pull_failed(&slow, "GitHub answered 500", at(3000))).unwrap();
         ready(store.looked_at_pull(&slow, &seen(1000, 100, vec![]), at(5000))).unwrap();
-        ready(store.forget_pull(&slow)).unwrap();
+        ready(store.forget_pull(&slow, at(1000), at(1000))).unwrap();
         let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1000))).unwrap();
         assert!(pulls.ready.is_empty());
         assert!(pulls.rest[0].why[0].contains("GitHub answered 500"));
@@ -1384,5 +1662,149 @@ mod tests {
         let pulls = ready(store.pulls(SignedDuration::from_hours(4), at(1000))).unwrap();
         assert_eq!(pulls.rest[0].state, PullState::Working);
         assert!(due(&store, 1000)[0].facts.is_none());
+    }
+
+    #[test]
+    fn closed_pull_leaves_ship_and_resists_lagging_search() {
+        let store = Store::in_memory().unwrap();
+        let list = |now| ready(store.pulls(SignedDuration::from_hours(4), at(now))).unwrap();
+        search(&store, &[1, 2], 100, 1000);
+        assert_eq!(list(1000).rest.len(), 2);
+
+        // An older close event does not drop a PR with a newer update.
+        ready(store.pull_closed(None, "Example/Widget", 1, at(99), at(1005))).unwrap();
+        assert_eq!(list(1005).rest.len(), 2);
+
+        // A current close event removes it immediately, regardless of repo case.
+        ready(store.pull_closed(None, "EXAMPLE/Widget", 1, at(1050), at(1051))).unwrap();
+        let names = |now| {
+            list(now)
+                .rest
+                .into_iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(1051), ["example/widget#2"]);
+
+        // A lagging GitHub search still listing #1 with an older/equal timestamp does not put it back.
+        search(&store, &[1, 2], 1050, 1100);
+        assert_eq!(names(1100), ["example/widget#2"]);
+
+        // An out-of-order older opened event is also ignored while the close holds.
+        ready(store.save_me("alex", at(1100))).unwrap();
+        let stale_open = Found {
+            repo: "example/widget".into(),
+            number: 1,
+            title: "Example 1".into(),
+            created_at: None,
+            updated_at: at(1040),
+        };
+        ready(store.pull_opened("alex", &stale_open, at(1100))).unwrap();
+        assert_eq!(names(1100), ["example/widget#2"]);
+
+        // A search with a newer timestamp (reopened without a webhook) puts it back.
+        search(&store, &[1, 2], 1080, 1200);
+        assert_eq!(names(1200), ["example/widget#1", "example/widget#2"]);
+
+        // Closing again and waiting past CLOSED_HOLDS expires the tombstone.
+        ready(store.pull_closed(None, "example/widget", 1, at(1250), at(1251))).unwrap();
+        assert_eq!(names(1251), ["example/widget#2"]);
+        search(&store, &[1, 2], 1250, 1251 + 15 * 60 + 1);
+        assert_eq!(
+            names(1251 + 15 * 60 + 1),
+            ["example/widget#1", "example/widget#2"]
+        );
+
+        // An equal-second delayed close after a reopen does not drop or tombstone the PR,
+        // and instead pulls its look forward so GitHub's current state settles the tie.
+        let reopen = Found {
+            repo: "example/widget".into(),
+            number: 1,
+            title: "Example 1".into(),
+            created_at: None,
+            updated_at: at(3000),
+        };
+        ready(store.save_me("alex", at(3000))).unwrap();
+        ready(store.pull_opened("alex", &reopen, at(3000))).unwrap();
+        ready(store.pull_closed(Some("alex"), "example/widget", 1, at(3000), at(3001))).unwrap();
+        assert_eq!(names(3001), ["example/widget#1", "example/widget#2"]);
+        // Search still keeps #1 listed (no tombstone blocked it), and a look is due after settling.
+        search(&store, &[1, 2], 3000, 3005);
+        assert_eq!(names(3005), ["example/widget#1", "example/widget#2"]);
+        let tied = due(&store, 3011)
+            .into_iter()
+            .find(|p| p.number == 1)
+            .unwrap();
+
+        // When the authoritative look confirms that equal-second tie actually closed (even
+        // with a newer closed_at timestamp than the saved row), forget_pull removes #1 and
+        // records closed_at so an intermediate lagging search does not reinsert it.
+        ready(store.forget_pull(&tied, at(3010), at(3012))).unwrap();
+        assert_eq!(names(3012), ["example/widget#2"]);
+        search(&store, &[1, 2], 3005, 3015);
+        assert_eq!(names(3015), ["example/widget#2"]);
+
+        // A subsequent newer reopen still restores #1.
+        search(&store, &[1, 2], 3020, 3021);
+        assert_eq!(names(3021), ["example/widget#1", "example/widget#2"]);
+
+        // A live GitHub confirmation drops an unchanged equal-second row immediately,
+        // while protecting an intervening reopen that changed the row while the read ran.
+        let snap = ready(store.pull_snapshot("example/widget", 1)).unwrap();
+        ready(store.pull_closed_confirmed("example/widget", 1, at(3020), snap, at(3022))).unwrap();
+        assert_eq!(names(3022), ["example/widget#2"]);
+        search(&store, &[1, 2], 3020, 3025);
+        assert_eq!(names(3025), ["example/widget#2"]);
+        search(&store, &[1, 2], 3030, 3031);
+        assert_eq!(names(3031), ["example/widget#1", "example/widget#2"]);
+        // Intervening reopen changed updated_at from 3029 -> 3030 during the read:
+        // passing stale snapshot (3029, ...) must NOT delete or tombstone the reopen.
+        ready(store.pull_closed_confirmed(
+            "example/widget",
+            1,
+            at(3030),
+            Some((3029, 3040)),
+            at(3032),
+        ))
+        .unwrap();
+        assert_eq!(names(3032), ["example/widget#1", "example/widget#2"]);
+        search(&store, &[1, 2], 3030, 3033);
+        assert_eq!(names(3033), ["example/widget#1", "example/widget#2"]);
+    }
+
+    #[test]
+    fn merged_pulls_leave_ship_and_invalidate_copies() {
+        let store = Store::in_memory().unwrap();
+        search(&store, &[1, 2, 3], 100, 1000);
+        let copy: guichet_core::PullCopy = serde_json::from_value(serde_json::json!({
+            "read_at": at(1000), "repo": "example/widget", "repo_id": 1, "number": 2,
+            "title": "Example 2", "url": "", "state": "OPEN", "draft": false,
+            "mergeable": "MERGEABLE", "merge_state": "CLEAN", "review": null,
+            "branch": "topic", "onto": "main", "head": "abc", "head_at": at(0),
+            "updated_at": at(100), "checks": [], "threads": [], "reviews": [], "comments": [],
+        }))
+        .unwrap();
+        ready(store.save_copy("example/widget", 2, &copy, None)).unwrap();
+
+        ready(store.pulls_merged("Example/Widget", &[1, 2], true, at(1050))).unwrap();
+        let names = |now| {
+            ready(store.pulls(SignedDuration::from_hours(4), at(now)))
+                .unwrap()
+                .rest
+                .into_iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(1050), ["example/widget#3"]);
+
+        // Lagging search does not resurrect merged stack members (even with small clock skew).
+        search(&store, &[1, 2, 3], 1060, 1100);
+        assert_eq!(names(1100), ["example/widget#3"]);
+
+        // Cached open copy was cleared and a ring was recorded.
+        let known =
+            ready(store.copy::<guichet_core::PullCopy>("example/widget", 2, at(1051))).unwrap();
+        assert!(known.copy.is_none());
+        assert_eq!(known.rung.pull, Some(at(1050)));
     }
 }

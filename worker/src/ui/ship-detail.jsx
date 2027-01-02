@@ -13,6 +13,9 @@ import {
 } from "./icons.jsx";
 
 const CHECK_INTERVAL = 60_000;
+const FAST_CHECK_INTERVAL = 10_000;
+const ON_RETURN = 10_000;
+const FAST_POLL_LIMIT = 12;
 const LOCKFILE = /(?:^|\/)(?:[^/]+\.lock|(?:pnpm|aube)-lock\.yaml|package-lock\.json)$/;
 const num = (n) => Number(n ?? 0).toLocaleString("en");
 
@@ -124,6 +127,8 @@ function MergePanel({
   number,
   plan,
   stale,
+  prState,
+  isDraft,
   mergeMode,
   mergeMessage,
   scope,
@@ -137,6 +142,7 @@ function MergePanel({
 }) {
   const action = mergeAction(plan);
   const isTop = slot === "top";
+  const isOpen = prState === "OPEN" && !isDraft;
   return (
     <div id={id} class="merge-panel" data-id={dataId}>
       {plan?.stack && (
@@ -161,7 +167,7 @@ function MergePanel({
       )}
 
       <div class="merge-actions">
-        {!stale && plan && mergeMode === "idle" && (
+        {!stale && isOpen && plan && mergeMode === "idle" && (
           <>
             {action && (
               <button
@@ -185,7 +191,7 @@ function MergePanel({
           </>
         )}
 
-        {!stale && plan && (mergeMode === "confirm-now" || mergeMode === "confirm-auto") && (
+        {!stale && isOpen && plan && (mergeMode === "confirm-now" || mergeMode === "confirm-auto") && (
           <div class="merge-confirm">
             <p>
               {mergeMode === "confirm-auto" ? "Enable auto-merge for " : "Squash and merge "}
@@ -226,12 +232,16 @@ function MergePanel({
   );
 }
 
-export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
+export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPullClosed }) {
   const name = `${repo}#${number}`;
   const matchesInitial = initial?.view === "ship-detail" && initial.name === name;
+  const initialPullState = matchesInitial ? (initial.pull?.state ?? "OPEN") : "OPEN";
+  const initialPullDraft = matchesInitial ? Boolean(initial.pull?.draft) : false;
   const [data, setData] = useState(() => (matchesInitial ? initial : null));
   const [loading, setLoading] = useState(() => !matchesInitial);
   const [stale, setStale] = useState(false);
+  const [prState, setPrState] = useState(initialPullState);
+  const [isDraft, setIsDraft] = useState(initialPullDraft);
   const [plan, setPlan] = useState(null);
   const [mergeMode, setMergeMode] = useState("idle"); // idle | confirm-now | confirm-auto | submitted
   const [mergeSource, setMergeSource] = useState("top"); // top | bottom
@@ -245,7 +255,16 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   const mountedRef = useRef(true);
   const initialRef = useRef(initial);
   const staleRef = useRef(false);
+  const prStateRef = useRef(initialPullState);
+  const isDraftRef = useRef(initialPullDraft);
   const submittedRef = useRef(false);
+  const mergeInFlightRef = useRef(false);
+  const mergeUnconfirmedRef = useRef(false);
+  const pendingMergeRef = useRef(null); // "pending" | "enqueued" | null
+  const fastPollsRef = useRef(0);
+  const pollCtrlRef = useRef({ fast: null, stop: null });
+  const onPullClosedRef = useRef(onPullClosed);
+  onPullClosedRef.current = onPullClosed;
   const cancelBtnRefs = useRef({ top: null, bottom: null });
   const mergeBtnRefs = useRef({ top: null, bottom: null });
   const diffCtrlRef = useRef({ page: 1, loading: false, load: null, highlighter: null, jobs: Promise.resolve(), excerpts: new WeakMap() });
@@ -258,6 +277,10 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   useEffect(() => {
     staleRef.current = false;
     submittedRef.current = false;
+    mergeInFlightRef.current = false;
+    mergeUnconfirmedRef.current = false;
+    pendingMergeRef.current = null;
+    fastPollsRef.current = 0;
     setStale(false);
     setPlan(null);
     setMergeMode("idle");
@@ -274,16 +297,32 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     const boot = initialRef.current;
     if (boot?.view === "ship-detail" && boot.name === name) {
       initialRef.current = null;
+      const bootState = boot.pull?.state ?? "OPEN";
+      const bootDraft = Boolean(boot.pull?.draft);
+      prStateRef.current = bootState;
+      isDraftRef.current = bootDraft;
+      setPrState(bootState);
+      setIsDraft(bootDraft);
       setData(boot);
       setLoading(false);
       return;
     }
+    prStateRef.current = "OPEN";
+    isDraftRef.current = false;
+    setPrState("OPEN");
+    setIsDraft(false);
     const controller = new AbortController();
     setLoading(true);
     setData(null);
     fetchShipDetail(repo, number, controller.signal)
       .then((next) => {
         if (controller.signal.aborted) return;
+        const nextState = next.pull?.state ?? "OPEN";
+        const nextDraft = Boolean(next.pull?.draft);
+        prStateRef.current = nextState;
+        isDraftRef.current = nextDraft;
+        setPrState(nextState);
+        setIsDraft(nextDraft);
         setData(next);
         setLoading(false);
       })
@@ -299,7 +338,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     if (staleRef.current) return;
     staleRef.current = true;
     setStale(true);
-    if (!submittedRef.current) {
+    if (!submittedRef.current && prStateRef.current === "OPEN") {
       setMergeMessage({ text: "Reload to review the current revision before merging.", error: false });
     }
   }, []);
@@ -327,16 +366,23 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     [data],
   );
 
-  // Refresh checks and the merge plan on push updates and every minute while visible.
+  // Refresh checks and the merge plan on push updates, return to tab, and every minute
+  // while visible, stopping if the head changes or the PR closes/merges.
   useEffect(() => {
     if (!data?.pull) return;
     const pullName = data.name;
     const expectedHead = data.pull.head;
+    const detailReadMs = Date.parse(data.pull.read_at ?? "");
+    let minFreshMs = Number.isFinite(detailReadMs) ? detailReadMs : 0;
+    let lastAppliedReadMs = minFreshMs;
+    let fastConfirmedOpen = false;
     let cancelled = false;
     let nextRead = 0;
     let lastStart = 0;
+    let lastReadAt = 0;
     let reading = false;
     let pendingPush = false;
+    let pendingPushLatest = false;
     let missedWhileHidden = false;
     let pendingEventAt = 0;
     let staleEventRetries = 0;
@@ -347,15 +393,23 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     // Matches the server's 10s READ_PAUSE plus a small margin.
     const READ_PAUSE_RETRY = 11_000;
 
+    if (prStateRef.current !== "OPEN") {
+      setMergeMessage({ text: prStateRef.current === "MERGED" ? "Merged." : "Closed without merging.", error: false });
+      onPullClosedRef.current?.();
+    } else if (isDraftRef.current) {
+      setMergeMessage({ text: "Drafts, forks and release pull requests can't merge here.", error: false });
+      onPullClosedRef.current?.();
+    }
+
     let previousPlan;
     let planRead = 0;
     const refreshPlan = async () => {
-      if (submittedRef.current) return;
+      if (submittedRef.current || prStateRef.current !== "OPEN" || isDraftRef.current) return;
       // A settled retry can overtake the read started before GitHub was busy.
       const read = ++planRead;
       try {
         const next = await requestMerge("plan");
-        if (read !== planRead || cancelled || staleRef.current || submittedRef.current) return;
+        if (read !== planRead || cancelled || staleRef.current || submittedRef.current || prStateRef.current !== "OPEN" || isDraftRef.current) return;
         if (previousPlan?.revision !== next.revision || mergeAction(previousPlan) !== mergeAction(next)) {
           setMergeMode("idle");
         }
@@ -363,7 +417,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         setPlan(next);
         setMergeMessage({ text: next.blocked || "", error: false });
       } catch (error) {
-        if (read !== planRead || cancelled || staleRef.current || submittedRef.current) return;
+        if (read !== planRead || cancelled || staleRef.current || submittedRef.current || prStateRef.current !== "OPEN" || isDraftRef.current) return;
         previousPlan = null;
         setPlan(null);
         setMergeMode("idle");
@@ -371,47 +425,141 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       }
     };
 
-    const showChecks = async () => {
+    const showChecks = async (forceLatest = false, isFastPoll = false) => {
       clearTimeout(timer);
       if (cancelled || staleRef.current || document.hidden || reading) return;
+      if (prStateRef.current === "MERGED" && lastReadAt > 0) return;
+      let latest = Boolean(forceLatest);
       if (missedWhileHidden) {
         missedWhileHidden = false;
         nextRead = 0;
+        if (prStateRef.current === "CLOSED") latest = true;
       }
-      const wait = nextRead - Date.now();
-      if (wait > 0) {
-        timer = setTimeout(showChecks, wait);
-        return;
+      if (prStateRef.current === "CLOSED" && !latest && lastReadAt > 0) return;
+      if (!latest) {
+        const wait = nextRead - Date.now();
+        if (wait > 0) {
+          timer = setTimeout(() => showChecks(false), wait);
+          return;
+        }
       }
       reading = true;
       lastStart = Date.now();
-      if (!busyReads) void refreshPlan();
+      if (!busyReads && prStateRef.current === "OPEN" && !isDraftRef.current) void refreshPlan();
+      const useFast = Boolean(isFastPoll && fastPollsRef.current > 0);
+      const wantLatest = Boolean(latest || useFast);
       let delay = CHECK_INTERVAL;
-      let wasBusy = false;
+      let isBusy = false;
+      let retryFresh = false;
+      let readSucceeded = false;
+      let wasStaleCopy = false;
       try {
         const response = await fetch("/ship-status", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(pullName),
+          body: JSON.stringify(wantLatest ? { pull: pullName, latest: true } : pullName),
           signal: AbortSignal.timeout(60_000),
         });
         if (!response.ok) throw new Error();
         const result = await response.json();
         if (cancelled || staleRef.current) return;
         if (result.busy) {
-          wasBusy = true;
+          isBusy = true;
           if (++busyReads <= 3) delay = 3000;
           else {
             setChecks({ text: lastCounts + "Still waiting for updated checks and review threads…", tone: "doubt", bar: null });
           }
           return;
         }
-        if (result.head !== expectedHead) {
-          markOutdated();
-          setChecks({ text: "Checks are for another revision. Reload to check again.", tone: "doubt", bar: null });
-          return;
+        readSucceeded = true;
+        const readMs = Date.parse(result.read);
+        const freshThreshold = Math.max(pendingEventAt, minFreshMs);
+        const olderThanApplied = Boolean(Number.isFinite(readMs) && lastAppliedReadMs > 0 && readMs < lastAppliedReadMs);
+        const staleCopy = Boolean((freshThreshold && Number.isFinite(readMs) && readMs < freshThreshold) || olderThanApplied);
+        wasStaleCopy = staleCopy;
+        const nextState = result.state ? String(result.state).toUpperCase() : "OPEN";
+        const nextDraft = Boolean(result.draft);
+        let planRefreshed = false;
+        let accepted = false;
+        if (!staleCopy) {
+          minFreshMs = 0;
+          if (Number.isFinite(readMs)) lastAppliedReadMs = Math.max(lastAppliedReadMs, readMs);
+          if (nextState !== "OPEN") {
+            // Keep confirmed MERGED state terminal; never downgrade it to CLOSED.
+            if (prStateRef.current !== "MERGED" || nextState === "MERGED") accepted = true;
+            if (prStateRef.current !== "MERGED") {
+              const wasOpen = prStateRef.current === "OPEN";
+              prStateRef.current = nextState;
+              isDraftRef.current = nextDraft;
+              pendingMergeRef.current = null;
+              fastPollsRef.current = 0;
+              pendingEventAt = 0;
+              staleEventRetries = 0;
+              setPrState(nextState);
+              setIsDraft(nextDraft);
+              setMergeMode("submitted");
+              setMergeMessage({ text: nextState === "MERGED" ? "Merged." : "Closed without merging.", error: false });
+              if (wasOpen) onPullClosedRef.current?.();
+            }
+          } else if (prStateRef.current !== "MERGED" && (prStateRef.current !== "CLOSED" || wantLatest)) {
+            accepted = true;
+            // Never revert a confirmed merge, and only reopen a closed diff from a fresh latest read.
+            const reopened = prStateRef.current === "CLOSED";
+            if (reopened) {
+              prStateRef.current = "OPEN";
+              isDraftRef.current = nextDraft;
+              pendingMergeRef.current = null;
+              setPrState("OPEN");
+              setIsDraft(nextDraft);
+              if (!mergeInFlightRef.current && !mergeUnconfirmedRef.current) {
+                submittedRef.current = false;
+                previousPlan = null;
+                setMergeMode("idle");
+                setMergeMessage({ text: "", error: false });
+                setPlan(null);
+                if (!nextDraft) {
+                  planRefreshed = true;
+                  void refreshPlan();
+                } else {
+                  setMergeMessage({ text: "Drafts, forks and release pull requests can't merge here.", error: false });
+                }
+              }
+            }
+            if (!reopened && nextDraft !== isDraftRef.current) {
+              isDraftRef.current = nextDraft;
+              setIsDraft(nextDraft);
+              if (nextDraft) {
+                if (!mergeInFlightRef.current && !mergeUnconfirmedRef.current) {
+                  pendingMergeRef.current = null;
+                  fastPollsRef.current = 0;
+                  submittedRef.current = false;
+                  previousPlan = null;
+                  setPlan(null);
+                  setMergeMode("idle");
+                  setMergeMessage({ text: "Drafts, forks and release pull requests can't merge here.", error: false });
+                }
+                onPullClosedRef.current?.();
+              } else if (!mergeInFlightRef.current && !mergeUnconfirmedRef.current && !submittedRef.current) {
+                previousPlan = null;
+                setMergeMessage({ text: "", error: false });
+                setPlan(null);
+                planRefreshed = true;
+                void refreshPlan();
+              }
+            }
+          }
+          if (accepted && result.head && result.head !== expectedHead) {
+            markOutdated();
+            setChecks({ text: "Checks are for another revision. Reload to check again.", tone: "doubt", bar: null });
+            return;
+          }
+          if (prStateRef.current === "OPEN" && useFast) {
+            fastConfirmedOpen = true;
+          }
         }
-        if (busyReads) void refreshPlan();
+        if (busyReads && !planRefreshed && prStateRef.current === "OPEN" && !isDraftRef.current) {
+          void refreshPlan();
+        }
         const { total, failed, running, open } = result;
         const summary = total
           ? `${total - running} of ${total} checks finished · ${failed} failed · ${running} pending`
@@ -423,14 +571,15 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
           tone: failed || open ? "doubt" : "note",
           bar: total ? { max: total, value: total - running, state: failed ? "failed" : running ? "pending" : "passed" } : null,
         });
-        // If a push arrived during the server's 10s READ_PAUSE, this read can
-        // still be a pre-event cached copy. Retry once after the pause window.
-        const readMs = Date.parse(result.read);
-        if (pendingEventAt && Number.isFinite(readMs) && readMs < pendingEventAt && staleEventRetries < 2) {
+        // If a push or live detail read occurred during the server's 10s READ_PAUSE, this read can
+        // still be a pre-event cached copy. Retry boundedly with latest after the pause window.
+        if (staleCopy && prStateRef.current !== "MERGED" && staleEventRetries < 2) {
           staleEventRetries++;
+          retryFresh = true;
           delay = Math.max(PUSH_COOLDOWN, Math.min(READ_PAUSE_RETRY, readMs + READ_PAUSE_RETRY - Date.now()));
         } else {
           pendingEventAt = 0;
+          minFreshMs = 0;
           staleEventRetries = 0;
         }
       } catch {
@@ -440,22 +589,65 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         setChecks({ text: "Checks and review threads unavailable. Check GitHub.", tone: "doubt", bar: null });
       } finally {
         reading = false;
-        if (!wasBusy) busyReads = 0;
-        if (pendingPush && !cancelled && !staleRef.current && !document.hidden) {
+        let nextIsFast = false;
+        if (!isBusy) {
+          if (readSucceeded) lastReadAt = Date.now();
+          busyReads = 0;
+          if (fastPollsRef.current > 0 && prStateRef.current === "OPEN") {
+            if (useFast && !wasStaleCopy) fastPollsRef.current--;
+            if (fastPollsRef.current > 0) {
+              delay = FAST_CHECK_INTERVAL;
+              nextIsFast = true;
+            } else if (pendingMergeRef.current) {
+              const kind = pendingMergeRef.current;
+              pendingMergeRef.current = null;
+              setMergeMessage({
+                text: !fastConfirmedOpen
+                  ? "Couldn't confirm merge status because status checks failed. Reload to check."
+                  : kind === "enqueued"
+                    ? "Still open after checking the merge queue. Reload to check its status."
+                    : "Still open after checking. The merge may have failed — reload to check or try again.",
+                error: true,
+              });
+            }
+          }
+        }
+        if (cancelled || staleRef.current || document.hidden) {
+          nextRead = Date.now() + delay;
+        } else if (isBusy && busyReads <= 3 && (prStateRef.current === "OPEN" || lastReadAt === 0 || (prStateRef.current === "CLOSED" && wantLatest))) {
+          nextRead = Date.now() + delay;
+          timer = setTimeout(() => showChecks(wantLatest, useFast), delay);
+        } else if (prStateRef.current === "MERGED") {
+          nextRead = Date.now() + delay;
+        } else if (retryFresh) {
+          nextRead = Date.now() + delay;
+          timer = setTimeout(() => showChecks(true, false), delay);
+        } else if (prStateRef.current === "CLOSED") {
+          if (pendingPush) {
+            const nextLatest = pendingPushLatest;
+            pendingPush = false;
+            pendingPushLatest = false;
+            nextRead = Math.max(Date.now(), lastStart + PUSH_COOLDOWN);
+            timer = setTimeout(() => showChecks(nextLatest, false), Math.max(0, nextRead - Date.now()));
+          } else {
+            nextRead = Date.now() + delay;
+          }
+        } else if (pendingPush) {
+          const nextLatest = pendingPushLatest;
           pendingPush = false;
+          pendingPushLatest = false;
           nextRead = Math.max(Date.now(), lastStart + PUSH_COOLDOWN);
-          timer = setTimeout(showChecks, Math.max(0, nextRead - Date.now()));
+          timer = setTimeout(() => showChecks(nextLatest, false), Math.max(0, nextRead - Date.now()));
         } else {
           nextRead = Date.now() + delay;
-          if (!cancelled && !staleRef.current && !document.hidden) {
-            timer = setTimeout(showChecks, delay);
-          }
+          timer = setTimeout(() => showChecks(nextIsFast, nextIsFast), delay);
         }
       }
     };
 
     const unsubLive = subscribeLive(["ship"], (event) => {
-      if (cancelled || staleRef.current) return;
+      if (cancelled || staleRef.current || prStateRef.current === "MERGED") return;
+      const closedPush = prStateRef.current === "CLOSED";
       if (event.type === "changed" && typeof event.at === "number") {
         pendingEventAt = Math.max(pendingEventAt, event.at);
         staleEventRetries = 0;
@@ -466,21 +658,83 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       }
       if (reading) {
         pendingPush = true;
+        if (closedPush) pendingPushLatest = true;
         return;
       }
+      const cooldown = Math.max(0, lastStart + PUSH_COOLDOWN - Date.now());
       nextRead = Math.min(nextRead, lastStart + PUSH_COOLDOWN);
-      showChecks();
+      if (closedPush && cooldown > 0) {
+        clearTimeout(timer);
+        timer = setTimeout(() => showChecks(true), cooldown);
+      } else {
+        showChecks(closedPush);
+      }
     });
 
-    document.addEventListener("visibilitychange", showChecks);
-    addEventListener("pageshow", showChecks);
-    showChecks();
+    const onReturn = () => {
+      if (document.hidden || cancelled || staleRef.current) return;
+      if (lastReadAt === 0) {
+        if (reading) {
+          pendingPush = true;
+          pendingPushLatest = true;
+        } else {
+          showChecks(false, false);
+        }
+        return;
+      }
+      if (prStateRef.current === "MERGED") return;
+      if (missedWhileHidden) {
+        missedWhileHidden = false;
+        nextRead = 0;
+        const needLatest = prStateRef.current === "CLOSED";
+        if (reading) {
+          pendingPush = true;
+          if (needLatest) pendingPushLatest = true;
+        } else {
+          showChecks(needLatest, false);
+        }
+      } else if (Date.now() - lastReadAt >= ON_RETURN) {
+        if (reading) {
+          pendingPush = true;
+          pendingPushLatest = true;
+        } else {
+          showChecks(true, false);
+        }
+      } else if (prStateRef.current === "OPEN") {
+        showChecks(false, false);
+      }
+    };
+
+    pollCtrlRef.current = {
+      fast: (afterMs) => {
+        if (cancelled || staleRef.current || prStateRef.current !== "OPEN") return;
+        fastConfirmedOpen = false;
+        fastPollsRef.current = FAST_POLL_LIMIT;
+        clearTimeout(timer);
+        nextRead = Date.now() + afterMs;
+        if (!document.hidden && !reading) {
+          timer = setTimeout(() => showChecks(true, true), afterMs);
+        }
+      },
+      stop: () => {
+        fastPollsRef.current = 0;
+        pendingMergeRef.current = null;
+        clearTimeout(timer);
+      },
+    };
+
+    document.addEventListener("visibilitychange", onReturn);
+    addEventListener("pageshow", onReturn);
+    addEventListener("focus", onReturn);
+    showChecks(false);
     return () => {
       cancelled = true;
       unsubLive();
       clearTimeout(timer);
-      document.removeEventListener("visibilitychange", showChecks);
-      removeEventListener("pageshow", showChecks);
+      pollCtrlRef.current = { fast: null, stop: null };
+      document.removeEventListener("visibilitychange", onReturn);
+      removeEventListener("pageshow", onReturn);
+      removeEventListener("focus", onReturn);
     };
   }, [data?.name, data?.pull, markOutdated, requestMerge]);
 
@@ -817,17 +1071,35 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   };
 
   const executeMerge = async (action) => {
-    if (staleRef.current || submittedRef.current || action !== mergeAction(plan)) return;
+    if (staleRef.current || submittedRef.current || prStateRef.current !== "OPEN" || isDraftRef.current || action !== mergeAction(plan)) return;
     submittedRef.current = true;
+    mergeInFlightRef.current = true;
+    mergeUnconfirmedRef.current = false;
     setMergeMode("submitted");
     setMergeMessage({ text: "Sending request to GitHub…", error: false });
     try {
       const result = await requestMerge(action, plan.revision);
-      if (!mountedRef.current) return;
+      const mergedNow = result.status === "merged" || result.message === "Merged.";
+      if (mergedNow && prStateRef.current !== "MERGED") onPullClosedRef.current?.();
+      if (!mountedRef.current || prStateRef.current === "MERGED") return;
+      if (!mergedNow && prStateRef.current !== "OPEN") return;
       setMergeMessage({ text: result.message, error: false });
+      if (mergedNow) {
+        prStateRef.current = "MERGED";
+        setPrState("MERGED");
+        pollCtrlRef.current.stop?.();
+      } else if (result.status === "pending" || result.status === "enqueued") {
+        pendingMergeRef.current = result.status;
+        pollCtrlRef.current.fast?.(5_000);
+      } else if (result.status === "auto") {
+        setPlan((prev) => (prev ? { ...prev, automatic: true } : prev));
+      }
     } catch (error) {
-      if (!mountedRef.current) return;
+      mergeUnconfirmedRef.current = true;
+      if (!mountedRef.current || prStateRef.current !== "OPEN") return;
       setMergeMessage({ text: `Result unconfirmed. ${error.message} Reload to check.`, error: true });
+    } finally {
+      mergeInFlightRef.current = false;
     }
   };
 
@@ -896,6 +1168,22 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
           <section class="pr-card">
             <h1>{data.pull.title}</h1>
             <div class="links">
+              {prState === "MERGED" && (
+                <span class="pr-state merged">
+                  <IconGitMerge size={13} />
+                  <span>Merged</span>
+                </span>
+              )}
+              {prState === "CLOSED" && (
+                <span class="pr-state closed">
+                  <span>Closed</span>
+                </span>
+              )}
+              {prState === "OPEN" && isDraft && (
+                <span class="pr-state draft">
+                  <span>Draft</span>
+                </span>
+              )}
               <span class="diff-stat pr-stat">
                 <span class="stat-add">+{num(data.pull.additions)}</span>{" "}
                 <span class="stat-del">−{num(data.pull.deletions)}</span>
@@ -922,6 +1210,8 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
               number={number}
               plan={plan}
               stale={stale}
+              prState={prState}
+              isDraft={isDraft}
               mergeMode={mergeMode}
               mergeMessage={mergeMessage}
               scope={scope}
@@ -1017,6 +1307,8 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
                 number={number}
                 plan={plan}
                 stale={stale}
+                prState={prState}
+                isDraft={isDraft}
                 mergeMode={mergeMode}
                 mergeMessage={mergeMessage}
                 scope={scope}

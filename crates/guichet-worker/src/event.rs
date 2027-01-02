@@ -361,6 +361,24 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
             },
         ))
     });
+    let closed = event.as_ref().ok().and_then(|event| {
+        if name != "pull_request" {
+            return None;
+        }
+        let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
+        let pull = event.pull_request.as_ref()?;
+        let gone = match event.action.as_deref()? {
+            "closed" => pull.state.as_deref() == Some("closed"),
+            "converted_to_draft" => pull.draft == Some(true),
+            _ => false,
+        };
+        gone.then_some((
+            pull.user.as_ref().map(|u| u.login.clone()),
+            repo.full_name.clone(),
+            pull.number,
+            pull.updated_at?,
+        ))
+    });
     let summary = if name == "pull_request" {
         event.as_ref().ok().and_then(|event| {
             let repo = event.repository.as_ref().filter(|repo| !repo.private)?;
@@ -459,6 +477,11 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
     }
     if let Some((author, pull)) = opened {
         store.pull_opened(&author, &pull, now).await?;
+    }
+    if let Some((author, repo, number, updated_at)) = closed {
+        store
+            .pull_closed(author.as_deref(), &repo, number, updated_at, now)
+            .await?;
     }
     if let Some((id, entry)) = summary {
         store.activity_pull(id, &entry).await?;
@@ -619,6 +642,65 @@ mod tests {
             );
             ready(store.searched(&[], false, now + minute * 5, now + minute * 10)).unwrap();
             assert!(ship().rest.is_empty());
+        }
+    }
+
+    #[test]
+    fn ship_drops_closed_and_draft_pulls_on_event() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let minute = jiff::SignedDuration::from_mins(1);
+        for (action, state, draft) in [
+            ("closed", "closed", false),
+            ("converted_to_draft", "open", true),
+        ] {
+            let store = Store::in_memory().unwrap();
+            ready(store.save_me("alex", now)).unwrap();
+            let opened = json!({"action":"opened",
+                "repository":{"id":1,"full_name":"Example/Widget","private":false},
+                "pull_request":{"number":7,"title":"Example","updated_at":now,
+                    "user":{"login":"Alex"},"state":"open","draft":false}});
+            let send = |event: &Value, at: Timestamp| {
+                ready(take(&store, "pull_request", &event.to_string(), at)).unwrap()
+            };
+            let ship = |at: Timestamp| ready(store.pulls(minute * 240, at)).unwrap();
+            send(&opened, now);
+            assert_eq!(ship(now).rest.len(), 1);
+
+            let close = json!({"action":action,
+                "repository":{"id":1,"full_name":"Example/Widget","private":false},
+                "pull_request":{"number":7,"title":"Example","updated_at":now + minute,
+                    "user":{"login":"Alex"},"state":state,"draft":draft}});
+            // Private repo or mismatched state/draft does not drop it.
+            for (path, value) in [
+                ("/repository/private", json!(true)),
+                ("/pull_request/updated_at", json!(now - minute)),
+            ] {
+                let mut other = close.clone();
+                *other.pointer_mut(path).unwrap() = value;
+                send(&other, now + minute);
+                assert_eq!(ship(now + minute).rest.len(), 1, "{action} {path}");
+            }
+            send(&close, now + minute);
+            assert!(ship(now + minute).rest.is_empty(), "{action}");
+
+            // A lagging search returning the pre-close entry does not put it back.
+            let stale = guichet_store::Found {
+                repo: "Example/Widget".into(),
+                number: 7,
+                title: "Example".into(),
+                created_at: None,
+                updated_at: now,
+            };
+            ready(store.searched(&[stale], false, now + minute * 2, now + minute * 7)).unwrap();
+            assert!(ship(now + minute * 2).rest.is_empty(), "{action}");
+
+            // Reopening / marking ready with a newer timestamp brings it right back.
+            let reopen = json!({"action": if action == "closed" { "reopened" } else { "ready_for_review" },
+                "repository":{"id":1,"full_name":"Example/Widget","private":false},
+                "pull_request":{"number":7,"title":"Example","updated_at":now + minute * 3,
+                    "user":{"login":"Alex"},"state":"open","draft":false}});
+            send(&reopen, now + minute * 3);
+            assert_eq!(ship(now + minute * 3).rest.len(), 1, "{action}");
         }
     }
 

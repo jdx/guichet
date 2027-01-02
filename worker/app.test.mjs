@@ -294,7 +294,9 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   }
   assert.deepEqual(asked(), ["POST /graphql Bearer app-token-4"]);
   const counts = await fetch(url + "/ship-status", { method: "POST", headers: { origin: url }, body: JSON.stringify("example/widget#7") });
-  assert.partialDeepStrictEqual(await counts.json(), { head: "abcdef0123456789", total: 2, failed: 0, running: 1, open: 1 });
+  assert.partialDeepStrictEqual(await counts.json(), { state: "OPEN", draft: false, head: "abcdef0123456789", total: 2, failed: 0, running: 1, open: 1 });
+  const latestCounts = await fetch(url + "/ship-status", { method: "POST", headers: { origin: url }, body: JSON.stringify({ pull: "example/widget#7", latest: true }) });
+  assert.partialDeepStrictEqual(await latestCounts.json(), { state: "OPEN", draft: false, head: "abcdef0123456789", total: 2, failed: 0, running: 1, open: 1 });
   const brief = await guichet("--brief");
   assert.doesNotMatch(brief.stdout, /A bug/);
   assert.deepEqual(JSON.parse((await guichet("--json")).stdout).threads[0].posts[0].body, "A bug.");

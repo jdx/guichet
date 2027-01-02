@@ -135,6 +135,14 @@ pub async fn answer(app: &impl GitHub, request: Request) -> Result<Page> {
 struct Pull {
     node_id: String,
     title: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    merged: Option<bool>,
+    #[serde(default)]
+    draft: Option<bool>,
+    #[serde(default)]
+    updated_at: Option<Timestamp>,
     head: Commit,
     base: Base,
     changed_files: u32,
@@ -146,6 +154,7 @@ struct Pull {
 pub struct Detail {
     pull: Pull,
     saved: Option<guichet_store::SavedReport>,
+    read_at: Timestamp,
 }
 
 async fn current(app: &impl GitHub, link: &Link) -> Result<Pull> {
@@ -165,10 +174,32 @@ pub async fn revision(app: &impl GitHub, name: &str) -> Result<serde_json::Value
     Ok(serde_json::json!({ "head": pull.head.sha, "base": pull.base.sha }))
 }
 
-pub async fn detail(app: &impl GitHub, store: &Store, name: &str) -> Result<Detail> {
-    let pull = current(app, &pull_link(name)?).await?;
+pub async fn detail(
+    app: &impl GitHub,
+    store: &Store,
+    name: &str,
+    clock: impl Fn() -> Timestamp,
+) -> Result<Detail> {
+    let link = pull_link(name)?;
+    let before = store.pull_snapshot(&link.repo, link.number).await?;
+    let pull = current(app, &link).await?;
+    let now = clock();
+    if pull.merged == Some(true) {
+        store
+            .pulls_merged(&link.repo, &[link.number], true, now)
+            .await?;
+    } else if pull.state.as_deref().is_some_and(|s| s != "open") || pull.draft == Some(true) {
+        let updated = pull.updated_at.unwrap_or(now);
+        store
+            .pull_closed_confirmed(&link.repo, link.number, updated, before, now)
+            .await?;
+    }
     let saved = store.change(&pull.node_id).await?;
-    Ok(Detail { pull, saved })
+    Ok(Detail {
+        pull,
+        saved,
+        read_at: now,
+    })
 }
 
 pub async fn submit(

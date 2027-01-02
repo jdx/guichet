@@ -85,6 +85,7 @@ export async function shipData(repo, number, read) {
   const { pull, saved } = detail;
   const head = pull.head.sha;
   const base = pull.base.sha;
+  const state = pull.merged ? "MERGED" : pull.state ? String(pull.state).toUpperCase() : "OPEN";
   return {
     status: 200,
     data: {
@@ -97,6 +98,9 @@ export async function shipData(repo, number, read) {
       pull: {
         node_id: pull.node_id,
         title: pull.title,
+        state,
+        draft: Boolean(pull.draft),
+        read_at: detail.read_at ?? pull.updated_at ?? null,
         head,
         base,
         changed_files: pull.changed_files,
