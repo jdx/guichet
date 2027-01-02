@@ -1421,6 +1421,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
           const clock = Date.now;
           const touched = clock();
           Date.now = () => touched;
+          // The page waits four seconds at a time while the touch lasts.
+          const wait = window.setTimeout;
+          window.looks = 0;
+          window.setTimeout = (run, ms) => wait(() => {
+            run();
+            if (ms === 4000) window.looks++;
+          }, ms);
           window.releaseTouch = () => { Date.now = clock; };
           dispatchEvent(new Event("pointerdown"));
         }
@@ -1431,8 +1438,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.down = true;
     await until(`!!window.releaseTouch && !(${visible("state")})`);
     assert.equal(await run(`!!document.getElementById("old")`), false, "nothing moves under their finger");
-    // The page looks again every four of its seconds while the touch lasts.
-    await sleep(300);
+    await until("window.looks >= 3");
     assert.equal(await run(`!!document.getElementById("old")`), false, "nor later, until the touch ends");
     await run("window.releaseTouch()");
     await until(`!!document.getElementById("old")`);
