@@ -39,7 +39,7 @@ For example, send this object after substituting the expiry.
 const request = {
   id: "widget-42", mode: "native", title: "Publish widget 4.2",
   summary: "Publish the reviewed package to the public registry.",
-  target: "example/widget@481bbd23dd5346cbe791fdd0e5f07c863c7a68d2",
+  target: "registry.example.org/example/widget@481bbd23dd5346cbe791fdd0e5f07c863c7a68d2",
   risk: "high", expires: Math.floor(Date.now() / 1000) + 3600,
   url: "https://release.example.org/widget/42"
 };
