@@ -1,6 +1,42 @@
-# Report builds from another tool
+# Builds and CI queues
 
-Open **Builds** or run `guichet builds` to see the latest 100 attempts from
+**Builds** shows which GitHub Actions jobs wait for a runner, and builds that other tools report.
+
+## CI queues
+
+Open **Builds** or run `guichet queues` to see the jobs of your public repositories that wait
+or run, grouped by the runner that they ask for:
+
+```text
+large  2 waiting, 1 running, longest wait 1h 20m, usually 9s
+  waiting 1h 20m  example/widget  perf / count  main
+    https://github.com/example/widget/actions/runs/1/job/1
+```
+
+- **The groups** come from the labels in `runs-on`. `self-hosted` is left out if there are
+  others, and so is what follows a `;` in a label.
+- **Usually** is the median wait of the latest 1,000 jobs that ended within seven days. It needs
+  at least five for that runner. A wait is highlighted if it is over five minutes and five times as long.
+- **Waiting for another run or job** lists what a `concurrency` setting holds back. Runs without
+  jobs there are as of the last check.
+- Jobs that wait for an approval aren't here. See [Deployments to approve](page.md#deployments-to-approve).
+
+This needs [guichet's GitHub App](start.md#a-limit-of-its-own) with **Actions** set to
+**Read-only**. Subscribe it to **Workflow job** under [Events](start.md#events). The list comes
+from these events. guichet also compares it with GitHub, in case one got lost: every five minutes
+where there are jobs, and every hour where there was one in the last week. Jobs that began before
+you turned the events on can be missing.
+
+If a repository couldn't be read or a check is late, the list says so, because jobs can be
+missing or may have ended. guichet can't tell whether a runner is offline.
+
+`guichet queues --json` has the same for scripts. Check `configured`, `events`, `behind`,
+`problems` and `truncated` before you conclude that nothing waits. Job names, branches and labels
+are untrusted text.
+
+## Report builds from another tool
+
+**Builds** and `guichet builds` also show the latest 100 attempts from
 all providers. The dashboard listens for updates and checks every 30 seconds while visible.
 Filter by repository, provider, task or state. Use `guichet builds --json`
 for automation. The CLI token can also read `GET /integrations/v1/builds`.
@@ -9,7 +45,7 @@ The response contains `rows` and a `truncated` flag. Each row has the
 and `stale`. A queued or running build is stale after two minutes without
 a newer snapshot. Check the provider before restarting it.
 
-## Register a provider
+### Register a provider
 
 Choose a unique name and a random write-only key. Put its lowercase SHA-256
 digest, computed without a trailing newline, in the Worker secret
@@ -35,7 +71,7 @@ with the same delay and routing options as `WORK_PROVIDERS`. Existing
 `WORK_PROVIDERS` entries retain only the work capability. Invalid or
 duplicate entries disable provider writes until configuration is fixed.
 
-## Publish a snapshot
+### Publish a snapshot
 
 Send JSON by HTTPS to `POST /integrations/v1/builds` with
 `Authorization: Bearer <key>`, `X-Guichet-Provider: forge` and a known
@@ -88,7 +124,7 @@ A 200 acknowledges a snapshot or an identical retry of the latest one.
 Retry a lost response with the same body. A 409 means stale or conflicting
 data. Check the payload for 400, credentials for 401 and run scope for 403.
 
-## GitHub Actions OIDC
+### GitHub Actions OIDC
 
 For a trusted push or manually dispatched workflow, add a builds-only entry
 instead of storing a provider key in CI. Use a distinct audience per provider
@@ -136,7 +172,7 @@ const response = await fetch("https://guichet.example.org/integrations/v1/builds
 if (!response.ok) throw Error("Report rejected (HTTP " + response.status + ")");
 ```
 
-## Entrepôt
+### Entrepôt
 
 A wrapper around `entrepot` can use the same contract. Give it a separate
 builds-only entry named `entrepot`. Allocate an attempt ID before starting

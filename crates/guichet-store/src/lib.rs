@@ -14,6 +14,7 @@ mod items;
 mod jobs;
 pub mod provider;
 mod pulls;
+pub mod queues;
 mod states;
 mod status;
 pub mod sync;
@@ -54,7 +55,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 48] = [
+const MIGRATIONS: [&str; 49] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -103,6 +104,7 @@ const MIGRATIONS: [&str; 48] = [
     include_str!("recovery.sql"),
     include_str!("failure_done.sql"),
     include_str!("newer_run.sql"),
+    include_str!("queues.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without

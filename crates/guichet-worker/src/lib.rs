@@ -15,6 +15,7 @@ pub mod look;
 mod needs;
 mod over;
 pub mod pulls;
+pub mod queues;
 pub mod topic;
 #[cfg(target_arch = "wasm32")]
 mod wasm;

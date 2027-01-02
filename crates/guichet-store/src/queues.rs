@@ -1,0 +1,602 @@
+//! Which jobs of GitHub Actions run, and which wait for a runner.
+use crate::{Statement, Store, database::sql, parse};
+use jdx_err::Result;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// A repository with jobs is checked this often.
+const WHILE_BUSY: SignedDuration = SignedDuration::from_mins(5);
+const AFTER_FAILURE: SignedDuration = SignedDuration::from_mins(15);
+/// Events usually show when a repository gets jobs.
+const WHILE_IDLE: SignedDuration = SignedDuration::from_hours(1);
+/// How late a check can be before the page says so.
+const LATE: SignedDuration = SignedDuration::from_mins(15);
+const USUAL_LASTS: SignedDuration = SignedDuration::from_mins(30);
+/// Fewer jobs than this don't show what is usual.
+const FEWEST_SAMPLES: usize = 5;
+const MOST_JOBS: usize = 500;
+
+/// What a job waits for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JobState {
+    /// For another job or run to end.
+    Held = 0,
+    /// For a runner.
+    Queued = 1,
+    Running = 2,
+}
+
+impl JobState {
+    /// `None` if it has ended, or waits for something else, such as an approval.
+    pub fn of(status: &str) -> Option<Self> {
+        match status {
+            "pending" | "requested" => Some(Self::Held),
+            "queued" => Some(Self::Queued),
+            "in_progress" => Some(Self::Running),
+            _ => None,
+        }
+    }
+}
+
+/// A job that hasn't ended.
+#[derive(Debug)]
+pub struct LiveJob {
+    pub job: u64,
+    pub run: u64,
+    pub state: JobState,
+    pub created: Timestamp,
+    pub started: Option<Timestamp>,
+    pub details: JobDetails,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobDetails {
+    pub workflow: Option<String>,
+    pub name: String,
+    pub branch: Option<String>,
+    pub labels: Vec<String>,
+}
+
+/// A run that has no jobs yet, because another one has to end first.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeldRun {
+    pub run: u64,
+    pub workflow: Option<String>,
+    pub branch: Option<String>,
+    pub created: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DueQueue {
+    pub repo: String,
+    pub repository: u64,
+}
+
+/// What a check found in one repository.
+#[derive(Debug, Default)]
+pub struct QueueCheck {
+    pub jobs: Vec<LiveJob>,
+    /// The runs of which every job was read.
+    pub read: Vec<u64>,
+    /// `None` if they couldn't be read.
+    pub held: Option<Vec<HeldRun>>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Queues {
+    /// One for each kind of runner. Those where the most jobs wait come first.
+    pub runners: Vec<Runner>,
+    /// What waits for another job or run to end, the oldest first.
+    pub held: Vec<Waits>,
+    /// Where the last check couldn't read everything, and why.
+    pub problems: Vec<Problem>,
+    /// So many repositories weren't checked when they should have been.
+    pub behind: usize,
+    /// Whether GitHub sent an event about a job in the last day.
+    pub events: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Runner {
+    pub runner: String,
+    /// How many seconds a job usually waits.
+    pub usual: Option<i64>,
+    /// The oldest first.
+    pub waiting: Vec<Waits>,
+    pub running: Vec<Waits>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Waits {
+    pub repo: String,
+    pub workflow: Option<String>,
+    /// `None` for a run that has no jobs yet.
+    pub job: Option<String>,
+    pub branch: Option<String>,
+    /// Since when it waits or runs, in seconds.
+    pub since: i64,
+    pub url: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Problem {
+    pub repo: String,
+    pub why: String,
+}
+
+/// What kind of runner these labels ask for.
+pub fn runner(labels: &[String]) -> String {
+    // What comes after a `;` only changes how a hosted runner is set up.
+    let mut names: Vec<_> = labels
+        .iter()
+        .map(|label| label.split(';').next().unwrap_or_default().trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.len() > 1 {
+        names.retain(|name| !name.eq_ignore_ascii_case("self-hosted"));
+    }
+    names.sort_unstable();
+    names.dedup();
+    if names.is_empty() {
+        return "no label".into();
+    }
+    names.join(", ")
+}
+
+/// The median for each kind of runner.
+fn usual(jobs: &Value) -> BTreeMap<String, i64> {
+    let mut waits = BTreeMap::<String, Vec<i64>>::new();
+    for job in jobs.as_array().into_iter().flatten() {
+        let Some(wait) = job["queue"].as_i64() else {
+            continue;
+        };
+        let labels: Vec<String> =
+            serde_json::from_value(job["profile"].clone()).unwrap_or_default();
+        waits.entry(runner(&labels)).or_default().push(wait);
+    }
+    waits.retain(|_, waits| waits.len() >= FEWEST_SAMPLES);
+    let medians = waits.into_iter().map(|(name, mut waits)| {
+        waits.sort_unstable();
+        (name, waits[(waits.len() - 1) / 2])
+    });
+    medians.collect()
+}
+
+impl Store {
+    pub(crate) fn leaves_queue(repository: u64, job: u64) -> Statement {
+        sql!(
+            "DELETE FROM queued_jobs WHERE repository=?1 AND job=?2",
+            repository,
+            job
+        )
+    }
+
+    /// It is checked from now on.
+    pub(crate) fn has_jobs(repository: u64, now: Timestamp) -> Statement {
+        sql!(
+            "INSERT INTO queue_checks(repository,added) VALUES(?1,?2) ON CONFLICT DO NOTHING",
+            repository,
+            now.as_second()
+        )
+    }
+
+    /// Events can arrive in any order, so a job never goes back, and one that has ended stays away.
+    fn joins_queue(repository: u64, jobs: &[LiveJob], seen: Timestamp) -> Result<Statement> {
+        let jobs = jobs
+            .iter()
+            .map(|job| {
+                Ok(json!({
+                    "job": job.job, "run": job.run, "state": job.state as u8,
+                    "created": job.created.as_second(),
+                    "started": job.started.map(Timestamp::as_second),
+                    "details": serde_json::to_string(&job.details)?,
+                }))
+            })
+            .collect::<Result<Value>>()?;
+        Ok(sql!(
+            "INSERT INTO queued_jobs(repository,job,run,state,created,started,seen,details)
+             SELECT ?1,e.value->>'job',e.value->>'run',e.value->>'state',e.value->>'created',
+               e.value->>'started',?3,e.value->>'details' FROM json_each(?2) e
+             WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=e.value->>'job')
+             ON CONFLICT(repository,job) DO UPDATE SET state=max(state,excluded.state),
+               started=coalesce(started,excluded.started),seen=max(seen,excluded.seen)",
+            repository,
+            jobs.to_string(),
+            seen.as_millisecond()
+        ))
+    }
+
+    /// An event about a job that hasn't ended.
+    pub async fn queue_job(&self, repository: u64, job: LiveJob, now: Timestamp) -> Result<()> {
+        let statement = Self::joins_queue(repository, &[job], now)?;
+        self.db
+            .batch(&[statement, Self::has_jobs(repository, now)])
+            .await?;
+        Ok(())
+    }
+
+    /// It ended, or waits for something other than a runner.
+    pub async fn unqueue_job(&self, repository: u64, job: u64) -> Result<()> {
+        self.db
+            .batch(&[Self::leaves_queue(repository, job)])
+            .await?;
+        Ok(())
+    }
+
+    /// Those with jobs come first. They are checked too seldom to hold up the others.
+    pub async fn due_queues(&self, now: Timestamp) -> Result<Vec<DueQueue>> {
+        let ago = |time: SignedDuration| (now - time).as_second();
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "SELECT repo,repository FROM (
+                   SELECT f.repo,f.github_id AS repository,c.attempted,c.error,
+                     c.held<>'[]' OR c.repository IN (SELECT repository FROM queued_jobs) AS busy
+                   FROM queue_checks c JOIN feed_repositories f ON f.github_id=c.repository)
+                 WHERE attempted IS NULL OR attempted<=CASE
+                   WHEN error IS NOT NULL THEN ?2 WHEN busy THEN ?1 ELSE ?3 END
+                 ORDER BY busy DESC,attempted,repo LIMIT 20",
+                ago(WHILE_BUSY),
+                ago(AFTER_FAILURE),
+                ago(WHILE_IDLE)
+            )])
+            .await?
+            .remove(0);
+        rows.iter().map(parse).collect()
+    }
+
+    /// The runs that had jobs there, the ones that nothing showed for the longest time first.
+    pub async fn queued_runs(&self, repository: u64) -> Result<Vec<u64>> {
+        #[derive(Deserialize)]
+        struct Run {
+            run: u64,
+        }
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "SELECT run FROM queued_jobs WHERE repository=?1 GROUP BY run ORDER BY min(seen)",
+                repository
+            )])
+            .await?
+            .remove(0);
+        rows.iter().map(|row| Ok(parse::<Run>(row)?.run)).collect()
+    }
+
+    /// `started` is when the check began. What an event showed since then stays.
+    pub async fn checked_queue(
+        &self,
+        repository: u64,
+        found: &QueueCheck,
+        started: Timestamp,
+    ) -> Result<()> {
+        let listed: Vec<_> = found.jobs.iter().map(|job| job.job).collect();
+        self.db
+            .batch(&[
+                Self::joins_queue(repository, &found.jobs, started)?,
+                sql!(
+                    "DELETE FROM queued_jobs WHERE repository=?1 AND seen<?4
+                     AND run IN (SELECT value FROM json_each(?2))
+                     AND job NOT IN (SELECT value FROM json_each(?3))",
+                    repository,
+                    serde_json::to_string(&found.read)?,
+                    serde_json::to_string(&listed)?,
+                    started.as_millisecond()
+                ),
+                sql!(
+                    "INSERT INTO queue_checks(repository,added,attempted,checked,error,held)
+                     VALUES(?1,?2,?2,iif(?3 IS NULL,?2,NULL),?3,coalesce(?4,'[]'))
+                     ON CONFLICT(repository) DO UPDATE SET attempted=excluded.attempted,
+                       checked=coalesce(excluded.checked,checked),error=excluded.error,
+                       held=coalesce(?4,held)",
+                    repository,
+                    started.as_second(),
+                    found.error,
+                    found.held.as_ref().map(serde_json::to_string).transpose()?
+                ),
+            ])
+            .await?;
+        Ok(())
+    }
+
+    /// Work out again how long jobs usually wait, if that is due.
+    pub async fn refresh_usual_waits(&self, now: Timestamp) -> Result<()> {
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "SELECT 1 FROM queue_usual WHERE made>?1",
+                (now - USUAL_LASTS).as_second()
+            )])
+            .await?;
+        if !rows[0].is_empty() {
+            return Ok(());
+        }
+        let waits = usual(&self.jobs(now).await?["jobs"]);
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO queue_usual VALUES(1,?1,?2)
+                 ON CONFLICT(singleton) DO UPDATE SET made=excluded.made,waits=excluded.waits",
+                now.as_second(),
+                serde_json::to_string(&waits)?
+            )])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn queues(&self, now: Timestamp) -> Result<Queues> {
+        #[derive(Deserialize)]
+        struct Job {
+            repo: String,
+            job: u64,
+            run: u64,
+            state: u8,
+            created: i64,
+            started: Option<i64>,
+            details: String,
+        }
+        #[derive(Deserialize)]
+        struct Check {
+            repo: String,
+            error: Option<String>,
+            held: String,
+            late: usize,
+        }
+        #[derive(Deserialize)]
+        struct Usual {
+            waits: String,
+        }
+        let results = self
+            .db
+            .batch(&[
+                sql!(
+                    "SELECT f.repo,q.job,q.run,q.state,q.created,q.started,q.details
+                     FROM queued_jobs q JOIN feed_repositories f ON f.github_id=q.repository
+                     ORDER BY q.state,q.created,q.job LIMIT ?1",
+                    MOST_JOBS + 1
+                ),
+                // An old failure can leave jobs in the list that have ended.
+                sql!(
+                    "SELECT f.repo,c.error,c.held,coalesce(c.checked,c.added)<iif(c.held<>'[]'
+                       OR c.repository IN (SELECT repository FROM queued_jobs),?1,?2) AS late
+                     FROM queue_checks c JOIN feed_repositories f ON f.github_id=c.repository
+                     ORDER BY f.repo",
+                    (now - WHILE_BUSY - LATE).as_second(),
+                    (now - WHILE_IDLE - LATE).as_second()
+                ),
+                sql!("SELECT waits FROM queue_usual"),
+                sql!(
+                    "SELECT 1 FROM events WHERE name='workflow_job' AND hour>?1 LIMIT 1",
+                    crate::events::hour(now - SignedDuration::from_hours(24))
+                ),
+            ])
+            .await?;
+        let usual: BTreeMap<String, i64> = match results[2].first() {
+            Some(row) => serde_json::from_str(&parse::<Usual>(row)?.waits)?,
+            None => BTreeMap::new(),
+        };
+        let mut found = Queues {
+            truncated: results[0].len() > MOST_JOBS,
+            events: !results[3].is_empty(),
+            ..Queues::default()
+        };
+        let mut runners = BTreeMap::<String, Runner>::new();
+        let mut with_jobs = Vec::new();
+        for row in results[0].iter().take(MOST_JOBS) {
+            let job: Job = parse(row)?;
+            let details: JobDetails = serde_json::from_str(&job.details)?;
+            let name = runner(&details.labels);
+            let waits = Waits {
+                url: format!(
+                    "https://github.com/{}/actions/runs/{}/job/{}",
+                    job.repo, job.run, job.job
+                ),
+                repo: job.repo,
+                workflow: details.workflow,
+                job: Some(details.name),
+                branch: details.branch,
+                since: job.started.unwrap_or(job.created),
+            };
+            with_jobs.push(job.run);
+            if job.state == JobState::Held as u8 {
+                found.held.push(waits);
+                continue;
+            }
+            let at = runners.entry(name.clone()).or_insert_with(|| Runner {
+                usual: usual.get(&name).copied(),
+                runner: name,
+                waiting: Vec::new(),
+                running: Vec::new(),
+            });
+            if job.state == JobState::Running as u8 {
+                at.running.push(waits);
+            } else {
+                at.waiting.push(waits);
+            }
+        }
+        for row in &results[1] {
+            let check: Check = parse(row)?;
+            let held: Vec<HeldRun> = serde_json::from_str(&check.held)?;
+            // It may have begun since the check.
+            let held = held.into_iter().filter(|run| !with_jobs.contains(&run.run));
+            found.held.extend(held.map(|run| Waits {
+                url: format!("https://github.com/{}/actions/runs/{}", check.repo, run.run),
+                repo: check.repo.clone(),
+                workflow: run.workflow,
+                job: None,
+                branch: run.branch,
+                since: run.created,
+            }));
+            match check.error {
+                Some(why) => found.problems.push(Problem {
+                    repo: check.repo,
+                    why,
+                }),
+                None => found.behind += check.late,
+            }
+        }
+        found.held.sort_by_key(|waits| waits.since);
+        found.runners = runners.into_values().collect();
+        for runner in &mut found.runners {
+            runner.running.sort_by_key(|waits| waits.since);
+        }
+        found
+            .runners
+            .sort_by_key(|runner| std::cmp::Reverse((runner.waiting.len(), runner.running.len())));
+        Ok(found)
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::ready;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + second).unwrap()
+    }
+
+    fn job(job: u64, run: u64, state: JobState) -> LiveJob {
+        LiveJob {
+            job,
+            run,
+            state,
+            created: at(0),
+            started: (state == JobState::Running).then(|| at(5)),
+            details: JobDetails {
+                name: format!("job {job}"),
+                labels: vec!["self-hosted".into(), "large".into()],
+                ..JobDetails::default()
+            },
+        }
+    }
+
+    fn store() -> Store {
+        let store = Store::in_memory().unwrap();
+        ready(store.catalog(
+            &[("example/widget".into(), 1), ("example/quiet".into(), 2)],
+            at(0),
+        ))
+        .unwrap();
+        ready(store.db.batch(&[Store::has_jobs(1, at(0))])).unwrap();
+        store
+    }
+
+    /// How many wait and run.
+    fn counts(store: &Store) -> (usize, usize) {
+        let found = ready(store.queues(at(10))).unwrap();
+        let sum = |count: fn(&Runner) -> usize| found.runners.iter().map(count).sum();
+        (sum(|r| r.waiting.len()), sum(|r| r.running.len()))
+    }
+
+    #[test]
+    fn labels_that_ask_for_the_same_runner_share_a_queue() {
+        let name =
+            |labels: &[&str]| runner(&labels.iter().map(|&label| label.into()).collect::<Vec<_>>());
+        assert_eq!(name(&["self-hosted", "large"]), "large");
+        assert_eq!(name(&["self-hosted"]), "self-hosted");
+        assert_eq!(name(&["hosted-linux;cache=a"]), name(&["hosted-linux"]));
+        assert_eq!(name(&["macOS", "ARM64"]), "ARM64, macOS");
+        assert_eq!(name(&[]), "no label");
+    }
+
+    #[test]
+    fn late_events_never_bring_a_job_back() {
+        let store = store();
+        let queue = |state| ready(store.queue_job(1, job(7, 3, state), at(6))).unwrap();
+        queue(JobState::Running);
+        queue(JobState::Queued);
+        assert_eq!(counts(&store), (0, 1));
+        ready(store.sample_job(1, 7, at(8), &json!({}))).unwrap();
+        assert_eq!(counts(&store), (0, 0));
+        queue(JobState::Queued);
+        assert_eq!(counts(&store), (0, 0));
+    }
+
+    #[test]
+    fn a_check_corrects_only_what_it_read_and_keeps_newer_events() {
+        let store = store();
+        let queue = |id, run, second| {
+            ready(store.queue_job(1, job(id, run, JobState::Queued), at(second))).unwrap();
+        };
+        queue(1, 3, 1); // ended, without an event
+        queue(2, 4, 1); // its run couldn't be read
+        queue(3, 3, 9); // after the check began
+        let found = QueueCheck {
+            jobs: vec![job(4, 3, JobState::Running)],
+            read: vec![3],
+            held: Some(vec![]),
+            error: None,
+        };
+        ready(store.checked_queue(1, &found, at(5))).unwrap();
+        assert_eq!(counts(&store), (2, 1));
+        assert_eq!(ready(store.queued_runs(1)).unwrap(), [4, 3]);
+    }
+
+    #[test]
+    fn what_was_not_checked_is_never_silent() {
+        let store = store();
+        // A new one has an hour, and one without jobs costs no requests.
+        assert_eq!(ready(store.queues(at(4499))).unwrap().behind, 0);
+        assert_eq!(ready(store.queues(at(4501))).unwrap().behind, 1);
+        assert_eq!(ready(store.due_queues(at(0))).unwrap().len(), 1);
+        let held = HeldRun {
+            run: 9,
+            workflow: Some("deploy".into()),
+            branch: None,
+            created: 1,
+        };
+        let mut found = QueueCheck {
+            held: Some(vec![held]),
+            ..QueueCheck::default()
+        };
+        ready(store.checked_queue(1, &found, at(0))).unwrap();
+        assert!(ready(store.due_queues(at(60))).unwrap().is_empty());
+        assert_eq!(ready(store.due_queues(at(300))).unwrap().len(), 1);
+        assert_eq!(ready(store.queues(at(60))).unwrap().behind, 0);
+        assert_eq!(ready(store.queues(at(1260))).unwrap().behind, 1);
+
+        // A failed check keeps what was known, and says why it may be old.
+        found.held = None;
+        found.error = Some("GitHub answered 500".into());
+        ready(store.checked_queue(1, &found, at(300))).unwrap();
+        let queues = ready(store.queues(at(301))).unwrap();
+        assert_eq!((queues.held.len(), queues.problems.len()), (1, 1));
+        // The run has a job now, so it isn't held anymore.
+        ready(store.queue_job(1, job(7, 9, JobState::Queued), at(302))).unwrap();
+        assert!(ready(store.queues(at(303))).unwrap().held.is_empty());
+    }
+
+    #[test]
+    fn a_repository_without_jobs_for_a_week_is_not_checked_anymore() {
+        let store = store();
+        let day = 86400;
+        ready(store.sample_job(1, 7, at(0), &json!({}))).unwrap();
+        ready(store.forget_events(at(6 * day))).unwrap();
+        assert_eq!(ready(store.due_queues(at(6 * day))).unwrap().len(), 1);
+        ready(store.forget_events(at(8 * day))).unwrap();
+        assert!(ready(store.due_queues(at(8 * day))).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_usual_needs_enough_jobs() {
+        let store = store();
+        for id in 0..5 {
+            let sample = json!({"profile": ["large", "self-hosted"], "queue": id * 10});
+            ready(store.sample_job(1, id, at(0), &sample)).unwrap();
+        }
+        let sample = json!({"profile": ["small"], "queue": 1});
+        ready(store.sample_job(1, 9, at(0), &sample)).unwrap();
+        ready(store.refresh_usual_waits(at(1))).unwrap();
+        for (id, label) in [(11, "large"), (12, "small")] {
+            let mut job = job(id, 3, JobState::Queued);
+            job.details.labels = vec![label.into()];
+            ready(store.queue_job(1, job, at(2))).unwrap();
+        }
+        let runners = ready(store.queues(at(3))).unwrap().runners;
+        let usual: Vec<_> = runners.iter().map(|r| (&*r.runner, r.usual)).collect();
+        assert_eq!(usual, [("large", Some(20)), ("small", None)]);
+    }
+}

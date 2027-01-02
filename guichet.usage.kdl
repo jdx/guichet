@@ -154,6 +154,10 @@ It shows a resolved thread too if someone else wrote in it after your last answe
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <LINK> help="A link to it, or `owner/repository#7`"
 }
+cmd queues help="Show which GitHub Actions jobs wait for a runner, and which run" {
+    flag --json help="Output everything as JSON"
+    flag "-h --help" help="Print help" action=help builtin=#true
+}
 cmd read help="Show an issue or a discussion in full: the opening post, and all comments and replies" {
     long_help #"""
 Show an issue or a discussion in full: the opening post, and all comments and replies

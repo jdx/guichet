@@ -261,7 +261,7 @@ pub fn builds(answer: Value) -> Result<String> {
     Ok(visible_lines(&out))
 }
 
-fn visible_lines(out: &str) -> String {
+pub(crate) fn visible_lines(out: &str) -> String {
     out.chars()
         .map(|c| {
             if c != '\n' && is_hidden(c) {

@@ -4,7 +4,7 @@
 use crate::budget::Lookups;
 use crate::deploys::{Asked, Site};
 use crate::pulls::Settings;
-use crate::{approval, catch, copy, deploys, event, look, pulls, topic, work};
+use crate::{approval, catch, copy, deploys, event, look, pulls, queues, topic, work};
 use guichet_core::{DoneRequest, IgnoreRequest, Outcome, ParkRequest, Parked, PullAnswer, RunLink};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
@@ -277,10 +277,14 @@ pub async fn check(host: Host, settings: String) -> Result<bool, JsError> {
         let workflows = event::workflows::refresh(&github, &store, clock).await;
         let looked = look::run(&github, &store, settings.machines, clock).await;
         // One thing that can't be read must not hold up everything else.
-        pulls::run(&github, &store, &settings, clock).await?;
+        let pulled = pulls::run(&github, &store, &settings, clock).await;
+        // Nobody misses anything while this is late, so it gets what the others leave.
+        let queued = queues::refresh(&github, &store, clock).await;
+        pulled?;
         looked?;
         deployed?;
         workflows?;
+        queued?;
         Ok(went_well)
     };
     run.await.map_err(thrown)
@@ -628,6 +632,12 @@ pub async fn api(
             "/signals" => json(&store.signals(clock()).await?),
             "/owners" => json(&store.owners(clock()).await?),
             "/activity" => json(&store.activity(&request(&body)?, clock()).await?),
+            "/queues" => {
+                let found = store.queues(clock()).await?;
+                let mut found = serde_json::to_value(found)?;
+                found["configured"] = host.has_app().into();
+                json(&found)
+            }
             "/jobs" => json(&store.jobs(clock()).await?),
             "/list" => json(&store.in_progress().await?),
             "/activity-pr" => json(
@@ -754,6 +764,7 @@ async fn scheduled(host: &Host, store: &Store, standalone: bool) -> Result<()> {
     if standalone {
         let github = Lookups::new(Login::user(host), Some(needed_app(host)?), clock());
         event::workflows::refresh(&github, store, clock).await?;
+        queues::refresh(&github, store, clock).await?;
     }
     sync
 }

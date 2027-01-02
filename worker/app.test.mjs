@@ -366,7 +366,17 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
   assert.ok(signals.rings.some(r => r.what === "release:42"));
   const job = { id: 52, run_id: 91, name: "build", labels: ["linux"], runner_id: 5,
     created_at: new Date(Date.parse(now) - 60000).toISOString(), started_at: now, completed_at: now, conclusion: "success" };
+  const live = { ...job, status: "queued", labels: ["self-hosted", "linux"], head_branch: "main", completed_at: null, conclusion: null };
+  db.exec("INSERT OR IGNORE INTO feed_repositories(repo, github_id) VALUES ('example/widget', 1)");
+  assert.equal(await send("workflow_job", { action: "queued", workflow_job: live }), 204);
+  const queued = JSON.parse((await cliResult("queues", "--json")).stdout);
+  assert.deepEqual([queued.configured, queued.events, queued.runners[0].runner], [true, true, "linux"]);
+  assert.equal(queued.runners[0].waiting[0].url, "https://github.com/example/widget/actions/runs/91/job/52");
+  assert.match((await cliResult("queues")).stdout, /linux {2}1 waiting, 0 running/);
+  assert.deepEqual((await (await fetch(url + "/ui/builds")).json()).queues, queued);
+  assert.equal((await fetch(process.env.GUICHET_TEST_URL + "/queues")).status, 401);
   assert.equal(await send("workflow_job", { action: "completed", workflow_job: job }), 204);
+  assert.deepEqual(JSON.parse((await cliResult("queues", "--json")).stdout).runners, []);
   const jobReport = JSON.parse((await cliResult("jobs")).stdout);
   assert.equal(jobReport.jobs[0].assigned, true);
   assert.equal(jobReport.groups[0].queue.p50, 60);

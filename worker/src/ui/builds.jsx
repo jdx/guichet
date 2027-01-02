@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { subscribeLive } from "./live.js";
 import { IconSync } from "./icons.jsx";
+import { Queues } from "./queues.jsx";
 
 const active = state => state === "running" || state === "queued";
 
@@ -33,6 +34,12 @@ export function BuildsView({ initial }) {
   const [query, setQuery] = useState("");
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  // The times go on between two refreshes.
+  useEffect(() => {
+    const clock = setInterval(() => setNow(Date.now() / 1000), 10000);
+    return () => clearInterval(clock);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     let timer;
@@ -55,6 +62,7 @@ export function BuildsView({ initial }) {
         const next = await response.json();
         if (controller.signal.aborted) return;
         setData(next);
+        setNow(Date.now() / 1000);
         setError(false);
       } catch {
         if (!controller.signal.aborted) setError(true);
@@ -92,16 +100,18 @@ export function BuildsView({ initial }) {
         <h1>Builds</h1>
         <button class="btn" type="button" onClick={() => setRevision(n => n + 1)}><IconSync /> Refresh</button>
       </div>
-      <input type="search" aria-label="Filter builds" placeholder="Filter by repository, provider, task or state"
+      <input type="search" aria-label="Filter builds" placeholder="Filter by repository, runner, workflow, provider, task or state"
         value={query} onInput={e => setQuery(e.currentTarget.value)} />
       {error && <p role="alert">Couldn’t refresh builds.{data && " Showing the last snapshot."}</p>}
       {!data && !error && <p>Loading builds…</p>}
+      {data && <Queues queues={data.queues} query={q} now={now} />}
+      {data && <h2>Reported builds</h2>}
       {data?.truncated && <p>Only the latest 100 builds are shown.</p>}
       {data && !rows.length && <p>{q ? "No matching builds." : "No builds reported."}</p>}
       {["In progress", "Finished"].map((label, index) => {
         const group = rows.filter(row => active(row.build.state) === (index === 0));
         return group.length > 0 && <section key={label}>
-          <h2>{label} · {group.length}</h2>
+          <h3>{label} · {group.length}</h3>
           <ul>{group.map(row => <BuildRow key={row.provider + "/" + row.build.id} row={row} />)}</ul>
         </section>;
       })}

@@ -23,6 +23,7 @@
 - [`guichet list [--json]`](./list.md)
 - [`guichet park [--undo] <LINK>`](./park.md)
 - [`guichet pr [FLAGS] <LINK>`](./pr.md)
+- [`guichet queues [--json]`](./queues.md)
 - [`guichet read [FLAGS] <LINK>`](./read.md)
 - [`guichet report [FLAGS] <LINK>`](./report.md)
 - [`guichet run [FLAGS] <LINK>`](./run.md)

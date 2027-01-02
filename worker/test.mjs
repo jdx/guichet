@@ -924,7 +924,9 @@ test("build writers can only publish their own snapshots", { skip: !url }, async
   assert.equal(await send({}), 409);
   assert.equal(await send({ seq: 3 }), 409);
   const data = await (await read(url, path, authorization)).json();
-  assert.deepEqual(data, await (await read(signedIn, "/ui/builds", key)).json());
+  const { queues, ...shown } = await (await read(signedIn, "/ui/builds", key)).json();
+  assert.deepEqual(data, shown);
+  assert.equal(queues.configured, false);
   assert.equal(data.rows[0].provider, "forge");
   assert.deepEqual(data.rows[0].build, { ...build, ...end });
   assert.equal((await read(url, "/builds", key)).status, 401);

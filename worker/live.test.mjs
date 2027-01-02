@@ -84,7 +84,7 @@ async function visit(t, items, size) {
     }
     if (request.url === "/ui/approvals") return Response.json(world.approvals);
     if (request.url === "/ui/builds") {
-      return world.down ? new Response("offline", { status: 503 }) : Response.json({ rows: world.builds });
+      return world.down ? new Response("offline", { status: 503 }) : Response.json({ rows: world.builds, queues: world.queues });
     }
     if (request.url === "/sync") {
       if (world.down) return new Response("offline", { status: 503 });
@@ -363,6 +363,30 @@ describe("in a browser", { concurrency: true, skip }, () => {
       await run(`{ const input = document.querySelector(".builds input"); input.value = ${JSON.stringify(query)}; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
       assert.equal(await run('!!document.querySelector(".build-row")'), query !== "missing");
     }
+  });
+
+  test("Builds shows who waits for a runner, and what it can't be sure of", async t => {
+    const world = await visit(t, [], { ws: true, script: "" });
+    const { run, until } = world.tab;
+    await until('document.getElementById("state")?.dataset.live === "true"');
+    const since = Math.floor(Date.now() / 1000) - 4800;
+    const job = (id, name) => ({ repo: "example/widget", workflow: "perf", job: name, branch: "<b>main", since, url: `https://github.com/example/widget/actions/runs/1/job/${id}` });
+    world.builds = [];
+    world.queues = { configured: true, events: true, behind: 1, truncated: false, problems: [],
+      runners: [{ runner: "large", usual: 9, waiting: [job(1, "count")], running: [job(2, "bench")] }],
+      held: [{ ...job(3, null), url: "https://github.com/example/widget/actions/runs/3" }] };
+    await run(`document.querySelector('nav a[href="/builds"]').click()`);
+    await until('!!document.querySelector(".queue-runner")');
+    const text = () => run('document.querySelector(".queues").textContent');
+    assert.match(await text(), /large1 waiting · 1 runninglongest wait 1h 20musually 9s/);
+    assert.match(await text(), /1 repository wasn’t checked in time/);
+    assert.match(await text(), /Waiting for another run or job1/);
+    assert.match(await text(), /<b>main/);
+    assert.equal(await run('!!document.querySelector(".queue-runner .stale")'), true);
+    assert.equal(await run('document.querySelector(".queue-runner details").open'), false);
+    await run('{ const input = document.querySelector(".builds input"); input.value = "bench"; input.dispatchEvent(new Event("input", { bubbles: true })); }');
+    await until('document.querySelector(".queue-runner details").open');
+    assert.doesNotMatch(await text(), /count/);
   });
 
   test("sync refresh shows progress, tolerates failures and can pause", async (t) => {

@@ -85,6 +85,7 @@ database, including notifications from private repositories. See
 | `reports` | The status after the last complete full read, for the status page |
 | `lists` | The last complete full read: every thread it found, in GitHub's order |
 | `catcher` | What the last check left for the next one. Only one row |
+| `queued_jobs`, `queue_checks`, `queue_usual` | Each public job that hasn't ended, the last check of each repository for them, and how long jobs usually wait. See [CI queues](builds.md#ci-queues) |
 | `app_login` | Whether [the app for lookups](#the-app-for-lookups) can log in, and the user's name on GitHub. Only one row, and never a token |
 
 Seeing the same state twice adds nothing. Two threads about the same issue

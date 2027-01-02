@@ -38,7 +38,7 @@ import { approveLink, errorPage, inbox, page, spaResponse, stuckHours } from "./
 
 initSync({ module: wasm });
 
-const API = ["GET /agent-inbox", "POST /incident", "POST /report-revision", "POST /report", "POST /feed", "POST /feed-read", "GET /status", "GET /signals", "GET /owners", "POST /activity", "GET /jobs", "GET /list", "POST /run", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
+const API = ["GET /agent-inbox", "POST /incident", "POST /report-revision", "POST /report", "POST /feed", "POST /feed-read", "GET /status", "GET /signals", "GET /owners", "POST /activity", "GET /jobs", "GET /queues", "GET /list", "POST /run", "POST /pr", "POST /read", "POST /saved", "POST /compared", "POST /start", "POST /stop", "POST /done", "POST /ignore"];
 const API_TOPICS = {
   "/incident": ["inbox"],
   "/start": ["inbox"],
@@ -124,8 +124,7 @@ export default {
         return spaResponse("Approvals", { view: "approvals" });
       }
       if (route === "GET /builds" && (await isSignedIn(ctx))) {
-        const data = JSON.parse(await api(new Host(env), "/builds", "", settings(env)));
-        return spaResponse("Builds", { view: "builds", ...data });
+        return spaResponse("Builds", { view: "builds", ...(await builds(env)) });
       }
       if (route === "GET /ui/ws" && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
@@ -292,8 +291,8 @@ export default {
         if (accepted) notifyLive(env, ctx, ["builds"]);
         return accepted ? answer(200, { accepted }) : answer(409, { error: "stale or conflicting build" });
       }
-      if ((route === "GET /integrations/v1/builds" && (await hasToken(request, env.TOKEN_SHA256))) ||
-          (route === "GET /ui/builds" && (await isSignedIn(ctx)))) {
+      if (route === "GET /ui/builds" && (await isSignedIn(ctx))) return answer(200, await builds(env));
+      if (route === "GET /integrations/v1/builds" && (await hasToken(request, env.TOKEN_SHA256))) {
         return answer(200, JSON.parse(await api(new Host(env), "/builds", "", settings(env))));
       }
       if (route === "POST /integrations/v1/work") {
@@ -345,6 +344,8 @@ export default {
           if (host.hasWrites()) {
             const topics = event.name === "workflow_run"
               ? ["inbox", "activity"]
+              : event.name === "workflow_job"
+              ? ["builds"]
               : event.name === "pull_request"
                 ? ["inbox", "activity", "ship"]
                 : ACTIVITY_SHIP_EVENTS.has(event.name)
@@ -374,6 +375,13 @@ function settings({ MACHINES, REVIEWERS, APPROVAL_CHECK }) {
 /** Turn the pull requests that only lack the user's approval into the link for it. */
 function withLink({ approval: { unapproved = [], ...approval }, ...found }, env) {
   return { ...found, approval: { ...approval, approve: approveLink(unapproved, env.APPROVALS) } };
+}
+
+/** What the Builds page shows. */
+async function builds(env) {
+  const read = async (path) => JSON.parse(await api(new Host(env), path, "", settings(env)));
+  const [reported, queues] = await Promise.all([read("/builds"), read("/queues")]);
+  return { ...reported, queues };
 }
 
 /** What the page and `guichet inbox` are made of. */

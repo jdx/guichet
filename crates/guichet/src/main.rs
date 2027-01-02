@@ -4,6 +4,7 @@ mod config;
 mod inbox;
 mod jobs;
 mod pr;
+mod queues;
 mod remind;
 mod routes;
 mod session;
