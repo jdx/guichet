@@ -418,6 +418,11 @@ pub async fn api(
         let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
+            "/approvals" => json(
+                &store
+                    .approvals(request(&body)?, clock().as_second())
+                    .await?,
+            ),
             "/builds" => json(&store.builds(clock()).await?),
             "/record-build" => {
                 #[derive(Deserialize)]
