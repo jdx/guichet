@@ -26,6 +26,10 @@ export class Host {
     return JSON.stringify(this.#usage);
   }
 
+  hasWrites() {
+    return this.#usage.written > 0 || this.#usage.unavailable > 0;
+  }
+
   constructor(env) {
     this.#env = env;
     // The tests have a GitHub of their own.

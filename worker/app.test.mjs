@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
+import { connectWs } from "./ws-client.mjs";
 import { Host } from "./src/host.js";
 
 const url = process.env.GUICHET_TEST_APP_URL;
@@ -345,10 +346,17 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
 
   aged();
   github.requests = [];
+  const ws = await connectWs(`${url}/ui/ws`, { origin: new URL(url).origin });
+  assert.equal(ws.status, 101);
+  t.after(() => ws.close());
   const now = new Date().toISOString();
   const runEvent = { id: 91, workflow_id: 2, head_sha: "abcdef0123456789", event: "pull_request",
     status: "requested", run_number: 1, run_attempt: 2, updated_at: now };
   assert.equal(await send("workflow_run", { action: "requested", workflow_run: runEvent }), 204);
+  const fromEvent = JSON.parse(await ws.next());
+  assert.equal(fromEvent.type, "changed");
+  assert.deepEqual(fromEvent.topics, ["inbox", "activity"]);
+  ws.close();
   assert.deepEqual([(await guichet()).code, asked().length], [0, 1]);
   assert.equal(await send("release", { action: "published", release: { id: 42 } }), 204);
   const signals = JSON.parse((await cliResult("signals")).stdout);
