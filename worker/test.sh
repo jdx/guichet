@@ -101,7 +101,7 @@ JSON
 start feed "$dir/feed.jsonc" "$(port 5)" "$feed_github" "$dir/feed" \
   --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"
 export GUICHET_TEST_FEED_URL=$url
-node --test worker/merge.test.mjs worker/setup.test.mjs worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs worker/private.test.mjs || {
+node --test worker/live-hub.test.mjs worker/merge.test.mjs worker/setup.test.mjs worker/feed.test.mjs worker/test.mjs worker/app.test.mjs worker/page.test.mjs worker/live.test.mjs worker/advisories.test.mjs worker/private.test.mjs || {
   cat "$dir/log-plain" "$dir/log-app" "$dir/log-feed"
   exit 1
 }

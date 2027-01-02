@@ -78,7 +78,7 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
   const warning = !checked ? "Open work has not been verified yet."
     : failed ? "GitHub search was incomplete. Showing the previous inventory."
     : now - checked > 900 ? "Open work was last checked over 15 minutes ago."
-    : missing.length ? `${missing.length} open items seen elsewhere are missing from GitHub search.` : null;
+    : missing.length ? missingWarning(missing.length, checked) : null;
   const total = issues + pulls;
   return {
     owner, checked, attempted, missing, scope: "public-unarchived", complete: !warning, warning, total, issues, pulls,
@@ -87,4 +87,10 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
       ...group, count: group.rows.length, text: `${group.label} (${group.rows.length})`,
     })),
   };
+}
+
+function missingWarning(count, checked) {
+  const time = new Date(checked * 1000).toISOString().slice(0, 19).replace("T", " ");
+  const subject = count === 1 ? "1 open item seen elsewhere is" : `${count} open items seen elsewhere are`;
+  return `${subject} missing from the last inventory snapshot (${time} UTC).`;
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { fetchSync } from "./api.js";
+import { FALLBACK_EVERY, isLiveConnected, onLiveStatus, subscribeLive } from "./live.js";
 import {
   IconActivity,
   IconAlertTriangle,
@@ -25,7 +26,7 @@ export function SyncView({ initial }) {
   const [loading, setLoading] = useState(() => initial?.view !== "sync");
   const [paused, setPaused] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [status, setStatus] = useState("Updates every minute");
+  const [status, setStatus] = useState(() => (isLiveConnected() ? "Live updates" : "Updates every minute"));
 
   const initialSyncRef = useRef(initial?.view === "sync" ? initial : null);
   const dataRef = useRef(data);
@@ -35,7 +36,7 @@ export function SyncView({ initial }) {
       ? { indexed: initial.progress?.backfilled ?? 0, total: initial.progress?.repositories ?? 0 }
       : null,
   );
-  const stateRef = useRef({ paused: false, timer: null, active: null, progress: "" });
+  const stateRef = useRef({ paused: false, timer: null, active: null, pendingPush: false, progress: "" });
   stateRef.current.paused = paused;
 
   const schedule = useCallback((delay, fn) => {
@@ -56,6 +57,7 @@ export function SyncView({ initial }) {
       if (!dataRef.current) setLoading(true);
       setRefreshing(true);
       const timeout = setTimeout(() => controller.abort(), 15_000);
+      let failed = false;
       try {
         const next = await fetchSync(controller.signal);
         if (s.active !== controller) return;
@@ -72,8 +74,10 @@ export function SyncView({ initial }) {
             : "";
         setData(next);
         setLoading(false);
-        setStatus((s.paused ? "Updates paused" : "Updates every minute") + s.progress);
+        const label = s.paused ? "Updates paused" : isLiveConnected() ? "Live updates" : "Updates every minute";
+        setStatus(label + s.progress);
       } catch {
+        failed = true;
         if (s.active === controller) {
           setStatus(
             dataRef.current
@@ -87,7 +91,12 @@ export function SyncView({ initial }) {
         if (s.active === controller) {
           s.active = null;
           setRefreshing(false);
-          if (!s.paused) schedule(INTERVAL, () => refresh(false));
+          if (s.pendingPush && !s.paused && !document.hidden) {
+            s.pendingPush = false;
+            refresh(false);
+          } else if (!s.paused) {
+            schedule(!failed && isLiveConnected() ? FALLBACK_EVERY : INTERVAL, () => refresh(false));
+          }
         }
       }
     },
@@ -95,20 +104,40 @@ export function SyncView({ initial }) {
   );
 
   useEffect(() => {
+    const s = stateRef.current;
     if (!initialSyncRef.current) {
       refresh(true);
     } else {
-      schedule(INTERVAL, () => refresh(false));
+      schedule(isLiveConnected() ? FALLBACK_EVERY : INTERVAL, () => refresh(false));
     }
     const onVisibility = () => {
       if (!document.hidden && !stateRef.current.paused) schedule(0, () => refresh(false));
     };
+    const unsubLive = subscribeLive(["sync"], () => {
+      if (s.paused || document.hidden) return;
+      if (s.active) {
+        s.pendingPush = true;
+        return;
+      }
+      refresh(false);
+    });
+    const unsubStatus = onLiveStatus((connected) => {
+      if (s.paused || document.hidden) return;
+      setStatus((prev) =>
+        prev.startsWith("Updates every minute") || prev.startsWith("Live updates")
+          ? (connected ? "Live updates" : "Updates every minute") + s.progress
+          : prev,
+      );
+      if (!s.active) schedule(connected ? FALLBACK_EVERY : INTERVAL, () => refresh(false));
+    });
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      const s = stateRef.current;
+      unsubLive();
+      unsubStatus();
       clearTimeout(s.timer);
       const active = s.active;
       s.active = null;
+      s.pendingPush = false;
       active?.abort();
       document.removeEventListener("visibilitychange", onVisibility);
     };
