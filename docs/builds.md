@@ -19,8 +19,13 @@ digest, computed without a trailing newline, in the Worker secret
 [{"name":"forge","capabilities":["builds"],"sha256":"<64 hex digits>"}]
 ```
 
-Names begin with a lowercase letter and contain up to 48 lowercase letters,
-digits or hyphens. Use unique names and credentials across all providers.
+The secret holds one JSON array of all integrations. Updating the secret
+replaces its entire value. To add another provider, append its object to
+the existing array and submit the full array. Keep earlier entries so
+those providers can continue reporting.
+
+Names begin with a lowercase letter and contain up to 48 characters in total.
+Use lowercase letters, digits or hyphens. Use unique names and credentials across all providers.
 A key can publish builds for any repository within its own namespace. It
 cannot read reports, approve work or change GitHub. Use separate credentials
 for independently trusted systems.
@@ -88,7 +93,9 @@ data. Check the payload for 400, credentials for 401 and run scope for 403.
 For a trusted push or manually dispatched workflow, add a builds-only entry
 instead of storing a provider key in CI. Use a distinct audience per provider
 and deployment. Pin the numeric repository ID and exact workflow file and
-branch. Only allow workflows whose code and inputs you trust.
+branch. Only allow workflows whose code and inputs you trust. If you
+already configured a provider, append the object inside the example array
+to your current list.
 
 ```json
 [{
