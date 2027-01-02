@@ -7,8 +7,17 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
+import { repeated } from "./src/events.js";
 
 const url = process.env.GUICHET_TEST_FEED_URL;
+
+test("a delivery is repeated at most five times, and a new one in its batch starts over", () => {
+  let body = "refresh";
+  const counts = [];
+  while ((body = repeated([{ body }]))) counts.push(body.repeats);
+  assert.deepEqual(counts, [1, 2, 3, 4, 5]);
+  assert.deepEqual(repeated([{ body: { repeats: 5 } }, { body: "refresh" }]), { repeats: 1 });
+});
 
 test("a feed without a personal token uses the app and serves subsequent reads from D1", { skip: !url }, async (t) => {
   const github = new GitHub(0);

@@ -196,16 +196,15 @@ impl Store {
     }
 
     /// Whether something that was due at this time is still waiting. Another run
-    /// can hold the list, or there was more than one run takes. A list can look
-    /// failed while another run retries it. But what this run tried itself
-    /// doesn't count after a failure, so that repeats end. Nothing is read while
-    /// the catalog is too old.
+    /// can hold the list, or there was more than one run takes. What this run
+    /// tried itself and couldn't read doesn't count. Nothing is read while the
+    /// catalog is too old.
     pub async fn has_due_wake(&self, now: Timestamp) -> Result<bool> {
         let rows = self
             .db
             .batch(&[sql!(
                 "SELECT 1 FROM feeds WHERE dirty<=?1-10000
-                 AND (NOT failed OR (attempted>=?1-45000 AND attempted<?1))
+                 AND (NOT failed OR attempted<?1)
                  AND (SELECT checked FROM feed_catalog)>=?1-1200000 LIMIT 1",
                 now.as_millisecond()
             )])

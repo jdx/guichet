@@ -509,6 +509,16 @@ mod tests {
         }
     }
 
+    struct Down;
+    impl GitHub for Down {
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("only GraphQL")
+        }
+        async fn query(&self, _: &str) -> Result<Response> {
+            bail!("request timed out")
+        }
+    }
+
     struct Metered {
         calls: Cell<usize>,
         remaining: &'static [i64],
@@ -649,15 +659,6 @@ mod tests {
                 app.query(body).await
             }
         }
-        struct Down;
-        impl GitHub for Down {
-            async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
-                panic!("only GraphQL")
-            }
-            async fn query(&self, _: &str) -> Result<Response> {
-                bail!("request timed out")
-            }
-        }
         // The same holds while a list that failed before is retried.
         for failed in [false, true] {
             let store = Store::in_memory().unwrap();
@@ -710,6 +711,38 @@ mod tests {
         // It tries once itself, and then leaves the rest to the scheduled runs.
         assert!(!deliver(61));
         assert!(app.calls.get() > calls);
+    }
+
+    #[test]
+    fn failed_lists_that_one_delivery_cannot_take_are_repeated() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let second = jiff::SignedDuration::from_secs(1);
+        let repos = ["a", "b", "c"].map(|name| format!("example/{name}"));
+        let list = [1, 2, 3].map(|id| (repos[id as usize - 1].clone(), id));
+        ready(store.catalog(&list, now)).unwrap();
+        for (repo, id) in &list {
+            let event = json!({"repository":{"id":id,"full_name":repo,"private":false},"issue":{"number":1}});
+            ready(crate::event::take(
+                &store,
+                "issues",
+                &event.to_string(),
+                now,
+            ))
+            .unwrap();
+        }
+        // Six lists, and a run takes four.
+        for after in [11, 12] {
+            assert!(ready(drain(&Down, &store, now + second * after, true)).is_err());
+        }
+        let app = Metered {
+            calls: Cell::new(0),
+            remaining: &[],
+        };
+        assert!(ready(drain(&app, &store, now + second * 80, true)).unwrap());
+        assert_eq!(app.calls.get(), 4);
+        assert!(!ready(drain(&app, &store, now + second * 81, true)).unwrap());
+        assert_eq!(app.calls.get(), 6);
     }
 
     #[test]
