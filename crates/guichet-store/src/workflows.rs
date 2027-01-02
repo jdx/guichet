@@ -205,7 +205,7 @@ impl Store {
         self.db
             .batch(&[
                 sql!(
-                    "UPDATE workflow_results SET newer_ended=?6
+                    "UPDATE workflow_results SET newer_ended=max(coalesce(newer_ended,0),?6)
              WHERE repo=?1 AND workflow=?2 AND event IN (?3,'') AND failed=1
                AND (number,attempt)<(?4,?5)",
                     run.repo,

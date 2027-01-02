@@ -462,6 +462,11 @@ mod tests {
         send_at(&store, run(3, 1, "completed", Some("cancelled")), 301);
         save(&store, &due, 300);
         assert_eq!(newer(&store, 301), (Value::Null, false));
+        // An event that is saved late doesn't let an older check through.
+        send_at(&store, run(4, 1, "completed", Some("cancelled")), 303);
+        send_at(&store, run(3, 1, "completed", Some("cancelled")), 300);
+        save(&store, &due, 302);
+        assert_eq!(newer(&store, 303), (Value::Null, false));
     }
 
     #[test]
