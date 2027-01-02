@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { faviconHref } from "../brand.js";
+import { ApprovalsView } from "./approvals.jsx";
 import { BuildsView } from "./builds.jsx";
 import { ActivityView } from "./activity.jsx";
 import { EVERY, ON_RETURN, UNTOUCHED, fetchInbox, readInitialData, repoOf, seconds, sendTap } from "./api.js";
@@ -32,6 +33,7 @@ const VIEW_PATHS = {
   ship: "/ship",
   agents: "/agents",
   activity: "/activity",
+  approvals: "/approvals",
   builds: "/builds",
   sync: "/sync",
   settings: "/settings",
@@ -55,6 +57,7 @@ function routeFromLocation() {
   if (shipMatch) {
     return { view: "ship-detail", repo: shipMatch[1], number: Number(shipMatch[2]), search: "" };
   }
+  if (path === "/approvals") return { view: "approvals", search: "" };
   if (path === "/builds") return { view: "builds", search: "" };
   if (path === "/activity") return { view: "activity", search };
   if (path === "/sync") return { view: "sync", search: "" };
@@ -280,7 +283,8 @@ function App({ initial }) {
 
   // Keep document title in sync with the active view.
   useEffect(() => {
-    if (view === "builds") document.title = "Builds · guichet";
+    if (view === "approvals") document.title = "Approvals · guichet";
+    else if (view === "builds") document.title = "Builds · guichet";
     else if (view === "activity") document.title = "Repository activity · guichet";
     else if (view === "sync") document.title = "Feed sync · guichet";
     else if (view === "ship-detail") document.title = `${route.repo}#${route.number} · guichet`;
@@ -973,7 +977,7 @@ function App({ initial }) {
     />
   );
 
-  if (view === "builds" || view === "activity" || view === "sync" || view === "ship-detail") {
+  if (view === "approvals" || view === "builds" || view === "activity" || view === "sync" || view === "ship-detail") {
     return (
       <main class="wrap" id="page">
         <Header
@@ -985,6 +989,7 @@ function App({ initial }) {
           live={liveConnected}
           onRefresh={null}
         />
+        {view === "approvals" && <ApprovalsView />}
         {view === "builds" && <BuildsView initial={bootstrap} />}
         {view === "activity" && (
           <ActivityView initial={bootstrap} search={route.search} onNavigateQuery={navigateUrl} />

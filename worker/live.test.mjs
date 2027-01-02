@@ -81,6 +81,7 @@ async function visit(t, items, size) {
     if (request.url === "/app.js" || request.url === "/syntax.js" || request.url === "/diagram.js") {
       return new Response(await readFile(new URL("build" + request.url.replace(".js", ".txt"), import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
+    if (request.url === "/ui/approvals") return Response.json(world.approvals);
     if (request.url === "/ui/builds") {
       return world.down ? new Response("offline", { status: 503 }) : Response.json({ rows: world.builds });
     }
@@ -312,6 +313,25 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("Approvals starts unselected and reserves external decisions for the provider", async t => {
+    const world = await visit(t, [], { script: "" });
+    const { run, until } = world.tab;
+    const request = { id: "one", title: "Update <em>widget</em>", target: "sha256:1234",
+      risk: "high", summary: "Review this package", mode: "native", expires: NOW + 100 };
+    world.approvals = { native: "ready", rows: [
+      { provider: "gate", request, state: "pending" },
+      { provider: "gate", request: { ...request, id: "two", mode: "external", url: "https://gate.example.org/review" }, state: "pending" },
+    ] };
+    await run(`document.querySelector('nav a[href="/approvals"]').click()`);
+    await until('document.querySelector(".approvals input")');
+    assert.equal(await run('document.querySelectorAll(".approvals input").length'), 1);
+    assert.equal(await run('document.querySelector(".approvals input").checked'), false);
+    assert.equal(await run('document.querySelector(".approvals bdi").textContent'), request.title);
+    assert.equal(await run('document.querySelector(".approvals a").hostname'), "gate.example.org");
+    await run('document.querySelector(".approvals input").click()');
+    await until('document.querySelector(".approvals").textContent.includes("Approve 1 with passkey")');
+  });
+
   test("Builds shows provider links, stale reports and refresh failures", async t => {
     const world = await visit(t, [], { ws: true, script: "" });
     const { run, until } = world.tab;
