@@ -430,6 +430,7 @@ mod tests {
             repo: "example/widget".into(),
             number: 7,
             title: "Example 7".into(),
+            created_at: None,
             updated_at: at(0),
         }];
         let github = Fake(vec![ISSUE, REPO], Default::default());

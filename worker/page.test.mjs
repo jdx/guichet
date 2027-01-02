@@ -646,6 +646,60 @@ test("open inventory warns about disagreements and leaves auto-merge folded", ()
   assert.equal(seen.ready.count, 1);
 });
 
+test("only confirmed arrivals await the next inventory scan", () => {
+  const checked = NOW - 120;
+  const recent = { created_at: checked + 1 };
+  const input = row({
+    inventory: { owner: "example", checked, private_checked: NOW, private_issues: { all: true, rows: [], failed: 0 } },
+    waiting: waiting([
+      item(1, recent), item(2, { created_at: checked }), item(3, { created_at: checked - 1 }),
+      item(4, { since: at(NOW) }), item(5, { ...recent, private: true }),
+      item(6, { ...recent, closed: true }), item(7, { ...recent, repo: "other/widget" }),
+      item(8, { path: "pull" }),
+    ]),
+    pulls: pulls({ ready: [pull(8, recent), pull(9, { age: 1 }), pull(10, { created_at: NOW + 1 })] }),
+  });
+  const page = data(input);
+  const open = page.inventory;
+  assert.deepEqual(open.missing, [1, 2, 3, 4, 8, 9, 10].map((n) => `example/widget#${n}`));
+  assert.deepEqual(open.pending, ["example/widget#1", "example/widget#8"]);
+  assert.equal(open.warning, "5 open items seen elsewhere are missing from the last inventory snapshot (2027-01-15 07:58:00 UTC). 2 items opened after that snapshot and are awaiting the next scan. A private issue awaiting a reply is missing from the scan.");
+  assert.equal(open.complete, false);
+  assert.equal(page.sure, false);
+  assert.deepEqual(inbox(input, "UTC", {}, NOW).inventory.pending, open.pending);
+});
+
+test("a new PR stays visible until the next scan accounts for it", () => {
+  const checked = NOW - 120;
+  const scan = (change) => data(row({
+    inventory: { owner: "example", checked, private_checked: NOW, private_issues: { all: true, rows: [], failed: 0 }, ...change },
+    pulls: pulls({ ready: [pull(1, { created_at: checked + 10 })] }),
+  }));
+  const first = scan({});
+  assert.equal(first.ready.count, 1);
+  assert.equal(first.inventory.total, 0);
+  assert.equal(first.inventory.complete, false);
+  assert.deepEqual(first.inventory.pending, first.inventory.missing);
+  assert.match(first.inventory.warning, /1 item opened after the last inventory snapshot .* is awaiting the next scan/);
+  for (const [change, warning] of [
+    [{ failed: 1, attempted: NOW }, /search was incomplete/],
+    [{ checked: NOW - 901 }, /over 15 minutes/],
+    [{ checked: null }, /not been verified/],
+    [{ checked: NOW }, /1 open item seen elsewhere is missing/],
+  ]) {
+    const open = scan(change).inventory;
+    assert.deepEqual(open.pending, []);
+    assert.deepEqual(open.missing, ["example/widget#1"]);
+    assert.match(open.warning, warning);
+    assert.equal(open.complete, false);
+  }
+  const found = scan({ checked: NOW, rows: { "example/widget#1": { kind: "pr", linked: [], updated: at(NOW) } } });
+  assert.equal(found.inventory.complete, true);
+  assert.deepEqual(found.inventory.missing, []);
+  assert.deepEqual(found.inventory.pending, []);
+  assert.equal(found.inventory.total, 1);
+});
+
 test("inventory keeps parked and release status and checks repository names literally", () => {
   const pr = { kind: "pr", linked: [], updated: at(NOW), title: "Fix" };
   const seen = data(row({
@@ -780,8 +834,8 @@ test("integration credentials have explicit capabilities and one namespace", asy
   }
 });
 
-test("Actions build identity requires the pinned workflow, repository and branch", async () => {
-  const { generateKeyPair, SignJWT } = await import("jose");
+test("Actions build identity requires the pinned workflow, repository and branch", async t => {
+  const { exportJWK, generateKeyPair, SignJWT } = await import("jose");
   const { actionsIdentity } = await import("./src/oidc.js");
   const { providers } = await import("./src/providers.js");
   const oidc = { repository: "example/widget", repository_id: "123", audience: "https://ci.example.org/forge",
@@ -792,14 +846,23 @@ test("Actions build identity requires the pinned workflow, repository and branch
   assert.equal(config({ sha256: "a".repeat(64) }), null);
   assert.equal(config({ oidc: { ...oidc, workflow_ref: "*" } }), null);
   const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  const fetchKeys = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://token.actions.githubusercontent.com/.well-known/jwks");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "manual");
+    assert.equal(options.headers, undefined);
+    return Response.json({ keys: [{ ...jwk, kid: "test" }] });
+  });
   const verify = async patch => {
     const token = await new SignJWT({ iss: "https://token.actions.githubusercontent.com", sub: "example",
       aud: oidc.audience, repository: oidc.repository, repository_id: "123", workflow_ref: oidc.workflow_ref,
       ref: "refs/heads/main", run_id: "41", run_attempt: "2", event_name: "push", exp: Math.floor(Date.now()/1000)+60, ...patch })
-      .setIssuedAt(patch.iat ?? Math.floor(Date.now()/1000)).setProtectedHeader({ alg: "RS256" }).sign(privateKey);
-    return actionsIdentity(new Request("https://example.org", { headers: { authorization: "Bearer " + token } }), oidc, publicKey);
+      .setIssuedAt(patch.iat ?? Math.floor(Date.now()/1000)).setProtectedHeader({ alg: "RS256", kid: "test" }).sign(privateKey);
+    return actionsIdentity(new Request("https://example.org", { headers: { authorization: "Bearer " + token } }), oidc);
   };
   assert.deepEqual(await verify({}), { repo: "example/widget", prefix: "41/2/" });
+  assert.equal(fetchKeys.mock.callCount(), 1);
   const now = Math.floor(Date.now()/1000);
   assert.deepEqual(await verify({ iat: now + 3, nbf: now + 3 }), { repo: "example/widget", prefix: "41/2/" });
   for (const patch of [{ iat: now + 60 }, { nbf: now + 60 }, { exp: 1 }, { aud: "other" }, { iss: "other" }, { repository_id: "124" },

@@ -252,7 +252,11 @@ The single `inventory` row records the attempt before reading. Only the latest a
 that owner can replace the public snapshot. A bad response, duplicate, changing or mismatched count,
 search cap, low rate limit or snapshot above 1.8 MB leaves the previous answer with a warning.
 A missing or 15-minute-old snapshot and disagreements with the public action lists also
-warn readers. Search can lag behind GitHub and cannot prove that a change was indexed.
+warn readers. For a fresh, successful scan, GitHub's creation time from a public issue
+or PR lookup, PR webhook or PR search can prove that an item opened after the snapshot.
+Such names remain in `missing` and also appear in `pending` until the next scan. A new
+comment, edit or reopen leaves the creation time unchanged. Search can lag behind GitHub
+and cannot prove that a change was indexed.
 The notification proof is independent.
 
 ## The user's pull requests

@@ -174,6 +174,7 @@ async fn search(
         repository_url: String,
         number: u64,
         title: String,
+        created_at: Option<Timestamp>,
         updated_at: Timestamp,
     }
     let me = github.me(store, now).await?;
@@ -194,6 +195,7 @@ async fn search(
                 repo: repo.into(),
                 number: hit.number,
                 title: hit.title,
+                created_at: hit.created_at.map(Timestamp::as_second),
                 updated_at: hit.updated_at,
             };
             found.insert((pull.repo.clone(), pull.number), pull);
@@ -1533,6 +1535,21 @@ pub(crate) mod tests {
         );
         world.run(20).unwrap();
         assert_eq!(world.now(20).0, Working);
+    }
+
+    #[test]
+    fn search_fills_in_creation_time_even_without_a_new_update() {
+        let world = World::new();
+        world.run(0).unwrap();
+        assert_eq!(world.pulls(0).ready[0].created_at, None);
+        let mut page = search(&[(7, -60)]);
+        page["items"][0]["created_at"] = json!(time(-100));
+        world.answer(SEARCH, page);
+        world.run(15).unwrap();
+        assert_eq!(
+            world.pulls(15).ready[0].created_at,
+            Some(time(-100).as_second())
+        );
     }
 
     #[test]

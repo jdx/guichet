@@ -15,11 +15,11 @@ export function validTrust(trust) {
 
 // Each credential is scoped to a single workflow on a trusted branch. The
 // caller chooses a job suffix, never another repository, run or attempt.
-export async function actionsIdentity(request, trust, verifier = keys) {
+export async function actionsIdentity(request, trust) {
   const token = /^Bearer ([\w.-]+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token || token.length > 16384) return null;
   try {
-    const { payload: p } = await jwtVerify(token, verifier, {
+    const { payload: p } = await jwtVerify(token, keys, {
       issuer, audience: trust.audience, algorithms: ["RS256"], maxTokenAge: "10m", clockTolerance: 5,
       requiredClaims: ["exp", "iat", "sub", "run_id", "run_attempt"],
     });
