@@ -205,3 +205,11 @@ export class Host {
     };
   }
 }
+
+// Public signing keys for Actions ID tokens. No GitHub API or provider credential
+// goes to the issuer. The key location never comes from a token or a report.
+export function actionsKeys(_url, { signal }) {
+  return fetch("https://token.actions.githubusercontent.com/.well-known/jwks", {
+    method: "GET", redirect: "error", signal,
+  });
+}
