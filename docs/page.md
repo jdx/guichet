@@ -351,8 +351,8 @@ missing or out of date. Check GitHub Actions to confirm the current state.
 ## Deployments to approve
 
 A workflow run on GitHub can wait until someone approves its deployment to an environment. The first
-list has those that you can approve, each with its repository, workflow, environment, pull request
-and commit, how long it has waited, and a button that leads to the place where you approve that one:
+list has those that you can approve, each with its repository, workflow, environment and commit, what
+started it, how long it has waited, and a button that leads to the place where you approve that one:
 
 | What the run waits for | Where **Approve** leads |
 | --- | --- |
@@ -364,8 +364,17 @@ Everything else isn't listed, because you can't approve it as far as guichet can
 another person, for a team, or for a time to pass. How many there are is at the end of the page. If
 guichet can't read this for a repository, the page says so. It can't see private ones.
 
-A scheduled run can use a merged pull request's commit. The pull request identifies that
-commit, and the run can still need approval. The `release-preview.yml` workflow's
+**What the run is for** depends on how it was started:
+
+- **A push** shows the pull request that brought the commit.
+- **A schedule, or someone who started it** shows that instead, such as "started on a schedule" or "started by
+  example-bot[bot]". Such a run uses the newest commit, and the pull request of that says nothing about it.
+- **A release on [your site](#link-to-your-site-for-deployments)** also shows what the site calls it, such as
+  "release wants to deploy 1.2.3 to live". guichet leaves that out if it isn't sure which release it is.
+
+In `guichet inbox --json`, these are `pull`, `started` and `release`.
+
+The `release-preview.yml` workflow's
 `release-preview` App confirmation expires after 12 hours. After that, guichet counts it
 with the other waits even if GitHub still says it is waiting.
 

@@ -52,11 +52,14 @@ pub trait Site {
 
 /// What waits there.
 #[derive(Debug, Clone, Deserialize)]
-struct Release {
+pub(crate) struct Release {
     repository: String,
     commit: String,
+    /// Such as its version.
+    #[serde(default)]
+    name: Option<String>,
     /// Its own page.
-    url: String,
+    pub(crate) url: String,
 }
 
 impl Release {
@@ -82,7 +85,7 @@ impl<S: Site> Asked<S> {
         repo: &str,
         id: u64,
         attempt: u64,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Release>> {
         let Some(address) = self.site.address() else {
             return Ok(None);
         };
@@ -94,7 +97,7 @@ impl<S: Site> Asked<S> {
             release.repository.eq_ignore_ascii_case(repo) && release.run() == Some((id, attempt))
         });
         Ok(match (matches.next(), matches.next()) {
-            (Some(one), None) => Some(one.url.clone()),
+            (Some(one), None) => Some(one.clone()),
             _ => None,
         })
     }
@@ -148,10 +151,27 @@ struct Run {
     head_branch: Option<String>,
     created_at: Option<Timestamp>,
     status: Option<String>,
+    /// Whoever started it first.
+    actor: Option<Account>,
     /// Whoever started it, or started it again.
     triggering_actor: Option<Account>,
     /// A run that waits doesn't change.
     updated_at: Timestamp,
+}
+
+impl Run {
+    /// How it was started if no commit did it. It then runs on whatever is the newest commit.
+    fn started(&self) -> Option<String> {
+        let by = || {
+            let login = self.actor.as_ref().and_then(|by| by.login.as_ref());
+            login.map_or_else(|| "manually".into(), |login| format!("by {login}"))
+        };
+        match self.event.as_deref()? {
+            "schedule" => Some("on a schedule".into()),
+            "workflow_dispatch" | "repository_dispatch" => Some(by()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -207,6 +227,35 @@ struct Account {
 struct Place {
     url: String,
     note: Option<String>,
+    /// What is released there, if it is sure that this is it.
+    release: Option<String>,
+}
+
+impl Place {
+    fn of(url: &str) -> Self {
+        Self {
+            url: url.into(),
+            note: None,
+            release: None,
+        }
+    }
+
+    fn with_note(url: &str, note: &str) -> Self {
+        Self {
+            note: Some(note.into()),
+            ..Self::of(url)
+        }
+    }
+}
+
+impl From<&Release> for Place {
+    fn from(release: &Release) -> Self {
+        let name = release.name.clone().filter(|name| !name.trim().is_empty());
+        Self {
+            release: name,
+            ..Self::of(&release.url)
+        }
+    }
 }
 
 /// One look at the runs of a repository.
@@ -319,7 +368,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         let brought = OnceCell::new();
         if pending.is_empty()
             && let Some(attempt) = run.run_attempt
-            && let Some(url) = self.site.approval_for(self.repo, run.id, attempt).await?
+            && let Some(release) = self.site.approval_for(self.repo, run.id, attempt).await?
         {
             // GitHub can omit App rules. Only a site entry specific to this
             // attempt proves that this run still needs a decision.
@@ -327,7 +376,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 self.deployment(
                     run,
                     "an environment".into(),
-                    Place { url, note: None },
+                    Place::from(&release),
                     &brought,
                 )
                 .await?,
@@ -361,8 +410,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             if is_own && !self.may_review_own(&pending.environment.name).await? {
                 return Ok(None);
             }
-            let url = run.html_url.clone();
-            return Ok(Some(Place { url, note: None }));
+            return Ok(Some(Place::of(&run.html_url)));
         }
         if !pending.reviewers.is_empty() || pending.is_early(self.now) {
             return Ok(None);
@@ -393,10 +441,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         if (run.created_at).is_some_and(|at| self.now.duration_since(at) >= limit) {
             return None;
         }
-        let look = |note: &str| Place {
-            url: run.html_url.clone(),
-            note: Some(note.into()),
-        };
+        let look = |note: &str| Place::with_note(&run.html_url, note);
         if let Some(url) = self.site.site.previews(self.repo) {
             let (path, branch) = (run.path.as_deref())
                 .and_then(|path| path.split_once('@'))
@@ -412,7 +457,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
                 && run.head_branch.as_deref() == Some("main")
                 && matches!(run.event.as_deref(), Some("schedule" | "workflow_dispatch"));
             return Some(if is_taken {
-                Place { url, note: None }
+                Place::of(&url)
             } else {
                 look(
                     "You can't confirm this one, because the approvals site only takes the first \
@@ -423,7 +468,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         // A release there for the same commit can be another run's, so it has to name this one.
         if let Some(attempt) = run.run_attempt {
             match self.site.approval_for(self.repo, run.id, attempt).await {
-                Ok(Some(url)) => return Some(Place { url, note: None }),
+                Ok(Some(release)) => return Some(Place::from(&release)),
                 Ok(None) => {}
                 Err(why) => {
                     error.get_or_insert(format!("{why:#}"));
@@ -474,31 +519,21 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             let note = "A GitHub App has to allow it, and guichet doesn't know where you approve \
                         that. If it is on a communique release site, set DEPLOYMENTS and \
                         DEPLOYMENTS_KEY";
-            return is_mine.then(|| Place {
-                url: run.html_url.clone(),
-                note: Some(note.into()),
-            });
+            return is_mine.then(|| Place::with_note(&run.html_url, note));
         };
-        let list = |note: String| Place {
-            url: format!("{address}/"),
-            note: Some(note),
-        };
+        let list = |note: &str| Place::with_note(&format!("{address}/"), note);
         let releases = match self.site.releases(&address).await {
             Ok(releases) => releases,
             Err(why) => {
                 let why = format!("the site where you approve deployments can't be read: {why}");
                 error.get_or_insert(why);
                 let note = "guichet couldn't get the link to its own page";
-                return is_mine.then(|| list(note.into()));
+                return is_mine.then(|| list(note));
             }
         };
         let here = |release: &&Release| release.repository.eq_ignore_ascii_case(self.repo);
-        let own = |url: &String| Place {
-            url: url.clone(),
-            note: None,
-        };
         let mut here: Vec<_> = releases.iter().filter(here).collect();
-        let unclear = || Some(list("guichet can't tell which release there it is".into()));
+        let unclear = || Some(list("guichet can't tell which release there it is"));
         let named = here.iter().filter(|release| {
             release.run().is_some_and(|(id, attempt)| {
                 id == run.id && run.run_attempt.is_none_or(|n| n == attempt)
@@ -506,7 +541,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         });
         match named.collect::<Vec<_>>()[..] {
             [] => {}
-            [release] if run.run_attempt.is_some() => return Some(own(&release.url)),
+            [release] if run.run_attempt.is_some() => return Some((*release).into()),
             _ => return unclear(),
         }
         // What is only for another run is out of the question.
@@ -514,7 +549,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         let same = here.iter().filter(|release| release.commit == run.head_sha);
         match same.collect::<Vec<_>>()[..] {
             [] => {}
-            [release] => return Some(own(&release.url)),
+            [release] => return Some((*release).into()),
             _ => return unclear(),
         }
         // A workflow can release another commit than the one that it runs on.
@@ -523,13 +558,10 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             .filter(|release| !commits.contains(&release.commit));
         match others.map(|release| &release.url).collect::<Vec<_>>()[..] {
             [] => None,
-            [url] if self.is_all => Some(Place {
-                url: url.clone(),
-                note: Some(
-                    "The release there is for another commit, so check that it is the right one"
-                        .into(),
-                ),
-            }),
+            [url] if self.is_all => Some(Place::with_note(
+                url,
+                "The release there is for another commit, so check that it is the right one",
+            )),
             _ => unclear(),
         }
     }
@@ -538,13 +570,15 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         &self,
         run: &Run,
         environment: String,
-        Place { url, note }: Place,
+        place: Place,
         brought: &OnceCell<Option<DeployedPull>>,
     ) -> Result<Deployment> {
         let known = || self.known.iter().filter(|known| known.run_id == run.id);
         // A run can wait for one environment after another.
         let waited = known().find(|known| known.environment == environment);
+        let started = run.started();
         let pull = match (&self.pull, known().next()) {
+            _ if started.is_some() => None,
             (Some(pull), _) => Some(pull.clone()),
             (None, Some(known)) => known.pull.clone(),
             (None, None) => {
@@ -560,11 +594,13 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             environment,
             commit: run.head_sha.clone(),
             pull,
+            started,
+            release: place.release,
             since: waited.map_or(run.updated_at, |known| known.since.min(run.updated_at)),
-            url,
+            url: place.url,
             run: run.html_url.clone(),
             run_id: run.id,
-            note,
+            note: place.note,
         };
         Ok(deployment.cleaned())
     }
@@ -898,7 +934,7 @@ pub(crate) mod tests {
 
     fn site(releases: &[(&str, &str)]) -> Fake {
         let waiting = releases.iter().map(|(commit, page)| {
-            json!({ "repository": "Me/widget", "commit": commit, "jobs": 1,
+            json!({ "repository": "Me/widget", "commit": commit, "jobs": 1, "name": format!("1.2.{}", page.len()),
                 "url": format!("https://releases.example.org/release?key={page}") })
         });
         Fake {
@@ -1031,6 +1067,8 @@ pub(crate) mod tests {
                     number: 7,
                     title: "Add a lever".into()
                 }),
+                started: None,
+                release: None,
                 since: time(-12),
                 url: run.into(),
                 run: run.into(),
@@ -1057,6 +1095,53 @@ pub(crate) mod tests {
             *world.github.requests.borrow(),
             ["user", WAITING, ACTIVE, PENDING]
         );
+    }
+
+    #[test]
+    fn a_pull_request_isnt_what_a_scheduled_or_manual_run_is_about() {
+        let looked = |event: &str, actor: Value, site: &Fake| {
+            let world = World::new(github(pending(0, json!([]))));
+            // An earlier version of guichet saved the pull request.
+            world.look(site, 0);
+            let mut run = workflow_run(1, "abc", "waiting");
+            run["event"] = event.into();
+            run["actor"] = actor;
+            world.github.set(WAITING, list(&[run]));
+            world.github.requests.borrow_mut().clear();
+            let one = world.look(site, 10).waiting.remove(0);
+            (one.pull.map(|pull| pull.number), one.started, one.release)
+        };
+        let ann = || json!({ "login": "ann" });
+        let here = site(&[("abc", "1")]);
+        let version = || Some("1.2.1".to_string());
+        for (event, actor, started) in [
+            ("schedule", ann(), "on a schedule"),
+            ("workflow_dispatch", ann(), "by ann"),
+            ("workflow_dispatch", Value::Null, "manually"),
+            ("repository_dispatch", ann(), "by ann"),
+        ] {
+            let expected = (None, Some(started.to_string()), version());
+            assert_eq!(looked(event, actor, &here), expected);
+        }
+        assert_eq!(looked("push", ann(), &here), (Some(7), None, version()));
+        // It isn't sure that the release is this one, or what it is called.
+        let other = site(&[("def", "1")]);
+        assert_eq!(looked("schedule", ann(), &other).2, None);
+        let mut nameless = site(&[("abc", "1")]);
+        let Some(Ok(answer)) = &mut nameless.answer else {
+            unreachable!()
+        };
+        answer["waiting"][0].as_object_mut().unwrap().remove("name");
+        assert_eq!(looked("schedule", ann(), &nameless).2, None);
+
+        // Without one it doesn't ask for the pull request either.
+        let world = World::new(github(pending(0, user("me"))));
+        let mut run = workflow_run(1, "abc", "waiting");
+        run["event"] = "schedule".into();
+        world.github.set(WAITING, list(&[run]));
+        assert_eq!(world.look(&Fake::default(), 0).waiting[0].pull, None);
+        let asked = world.github.requests.borrow();
+        assert!(!asked.iter().any(|path| path == PULLS));
     }
 
     #[test]

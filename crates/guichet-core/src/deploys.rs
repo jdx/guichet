@@ -13,8 +13,15 @@ pub struct Deployment {
     pub environment: String,
     /// The commit that the workflow runs on.
     pub commit: String,
-    /// The pull request that brought the commit.
+    /// The pull request that brought the commit, if that is what started the run.
     pub pull: Option<DeployedPull>,
+    /// How it was started if no commit did it, as in "on a schedule" or "by ann". The commit is then
+    /// only the newest one at that time, and its pull request says nothing about the run.
+    #[serde(default)]
+    pub started: Option<String>,
+    /// What the release site calls the release that the run is for, such as its version.
+    #[serde(default)]
+    pub release: Option<String>,
     /// About when it began to wait.
     pub since: Timestamp,
     /// Where the user approves it.
@@ -39,6 +46,8 @@ impl Deployment {
         for line in [&mut self.workflow, &mut self.environment]
             .into_iter()
             .chain(title)
+            .chain(&mut self.started)
+            .chain(&mut self.release)
         {
             *line = visible_line(line);
         }

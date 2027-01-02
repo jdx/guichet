@@ -90,7 +90,11 @@ async fn read(
         approval_unknown: false,
     };
     if run.status == "waiting" {
-        match site.approval_for(repo, id, run.attempt).await {
+        match site
+            .approval_for(repo, id, run.attempt)
+            .await
+            .map(|found| found.map(|release| release.url))
+        {
             Ok(link) => run.approval = link,
             Err(_) => run.approval_unknown = true,
         }
