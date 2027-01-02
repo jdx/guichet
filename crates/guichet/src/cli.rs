@@ -506,10 +506,8 @@ pub fn run() -> Result<()> {
             let () = Client::new(&config)?.post("report", &submission)?;
             if let Some(parsed) = Link::parse(&submission.pull) {
                 println!(
-                    "Saved the change report in Ship: {}/ship/{}/{}",
-                    config.url.trim_end_matches('/'),
-                    parsed.repo,
-                    parsed.number
+                    "Saved the change report in Ship: {}",
+                    config.ship_url(&parsed)
                 );
             } else {
                 println!("Saved the change report in Ship.");

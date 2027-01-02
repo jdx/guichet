@@ -130,6 +130,9 @@ base=$(jq -er .base <<<"$revision")
 guichet report example/widget#7 --commit "$head" --base "$base" --file report.json
 ```
 
+After saving, the CLI prints the Ship link using [`browser_url`](start.md#the-worker)
+if set, or `url` otherwise. It sends both requests to `url`.
+
 GitHub must still show both commits. If either changed, review the new diff before submitting again.
 The Worker stores the latest submission per pull request in D1, up to 64 KiB including
 the revision and link. Use only information suitable for the public pull request. Anyone

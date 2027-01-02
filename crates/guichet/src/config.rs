@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub struct Config {
     pub url: String,
+    /// Only for links opened in a browser.
+    pub browser_url: Option<String>,
     /// With a proxy, this is only its placeholder.
     pub token: String,
     /// The Unix socket of a proxy.
@@ -19,6 +21,7 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 struct Settings {
     url: String,
+    browser_url: Option<String>,
     proxy: Option<Proxy>,
 }
 
@@ -31,6 +34,15 @@ struct Proxy {
 }
 
 impl Config {
+    pub fn ship_url(&self, pull: &guichet_core::Link) -> String {
+        let base = self
+            .browser_url
+            .as_deref()
+            .unwrap_or(&self.url)
+            .trim_end_matches('/');
+        format!("{base}/ship/{}/{}", pull.repo, pull.number)
+    }
+
     /// Read `config.toml` and `token` from `$GUICHET_CONFIG_DIR`, or from
     /// `guichet` in the user's configuration directory. With a proxy, `token` isn't read.
     pub fn load() -> Result<Self> {
@@ -41,7 +53,11 @@ impl Config {
         let path = dir.join("config.toml");
         let settings = std::fs::read_to_string(&path)
             .wrap_err_with(|| format!("could not read {}", path.display()))?;
-        let Settings { url, proxy } = toml::from_str(&settings)
+        let Settings {
+            url,
+            browser_url,
+            proxy,
+        } = toml::from_str(&settings)
             .wrap_err_with(|| format!("{} is not valid", path.display()))?;
         if let Some(Proxy {
             socket,
@@ -56,6 +72,7 @@ impl Config {
             }
             return Ok(Self {
                 url,
+                browser_url,
                 token: placeholder,
                 socket: Some(socket),
             });
@@ -73,6 +90,7 @@ impl Config {
         }
         Ok(Self {
             url,
+            browser_url,
             token,
             socket: None,
         })
@@ -209,6 +227,11 @@ mod tests {
         mode(0o600);
         let config = Config::load_from(dir).unwrap();
         assert_eq!(config.url, "https://guichet.example");
+        let pull = guichet_core::Link::parse("https://github.com/example/project/pull/42").unwrap();
+        assert_eq!(
+            config.ship_url(&pull),
+            "https://guichet.example/ship/example/project/42"
+        );
         assert_eq!(config.token, "secret");
         assert_eq!(config.socket, None);
     }
@@ -218,12 +241,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let load = |socket: &str, placeholder: &str| {
             let settings = format!(
-                "url = 'https://guichet.example'\n[proxy]\nsocket = '{socket}'\nplaceholder = '{placeholder}'"
+                "url = 'https://guichet.example'\nbrowser_url = 'https://inbox.example/'\n[proxy]\nsocket = '{socket}'\nplaceholder = '{placeholder}'"
             );
             std::fs::write(tmp.path().join("config.toml"), settings).unwrap();
             Config::load_from(tmp.path())
         };
         let config = load("/run/relay.sock", "not-a-secret").unwrap();
+        let pull = guichet_core::Link::parse("https://github.com/example/project/pull/42").unwrap();
+        assert_eq!(config.url, "https://guichet.example");
+        assert_eq!(
+            config.ship_url(&pull),
+            "https://inbox.example/ship/example/project/42"
+        );
         assert_eq!(config.token, "not-a-secret");
         assert_eq!(config.socket.unwrap(), Path::new("/run/relay.sock"));
         assert!(load("relay.sock", "not-a-secret").is_err());

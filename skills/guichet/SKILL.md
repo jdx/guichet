@@ -287,7 +287,10 @@ guichet report example/widget#7 --commit "$head" --base "$base" --file /path/to/
 
 Review the exact pair returned by the command. The PR base can differ from the branch tip.
 If the Worker rejects a changed revision, review it again before replacing the report.
-The command prints the Ship URL for the saved report. This only updates guichet; it doesn't
+The command prints the Ship URL for the saved report. Use that link in the pull request.
+For a separate browser host, set `browser_url` beside `url` in `config.toml` before
+any `[proxy]` table. It defaults to `url`, which still receives all CLI requests.
+This only updates guichet. It doesn't
 post anything to GitHub or approve the pull request.
 
 ### Watch it until it is merged
