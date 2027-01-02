@@ -197,6 +197,9 @@ It takes minutes, so run it in the background. Then it shows what `guichet pr` s
   [`--until-needed`](#watch-it-until-it-is-merged).
 - **With 1, the time ran out or guichet couldn't read it.** The message says what it was waiting
   for. It waits 30 minutes at most, or as long as `--timeout 2h` says.
+- **`Waiting for jobs for CI`** means GitHub shows an active workflow named CI with no
+  running or queued job visible yet. This can happen between jobs even on an older commit.
+  Once jobs appear, the wait uses their full check names.
 - **A check that only holds pull requests**, such as until a release is out, never finishes by work.
   Leave it out with `--except NAME`, which can be repeated.
 - **After every push, start a new one** with the new commit. Check older findings against that

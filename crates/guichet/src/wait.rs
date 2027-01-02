@@ -483,7 +483,7 @@ mod tests {
             said: Vec::new(),
             unpinned: false,
         };
-        let except = ["gate".to_string()];
+        let except = ["gate".to_string(), "release-window".to_string()];
         let ended = wait(
             &mut fake,
             until,
@@ -876,6 +876,22 @@ mod tests {
         let asked = [(0, false), (15, false), (30, false), (30, true)];
         assert_eq!(fake.asked, asked);
         assert_eq!(fake.said, ["Waiting for test"]);
+    }
+
+    #[test]
+    fn an_excluded_release_window_doesnt_hide_late_jobs() {
+        let answers: Vec<Answer> = vec![
+            (0, || read("a", &["jobs for CI", "release-window"])),
+            (30, || read("b", &["CI / test", "release-window"])),
+            (60, || read("c", &["release-window"])),
+        ];
+        let (fake, ended) = run(false, 600, answers);
+        assert_eq!(ended.unwrap().waiting_for, None);
+        assert_eq!(fake.waited, 60);
+        assert_eq!(
+            fake.said,
+            ["Waiting for jobs for CI", "Waiting for CI / test"]
+        );
     }
 
     #[test]

@@ -371,7 +371,7 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     const now = JSON.parse(pull.replaceAll(/"20\d\d-[^"]+Z"/g, `"${hourAgo}"`));
     for (const node of now.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) {
       Object.assign(node, { status: ended ? "COMPLETED" : "IN_PROGRESS", conclusion: ended ? "FAILURE" : null });
-      if (node.__typename === "CheckRun") node.checkSuite = { app: { slug: app }, workflowRun: null };
+      if (node.__typename === "CheckRun") node.checkSuite = { id: "review", app: { slug: app }, workflowRun: null };
       else node.state = ended ? "SUCCESS" : "PENDING";
     }
     now.reviewThreads.nodes[0].isResolved = true;
