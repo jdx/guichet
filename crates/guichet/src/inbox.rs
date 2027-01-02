@@ -24,6 +24,8 @@ struct Inbox {
     waiting: Waiting,
     ready: Ready,
     /// An older Worker doesn't have it, and counts these in `rest`.
+    unreviewed: Option<List>,
+    /// An older Worker doesn't have it, and counts these in `rest`.
     ci: Option<List>,
     stuck: List,
     unseen: Option<Fold>,
@@ -391,13 +393,18 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         out.line(2, &format!("{}: {}", approve.label, approve.url));
     }
 
-    if let Some(ci) = inbox.ci.as_ref().filter(|ci| !ci.rows.is_empty()) {
-        out.heading("Only CI is left");
-        out.list(ci, all, |out, row| {
-            out.line(2, &row.title);
-            out.line(4, row.meta());
-            out.line(4, &row.url);
-        });
+    for (heading, list) in [
+        ("Only a review is missing", &inbox.unreviewed),
+        ("Only CI is left", &inbox.ci),
+    ] {
+        if let Some(list) = list.as_ref().filter(|list| !list.rows.is_empty()) {
+            out.heading(heading);
+            out.list(list, all, |out, row| {
+                out.line(2, &row.title);
+                out.line(4, row.meta());
+                out.line(4, &row.url);
+            });
+        }
     }
 
     if !inbox.stuck.rows.is_empty() {
@@ -652,6 +659,22 @@ mod tests {
             ),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn what_only_lacks_a_review_has_its_own_list() {
+        let heading = "Only a review is missing";
+        assert!(!text(answer(), true).unwrap().contains(heading));
+        let mut answer = answer();
+        let meta = "example/widget#5 · CodeRabbit paused, Greptile reviewed this commit";
+        answer["unreviewed"] = json!({"count": 1, "more": null, "rows": [
+            {"title": "Example 5", "name": "example/widget#5", "meta": meta,
+             "url": "https://github.com/example/widget/pull/5"}]});
+        let shown = text(answer, false).unwrap();
+        let wanted = format!(
+            "\n{heading}\n  Example 5\n    {meta}\n    https://github.com/example/widget/pull/5\n"
+        );
+        assert!(shown.contains(&wanted), "{shown}");
     }
 
     #[test]

@@ -79,6 +79,7 @@ async fn unapproved(
         .rest
         .iter()
         .chain(&lists.ci)
+        .chain(&lists.unreviewed)
         .chain(&lists.stuck)
         .chain(&lists.parked)
         .filter(matches)

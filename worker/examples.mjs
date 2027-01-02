@@ -34,7 +34,7 @@ export function row(change = {}, status = {}) {
 }
 
 export const waiting = (items, change) => ({ items, behind: 0, total: null, failed: 0, unseen: [], security: [], ignored: [], ...change });
-export const pulls = (change) => ({ ready: [], ci: [], stuck: [], parked: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
+export const pulls = (change) => ({ ready: [], unreviewed: [], ci: [], stuck: [], parked: [], rest: [], searched: at(NOW - 60), partial: false, behind: 0, ...change });
 
 export const deploys = (waiting, change) => ({ waiting, others: 0, failed: [], behind: 0, ...change });
 

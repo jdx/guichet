@@ -463,6 +463,11 @@ running. They aren't ready yet. In the JSON, this list is `ci`, and each pull re
 `working`, `settling`, `settled` or `ready`. `settled` can also mean a conflict, a failed check or a
 rule in the way, so don't take it for "waits for CI". The reasons are in `why`.
 
+**"Only a review is missing"** has pull requests that would be ready, but a review bot is paused or has reached its
+limit, and won't review the newest commit by itself. In the JSON, this list is `unreviewed`, and `state` is
+`settling`. They aren't ready. Tell the user the reason from `why`, which names the bots that did review the
+commit, or says that none did. Only the user decides to merge without the missing review.
+
 **Don't ask the user to merge one that merges by itself.** If auto-merge is on and it only waits for GitHub,
 it isn't in the lists of ready ones and of those with only CI left. `--all` shows it with
 the others, with the reason, and in the JSON it is in `rest` with `merges_itself: true`. One with

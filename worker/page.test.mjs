@@ -360,6 +360,20 @@ test("what isn't ready says why", () => {
   }
 });
 
+test("one that only lacks a review has its own list and isn't ready", () => {
+  const why = "CodeRabbit paused, Greptile reviewed this commit";
+  const lacking = pull(1, { state: "settling", why: [why] });
+  const seen = data(row({ pulls: pulls({ unreviewed: [lacking, pull(2, { release: true })], ready: [pull(3)] }) }));
+  assert.equal(seen.headline, "1 ready to merge and 1 with only a review missing");
+  assert.equal(seen.unreviewed.count, 1);
+  assert.deepEqual(seen.ready.rows.map((r) => r.name), ["example/widget#3"]);
+  assert.match(seen.unreviewed.rows[0].meta, /example\/widget#1 · CodeRabbit paused, Greptile reviewed this commit/);
+  assert.equal(seen.unreviewed.rows[0].next, undefined);
+  // A Worker from before this list doesn't send it.
+  const { unreviewed: _, ...before } = pulls({});
+  assert.equal(data(row({ pulls: before })).unreviewed.count, 0);
+});
+
 test("the page shows what is being worked on", () => {
   assert.equal(data(row()).work, null);
   const seen = data(STATES.normal);
@@ -627,6 +641,16 @@ test("favicon indicators distinguish inbox items and pull requests ready to ship
   assert.equal(await iconHref(row({ pulls: pulls({ ready: [pull(1)] }) })), "/favicon.svg?badge=ready");
   assert.equal(await iconHref(row({ waiting: waiting([item(1)]), pulls: pulls({ ready: [pull(2)] }) })), "/favicon.svg?badge=both");
   assert.equal(faviconHref(null), "/favicon.svg");
+});
+
+test("open work that only lacks a review needs the user", () => {
+  const lacking = pull(1, { state: "settling", why: ["CodeRabbit paused, Greptile reviewed this commit"] });
+  const open = { title: "Example 1", kind: "pr", author: "example", updated: at(NOW), linked: [] };
+  const snapshot = { owner: "example", checked: NOW, rows: { "example/widget#1": open } };
+  const { groups } = data(row({ inventory: snapshot, pulls: pulls({ unreviewed: [lacking] }) })).inventory;
+  const [needs] = groups.filter((g) => g.count);
+  assert.equal(needs.label, "Needs you");
+  assert.equal(needs.rows[0].why, "Only a review is missing · CodeRabbit paused, Greptile reviewed this commit");
 });
 
 test("open work is partitioned once even without a notification", () => {

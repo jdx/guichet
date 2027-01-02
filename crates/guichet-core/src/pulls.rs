@@ -45,6 +45,9 @@ pub enum Blocker {
     Silent(String),
     /// A review bot has ended without a review: its name, and what it said.
     Unreviewed(String, String),
+    /// The same, and it stays like that until someone asks for a review: the bot is paused or
+    /// has used up its limit.
+    GaveUp(String, String),
     /// So many review threads count as open.
     Threads(usize),
     /// A review bot wrote findings that have no thread.
@@ -67,6 +70,7 @@ impl Blocker {
             Self::Reviewing(_)
             | Self::Silent(_)
             | Self::Unreviewed(..)
+            | Self::GaveUp(..)
             | Self::Threads(_)
             | Self::Findings(_)
             | Self::Person(_) => PullState::Settling,
@@ -81,6 +85,11 @@ impl Blocker {
     /// It goes away by itself if CI passes.
     fn is_ci(&self) -> bool {
         matches!(self, Self::ChecksRunning(_) | Self::CheckMissing(_))
+    }
+
+    /// A review bot has ended without a review, and won't try again by itself.
+    pub fn gave_up(&self) -> bool {
+        matches!(self, Self::GaveUp(..))
     }
 
     /// It stays like this until someone does something.
@@ -100,7 +109,9 @@ impl fmt::Display for Blocker {
             Self::Changing => write!(f, "someone is changing it"),
             Self::Reviewing(who) => write!(f, "{who} is still reviewing"),
             Self::Silent(who) => write!(f, "{who} hasn't reviewed the newest commit"),
-            Self::Unreviewed(who, why) => write!(f, "{who} didn't finish: {why}"),
+            Self::Unreviewed(who, why) | Self::GaveUp(who, why) => {
+                write!(f, "{who} didn't finish: {why}")
+            }
             Self::Threads(n) => write!(f, "{n} open review thread{}", s(n)),
             Self::Findings(who) => write!(f, "needs a look: {who} wrote findings without a thread"),
             Self::Person(who) => write!(f, "{who} is waiting for an answer"),
@@ -258,8 +269,8 @@ pub fn judge(facts: Option<&Facts>, around: &Around, now: Timestamp) -> (PullSta
     });
     blockers.extend(silent.cloned().map(Blocker::Silent));
     blockers.extend(facts.checks.iter().cloned());
-    // With only CI left, it can have failed since.
-    let longest = match blockers.iter().all(Blocker::is_ci) {
+    // With only CI or a review left, a check can have failed since.
+    let longest = match blockers.iter().all(|b| b.is_ci() || b.gave_up()) {
         true => LONGEST_WITHOUT_LOOK,
         false => LONGEST_IF_UNREADY,
     };
@@ -282,6 +293,11 @@ pub fn is_only_ci(blockers: &[Blocker]) -> bool {
     !blockers.is_empty() && blockers.iter().all(Blocker::is_ci)
 }
 
+/// Review bots that won't try again by themselves are all that keeps it from being ready.
+pub fn is_only_unreviewed(blockers: &[Blocker]) -> bool {
+    !blockers.is_empty() && blockers.iter().all(Blocker::gave_up)
+}
+
 /// It needs work, nobody does it, and nothing has changed for `after`.
 pub fn is_stuck(
     blockers: &[Blocker],
@@ -293,10 +309,51 @@ pub fn is_stuck(
     !claimed && now.duration_since(updated_at) >= after && blockers.iter().any(Blocker::needs_work)
 }
 
+/// What people call a review bot.
+fn bot_name(app: &str) -> &str {
+    match app {
+        "coderabbitai" => "CodeRabbit",
+        "cursor" => "Bugbot",
+        "greptile-apps" => "Greptile",
+        other => other,
+    }
+}
+
 impl Facts {
     /// Nobody has to do anything once CI passes. What isn't known counts as something to do.
     pub fn merges_itself(&self) -> bool {
         self.auto_merge == Some(true) && self.needs_approval == Some(false)
+    }
+
+    /// Which review bots gave up on the newest commit, and which ones reviewed it. Only for one
+    /// with [`is_only_unreviewed`], because all other bots have finished then.
+    pub fn who_reviewed(&self, blockers: &[Blocker]) -> String {
+        let mut gave_up: Vec<(&str, &str)> = Vec::new();
+        for blocker in blockers {
+            if let Blocker::GaveUp(who, why) = blocker
+                && !gave_up.iter().any(|(name, _)| name == who)
+            {
+                gave_up.push((who, why));
+            }
+        }
+        let others: Vec<_> = (self.reviewers.keys())
+            .filter(|name| !gave_up.iter().any(|(who, _)| who == name))
+            .map(|name| bot_name(name))
+            .collect();
+        let others = match &others[..] {
+            [] => "no other bot".to_string(),
+            [one] => one.to_string(),
+            [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        };
+        let mut said: Vec<_> = (gave_up.iter())
+            .map(|(who, why)| match *why {
+                "Review paused" => format!("{} paused", bot_name(who)),
+                "Review rate limited" => format!("{} reached its limit", bot_name(who)),
+                _ => format!("{} didn't finish: {why}", bot_name(who)),
+            })
+            .collect();
+        said.push(format!("{others} reviewed this commit"));
+        said.join(", ")
     }
 
     /// At the last look, GitHub may not have shown everything about the last change yet.
@@ -351,6 +408,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn it_says_who_reviewed() {
+        let mut facts = good();
+        let gave_up = |who: &str, why: &str| Blocker::GaveUp(who.into(), why.into());
+        let paused = gave_up("coderabbitai", "Review paused");
+        let mut said = |bots: &[&str], blockers: &[Blocker]| {
+            facts.reviewers = bots.iter().map(|bot| (bot.to_string(), at(NOW))).collect();
+            facts.who_reviewed(blockers)
+        };
+        let all = ["coderabbitai", "cursor", "greptile-apps", "other"];
+        for (bots, others) in [
+            (1, "no other bot"),
+            (2, "Bugbot"),
+            (3, "Bugbot and Greptile"),
+            (4, "Bugbot, Greptile and other"),
+        ] {
+            assert_eq!(
+                said(&all[..bots], &[paused.clone(), paused.clone()]),
+                format!("CodeRabbit paused, {others} reviewed this commit")
+            );
+        }
+        assert_eq!(
+            said(&all[..2], &[gave_up("coderabbitai", "Review rate limited")]),
+            "CodeRabbit reached its limit, Bugbot reviewed this commit"
+        );
+        // A check can fail after the look, as with only CI left.
+        let mut facts = good();
+        facts.checks = vec![paused];
+        for (age, is_only) in [(2700, true), (2701, false)] {
+            facts.looked_at = at(NOW - age);
+            let (state, blockers) = judge(Some(&facts), &Around::default(), at(NOW));
+            assert_eq!(is_only_unreviewed(&blockers), is_only);
+            assert_ne!(state, PullState::Ready);
+        }
+        assert!(!is_only_unreviewed(&[]));
+    }
+
     fn state(change: impl Fn(&mut Facts, &mut Around)) -> PullState {
         let mut facts = good();
         let mut around = Around {
@@ -395,7 +489,8 @@ mod tests {
         let bot = || "bot".to_string();
         for blocker in [
             Blocker::Reviewing(bot()),
-            Blocker::Unreviewed(bot(), "Review rate limited".into()),
+            Blocker::Unreviewed(bot(), "Review cancelled".into()),
+            Blocker::GaveUp(bot(), "Review paused".into()),
             Blocker::Threads(1),
             Blocker::Findings(bot()),
             Blocker::Person("someone".into()),

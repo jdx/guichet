@@ -254,6 +254,7 @@ fn hours(active: u64) -> (Option<i64>, i64, BTreeMap<String, u32>) {
             first = Some(minute);
         }
         let all = (pulls.ready.iter().chain(&pulls.ci))
+            .chain(&pulls.unreviewed)
             .chain(&pulls.stuck)
             .chain(&pulls.rest);
         let all: BTreeSet<_> = all.map(number).collect();

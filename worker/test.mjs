@@ -611,6 +611,7 @@ test("`guichet inbox` shows what the page shows", { skip: !url }, async (t) => {
       ...slice(snap.security).map((r) => `${r.title} ${r.url}`),
       ...slice(snap.waiting).map((r) => `${r.title} ${r.url}`),
       ...slice(snap.ready).map((r) => `${r.title} ${r.url}`),
+      ...slice(snap.unreviewed).map((r) => `${r.title} ${r.url}`),
       ...slice(snap.ci).map((r) => `${r.title} ${r.url}`),
       ...slice(snap.stuck).map((r) => `${r.title} ${r.url}`),
     ];
