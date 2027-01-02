@@ -419,6 +419,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelector(".queue-chart-text").textContent.includes("6.5 waiting, 2 running")');
     assert.match(await run('document.querySelector(".queue-days").textContent'), /Median–––––9s40sSlowest 5%–––––1h 20m1mJobs–––––303/);
     assert.match(await run('document.querySelector(".queues").textContent'), /1 idle runner type/);
+    // With only a part of the jobs, the last point isn't known.
+    world.queues = { ...world.queues, truncated: true };
+    world.push(["builds"]);
+    await until('document.querySelector(".queues").textContent.includes("first 500")');
+    await press("ArrowRight");
+    for (let i = 0; i < 48; i++) await press("ArrowRight");
+    await until('document.querySelector(".queue-chart-text").textContent.includes("now: not known")');
     // A part of the jobs must not stand next to a chart of all.
     await run('{ const input = document.querySelector(".builds input"); input.value = "widget"; input.dispatchEvent(new Event("input", { bubbles: true })); }');
     await until('!document.querySelector(".queue-chart")');

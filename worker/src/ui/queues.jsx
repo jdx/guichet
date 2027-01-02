@@ -30,7 +30,7 @@ function Jobs({ jobs, now }) {
   );
 }
 
-function Runner({ row, now, filtered, charted }) {
+function Runner({ row, now, filtered, charted, truncated }) {
   const { runner, usual, waiting, running, chart } = row;
   const wait = waiting.length ? now - waiting[0].since : 0;
   return (
@@ -43,7 +43,7 @@ function Runner({ row, now, filtered, charted }) {
         )}
         {usual != null && <span class="queue-soft">usually {lasted(usual)}</span>}
       </div>
-      {charted && chart && <Trend chart={chart} name={runner} waiting={waiting.length} running={running.length} />}
+      {charted && chart && <Trend chart={chart} name={runner} waiting={truncated ? null : waiting.length} running={truncated ? null : running.length} />}
       {charted && chart && <Waited days={chart.days} lasted={lasted} />}
       {waiting.length > 0 && <Jobs jobs={waiting} now={now} />}
       {running.length > 0 && (
@@ -90,7 +90,7 @@ export function Queues({ queues, query, now }) {
       {queues.configured && !runners.length && !held.length && (
         <p>{query ? "No matching jobs." : unsure || !queues.events ? "No known jobs are waiting or running." : "No jobs are waiting or running."}</p>
       )}
-      <ul>{runners.map(row => <Runner key={row.runner} row={row} now={now} filtered={Boolean(query)} charted={isNamed(row)} />)}</ul>
+      <ul>{runners.map(row => <Runner key={row.runner} row={row} now={now} filtered={Boolean(query)} charted={isNamed(row)} truncated={queues.truncated} />)}</ul>
       {held.length > 0 && (
         <div class="queue-runner">
           <div class="build-name"><strong>Waiting for another run or job</strong><span>{held.length}</span></div>

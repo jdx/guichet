@@ -20,7 +20,8 @@ const area = points => `${line(points)}L${points.at(-1)[0]} ${HEIGHT}L${points[0
 
 const time = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-/** How many jobs waited and ran in the last day. What waits and runs now is its last point. */
+/** How many jobs waited and ran in the last day. What waits and runs now is its last point, or
+ * `null` if that isn't known. */
 export function Trend({ chart, name, waiting, running }) {
   const [at, setAt] = useState(null);
   const waits = [...chart.waiting, waiting];
@@ -31,6 +32,7 @@ export function Trend({ chart, name, waiting, running }) {
   const peak = waits.reduce((best, value, i) => (value > (waits[best] ?? -1) ? i : best), last);
   const when = i => (i === last ? "now" : `${time(chart.from + i * chart.step)}–${time(chart.from + (i + 1) * chart.step)}`);
   const read = i => (waits[i] == null ? `${when(i)}: not known` : `${when(i)}: ${waits[i]} waiting, ${runs[i]} running`);
+  const highest = waits[peak] == null ? "not known" : `${waits[peak]}, ${when(peak)}`;
   const point = event => {
     const { left, width } = event.currentTarget.getBoundingClientRect();
     setAt(Math.min(last, Math.max(0, Math.round(((event.clientX - left) / width) * last))));
@@ -44,7 +46,7 @@ export function Trend({ chart, name, waiting, running }) {
   return (
     <div class="queue-chart">
       <svg viewBox={`0 0 ${last} ${HEIGHT}`} preserveAspectRatio="none" role="img" tabIndex={0}
-        aria-label={`Jobs for ${name} in the last 24 hours. Most waiting: ${waits[peak]}, ${when(peak)}.`}
+        aria-label={`Jobs for ${name} in the last 24 hours. Most waiting: ${highest}.`}
         onPointerMove={point} onPointerDown={point} onKeyDown={key} onBlur={() => setAt(null)}
         onPointerLeave={event => event.pointerType === "mouse" && setAt(null)}>
         {pieces(waits, y).map(points => <path key={"a" + points[0][0]} class="waiting-area" d={area(points)} />)}

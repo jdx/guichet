@@ -103,7 +103,7 @@ pub struct QueueCheck {
 pub struct Queues {
     /// One for each kind of runner. Those where the most jobs wait come first.
     pub runners: Vec<Runner>,
-    /// Those that had jobs in the last week and have none now.
+    /// Those that had jobs in the last week and have none now. Empty if the list is truncated.
     pub idle: Vec<Runner>,
     /// What waits for another job or run to end, the oldest first.
     pub held: Vec<Waits>,
@@ -544,7 +544,10 @@ impl Store {
             running: Vec::new(),
             chart: Some(chart),
         });
-        found.idle = idle.collect();
+        // With only a part of the jobs, nobody can tell which runners have none.
+        if !found.truncated {
+            found.idle = idle.collect();
+        }
         for runner in &mut found.runners {
             runner.running.sort_by_key(|waits| waits.since);
         }
@@ -826,6 +829,24 @@ mod tests {
         ready(store.forget_events(now)).unwrap();
         ready(store.catalog(&[("example/new".into(), 3)], now)).unwrap();
         assert_eq!(ready(store.due_queues(now)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_truncated_list_calls_no_runner_idle() {
+        let store = store();
+        let sample = json!({"profile": ["small"], "created": at(0).as_second(), "assigned": false});
+        ready(store.sample_job(1, 1, at(1), &sample)).unwrap();
+        ready(store.refresh_queue_charts(at(2))).unwrap();
+        assert_eq!(ready(store.queues(at(2))).unwrap().idle.len(), 1);
+        let found = QueueCheck {
+            jobs: (0..=MOST_JOBS as u64)
+                .map(|id| job(id + 10, 3, JobState::Queued))
+                .collect(),
+            ..QueueCheck::default()
+        };
+        ready(store.checked_queue(1, &found, at(2))).unwrap();
+        let queues = ready(store.queues(at(3))).unwrap();
+        assert!(queues.truncated && queues.idle.is_empty());
     }
 
     #[test]

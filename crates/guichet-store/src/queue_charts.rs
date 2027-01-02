@@ -86,6 +86,11 @@ fn labels(profile: &str) -> Vec<String> {
 impl Store {
     /// Work out the charts again if another half hour is over.
     pub async fn refresh_queue_charts(&self, now: Timestamp) -> Result<()> {
+        self.chart_queues(now, MOST_SAMPLES).await
+    }
+
+    /// From at most so many jobs of the last day.
+    async fn chart_queues(&self, now: Timestamp, most: usize) -> Result<()> {
         #[derive(Deserialize)]
         struct Ended {
             profile: String,
@@ -105,7 +110,8 @@ impl Store {
         struct Waited {
             age: usize,
             profile: String,
-            wait: i64,
+            /// `None` for those that never got a runner.
+            wait: Option<i64>,
             jobs: i64,
         }
         #[derive(Deserialize)]
@@ -127,7 +133,7 @@ impl Store {
                        sample->>'start' AS start,finished,sample->>'assigned' AS assigned
                      FROM job_samples WHERE finished>=?1 ORDER BY finished DESC LIMIT ?2",
                     from,
-                    MOST_SAMPLES
+                    most
                 ),
                 sql!(
                     "SELECT details,state,created,started FROM queued_jobs
@@ -136,7 +142,7 @@ impl Store {
                 sql!(
                     "SELECT (?1-finished)/?2 AS age,sample->>'profile' AS profile,
                        sample->>'queue' AS wait,count(*) AS jobs
-                     FROM job_samples WHERE finished>?1-?2*?3 AND sample->>'queue' IS NOT NULL
+                     FROM job_samples WHERE finished>?1-?2*?3
                      GROUP BY 1,2,3",
                     now,
                     DAY,
@@ -150,12 +156,15 @@ impl Store {
             Some(row) => parse::<First>(row)?.finished.unwrap_or(end),
             None => end,
         };
+        // They are in order, so what is left out ended before the last one.
+        if results[0].len() == most
+            && let Some(oldest) = results[0].last()
+        {
+            since = since.max(parse::<Ended>(oldest)?.finished);
+        }
         let mut jobs = BTreeMap::<String, Vec<Job>>::new();
         for row in &results[0] {
             let job: Ended = parse(row)?;
-            if results[0].len() == MOST_SAMPLES {
-                since = since.max(job.finished);
-            }
             // GitHub gave no usable start, so nobody knows how long it waited.
             if job.assigned != 0 && job.start.is_none() {
                 continue;
@@ -184,7 +193,9 @@ impl Store {
             let days = waits
                 .entry(runner(&labels(&waited.profile)))
                 .or_insert_with(|| vec![Vec::new(); DAYS]);
-            days[DAYS - 1 - waited.age.min(DAYS - 1)].push((waited.wait, waited.jobs));
+            if let Some(wait) = waited.wait {
+                days[DAYS - 1 - waited.age.min(DAYS - 1)].push((wait, waited.jobs));
+            }
         }
         for name in waits.keys() {
             jobs.entry(name.clone()).or_default();
@@ -314,6 +325,32 @@ mod tests {
                 .contains_key("late")
         );
         assert!(ready(store.queue_charts(at(9000))).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_limit_hides_only_the_time_before_the_oldest_job() {
+        let store = Store::in_memory().unwrap();
+        for (id, hours) in [(1, 20), (2, 10), (3, 1)] {
+            let end = -hours * 3600;
+            sample(&store, id, "large", end - 100, Some(end - 100), end);
+        }
+        ready(store.chart_queues(at(0), 2)).unwrap();
+        let chart = ready(store.queue_charts(at(0)))
+            .unwrap()
+            .remove("large")
+            .unwrap();
+        // Ten hours are 20 half hours.
+        let known = chart.waiting.iter().position(Option::is_some);
+        assert_eq!(known, Some(STEPS - 20));
+    }
+
+    #[test]
+    fn a_runner_that_never_took_a_job_has_a_chart_too() {
+        let store = Store::in_memory().unwrap();
+        sample(&store, 1, "gone", -3 * DAY - 100, None, -3 * DAY);
+        ready(store.refresh_queue_charts(at(0))).unwrap();
+        let charts = ready(store.queue_charts(at(0))).unwrap();
+        assert_eq!(charts["gone"].days, [const { None }; DAYS]);
     }
 
     #[test]
