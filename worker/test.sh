@@ -19,7 +19,8 @@ ENV
 # Like the app's, this secret isn't in `secrets.required`, so wrangler doesn't take it from the file.
 advisories=$(printf %s made-up-advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 builder=$(printf %s made-up-build-key | openssl dgst -sha256 -r | cut -d' ' -f1)
-integrations=$(printf '[{"name":"forge","sha256":"%s","capabilities":["builds"]}]' "$builder")
+gate=$(printf %s made-up-gate-key | openssl dgst -sha256 -r | cut -d' ' -f1)
+integrations=$(printf '[{"name":"forge","sha256":"%s","capabilities":["builds"]},{"name":"gate","sha256":"%s","capabilities":["approvals"],"approval_origin":"https://gate.example.org"}]' "$builder" "$gate")
 fleet=$(printf %s made-up-fleet-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 monitor=$(printf %s made-up-monitor-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 providers=$(printf '[{"name":"fleet","sha256":"%s","rules":[{"kind":"capacity","dispatch":"agent","escalate_seconds":1800},{"kind":"shared","dispatch":"both","escalate_seconds":1800}]},{"name":"monitor","sha256":"%s","delay_seconds":600}]' "$fleet" "$monitor")

@@ -931,3 +931,53 @@ test("build writers can only publish their own snapshots", { skip: !url }, async
   assert.deepEqual(JSON.parse((await guichet("one", "builds", "--json")).stdout), data);
   assert.match((await guichet("one", "builds")).stdout, /example\/widget  test  succeeded  forge\/run-1[\s\S]+Results/);
 });
+
+test("approval providers own immutable requests and cannot decide native ones", { skip: !url }, async () => {
+  const path = url + "/integrations/v1/approvals";
+  const headers = { authorization: "Bearer made-up-gate-key", "x-guichet-provider": "gate" };
+  const send = (data, h = headers) => fetch(path, { method: "POST", headers: h, body: JSON.stringify(data) });
+  const id = "release-1";
+  const request = { id, title: "Publish", target: "sha256:1234", risk: "high", mode: "native",
+    summary: "Release widget", expires: Math.floor(Date.now() / 1000) + 600 };
+  assert.equal((await send(request, { authorization })).status, 401);
+  assert.equal((await send(request, { authorization: "Bearer made-up-build-key", "x-guichet-provider": "forge" })).status, 401);
+  for (const patch of [{ mode: "external" }, { url: "https://other.example.org" }, { expires: 1 },
+    { title: "hidden\u202etext" }, { state: "approved" }]) assert.equal((await send({ ...request, ...patch })).status, 400);
+  const created = await send(request);
+  assert.equal(created.status, 200);
+  const stored = (await created.json()).request;
+  assert.equal((await send(request)).status, 200);
+  assert.equal((await send({ ...request, target: "changed" })).status, 409);
+  assert.equal((await send({ id, state: "approved" })).status, 400);
+  assert.equal((await send({ id, state: "cancelled" })).status, 200);
+  assert.equal((await (await fetch(path + "?id=" + id, { headers })).json()).state, "cancelled");
+  assert.equal((await send({ id: "late", state: "superseded" })).status, 200);
+  assert.equal((await send({ ...request, id: "late" })).status, 409);
+  const past = { ...request, id: "retry", expires: 1 };
+  const { providerApproval } = await import("./src/approvals.js");
+  const delayed = new Request("https://desk.example.org", {
+    method: "POST", headers: { "content-length": String(JSON.stringify(past).length) }, body: JSON.stringify(past),
+  });
+  const outcome = await providerApproval(delayed, { name: "gate" }, async op => {
+    assert.equal(op.op, "get");
+    return { request: JSON.stringify({ ...stored, id: past.id, expires: past.expires }), state: "expired" };
+  }, (status, body) => [status, body.state]);
+  assert.deepEqual(outcome, [200, "expired"]);
+  const external = { ...request, id: "external", mode: "external", url: "https://gate.example.org/review" };
+  assert.equal((await send(external)).status, 200);
+  for (const approval_origin of [undefined, "https://replacement.example.org"]) {
+    const body = JSON.stringify({ id: external.id, state: "approved" });
+    const decision = new Request("https://desk.example.org", {
+      method: "POST", headers: { "content-length": String(body.length) }, body,
+    });
+    const retry = state => providerApproval(decision.clone(), { name: "gate", approval_origin }, async op => {
+      assert.equal(op.op, "get");
+      return { request: JSON.stringify(external), state };
+    }, status => status);
+    assert.equal(await retry("pending"), 403);
+    assert.equal(await retry("approved"), 200);
+    assert.equal(await retry("denied"), 409);
+  }
+  assert.equal((await send({ id: external.id, state: "approved" })).status, 200);
+  assert.equal((await send({ id: external.id, state: "cancelled" })).status, 409);
+});
