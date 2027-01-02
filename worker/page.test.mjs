@@ -627,7 +627,7 @@ test("open work is partitioned once even without a notification", () => {
     assert.equal(page.sure, false);
     assert.equal(page.inventory.complete, false);
     assert.equal(page.inventory.total, 7);
-    assert.match(page.headline, /can.t say if anything needs you · 7 open in public projects/);
+    assert.match(page.headline, /can.t say if anything needs you · 7 open in your projects/);
     assert.ok(page.doubt.reasons.includes(page.inventory.warning));
   }
 });
@@ -635,9 +635,9 @@ test("open work is partitioned once even without a notification", () => {
 test("open inventory warns about disagreements and leaves auto-merge folded", () => {
   const rows = { "example/widget#9": { kind: "pr", linked: [], updated: at(NOW), title: "Fix" } };
   const seen = data(row({
-    inventory: { owner: "example", checked: NOW - 120, rows },
+    inventory: { owner: "example", checked: NOW - 120, private_checked: NOW, private_issues: { all: true, rows: [], failed: 0 }, rows },
     pulls: pulls({ rest: [pull(9, { merges_itself: true })], ready: [pull(10)] }),
-    waiting: waiting([item(11, { private: true })]),
+    waiting: waiting([item(11, { private: true, path: "pull" })]),
   }));
   assert.deepEqual(seen.inventory.missing, ["example/widget#10"]);
   assert.equal(seen.inventory.warning, "1 open item seen elsewhere is missing from the last inventory snapshot (2027-01-15 07:58:00 UTC).");
@@ -649,7 +649,7 @@ test("open inventory warns about disagreements and leaves auto-merge folded", ()
 test("inventory keeps parked and release status and checks repository names literally", () => {
   const pr = { kind: "pr", linked: [], updated: at(NOW), title: "Fix" };
   const seen = data(row({
-    inventory: { owner: "example", checked: NOW, rows: { "example/widget#1": pr, "example/widget#2": pr } },
+    inventory: { owner: "example", checked: NOW, private_checked: NOW, private_issues: { all: true, rows: [], failed: 0 }, rows: { "example/widget#1": pr, "example/widget#2": pr } },
     pulls: pulls({ ready: [pull(1, { release: true })], parked: [pull(2, { parked: at(NOW) })] }),
     waiting: waiting([item(3, { repo: "example/discussions" }), item(4, { path: "discussions" }), item(5)]),
   }));
@@ -736,6 +736,35 @@ test("provider routing rejects ambiguous and unbounded agent rules", async () =>
   for (const patch of [{ dispatch: "run" }, { escalate_seconds: 0 }, { escalate_seconds: undefined }, { command: "run" }]) {
     assert.equal(read({ ...rule, ...patch }), null);
   }
+});
+
+test("private inventory replaces duplicate public rows and shows unknown separately from zero", () => {
+  const name = "example/widget#1";
+  const scan = { checked: 1, failed: 0, all: true, rows: [[name, at(NOW)]] };
+  const input = { owner: "example", checked: NOW, private_checked: NOW, private_issues: scan };
+  const read = (change) => data(row({ inventory: { ...input, ...change } })).inventory;
+  const snapshot = { ...input, rows: { [name]: { title: "forbidden", linked: [] } } };
+  const example = row({ inventory: snapshot, waiting: waiting([item(1, { private: true, title: "forbidden", text: "forbidden" })]) });
+  const result = data(example).inventory;
+  assert.deepEqual(result, JSON.parse(JSON.stringify(inbox(example, "UTC", {}, NOW).inventory)));
+  assert.doesNotMatch(html(example), /forbidden/);
+  assert.equal(result.total, 1);
+  assert.equal(result.private_issues.count, 1);
+  assert.equal(result.groups[0].rows[0].url, "https://github.com/example/widget/issues/1");
+  assert.equal(result.groups[0].rows[0].why, "Waiting for your reply");
+  const empty = { ...scan, rows: [] };
+  assert.equal(read({ private_issues: empty }).private_issues.count, 0);
+  const disagreement = data(row({ inventory: { ...input, private_issues: empty }, waiting: example.waiting }));
+  assert.equal(disagreement.inventory.private_issues.count, null);
+  assert.match(disagreement.inventory.warning, /private issue awaiting a reply/);
+  for (const change of [{ private_checked: NOW - 901 }, { private_issues: null },
+    { private_issues: { ...scan, failed: 1 } }, { private_issues: { ...scan, all: false } }]) {
+    const partial = read(change);
+    assert.equal(partial.private_issues.count, null);
+    assert.equal(partial.complete, false);
+    assert.match(partial.text, /private issues unknown/);
+  }
+  assert.equal(read({ private_checked: NOW - 901 }).total, 0);
 });
 
 test("integration credentials have explicit capabilities and one namespace", async () => {
