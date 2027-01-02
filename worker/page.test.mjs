@@ -752,7 +752,7 @@ test("only confirmed arrivals await the next inventory scan", () => {
   const open = page.inventory;
   assert.deepEqual(open.missing, [1, 2, 3, 4, 8, 9, 10].map((n) => `example/widget#${n}`));
   assert.deepEqual(open.pending, ["example/widget#1", "example/widget#8"]);
-  assert.equal(open.warning, "5 open items seen elsewhere are missing from the last inventory snapshot (2027-01-15 07:58:00 UTC). 2 items opened after that snapshot and are awaiting the next scan. A private issue awaiting a reply is missing from the scan.");
+  assert.equal(open.warning, "5 open items seen elsewhere are missing from the last inventory snapshot (2027-01-15 07:58:00 UTC). A private issue awaiting a reply is missing from the scan.");
   assert.equal(open.complete, false);
   assert.equal(page.sure, false);
   assert.deepEqual(inbox(input, "UTC", {}, NOW).inventory.pending, open.pending);
@@ -769,7 +769,10 @@ test("a new PR stays visible until the next scan accounts for it", () => {
   assert.equal(first.inventory.total, 0);
   assert.equal(first.inventory.complete, false);
   assert.deepEqual(first.inventory.pending, first.inventory.missing);
-  assert.match(first.inventory.warning, /1 item opened after the last inventory snapshot .* is awaiting the next scan/);
+  assert.equal(first.inventory.warning, null);
+  assert.match(first.inventory.text, /^0 open found/);
+  assert.equal(first.doubt, null);
+  assert.equal(first.sure, true);
   for (const [change, warning] of [
     [{ failed: 1, attempted: NOW }, /search was incomplete/],
     [{ checked: NOW - 901 }, /over 15 minutes/],
