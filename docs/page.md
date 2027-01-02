@@ -346,7 +346,8 @@ write token for that repository alone. Protect the app's private key, Worker
 deployments and the signed-in browser.
 
 Ship refreshes the action with the checks. It offers **Merge** when GitHub
-reports every open member as clean. While waiting for branch rules, Ship
+allows every open member to merge, even with optional checks still running.
+While waiting for branch rules, Ship
 can offer **Auto-merge** if the repository allows it. If the action or
 revision changes during confirmation, review the new plan before proceeding.
 

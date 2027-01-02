@@ -49,6 +49,9 @@ async function github(token, path, method, body) {
   });
 }
 
+// Optional status checks and hooks can coexist with an immediate merge.
+const directStates = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
+
 // The list is GitHub's, never a chain inferred from branch names. Verify
 // every edge before targeting the top, even when viewing the bottom.
 function scope(repo, request, planning) {
@@ -75,7 +78,8 @@ function scope(repo, request, planning) {
   const plan = {
     branch, revision, stack: stack?.number,
     members: members.map((p) => ({ number: p.number, head: p.headRefOid })),
-    canMerge: members.every((p) => p.mergeStateStatus === "CLEAN" && p.reviewDecision !== "REVIEW_REQUIRED"),
+    canMerge: members.every((p) => p.mergeable === "MERGEABLE" && directStates.has(p.mergeStateStatus) &&
+      p.reviewDecision !== "CHANGES_REQUESTED" && p.reviewDecision !== "REVIEW_REQUIRED"),
     automatic: Boolean(top.covered || top.autoMergeRequest),
     // The metadata-only token used to draw the buttons cannot enable a
     // merge. Check the actual app permissions on confirmation.
@@ -92,7 +96,7 @@ function scope(repo, request, planning) {
       plan.blocked = `Update the branch for #${p.number} first.`;
     } else if (p.reviewDecision === "CHANGES_REQUESTED") {
       plan.blocked = `Changes requested on #${p.number}.`;
-    } else if (p.mergeable !== "MERGEABLE" || !["CLEAN", "BLOCKED"].includes(p.mergeStateStatus)) {
+    } else if (p.mergeable !== "MERGEABLE" || (p.mergeStateStatus !== "BLOCKED" && !directStates.has(p.mergeStateStatus))) {
       plan.blocked = `GitHub hasn't confirmed merge readiness for #${p.number}.`;
     }
     if (!branch || !p.headRefOid || !p.baseRefOid || !p.id || !Number.isSafeInteger(p.number)) return changed();

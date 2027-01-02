@@ -151,6 +151,21 @@ for (const stacked of [false, true]) {
     assert.deepEqual(world.writes, []);
   });
 
+  test("non-blocking checks and hooks allow direct merge for " + target + " PRs", async () => {
+    for (const state of ["UNSTABLE", "HAS_HOOKS"]) {
+      const world = desk(stacked);
+      const first = stacked ? world.nodes[0].pullRequest : world.repo.pullRequest;
+      first.mergeStateStatus = state;
+      first.reviewDecision = "REVIEW_REQUIRED";
+      assert.equal((await world.plan()).canMerge, false);
+      first.reviewDecision = "APPROVED";
+      const plan = await world.plan();
+      assert.equal(plan.canMerge, true);
+      assert.equal((await world.ask("now", plan)).status, 200);
+      assert.equal(world.writes[0].body.bypass_rules, false);
+    }
+  });
+
   test("one atomic squash request for " + target + " PRs", async () => {
     const world = desk(stacked);
     const plan = await world.plan();
