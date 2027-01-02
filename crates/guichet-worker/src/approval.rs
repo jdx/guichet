@@ -54,15 +54,25 @@ pub async fn of(
         return Ok(Approval::default());
     }
     Ok(Approval {
-        unapproved: unapproved(pull, store, now).await?,
+        unapproved: unapproved(pull, store, now, check).await?,
         ..Approval::default()
     })
 }
 
 /// The pull requests to approve for this one. If it is on top of others, they go along, but only
 /// if all of them are ready.
-async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Vec<String>> {
+async fn unapproved(
+    pull: &PullCopy,
+    store: &Store,
+    now: Timestamp,
+    check: &str,
+) -> Result<Vec<String>> {
     let lists = store.pulls(STUCK_AFTER, now).await?;
+    // A required check can be withdrawn without pushing a new commit.
+    let required = pull
+        .checks
+        .iter()
+        .any(|c| c.name == check && c.required && !c.passed());
     let matches = |known: &&Pull| known.url.eq_ignore_ascii_case(&pull.url);
     // Even a PR into the default branch can be the bottom of a linked stack.
     if lists
@@ -78,7 +88,7 @@ async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Ve
     }
     if pull.into_default {
         if let Some(known) = lists.ready.iter().find(matches)
-            && (known.needs_approval == Some(false)
+            && ((!required && known.needs_approval == Some(false))
                 || known.onto.is_some()
                 || known.head.as_ref() != Some(&pull.head))
         {
@@ -91,8 +101,8 @@ async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Ve
         known.url.eq_ignore_ascii_case(&pull.url) && known.onto.as_ref() == Some(&pull.onto)
     };
     if let Some(known) = lists.ready.iter().find(is_it) {
-        let include_top =
-            pull.merge_state != "CLEAN" && known.needs_approval != Some(false) && !known.approved;
+        let include_top = pull.merge_state != "CLEAN"
+            && (required || (known.needs_approval != Some(false) && !known.approved));
         if known.head.as_ref() != Some(&pull.head)
             || (pull.merge_state == "CLEAN" && known.stack.is_none())
         {
@@ -258,6 +268,16 @@ mod tests {
         facts["below"] = json!([]);
         looked(&facts, 30);
         assert_eq!(links(), [LINK]);
+        facts["needs_approval"] = json!(false);
+        facts["approved"] = json!(true);
+        looked(&facts, 60);
+        let withdrawn = json!({"onto":"split","into_default":false,"checks":[
+            {"name":"test","state":"SUCCESS","ended":true,"required":true,"url":null},
+            {"name":"approval","state":"FAILURE","ended":true,"required":true,"url":null}]});
+        assert_eq!(
+            approval(&store, &Pages::default(), withdrawn).unapproved,
+            [LINK]
+        );
         assert!(
             links_onto("other").is_empty(),
             "it is on top of another one now"

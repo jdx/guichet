@@ -199,7 +199,11 @@ fn stack(pulls: &mut [Placed]) {
                         number: *number,
                         url: item.url(),
                         approved: lower.is_some_and(|lower| lower.pull.approved),
-                        needs_approval: lower.and_then(|l| l.pull.needs_approval),
+                        needs_approval: lower
+                            .filter(|l| {
+                                l.pull.stack.map(|s| s.number) == upper.pull.stack.map(|s| s.number)
+                            })
+                            .and_then(|l| l.pull.needs_approval),
                         head: lower.and_then(|l| l.pull.head.clone()),
                         base: lower.and_then(|l| l.pull.base.clone()),
                     });
@@ -263,14 +267,28 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
             p.pull.why.push(why);
         }
     };
-    // A member may still have an older look from before the stack was linked.
+    // Only suspect an unlinked successor when the next position is
+    // actually missing. Other PRs can target the same branch independently.
+    let mut missing_next = HashMap::new();
+    for ((repo, _), group) in &groups {
+        for &i in group {
+            let layer = pulls[i].pull.stack.unwrap();
+            if layer.position < layer.size
+                && !group
+                    .iter()
+                    .any(|&j| pulls[j].pull.stack.unwrap().position == layer.position + 1)
+            {
+                missing_next.insert((repo.clone(), pulls[i].number), layer.number);
+            }
+        }
+    }
     for p in pulls.iter_mut() {
         let repo = p.repo.to_ascii_lowercase();
         if let Some(number) = linked.get(&(repo.clone(), p.number)).or_else(|| {
-            p.pull
-                .below
+            p.below
                 .iter()
-                .find_map(|l| membership.get(&(repo.clone(), l.number)).map(|s| &s.number))
+                .flatten()
+                .find_map(|&n| missing_next.get(&(repo.clone(), n)))
         }) && p.pull.stack.is_none_or(|s| s.number != *number)
         {
             p.pull.stack_changed = true;
@@ -1454,8 +1472,8 @@ mod tests {
                     f.base = Some(format!("commit{}", n - 1));
                     f.onto = (n > 1).then(|| "topic".into());
                     f.below = Some((1..n).rev().take(1).collect());
-                    change(&mut f, n);
                 }
+                change(&mut f, n);
                 ready(store.looked_at_pull(&due, &f, at(NOW + 600))).unwrap();
             }
             ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap()
@@ -1466,13 +1484,25 @@ mod tests {
         assert_eq!(all.rest.len(), 2);
         for confirmed in [true, false] {
             let suffix = lists(&|f, n| {
-                let layer = f.stack.as_mut().unwrap();
+                let Some(layer) = f.stack.as_mut() else {
+                    return;
+                };
                 layer.size += 1;
                 layer.position += 1;
                 f.merged_prefix = n == 1 && confirmed;
             });
             assert_eq!(suffix.ready.len(), if confirmed { 2 } else { 1 });
         }
+        let sibling = lists(&|f, n| {
+            if n == 4 {
+                f.onto = Some("topic".into());
+                f.below = Some(vec![1]);
+            }
+        });
+        assert_eq!(
+            names(&sibling.ready),
+            ["example/widget#3", "example/widget#4"]
+        );
         let ambiguous = lists(&|f, n| {
             if n == 2 {
                 f.below = Some(vec![1, 4]);
@@ -1487,8 +1517,10 @@ mod tests {
         assert!(stale.ready.is_empty());
         for required in 0..=3 {
             let automatic = lists(&|f, n| {
-                f.auto_merge = Some(true);
-                f.needs_approval = Some(required == n);
+                if n <= 3 {
+                    f.auto_merge = Some(true);
+                    f.needs_approval = Some(required == n);
+                }
             });
             if required == 0 {
                 assert_eq!(names(&automatic.ready), ["example/widget#4"]);
