@@ -489,6 +489,46 @@ CLI token, `GET /integrations/v1/history` reads up to 100 changes. Pass the last
 `event` as `?before=` to read older ones. The provider token cannot read either
 list.
 
+### Route incidents to agents
+
+Add exact kind rules to a provider in `WORK_PROVIDERS`. Unmatched kinds go
+to the user after the provider delay. For example, this configuration waits
+ten minutes for disk pressure to clear, then gives an agent thirty minutes
+to investigate. OS updates appear immediately in the regular inbox.
+
+```json
+[{"name":"fleet","sha256":"<digest>","rules":[
+  {"kind":"disk-pressure","delay_seconds":600,"dispatch":"agent","escalate_seconds":1800},
+  {"kind":"os-update","dispatch":"human"}
+]}]
+```
+
+Use `both` to show the incident in both inboxes after the delay. For `both`
+and `agent`, supply `escalate_seconds` from 1 to 86400. The clock starts
+after the delay, even if no session polls. Rules apply to new incidents.
+Each kind can occur once per provider.
+
+From a Codex or Claude session, check periodically and explicitly claim work.
+
+```sh
+guichet inbox --agent --json
+guichet incident 42 claim
+guichet incident 42 check
+guichet incident 42 progress --note "Checking the latest fleet report"
+guichet incident 42 escalated --note "The volume needs operator review"
+```
+
+Use the returned item number. The list shows up to 100 unclaimed items,
+with a Unix deadline in `agent_until`. Only the claiming session may report.
+Recheck before continuing after a pause. Stop if ownership cannot be verified.
+Notes are single lines up to 512 bytes. Keep them free of secrets.
+
+Use `investigated --note "…"` to finish without immediate escalation.
+An open incident still reaches the user at the deadline. Use `escalated`
+for immediate attention. Provider cancellation or resolution ends the claim
+and removes the incident from both inboxes. These commands never launch
+an agent, authorize remediation or modify the monitored resource.
+
 ### Without the app
 
 To stop using the app, delete `GITHUB_APP_ID` and `GITHUB_APP_KEY` with `wrangler secret delete`.

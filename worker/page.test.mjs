@@ -723,3 +723,14 @@ test("standalone work counts toward attention and truncated lists warn", async (
   assert.equal(many.sure, false);
   assert.match(many.headline, /At least 100 incidents/);
 });
+
+test("provider routing rejects ambiguous and unbounded agent rules", async () => {
+  const { providers } = await import("./src/providers.js");
+  const read = (...rules) => providers({ WORK_PROVIDERS: JSON.stringify([{ name: "fleet", sha256: "a".repeat(64), rules }]) });
+  const rule = { kind: "disk-pressure", dispatch: "agent", escalate_seconds: 1800 };
+  assert.deepEqual(read(rule).get("fleet").routes.get(rule.kind), { delay: 0, dispatch: { seconds: 1800, shared: false } });
+  assert.equal(read(rule, rule), null);
+  for (const patch of [{ dispatch: "run" }, { escalate_seconds: 0 }, { escalate_seconds: undefined }, { command: "run" }]) {
+    assert.equal(read({ ...rule, ...patch }), null);
+  }
+});

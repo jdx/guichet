@@ -396,20 +396,29 @@ pub async fn api(
                 struct Delivery {
                     provider: String,
                     delay: u32,
+                    dispatch: Option<guichet_store::provider::Dispatch>,
                     report: guichet_store::provider::Incident,
                 }
                 let delivery: Delivery = request(&body)?;
                 json(
                     &store
-                        .record_incident(
+                        .route_incident(
                             &delivery.provider,
                             delivery.delay,
+                            delivery.dispatch,
                             &delivery.report,
                             clock(),
                         )
                         .await?,
                 )
             }
+            "/agent-inbox" => {
+                let mut rows = store.agent_inbox(clock()).await?;
+                let truncated = rows.len() > 100;
+                rows.truncate(100);
+                json(&serde_json::json!({"rows":rows,"truncated":truncated}))
+            }
+            "/incident" => json(&store.investigate(&request(&body)?, clock()).await?),
             "/provider-history" => json(&store.incident_history(request(&body)?).await?),
             "/ship-status" => {
                 let app = needed_app(&host)?;

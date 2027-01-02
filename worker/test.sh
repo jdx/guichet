@@ -20,7 +20,7 @@ ENV
 advisories=$(printf %s made-up-advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 fleet=$(printf %s made-up-fleet-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 monitor=$(printf %s made-up-monitor-key | openssl dgst -sha256 -r | cut -d' ' -f1)
-providers=$(printf '[{"name":"fleet","sha256":"%s"},{"name":"monitor","sha256":"%s","delay_seconds":600}]' "$fleet" "$monitor")
+providers=$(printf '[{"name":"fleet","sha256":"%s","rules":[{"kind":"capacity","dispatch":"agent","escalate_seconds":1800},{"kind":"shared","dispatch":"both","escalate_seconds":1800}]},{"name":"monitor","sha256":"%s","delay_seconds":600}]' "$fleet" "$monitor")
 openssl genpkey -quiet -algorithm RSA -out "$GUICHET_TEST_APP_KEY"
 
 workers=()

@@ -408,7 +408,9 @@ export function view(row, now, timeZone, settings = {}) {
   const { waiting: deploys = [], others = 0 } = row.deploys ?? {};
   const lists = {
     incidents: listView((row.incidents ?? []).slice(0, 100).map(it => ({
-      ...it, meta: `${it.provider} · ${it.resource} · ${it.kind} · ${ago(it.updated, now)}`,
+      ...it, meta: [it.provider, it.resource, it.kind, ago(it.updated, now),
+        it.agent && `${it.agent} (${it.outcome ?? (it.agent_until <= now ? "expired" : "investigating")})`,
+        it.note].filter(Boolean).join(" · "),
     })), ROWS.incidents, more),
     failures: listView((row.failures ?? []).map(({ repo, name, run, attempt, updated }) => ({
       title: name, name: repo, runId: run, attempt, updated,
