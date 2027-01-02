@@ -128,6 +128,12 @@ the user. No AI is involved:
   ending its claim, or not see what is written meanwhile. So if someone writes after the claim
   began, the item is back on the list once the claim is 4 hours old, with the name of
   whoever has it.
+- **An open pull request of the user's that will close an issue takes it off the list,** because GitHub
+  shows it on the issue. This needs a link that closes the issue, such as `Fixes #7`, and not just a
+  mention. If someone writes after the pull request was opened, the issue is back. It is also back after the next search if the
+  pull request was closed without a merge or the link was removed. Guichet knows this from its search for
+  [open work](page.md#open-work), which covers public repositories of the user's own. If that failed or is over 15
+  minutes old, nothing is hidden. Open work still lists the issue, with the pull request.
 - **"Done" takes it off the list,** until someone writes again. The button on the page
   and `guichet done` are for a last word that needs no answer, such as "thanks". The button
   covers only what the page showed, and the command the latest that guichet knows about.

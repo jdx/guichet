@@ -14,7 +14,7 @@ const QUERY: &str = "query($q:String!,$after:String){
  nodes{__typename
  ... on Issue{number title updatedAt author{login} repository{nameWithOwner visibility isArchived}
  labels(first:20){nodes{name}}}
- ... on PullRequest{number title updatedAt isDraft author{login} repository{nameWithOwner visibility isArchived}
+ ... on PullRequest{number title createdAt updatedAt isDraft author{login} repository{nameWithOwner visibility isArchived}
  labels(first:20){nodes{name}} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner visibility isArchived}}}}
  }}}";
 
@@ -64,6 +64,8 @@ struct Item {
     #[serde(rename = "__typename")]
     kind: String,
     title: String,
+    /// Only asked for pull requests.
+    created_at: Option<Timestamp>,
     updated_at: Timestamp,
     is_draft: Option<bool>,
     author: Option<Author>,
@@ -133,6 +135,7 @@ async fn search(
                 name,
                 json!({
                     "title": visible_line(&item.title),
+                    "created": item.created_at,
                     "updated": item.updated_at,
                     "author": item.author.map(|a| a.login),
                     "draft": item.is_draft.unwrap_or(false),
@@ -248,6 +251,7 @@ mod tests {
             });
             if pr {
                 item["isDraft"] = json!(true);
+                item["createdAt"] = json!("2025-01-01T00:00:00Z");
                 item["closingIssuesReferences"] = json!({"nodes":[null,{"repository":null,"number":4},{"repository":repo,"number":1}]});
             }
             let facts = json!({"data":{"search":{"nodes":[item],"issueCount":if pr{1}else{2},
@@ -285,6 +289,8 @@ mod tests {
             rows["example/widget#3"]["linked"],
             json!(["example/widget#1"])
         );
+        assert_eq!(rows["example/widget#3"]["created"], "2025-01-01T00:00:00Z");
+        assert!(rows["example/widget#1"]["created"].is_null());
         assert_eq!(rows["example/widget#2"]["reminder"], "2027-02-01");
         assert_eq!(collect(200), first);
         assert_eq!(app.calls.get(), 5);

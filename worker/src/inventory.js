@@ -1,3 +1,23 @@
+/**
+ * Whether an open pull request of the user's will close this issue, and nobody wrote there after
+ * it was opened. GitHub shows that pull request on the issue, so it needs no other answer. What
+ * the last scan can't confirm is never hidden.
+ */
+export function fixUnderway(snapshot, now) {
+  const { owner, checked, failed, rows = {} } = snapshot ?? {};
+  const opened = new Map();
+  if (checked && !failed && now - checked <= 900) {
+    for (const { kind, author, created, linked } of Object.values(rows)) {
+      const at = Date.parse(created);
+      if (kind !== "pr" || author?.toLowerCase() !== owner || Number.isNaN(at)) continue;
+      for (const issue of linked) {
+        if (rows[issue]?.kind === "issue") opened.set(issue, Math.max(opened.get(issue) ?? at, at));
+      }
+    }
+  }
+  return ({ name, since, closed }) => !closed && Date.parse(since) <= opened.get(name.toLowerCase());
+}
+
 // One partition of the last complete owner search. The short action lists
 // remain independent, including work outside this owner.
 export function inventory(snapshot, { replies, work, states, ignored, ignoredRepositories }, now) {
