@@ -54,21 +54,21 @@ async function visit(t, items, size) {
       work: world.work,
       pulls: pulls({ ready: world.ready, stuck: world.stuck, parked: world.parked, rest: world.rest }),
     });
-  const shipRead = async () => ({
-    saved: { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", ...world.report, walkthrough: world.steps ?? [
+  const shipRead = (number) => async () => ({
+    saved: number === 8 ? null : { head: "abcdef123", base: "base1", submitted: at(NOW), report: { overview: "Saved account", ...world.report, walkthrough: world.steps ?? [
       { file: "<img>", side: "new", line: 11, symbol: "render", why: "Escape HTML", test: "Browser" },
       { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
       { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
     ] } },
-    pull: { node_id: "PR_7", title: "Example 7", head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
+    pull: { node_id: "PR_" + number, title: "Example " + number, head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
   });
   const answer = async (request, body) => {
     if (request.url === "/ui/incidents") return Response.json(world.history);
-    if (request.url === "/ship/example/widget/7") {
-      return shipPage("example/widget", 7, shipRead);
-    }
-    if (request.url === "/ui/ship/example/widget/7") {
-      const { status, data } = await shipData("example/widget", 7, shipRead);
+    const detail = request.url.match(/^\/(ui\/)?ship\/example\/widget\/([78])$/);
+    if (detail) {
+      const number = Number(detail[2]);
+      if (!detail[1]) return shipPage("example/widget", number, shipRead(number));
+      const { status, data } = await shipData("example/widget", number, shipRead(number));
       return Response.json(data, { status });
     }
     if (request.url === "/app.js" || request.url === "/syntax.js" || request.url === "/diagram.js") {
@@ -575,6 +575,31 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.checks = undefined;
   });
 
+  test("Ship shows report navigation only for pulls with a saved report", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.href = "/ship/example/widget/8#report"');
+    const withoutReport = async () => {
+      await until('document.querySelector("#files")?.dataset.pull === "example/widget#8"');
+      assert.equal(await run(`document.querySelector('#report, a[href="#report"]')`), null);
+      await run(`document.querySelector('a[href="#files"]').click()`);
+      await until('document.querySelector("#files:target") !== null');
+    };
+    await withoutReport();
+    await until('!!document.querySelector("#layers a")');
+    await run('document.querySelector("#layers a").click()');
+    await until('!!document.querySelector("#current-report")');
+    await run(`document.querySelector('a[href="#report"]').click()`);
+    await until('!!document.querySelector("#report:target")');
+    assert.equal(await run(`document.querySelector('a[href="#report"]').textContent`), "Agent report");
+    await run(`document.querySelector('a[href="#files"]').click()`);
+    await until('!!document.querySelector("#files:target")');
+    await until('!!document.querySelector("#layers a:last-child")');
+    await run('document.querySelector("#layers a:last-child").click()');
+    await withoutReport();
+  });
+
   test("Ship follows checks while visible and stops on a new head", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;
@@ -600,6 +625,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelector("#checks").textContent.includes("another revision")');
     assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
     assert.match(await run('document.querySelector("#merge-bottom").textContent'), /Reload to review/);
+    assert.equal(await run(`document.querySelector('a[href="#report"]').textContent`), "Outdated report");
     assert.match(await run('document.querySelector("#report summary").textContent'), /Outdated/);
     assert.equal(await run('document.querySelector("#checks progress")'), null);
     const stopped = world.statusReads;
