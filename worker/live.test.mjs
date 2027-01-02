@@ -566,8 +566,12 @@ describe("in a browser", { concurrency: true, skip }, () => {
     };
     await eventually(() => !!release, "Ship retries the shared read");
     assert.match(await run('document.querySelector("#checks").textContent'), /2 failed/);
+    const reads = world.statusReads;
+    world.plan = { canMerge: true };
     release(Response.json({ head: "abcdef123", total: 4, failed: 0, running: 0, open: 0, read: at(NOW) }));
     await until('document.querySelector("#checks").textContent.includes("0 failed")');
+    await until('document.querySelector("#merge button")?.textContent.startsWith("Merge")');
+    assert.equal(world.statusReads, reads, "the settled retry refreshes the plan before the next poll");
     world.checks = undefined;
   });
 
@@ -1436,11 +1440,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
     };
     const shipTab = await browser.tab(world.origin + "/ship/example/widget/7", { script: "" });
     await shipTab.until(`document.body.textContent.includes("2 of 4 checks finished")`);
+    await shipTab.until('document.querySelector("#merge button")?.textContent.startsWith("Auto-merge")');
     await eventually(() => world.wsClients.size >= 1, "ship tab websocket connected");
     // Wait out the 2s burst cooldown before pushing the check update.
     await sleep(2100);
+    world.plan = { canMerge: true };
     world.push(["ship"]);
     await shipTab.until(`document.body.textContent.includes("4 of 4 checks finished")`);
+    await shipTab.until('document.querySelector("#merge button")?.textContent.startsWith("Merge")');
 
     // Dropping the WebSocket switches back to disconnected status and resumes 1-minute polling.
     const fallbackTab = await browser.tab(world.origin, { script: FASTER });

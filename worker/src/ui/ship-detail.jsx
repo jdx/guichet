@@ -348,13 +348,14 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     const READ_PAUSE_RETRY = 11_000;
 
     let previousPlan;
-    let planning = false;
+    let planRead = 0;
     const refreshPlan = async () => {
-      if (planning || submittedRef.current) return;
-      planning = true;
+      if (submittedRef.current) return;
+      // A settled retry can overtake the read started before GitHub was busy.
+      const read = ++planRead;
       try {
         const next = await requestMerge("plan");
-        if (cancelled || staleRef.current || submittedRef.current) return;
+        if (read !== planRead || cancelled || staleRef.current || submittedRef.current) return;
         if (previousPlan?.revision !== next.revision || mergeAction(previousPlan) !== mergeAction(next)) {
           setMergeMode("idle");
         }
@@ -362,13 +363,11 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         setPlan(next);
         setMergeMessage({ text: next.blocked || "", error: false });
       } catch (error) {
-        if (cancelled || staleRef.current || submittedRef.current) return;
+        if (read !== planRead || cancelled || staleRef.current || submittedRef.current) return;
         previousPlan = null;
         setPlan(null);
         setMergeMode("idle");
         setMergeMessage({ text: error.message, error: false });
-      } finally {
-        planning = false;
       }
     };
 
@@ -412,6 +411,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
           setChecks({ text: "Checks are for another revision. Reload to check again.", tone: "doubt", bar: null });
           return;
         }
+        if (busyReads) void refreshPlan();
         const { total, failed, running, open } = result;
         const summary = total
           ? `${total - running} of ${total} checks finished · ${failed} failed · ${running} pending`
