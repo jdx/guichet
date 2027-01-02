@@ -423,7 +423,9 @@ export function view(row, now, timeZone, settings = {}) {
     })), ROWS.failures, more),
     deployments: {
       ...listView(deploys.map((deployment) => deploymentView(deployment, now)), ROWS.deployments, more),
-      incomplete: Boolean(row.deploys?.site_error || row.deploys?.failed?.length ||
+      incomplete: Boolean(!row.report || !row.last_check || row.app_error ||
+        now - row.last_check > JSON.parse(row.report).longest_without_check ||
+        row.deploys?.site_error || row.deploys?.failed?.length ||
         row.deploys?.behind || deploymentSite(settings.DEPLOYMENTS).problem),
     },
     security: listView(reports.map((report) => securityView(report, now)), ROWS.security, more),

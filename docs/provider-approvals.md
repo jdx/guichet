@@ -30,6 +30,8 @@ CLI readers. Guichet never fetches the supplied URL.
 
 Send JSON over HTTPS to `POST /integrations/v1/approvals` with
 `X-Guichet-Provider: publisher` and `Authorization: Bearer <provider key>`.
+Send a fixed-size body with `Content-Length` on every POST, including withdrawals.
+Most clients set it automatically when given the complete JSON string.
 Use a new ID for every action and a Unix expiry in seconds within 30 days.
 For example, send this object after substituting the expiry.
 
@@ -64,6 +66,8 @@ fails, check each outcome separately.
 For `mode: "external"`, a review URL is required. Report `approved` or
 `denied` in the same way as cancellation after deciding at the provider.
 These states describe what the provider reported and carry no receipt.
+If the trusted origin changes, withdraw requests for the old site. Guichet
+rejects new decisions for them.
 
 ## Enable native decisions
 
