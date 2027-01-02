@@ -1,4 +1,4 @@
--- Compatible with schema 39
+-- Compatible with schema 40
 -- A provider supplies a complete snapshot on each update. One row per attempt.
 CREATE TABLE builds (
     provider TEXT NOT NULL,
