@@ -357,7 +357,8 @@ and commit, how long it has waited, and a button that leads to the place where y
 | What the run waits for | Where **Approve** leads |
 | --- | --- |
 | A review, and you are one of the reviewers | To the run on GitHub, with its button "Review deployments". GitHub has no address for the button itself |
-| A GitHub App that you approve deployments with | To the page of that release on [your site](#link-to-your-site-for-deployments) |
+| The App of a communique release site | To the page of that release on [your site](#link-to-your-site-for-deployments), if `DEPLOYMENTS` names it |
+| The App for [release previews](approvals/cloudflare.md#optional-release-previews) | To **Release previews** on [your approvals site](#link-to-release-previews), if `PREVIEWS` names it |
 
 Everything else isn't listed, because you can't approve it as far as guichet can tell: what waits for
 another person, for a team, or for a time to pass. How many there are is at the end of the page. If
@@ -383,18 +384,36 @@ where the site is, and it links to the page of each release there:
 2. Give the same key to guichet's Worker. The command asks for it:
 
    ```bash
-   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put DEPLOYMENTS_KEY --name guichet
+   mise run set-setting DEPLOYMENTS_KEY
    ```
 
-3. Set `DEPLOYMENTS` to the address of the site, in the same way:
+3. Set `DEPLOYMENTS` to the address of the site, such as `https://releases.example.org`:
 
    ```bash
-   mise x node@24 npm:wrangler@4.177.0 -- wrangler secret put DEPLOYMENTS --name guichet
+   mise run set-setting DEPLOYMENTS
    ```
 
 Without this, only runs in your own repositories are listed, and the button is **Look** and leads to
 the run. The same goes for the site's first page if guichet can't read the site. guichet only
 asks what waits. It can't approve or refuse anything there.
+
+### Link to release previews
+
+[Release previews](approvals/cloudflare.md#optional-release-previews) are confirmed on guichet's own
+approvals site, not on a release site. So they have a setting of their own. Set `PREVIEWS` to the address
+of that site and the repository that its setting `PREVIEW` names, such as
+`https://approve.example.org example/widget`:
+
+```bash
+mise run set-setting PREVIEWS
+```
+
+It needs no key, because guichet doesn't ask that site anything. The button leads to its page **Release
+previews**. Choose **Check waiting runs** there. That site only takes the first attempt of a manual or
+scheduled run on `main`, so for any other run the button is **Look** and leads to the run.
+
+It only covers the environment `release-preview` of the workflow `release-preview.yml`. Without `PREVIEWS`,
+guichet says that it is missing, also if `DEPLOYMENTS` is set.
 
 ## Merge from Ship
 

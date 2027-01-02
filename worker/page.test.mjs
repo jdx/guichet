@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NOW, SETTINGS, STATES, at, deployment, deploys, item, pull, pulls, row, waiting } from "./examples.mjs";
-import { deploymentSite, waitingDeployments } from "./src/deployments.js";
+import { deploymentSite, previewSite, waitingDeployments } from "./src/deployments.js";
 import { approvalPage, approveLink, doubts, holes, inbox, render, renderError, stuckHours, view } from "./src/page.js";
 import { activity, preview } from "./src/activity.js";
 
@@ -133,6 +133,24 @@ test("the site for deployments is only asked with its key", async (t) => {
   await assert.rejects(waitingDeployments(settings), { message: "it answered 503" });
   answer = () => { throw new Error("made-up"); };
   await assert.rejects(waitingDeployments(settings), { message: "it can't be reached" });
+});
+
+test("release previews have a site of their own", () => {
+  const { page } = previewSite(" https://approve.example/list Example/Widget, example/gadget");
+  assert.equal(page("example/widget"), "https://approve.example/previews");
+  assert.equal(page("EXAMPLE/gadget"), "https://approve.example/previews");
+  assert.equal(page("example/lathe"), undefined);
+  assert.deepEqual(data(row(), { PREVIEWS: " " }).problems, []);
+  for (const [setting, problem] of [
+    ["approve.example example/widget", /PREVIEWS doesn't start with an https address/],
+    ["https://approve.example", /PREVIEWS doesn't name a repository/],
+    ["https://approve.example widget", /PREVIEWS has "widget", which isn't a repository/],
+  ]) {
+    const seen = data(row(), { PREVIEWS: setting });
+    assert.match(seen.problems[0], problem);
+    assert.equal(seen.deployments.incomplete, true);
+    assert.equal(previewSite(setting).page("example/widget"), undefined);
+  }
 });
 
 test("only what is on the approval page has a link to it", () => {

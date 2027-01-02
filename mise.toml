@@ -57,6 +57,17 @@ depends = ["build-worker"]
 tools = { node = "24", "npm:wrangler" = "4.177.0" }
 run = "worker/deploy.sh"
 
+[tasks.set-setting]
+interactive = true
+description = "Set a setting of the deployed Worker, which asks for the value"
+usage = '''
+arg "<name>" help="The name of the setting" {
+  choices "APPROVALS" "APPROVAL_CHECK" "DEPLOYMENTS" "DEPLOYMENTS_KEY" "MACHINES" "PREVIEWS" "REVIEWERS" "STUCK_HOURS"
+}
+'''
+tools = { node = "24", "npm:wrangler" = "4.177.0" }
+run = 'wrangler secret put "${usage_name?}" --name guichet'
+
 [tasks.lint]
 description = "Check formatting and lints"
 run = "hk check --all"

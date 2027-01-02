@@ -58,6 +58,9 @@ extern "C" {
     #[wasm_bindgen(method, js_name = deploymentSite)]
     fn deployment_site(this: &Host) -> Option<String>;
 
+    #[wasm_bindgen(method, js_name = previewPage)]
+    fn preview_page(this: &Host, repo: &str) -> Option<String>;
+
     #[wasm_bindgen(method, catch, js_name = waitingDeployments)]
     async fn waiting_deployments(this: &Host) -> Result<JsValue, JsValue>;
 
@@ -198,6 +201,10 @@ impl Site for Host {
         let answer = self.waiting_deployments().await;
         let text = answer.map_err(|err| err!("{}", reason(&err)))?;
         Ok(text.as_string().unwrap_or_default())
+    }
+
+    fn previews(&self, repo: &str) -> Option<String> {
+        self.preview_page(repo)
     }
 }
 

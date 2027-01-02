@@ -3,7 +3,7 @@
 
 import { privateInventory } from "./private-inventory.js";
 import { App } from "./app.js";
-import { deploymentSite, waitingDeployments } from "./deployments.js";
+import { deploymentSite, previewSite, waitingDeployments } from "./deployments.js";
 
 export const GITHUB = "https://api.github.com";
 // `TURN` in `crates/guichet-worker` leaves time for this.
@@ -63,6 +63,11 @@ export class Host {
   /** Where the user approves deployments, if a setting says so. */
   deploymentSite() {
     return deploymentSite(this.#env.DEPLOYMENTS).address;
+  }
+
+  /** Where they confirm release previews of a repository, if another setting says so. */
+  previewPage(repo) {
+    return previewSite(this.#env.PREVIEWS).page(repo);
   }
 
   /** What waits for them there. */
