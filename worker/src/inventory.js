@@ -86,18 +86,26 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
     ...replies.filter((r) => !r.private && !r.closed && /\/(issues|pull)\/\d+$/.test(r.url)),
     ...status.values(),
   ];
-  const missing = [...new Set(known.map((r) => r.name.toLowerCase())
-    .filter((name) => owner && name.startsWith(owner + "/") && !rows[name]))];
-  const publicWarning = !checked ? "Open work has not been verified yet."
+  const scanWarning = !checked ? "Open work has not been verified yet."
     : failed ? "GitHub search was incomplete. Showing the previous inventory."
-    : now - checked > 900 ? "Open work was last checked over 15 minutes ago."
-    : missing.length ? missingWarning(missing.length, checked) : null;
+    : now - checked > 900 ? "Open work was last checked over 15 minutes ago." : null;
+  // A PR can appear in both lists. Only GitHub's creation time proves it is new.
+  const absent = new Map();
+  for (const item of known) {
+    const name = item.name.toLowerCase();
+    if (!owner || !name.startsWith(owner + "/") || rows[name]) continue;
+    const created = Number.isSafeInteger(item.created_at) ? item.created_at : Infinity;
+    absent.set(name, Math.min(absent.get(name) ?? Infinity, created));
+  }
+  const missing = [...absent.keys()];
+  const pending = scanWarning ? [] : missing.filter((name) => absent.get(name) > checked && absent.get(name) <= now);
+  const publicWarning = scanWarning ?? (missing.length ? missingWarning(missing.length - pending.length, pending.length, checked) : null);
   const warning = [publicWarning, privateWarning].filter(Boolean).join(" ") || null;
   const total = issues + pulls;
   const found = scan?.rows.length ?? 0;
   const privateCount = privateWarning ? null : found;
   return {
-    owner, checked, attempted, missing, scope: "unarchived-issues-and-public-prs", complete: !warning, warning, total, issues, pulls,
+    owner, checked, attempted, missing, pending, scope: "unarchived-issues-and-public-prs", complete: !warning, warning, total, issues, pulls,
     private_issues: { count: privateCount, found, checked: private_checked ?? null, repositories: scan?.checked ?? null, failed: scan?.failed ?? null, warning: privateWarning || null },
     text: `${total} open${warning ? " found" : ""} · ${issues} issues · ${pulls} public PRs · private issues ${privateCount ?? "unknown"}`,
     groups: Object.values(groups).map((group) => ({
@@ -106,8 +114,12 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
   };
 }
 
-function missingWarning(count, checked) {
+function missingWarning(count, pending, checked) {
   const time = new Date(checked * 1000).toISOString().slice(0, 19).replace("T", " ");
   const subject = count === 1 ? "1 open item seen elsewhere is" : `${count} open items seen elsewhere are`;
-  return `${subject} missing from the last inventory snapshot (${time} UTC).`;
+  const gap = count ? `${subject} missing from the last inventory snapshot (${time} UTC).` : "";
+  if (!pending) return gap;
+  const arrivals = pending === 1 ? "1 item opened" : `${pending} items opened`;
+  const when = gap ? "that snapshot" : `the last inventory snapshot (${time} UTC)`;
+  return `${gap ? gap + " " : ""}${arrivals} after ${when} and ${pending === 1 ? "is" : "are"} awaiting the next scan.`;
 }
