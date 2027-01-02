@@ -45,6 +45,7 @@ impl JobState {
 pub struct LiveJob {
     pub job: u64,
     pub run: u64,
+    pub attempt: Option<u64>,
     pub state: JobState,
     pub created: Timestamp,
     pub started: Option<Timestamp>,
@@ -63,6 +64,8 @@ pub struct JobDetails {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeldRun {
     pub run: u64,
+    /// A rerun has the same number as the run before it.
+    pub attempt: u64,
     pub workflow: Option<String>,
     pub branch: Option<String>,
     pub created: i64,
@@ -197,14 +200,17 @@ impl Store {
     }
 
     /// A run with a job isn't held anymore, also after that job has ended.
-    pub(crate) fn has_begun(repository: u64, run: Option<u64>) -> Statement {
+    pub(crate) fn has_begun(repository: u64, run: Option<u64>, attempt: Option<u64>) -> Statement {
         sql!(
             "UPDATE queue_checks SET held=(SELECT json_group_array(json(value))
-               FROM json_each(queue_checks.held) WHERE value->>'run'<>?2)
+               FROM json_each(queue_checks.held)
+               WHERE value->>'run'<>?2 OR value->>'attempt'>?3)
              WHERE repository=?1 AND EXISTS(
-               SELECT 1 FROM json_each(queue_checks.held) WHERE value->>'run'=?2)",
+               SELECT 1 FROM json_each(queue_checks.held)
+               WHERE value->>'run'=?2 AND value->>'attempt'<=?3)",
             repository,
-            run
+            run,
+            attempt.unwrap_or(1)
         )
     }
 
@@ -236,13 +242,13 @@ impl Store {
 
     /// An event about a job that hasn't ended.
     pub async fn queue_job(&self, repository: u64, job: LiveJob, now: Timestamp) -> Result<()> {
-        let run = job.run;
+        let (run, attempt) = (job.run, job.attempt);
         let statement = Self::joins_queue(repository, &[job], now)?;
         self.db
             .batch(&[
                 statement,
                 Self::has_jobs(repository, now),
-                Self::has_begun(repository, Some(run)),
+                Self::has_begun(repository, Some(run), attempt),
             ])
             .await?;
         Ok(())
@@ -356,7 +362,8 @@ impl Store {
                      VALUES(?1,?2,?2,?2,iif(?3 IS NULL,?2,NULL),?3,(
                        SELECT json_group_array(json(h.value)) FROM json_each(coalesce(?4,'[]')) h
                        WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE finished>=?5
-                         AND repository=?1 AND sample->>'run'=h.value->>'run')))
+                         AND repository=?1 AND sample->>'run'=h.value->>'run'
+                         AND coalesce(sample->>'attempt',1)>=h.value->>'attempt')))
                      ON CONFLICT(repository) DO UPDATE SET attempted=excluded.attempted,
                        checked=coalesce(excluded.checked,checked),error=excluded.error,
                        held=iif(?4 IS NULL,held,excluded.held)",
@@ -534,6 +541,7 @@ mod tests {
         LiveJob {
             job,
             run,
+            attempt: None,
             state,
             created: at(0),
             started: (state == JobState::Running).then(|| at(5)),
@@ -657,20 +665,32 @@ mod tests {
     fn a_run_that_began_and_ended_during_a_check_is_not_held() {
         let store = store();
         ready(store.sample_job(1, 7, at(6), &json!({"run": 9}))).unwrap();
-        let held = |run| HeldRun {
+        let held = |run, attempt| HeldRun {
             run,
+            attempt,
             workflow: None,
             branch: None,
             created: 1,
         };
         let found = QueueCheck {
-            held: Some(vec![held(9), held(10)]),
+            // The rerun of 9 isn't what ended.
+            held: Some(vec![held(9, 1), held(9, 2), held(10, 1)]),
             ..QueueCheck::default()
         };
         ready(store.checked_queue(1, &found, at(5))).unwrap();
-        let held = ready(store.queues(at(7))).unwrap().held;
-        assert_eq!(held.len(), 1);
-        assert!(held[0].url.ends_with("/10"));
+        let runs = || {
+            let held = ready(store.queues(at(7))).unwrap().held;
+            let runs = held
+                .iter()
+                .map(|run| run.url.rsplit('/').next().unwrap().to_string());
+            runs.collect::<Vec<_>>()
+        };
+        assert_eq!(runs(), ["9", "10"]);
+        // An event about the first attempt is late, and then the second one begins.
+        ready(store.sample_job(1, 8, at(6), &json!({"run": 9, "attempt": 1}))).unwrap();
+        assert_eq!(runs(), ["9", "10"]);
+        ready(store.sample_job(1, 9, at(6), &json!({"run": 9, "attempt": 2}))).unwrap();
+        assert_eq!(runs(), ["10"]);
     }
 
     #[test]
@@ -712,6 +732,7 @@ mod tests {
         assert_eq!(ready(store.due_queues(at(0))).unwrap().len(), 1);
         let held = HeldRun {
             run: 9,
+            attempt: 1,
             workflow: Some("deploy".into()),
             branch: None,
             created: 1,

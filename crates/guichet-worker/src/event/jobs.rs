@@ -73,6 +73,7 @@ pub(crate) fn ended(job: &Value) -> Option<EndedJob> {
 pub(crate) struct Unfinished {
     pub id: u64,
     run_id: u64,
+    run_attempt: Option<u64>,
     status: String,
     #[serde(default)]
     name: String,
@@ -94,6 +95,7 @@ impl Unfinished {
         Some(LiveJob {
             job: self.id,
             run: self.run_id,
+            attempt: self.run_attempt,
             state,
             created: self.created_at,
             // GitHub gives a time for jobs that still wait too.

@@ -32,6 +32,7 @@ struct Runs {
 #[derive(Deserialize)]
 struct Run {
     id: u64,
+    run_attempt: Option<u64>,
     name: Option<String>,
     head_branch: Option<String>,
     created_at: Timestamp,
@@ -112,6 +113,7 @@ async fn look(
                 |text: &String| -> String { visible_line(text).chars().take(100).collect() };
             let held = page.workflow_runs.iter().map(|run| HeldRun {
                 run: run.id,
+                attempt: run.run_attempt.unwrap_or(1),
                 workflow: run.name.as_ref().map(short),
                 branch: run.head_branch.as_ref().map(short),
                 created: run.created_at.as_second(),
