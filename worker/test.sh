@@ -78,7 +78,17 @@ export GUICHET_TEST_URL=$url
 # The same Worker, with someone signed in.
 access='"access": { "dev": { "aud": "test", "identity": { "email": "someone@example.com" } } },'
 sed "s|^{|{ $access|" worker/wrangler.jsonc >"$dir/wrangler.jsonc"
-start signed-in "$dir/wrangler.jsonc" "$(port 1)" "$github" "$GUICHET_TEST_STATE" --var GITHUB_TOKEN:made-up-github-token
+# WebAuthn needs an exact origin before the Worker starts.
+desk=$(port 1)
+if [[ $desk == 0 ]]; then
+  desk=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+fi
+signing=$(node -p 'JSON.stringify(require("node:crypto").generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({format:"jwk"}))')
+export GUICHET_TEST_VERIFIER=$(node -p 'JSON.stringify(require("node:crypto").createPublicKey({key:JSON.parse(process.argv[1]),format:"jwk"}).export({format:"jwk"}))' "$signing")
+enroll=$(printf %s made-up-dashboard-enrollment-secret | openssl dgst -sha256 -r | cut -d' ' -f1)
+start signed-in "$dir/wrangler.jsonc" "$desk" "$github" "$GUICHET_TEST_STATE" --var GITHUB_TOKEN:made-up-github-token \
+  --var APPROVAL_OWNER:someone@example.com --var "APPROVAL_ORIGIN:http://localhost:$desk" \
+  --var "APPROVAL_SIGNING_KEY:$signing" --var "APPROVAL_ENROLL_SHA256:$enroll"
 export GUICHET_TEST_SIGNED_IN_URL=$url
 start app "$dir/wrangler.jsonc" "$(port 3)" "$app_github" "$GUICHET_TEST_APP_STATE" \
   --var GITHUB_TOKEN:made-up-github-token --var WEBHOOK_SECRET:made-up-webhook-secret --var GITHUB_APP_ID:made-up-app --var "GITHUB_APP_KEY:$(cat "$GUICHET_TEST_APP_KEY")"

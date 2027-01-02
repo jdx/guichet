@@ -20,6 +20,7 @@ import { syncData, syncPage } from "./sync.js";
 import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
 import { actionsIdentity } from "./oidc.js";
+import { ceremony, ownerFor } from "./decisions.js";
 import { providerApproval, publicRow } from "./approvals.js";
 import { buildReport } from "./builds.js";
 import { incident, providers } from "./providers.js";
@@ -243,6 +244,17 @@ export default {
           return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
         }
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
+      }
+      if (route === "POST /ui/approvals" || route === "GET /ui/approvals") {
+        const email = (await ctx.access?.getIdentity())?.email;
+        if (!email) return answer(401, { error: "unauthorized" });
+        const owner = ownerFor(request, env, email);
+        const store = async op => JSON.parse(await api(new Host(env), "/approvals", JSON.stringify(op), settings(env)));
+        if (request.method === "POST") return await ceremony(request, env, owner, store, answer);
+        const list = await store({ op: "list", history: searchParams.get("history") === "1" });
+        const enrolled = owner && await store({ op: "key", owner });
+        return answer(200, { ...list, rows: list.rows.map(publicRow),
+          native: enrolled ? "ready" : owner && env.APPROVAL_ENROLL_SHA256 ? "enroll" : "disabled" });
       }
       if (pathname === "/integrations/v1/approvals" && ["GET", "POST"].includes(request.method)) {
         const store = async op => JSON.parse(await api(new Host(env), "/approvals", JSON.stringify(op), settings(env)));

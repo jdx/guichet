@@ -8,6 +8,31 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Operation {
+    Key {
+        owner: String,
+    },
+    Enroll {
+        owner: String,
+        credential: String,
+    },
+    Advance {
+        owner: String,
+        credential: String,
+        counter: u32,
+    },
+    Reserve {
+        owner: String,
+        id: String,
+    },
+    Begin {
+        owner: String,
+        id: String,
+        ceremony: String,
+    },
+    Take {
+        owner: String,
+        id: String,
+    },
     List {
         history: bool,
     },
@@ -39,6 +64,86 @@ impl Store {
     pub async fn approvals(&self, op: Operation, now: i64) -> Result<Value> {
         let mut batch = Vec::new();
         let (provider, id) = match op {
+            Operation::Key { owner } => {
+                let rows = self
+                    .db
+                    .batch(&[sql!(
+                        "SELECT credential FROM approval_keys WHERE owner=?1",
+                        owner
+                    )])
+                    .await?;
+                return Ok(rows[0]
+                    .first()
+                    .map(|r| r["credential"].clone())
+                    .unwrap_or_default());
+            }
+            Operation::Enroll { owner, credential } => {
+                let rows = self
+                    .db
+                    .batch(&[sql!(
+                        "INSERT INTO approval_keys VALUES(?1,?2,0)
+                    ON CONFLICT DO NOTHING RETURNING 1",
+                        owner,
+                        credential
+                    )])
+                    .await?;
+                return Ok(json!(!rows[0].is_empty()));
+            }
+            Operation::Advance {
+                owner,
+                credential,
+                counter,
+            } => {
+                let rows=self.db.batch(&[sql!("UPDATE approval_keys SET counter=?3
+                    WHERE owner=?1 AND credential=?2 AND (counter<?3 OR (counter=0 AND ?3=0)) RETURNING 1",
+                    owner,credential,counter)]).await?;
+                return Ok(json!(!rows[0].is_empty()));
+            }
+            Operation::Reserve { owner, id } => {
+                self.db
+                    .batch(&[sql!(
+                        "INSERT OR REPLACE INTO approval_prompts VALUES(?1,?2,?3,'')",
+                        owner,
+                        id,
+                        now + 120
+                    )])
+                    .await?;
+                return Ok(Value::Null);
+            }
+            Operation::Begin {
+                owner,
+                id,
+                ceremony,
+            } => {
+                let rows = self
+                    .db
+                    .batch(&[sql!(
+                        "UPDATE approval_prompts SET ceremony=?3 WHERE owner=?1 AND id=?2
+                    AND ceremony='' AND expires>?4 RETURNING 1",
+                        owner,
+                        id,
+                        ceremony,
+                        now
+                    )])
+                    .await?;
+                return Ok(json!(!rows[0].is_empty()));
+            }
+            Operation::Take { owner, id } => {
+                let rows = self
+                    .db
+                    .batch(&[sql!(
+                        "DELETE FROM approval_prompts WHERE owner=?1 AND id=?2
+                    AND expires>?3 RETURNING ceremony",
+                        owner,
+                        id,
+                        now
+                    )])
+                    .await?;
+                return Ok(rows[0]
+                    .first()
+                    .map(|r| r["ceremony"].clone())
+                    .unwrap_or_default());
+            }
             Operation::List { history } => {
                 let query = if history {
                     // Merge two indexed ranges before taking the page. A long-lived
@@ -203,4 +308,33 @@ mod tests {
             "expired"
         );
     }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+#[test]
+fn slower_preparation_cannot_displace_a_later_prompt() {
+    let store = Store::in_memory().unwrap();
+    let send = |op, now| crate::ready(store.approvals(op, now)).unwrap();
+    let reserve = |id: &str| Operation::Reserve {
+        owner: "owner".into(),
+        id: id.into(),
+    };
+    let begin = |id: &str| Operation::Begin {
+        owner: "owner".into(),
+        id: id.into(),
+        ceremony: "snapshot".into(),
+    };
+    let take = || Operation::Take {
+        owner: "owner".into(),
+        id: "new".into(),
+    };
+    send(reserve("old"), 0);
+    send(reserve("new"), 1);
+    assert_eq!(send(begin("new"), 2), true);
+    assert_eq!(send(begin("old"), 3), false);
+    assert_eq!(send(take(), 4), "snapshot");
+    assert!(send(take(), 5).is_null());
+    send(reserve("new"), 6);
+    assert_eq!(send(begin("new"), 7), true);
+    assert!(send(take(), 126).is_null());
 }
