@@ -2,16 +2,19 @@ amends "hk:/Config.pkl"
 
 import "hk:/Builtins.pkl"
 
+// hk runs this once per crate, so a feature that only another crate turns on is
+// off here. `--all-features` covers the tests behind `sqlite` in guichet-store.
+// The run without it covers what the Worker ships.
+local clippy =
+  "cargo clippy --manifest-path {{workspace_indicator}} --quiet --all-targets -- -D warnings && cargo clippy --manifest-path {{workspace_indicator}} --quiet --all-targets --all-features -- -D warnings"
+
 local linters = new Mapping<String, Step> {
   ["cargo-fmt"] = Builtins.cargo_fmt
-  // hk runs this once per crate, so a feature that only another crate turns on
-  // is off here. `--all-features` covers the tests behind `sqlite` in
-  // guichet-store. The run without it covers what the Worker ships.
   ["cargo-clippy"] = (Builtins.cargo_clippy) {
-    check =
-      "cargo clippy --manifest-path {{workspace_indicator}} --quiet --all-targets -- -D warnings && cargo clippy --manifest-path {{workspace_indicator}} --quiet --all-targets --all-features -- -D warnings"
+    check = clippy
+    // `--fix` succeeds even if warnings are left, so check again after it.
     fix =
-      "cargo clippy --manifest-path {{workspace_indicator}} --fix --allow-dirty --allow-staged --quiet --all-targets --all-features -- -D warnings"
+      "cargo clippy --manifest-path {{workspace_indicator}} --fix --allow-dirty --allow-staged --quiet --all-targets --all-features && \(clippy)"
   }
   ["arbitre"] = Builtins.arbitre
   ["newlines"] = Builtins.newlines
