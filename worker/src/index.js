@@ -231,7 +231,7 @@ export default {
       if (route === "POST /integrations/v1/work") {
         const name = request.headers.get("x-guichet-provider");
         const connection = providers(env)?.get(name);
-        if (!connection || !(await hasToken(request, connection.sha256))) {
+        if (!connection?.capabilities.includes("work") || !(await hasToken(request, connection.sha256))) {
           return answer(401, { error: "unauthorized" });
         }
         const report = await incident(request);
@@ -316,7 +316,7 @@ async function lists(env) {
     delete row.inventory;
     row.inventory_unavailable = "Open work is unavailable without a GitHub App.";
   }
-  if (!providers(env)) row.provider_error = "Check the WORK_PROVIDERS setting.";
+  if (!providers(env)) row.provider_error = "Check the INTEGRATIONS and WORK_PROVIDERS settings.";
   const { security } = row.waiting;
   if (security.length) row.advisories = await openReports(env, security);
   return row;

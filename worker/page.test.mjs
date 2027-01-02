@@ -820,3 +820,16 @@ test("private inventory replaces duplicate public rows and shows unknown separat
   }
   assert.equal(read({ private_checked: NOW - 901 }).total, 0);
 });
+
+test("integration credentials have explicit capabilities and one namespace", async () => {
+  const { providers } = await import("./src/providers.js");
+  const old = { name: "fleet", sha256: "a".repeat(64) };
+  const build = { name: "ci", sha256: "b".repeat(64), capabilities: ["builds"] };
+  const read = entry => providers({ WORK_PROVIDERS: JSON.stringify([old]), INTEGRATIONS: JSON.stringify([entry]) });
+  assert.deepEqual(read(build).get("fleet").capabilities, ["work"]);
+  assert.deepEqual(read(build).get("ci").capabilities, ["builds"]);
+  for (const patch of [{ name: old.name }, { sha256: old.sha256 }, { capabilities: [] },
+    { capabilities: undefined }, { capabilities: ["builds", "builds"] }, { capabilities: ["admin"] }]) {
+    assert.equal(read({ ...build, ...patch }), null);
+  }
+});
