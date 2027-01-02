@@ -56,6 +56,7 @@ struct Row {
     waiting_for: Vec<String>,
     failed: Vec<Need>,
     findings: Vec<Need>,
+    missing_reviews: Vec<String>,
     error: Option<String>,
 }
 
@@ -89,6 +90,7 @@ fn parse(pins: &[String]) -> Result<Vec<Row>> {
                 waiting_for: vec![],
                 failed: vec![],
                 findings: vec![],
+                missing_reviews: vec![],
                 error: None,
             })
         })
@@ -120,6 +122,7 @@ impl Row {
             self.waiting_for.clear();
             self.failed.clear();
             self.findings.clear();
+            self.missing_reviews.clear();
             self.merge_state = None;
             if !seen_pin && elapsed < PUSH_SHOWS {
                 return Ok(Next::Retry);
@@ -144,6 +147,13 @@ impl Row {
         waiting.retain(|name| !except.contains(name));
         // The Worker removes superseded cancellations, while keeping real failures.
         failed.retain(|check| !except.contains(&check.name));
+        self.missing_reviews = pull
+            .checks
+            .iter()
+            .filter(|check| !except.contains(&check.name))
+            .filter_map(|check| check.missing_review())
+            .map(|warning| warning.to_string())
+            .collect();
         self.head = Some(pull.head);
         self.read_at = Some(pull.read_at);
         self.merge_state = Some(pull.merge_state);
@@ -211,7 +221,9 @@ fn wait(
                     };
                     let answer = read(&request, left);
                     let elapsed = start.elapsed();
-                    if elapsed >= timeout {
+                    // The request already had a time limit. Keep a completed
+                    // answer even if the thread resumed at the deadline.
+                    if elapsed >= timeout && answer.is_err() {
                         return;
                     }
                     let result =
@@ -276,6 +288,9 @@ pub(super) fn run(args: Args) -> Result<()> {
                     need.url.as_deref().unwrap_or("")
                 );
             }
+            for warning in &row.missing_reviews {
+                println!("  Missing review: {warning}");
+            }
             if !row.waiting_for.is_empty() {
                 println!("  Waiting for {}", crate::wait::list(&row.waiting_for));
             }
@@ -326,6 +341,38 @@ mod tests {
             "waiting_for":waiting,"failed":if failed {json!([{"what":"check","name":"test"}])}else{json!([])},
             "findings":{"open":if finding {json!([{"what":"findings","name":"bot"}])}else{json!([])},"reviewing":[]}
         })).unwrap()
+    }
+
+    #[test]
+    fn keep_the_last_confirmation_and_missing_reviews_at_the_deadline() {
+        let mut rows = parse(&[format!("example/widget#1@{SHA}")]).unwrap();
+        wait(
+            &mut rows,
+            &["hold".into()],
+            Duration::from_millis(500),
+            |request, left| {
+                let mut answer = snapshot("OPEN", &[], false, false);
+                if request.latest {
+                    let ReadAnswer::Read { pull, .. } = &mut answer else {
+                        unreachable!()
+                    };
+                    for name in ["review", "hold"] {
+                        pull.checks.push(
+                            serde_json::from_value(json!({
+                                "name":name,"state":"SKIPPED","ended":true,"required":false,
+                                "unreviewed":"Review rate limited"
+                            }))
+                            .unwrap(),
+                        );
+                    }
+                    std::thread::sleep(left);
+                }
+                Ok(answer)
+            },
+        );
+        assert_eq!(rows[0].outcome, Outcome::Finished);
+        assert_eq!(rows[0].missing_reviews.len(), 1);
+        assert!(rows[0].missing_reviews[0].contains("Review rate limited"));
     }
 
     #[test]

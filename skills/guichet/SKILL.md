@@ -193,6 +193,7 @@ ignore even on failure. A newer run of the same check can replace a cancellation
 Read every row in input order, even on exit 1. Each wait stops independently.
 `failed` and `findings` can occur together, including findings from earlier commits.
 Check both arrays and `waiting_for`, then use `guichet pr` for full details.
+Report any `missing_reviews` and their reasons even on a finished PR.
 `changed` means the head differs from the pin. Allow up to two minutes for a push
 to appear. On `timeout` or `error`, fields may reflect an older read or be empty.
 Only `finished` and `merged` count toward exit 0. A `closed` PR needs separate
