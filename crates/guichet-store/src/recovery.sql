@@ -1,5 +1,6 @@
 -- Older Workers would offer obsolete investigations and show duplicate incidents.
 ALTER TABLE provider_work ADD COLUMN recovery INTEGER;
+ALTER TABLE provider_work ADD COLUMN validation INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE provider_work ADD COLUMN recovery_ref TEXT;
 ALTER TABLE provider_work ADD COLUMN recovery_attempt INTEGER;
 ALTER TABLE provider_work ADD COLUMN recovery_checked INTEGER;

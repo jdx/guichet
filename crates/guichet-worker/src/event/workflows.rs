@@ -400,12 +400,14 @@ mod tests {
             action: action.into(),
             note: note.map(String::from),
         };
-        if action == "recovery"
-            && ready(store.recovery_candidate(&request, time(second)))
-                .unwrap()
-                .is_none()
-        {
-            return false;
+        if action == "recovery" {
+            let Some((_, validation)) =
+                ready(store.recovery_candidate(&request, time(second))).unwrap()
+            else {
+                return false;
+            };
+            return ready(store.investigate_after_lookup(&request, time(second), Some(validation)))
+                .unwrap();
         }
         ready(store.investigate(&request, time(second))).unwrap()
     }
@@ -423,11 +425,9 @@ mod tests {
             action: "recovery".into(),
             note: Some("103/1".into()),
         };
-        assert!(
-            ready(store.recovery_candidate(&request, time(1)))
-                .unwrap()
-                .is_some()
-        );
+        let (_, validation) = ready(store.recovery_candidate(&request, time(1)))
+            .unwrap()
+            .unwrap();
         assert!(
             ready(store.due_workflows(time(1))).unwrap()[0]
                 .recovery
@@ -437,7 +437,13 @@ mod tests {
         done["status"] = json!("completed");
         done["conclusion"] = json!("cancelled");
         send(&store, done);
-        assert!(!ready(store.investigate(&request, time(2))).unwrap());
+        let finish =
+            || ready(store.investigate_after_lookup(&request, time(2), Some(validation))).unwrap();
+        assert!(!finish());
+        ready(store.recovery_candidate(&request, time(2)))
+            .unwrap()
+            .unwrap();
+        assert!(!finish(), "a newer lookup restored the same target");
         assert!(act(&store, item, "a", "check", None, 3));
         assert!(act(
             &store,

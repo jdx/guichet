@@ -162,18 +162,21 @@ impl Store {
         &self,
         request: &crate::provider::Investigation,
         now: Timestamp,
-    ) -> Result<Option<DueWorkflow>> {
+    ) -> Result<Option<(DueWorkflow, i64)>> {
         let Some((run, attempt, reference)) = request.target() else {
             return Ok(None);
         };
         // Publish the candidate before reading GitHub. A completion during
         // the lookup clears it, so the final compare-and-set cannot succeed.
+        // Every lookup gets a new generation, even when the same session
+        // switches away from a target and then back while a read is pending.
         let rows=self.db.batch(&[sql!(
-            "UPDATE provider_work SET recovery=?5,recovery_attempt=?6,recovery_ref=?7
+            "UPDATE provider_work SET validation=validation+1,recovery=?5,recovery_attempt=?6,recovery_ref=?7
              WHERE item=?1 AND provider='@main' AND state='open' AND outcome IS NULL
                AND agent_until>?2 AND agent=?3 AND session=?4
                AND item IN (SELECT item FROM main_failures WHERE run<>?5)
-               AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
+               AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)
+             RETURNING validation",
             request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000
         ),sql!(
             "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,
@@ -183,7 +186,10 @@ impl Store {
              AND item IN (SELECT item FROM provider_work WHERE item=?1 AND session=?4 AND state='open')
              AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
             request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000)]).await?;
-        rows[1].first().map(crate::parse).transpose()
+        let Some(generation) = rows[0].first().and_then(|row| row["validation"].as_i64()) else {
+            return Ok(None);
+        };
+        Ok(Some((crate::one(&rows[1])?, generation)))
     }
 
     pub async fn verify_recovery(

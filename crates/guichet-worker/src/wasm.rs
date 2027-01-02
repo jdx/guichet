@@ -467,7 +467,9 @@ pub async fn api(
             "/incident" => {
                 let investigation: guichet_store::provider::Investigation = request(&body)?;
                 if investigation.action == "recovery" {
-                    let Some(due) = store.recovery_candidate(&investigation, clock()).await? else {
+                    let Some((due, validation)) =
+                        store.recovery_candidate(&investigation, clock()).await?
+                    else {
                         return json(&false);
                     };
                     if event::workflows::link_active(&needed_app(&host)?, &due, clock()).await
@@ -475,6 +477,11 @@ pub async fn api(
                     {
                         return json(&false);
                     }
+                    return json(
+                        &store
+                            .investigate_after_lookup(&investigation, clock(), Some(validation))
+                            .await?,
+                    );
                 }
                 json(&store.investigate(&investigation, clock()).await?)
             }
