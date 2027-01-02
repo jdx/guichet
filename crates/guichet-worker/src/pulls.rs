@@ -317,7 +317,9 @@ async fn look(
     let state = pull.mergeable_state.as_deref();
     // Without the approval, GitHub would say that merging is blocked. It can also have been taken
     // back where nothing requires it.
-    let mut needs_approval = only_ci.then_some(checks.approved == Some(false));
+    let mut needs_approval = only_ci.then_some(
+        (pull.stack.is_none() || state != Some("clean")) && checks.approved == Some(false),
+    );
     if only_ci && state == Some("blocked") {
         let branch = &pull.base.branch;
         let threads = talk.threads > 0;
@@ -382,6 +384,18 @@ async fn look(
     } else {
         pull.auto_merge
     };
+    let merged_prefix = match pull.stack {
+        Some(stack)
+            if stack.position > 1
+                && pull.base.branch == pull.base.repo.default_branch
+                && github.has_app() =>
+        {
+            copy::Reader::new(github, &at.repo, at.number, clock)
+                .merged_prefix(stack, &pull.head.sha)
+                .await?
+        }
+        _ => false,
+    };
     let base = pull.base;
     let onto = Some(base.branch).filter(|branch| *branch != base.repo.default_branch);
     let below = match &onto {
@@ -407,6 +421,7 @@ async fn look(
         updated_at: pull.updated_at,
         below: below.map(|all| all.iter().map(|lower| lower.number).collect()),
         stack: pull.stack,
+        merged_prefix,
         size: Some(pull.size),
         release: pull.labels.iter().any(|label| label.name == "release"),
         onto,

@@ -201,7 +201,10 @@ check counts yet, it leaves the badge off.
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 Ship only shows public pull requests. Each section groups GitHub stacks from
 bottom to top. **Stack #12 · 2/3** means the middle pull request in a stack
-of three. A member that still needs CI keeps its place in the CI section.
+of three. Only the top appears in **Ready to merge**, once every member is
+ready and the list, order and commits agree. Other members stay visible with
+their status. A missing member or pending review holds back the whole stack.
+Use `guichet inbox --all` to see the members below the line.
 
 With [merging enabled](#merge-from-ship), open a diff to **Merge**
 or **Auto-merge**. Select a commit in the stack to read its own diff and
@@ -359,10 +362,15 @@ On confirmation, Ship gets the repository ID from GitHub and requests a fresh
 write token for that repository alone. Protect the app's private key, Worker
 deployments and the signed-in browser.
 
-Ship refreshes the action with the checks. It offers **Merge** when GitHub
-allows every open member to merge, even with optional checks still running.
-While waiting for branch rules, Ship
-can offer **Auto-merge** if the repository allows it. If the action or
+Ship refreshes the action with the checks. For a standalone pull request,
+Ship offers **Merge** when GitHub allows it, even with optional checks still
+running. While waiting for branch rules, Ship can offer **Auto-merge** if the
+repository allows it.
+
+For a linked stack, both actions wait until the whole stack is ready in Ship.
+Running checks, including optional ones, must finish. The configured approval
+check can remain pending so you can approve the stack. Parking any member
+holds back the stack action until that member is unparked. If the action or
 revision changes during confirmation, review the new plan before proceeding.
 
 **Merge** requests a squash into the default branch, one commit per PR. It

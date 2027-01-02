@@ -78,8 +78,8 @@ test("the page never claims more than it knows", () => {
 });
 
 test("the headline summarizes non-empty lists and leaves out what is empty", () => {
-  assert.equal(data(STATES.normal).headline, "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
-  assert.equal(titleText(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 5 ready to merge, 2 with only CI left and 1 stuck");
+  assert.equal(data(STATES.normal).headline, "2 deployments to approve, 5 waiting for you, 4 ready to merge, 2 with only CI left and 1 stuck");
+  assert.equal(titleText(html(STATES.normal)), "2 deployments to approve, 5 waiting for you, 4 ready to merge, 2 with only CI left and 1 stuck");
   const stuck = data(row({ pulls: pulls({ stuck: [pull(1)] }) }));
   assert.equal(stuck.headline, "1 stuck");
   assert.equal(stuck.waiting.count, 0);
@@ -271,28 +271,28 @@ test("Ship labels check counts separately from readiness and leaves unknowns bla
   assert.deepEqual(seen.parked.rows[0].check_counts, { total: 8, running: 0, failed: 2 });
 });
 
-test("Ship marks current and outdated reports alongside stack badges", () => {
-  const ready = [pull(1, { report_current: true, stack: { number: 8, position: 1, size: 2 } }), pull(2)];
-  const seen = data(row({ pulls: pulls({ ready, ci: [pull(3, { report_current: false })] }) }));
-  assert.equal(seen.ready.rows[0].report_current, true);
-  assert.deepEqual(seen.ready.rows[0].stack, { number: 8, position: 1, size: 2 });
-  assert.equal(seen.ready.rows[1].report_current, undefined);
-  assert.equal(seen.ci.rows[0].report_current, false);
+test("web and CLI show one stack target and keep member details without obsolete approvals", () => {
+  for (const seen of [data(STATES.normal), inbox(STATES.normal, "UTC", SETTINGS, NOW)]) {
+    const targets = seen.ready.rows.filter((r) => r.stack?.number === 72);
+    assert.equal(targets.length, 1);
+    assert.match(targets[0].meta, /stack #72 · #140 → #141/);
+    assert.equal(targets[0].next.url, "https://github.com/example/gadget/pull/141");
+    assert.ok(seen.rest.rows.some((r) => r.name === "example/gadget#140"));
+    assert.equal(seen.ready.approve, null);
+    assert.equal(seen.rest.approvals, null);
+  }
 });
 
-test("Ship groups linked stacks within each section and repository without approval controls", () => {
-  const stacked = (n, position, repo) => pull(n, { repo, stack: { number: 8, position, size: 3 } });
-  const ready = [stacked(3, 3), pull(9), stacked(4, 1, "example/other"), stacked(1, 1), pull(5, { below: [[9, false]] })];
-  const seen = data(row({ pulls: pulls({ ready, ci: [stacked(2, 2)] }) }));
-  assert.deepEqual([...seen.ready.rows, ...seen.ci.rows].map((r) => r.name), [
-    "example/widget#1", "example/widget#3", "example/widget#9", "example/other#4", "example/widget#5", "example/widget#2",
-  ]);
-  assert.deepEqual(seen.ready.rows[0].stack, { number: 8, position: 1, size: 3 });
-  assert.deepEqual(seen.ci.rows[0].stack, { number: 8, position: 2, size: 3 });
-  assert.equal(seen.ready.rows[4].stack, undefined);
-  assert.match(seen.ready.rows[4].meta, /on top of #9/);
+test("Ship groups member details within each section and repository", () => {
+  const stacked = (n, position, repo) => pull(n, { repo, state: "settled", why: ["waiting for CI"],
+    stack: { number: 8, position, size: 3 }, report_current: n === 1 });
+  const rest = [stacked(3, 3), stacked(4, 1, "example/other"), stacked(1, 1)];
+  const seen = data(row({ pulls: pulls({ rest, ci: [stacked(2, 2)] }) }));
+  assert.deepEqual(seen.rest.rows.map((r) => r.name), ["example/widget#1", "example/widget#3", "example/other#4"]);
+  assert.equal(seen.rest.rows[0].report_current, true);
+  assert.equal(seen.ci.rows[0].report_current, false);
+  assert.equal(seen.ready.count, 0);
   assert.equal(seen.ready.approve, null);
-  assert.doesNotMatch(html(row({ pulls: pulls({ ready }) })), /passkey|approve\.example|Approval page/);
 });
 
 test("releases aren't listed, but counted", () => {
@@ -310,17 +310,21 @@ test("releases aren't listed, but counted", () => {
 });
 
 test("legacy CLI approval links still include lower PRs and respect the confirmation limit", () => {
-  const top = (n) => pull(99, { below: Array.from({ length: n }, (_, i) => [i + 1, false]) });
+  const required = (n) => pull(n, { needs_approval: true });
+  const top = (n) => ({ ...required(99), below: Array.from({ length: n }, (_, i) => required(n - i)) });
   const seen = (ready) => inbox(row({ pulls: pulls({ ready }) }), "UTC", SETTINGS, NOW).ready;
+  const clean = seen([pull(1, { needs_approval: false }), pull(2)]);
+  assert.equal(clean.approve, null);
+  assert.equal(clean.rows[0].next.url, clean.rows[0].url);
   assert.equal(seen([top(2)]).rows[0].next.url, confirm(1, 2, 99));
   assert.equal(seen([top(50)]).rows[0].next.url, "https://approve.example/");
-  assert.equal(seen([top(50), pull(65), pull(66)]).approve.url, confirm(65, 66));
+  assert.equal(seen([top(50), required(65), required(66)]).approve.url, confirm(65, 66));
 });
 
 test("what isn't ready says why", () => {
   const seen = data(STATES.normal);
   assert.match(seen.stuck.rows[0].why, /failed: test \(windows-latest\), and nobody has worked on it for 5 h/);
-  assert.equal(seen.rest.text, "3 other pull requests of yours, not ready yet, or merging by itself");
+  assert.equal(seen.rest.text, "4 other pull requests of yours, not ready yet, or merging by itself");
   assert.match(seen.rest.rows[0].meta, /#2240 · reviewer is still reviewing/);
   assert.match(seen.ci.rows[0].meta, /example\/lathe#422 · 2 checks still running/);
   assert.deepEqual(seen.ci.rows.map((r) => r.name), ["example/lathe#422", "example/lathe#423"]);
@@ -359,7 +363,7 @@ test("the page shows how it knows that nothing is missing", () => {
 test("`guichet inbox --json` says the state of each pull request", () => {
   const { ready, ci, stuck, rest } = view(STATES.normal, NOW, "America/Chicago", SETTINGS);
   const states = (list) => list.rows.map(({ state }) => state);
-  assert.deepEqual([ready, ci, stuck, rest].map(states), [Array(5).fill("ready"), ["settled", "settled"], ["settled"], ["settling", "settled", "settled"]]);
+  assert.deepEqual([ready, ci, stuck, rest].map(states), [Array(4).fill("ready"), ["settled", "settled"], ["settled"], ["settling", "settled", "settled", "settled"]]);
 });
 
 test("what merges by itself stays behind the line, with the reason", () => {
@@ -375,7 +379,7 @@ test("what merges by itself stays behind the line, with the reason", () => {
   assert.equal(seen([itself(1), unready]).rest.text, "2 other pull requests of yours, not ready yet, or merging by itself");
   assert.equal(seen([unready]).rest.text, "1 other pull request of yours, not ready yet");
 
-  const all = { ready: [pull(4, { auto_merge: true })], ci: [pull(5, { auto_merge: null })], stuck: [pull(6, { auto_merge: true, why: ["it has a conflict"] })], rest: [itself(1)] };
+  const all = { ready: [pull(4, { auto_merge: true, needs_approval: true })], ci: [pull(5, { auto_merge: null })], stuck: [pull(6, { auto_merge: true, why: ["it has a conflict"] })], rest: [itself(1)] };
   const cli = view(row({ pulls: pulls(all) }), NOW, "America/Chicago", SETTINGS);
   assert.equal(cli.ready.rows[0].next.url, confirm(4));
   assert.deepEqual([cli.ready, cli.ci, cli.stuck, cli.rest].map(({ rows }) => rows[0].auto_merge), [true, null, true, true]);

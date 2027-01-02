@@ -28,6 +28,9 @@ function desk(stacked = false) {
   const nodes = [1, 2, 3].map((position) => ({ position, pullRequest: member(position) }));
   if (stacked) selected.stack = { number: 29, size: 3, baseRefName: "main", entries: { totalCount: 3, nodes } };
   const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, installation: 9, outcome: "merged", mergedCalls: [], polls: [], now: 0 };
+  const cached = (number) => ({ number, head: "commit" + number, base: "commit" + (number - 1) });
+  state.pulls = { ready: stacked ? [{ ...cached(3), name: "example/widget#3", stack: { number: 29 },
+    below: [cached(2), cached(1)] }] : [], ci: [], rest: [], stuck: [], parked: [] };
   const call = async (token, path, method, body, timeout = 15_000) => {
     assert.ok(token === "write" || (token === "read" && body?.query?.startsWith("query")));
     if (state.expired === token) return new Response(null, { status: 401 });
@@ -76,6 +79,7 @@ function desk(stacked = false) {
         return "write";
       },
     }, call, {
+      readPulls: async () => state.pulls,
       onMerged: (name, numbers) => state.mergedCalls.push([name, numbers]),
       sleep: async (ms) => { state.now += ms; },
       now: () => state.now,
@@ -238,6 +242,21 @@ test("the top PR's permission and existing auto-merge request are checked again"
   assert.deepEqual(world.writes, []);
 });
 
+test("an outstanding review or a changed member removes both stack actions", async () => {
+  for (const change of [
+    (pulls) => pulls.rest.push(pulls.ready.pop()),
+    (pulls) => pulls.ready[0].below.pop(),
+    (pulls) => { pulls.ready[0].below[0].head = "new"; },
+  ]) {
+    const world = desk(true);
+    const plan = await world.plan();
+    change(world.pulls);
+    assert.match((await world.plan()).blocked, /whole stack/);
+    for (const action of ["now", "auto"]) assert.equal((await world.ask(action, plan)).status, 409);
+    assert.deepEqual(world.writes, []);
+  }
+});
+
 test("stale confirmations, partial stacks and blocked members cannot merge", async () => {
   for (const change of [
     ({ nodes }) => { nodes[1].pullRequest.headRefOid = "different"; nodes[2].pullRequest.baseRefOid = "different"; },
@@ -394,7 +413,7 @@ test("the default GitHub caller uses manual redirects and rejects 3xx responses"
         origin, "sec-fetch-site": "same-origin", "content-type": "application/json", "content-length": String(body.length),
       },
     });
-    return handle(request, { access: { getIdentity: async () => ({ email: user }) } }, app);
+    return handle(request, { access: { getIdentity: async () => ({ email: user }) } }, app, undefined, { readPulls: async () => ({ ready: [], ci: [], rest: [], stuck: [], parked: [] }) });
   };
 
   const plan = await (await ask("plan")).json();
@@ -476,7 +495,7 @@ test("the default GitHub caller runs under the Worker's Wrangler runtime", { tim
               "content-type": "application/json", "content-length": String(body.length),
             },
           });
-          const result = await handle(forwarded, { access: { getIdentity: async () => ({ email: "user@example.org" }) } }, app);
+          const result = await handle(forwarded, { access: { getIdentity: async () => ({ email: "user@example.org" }) } }, app, undefined, { readPulls: async () => ({ ready: [], ci: [], rest: [], stuck: [], parked: [] }) });
           return Response.json({ status: result.status, body: await result.json(), seen });
         } catch (error) {
           return Response.json({ error: String(error) }, { status: 500 });

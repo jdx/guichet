@@ -84,6 +84,9 @@ pub struct Pull {
     pub updated: Timestamp,
     pub created_at: Option<i64>,
     pub approved: bool,
+    pub needs_approval: Option<bool>,
+    pub head: Option<String>,
+    pub base: Option<String>,
     /// GitHub's auto-merge is on. `None` if guichet doesn't know.
     pub auto_merge: Option<bool>,
     /// It would be ready or have only CI left, but it needs nothing from the user, because GitHub
@@ -95,6 +98,8 @@ pub struct Pull {
     pub report_current: Option<bool>,
     pub check_counts: Option<guichet_core::CheckCounts>,
     pub stack: Option<guichet_core::Stack>,
+    /// Another member indicates this one belongs to a different stack.
+    pub stack_changed: bool,
     /// The open pull requests that it is on top of, the nearest first. Its commits contain
     /// theirs.
     pub below: Vec<Lower>,
@@ -110,6 +115,9 @@ pub struct Lower {
     pub number: u64,
     pub url: String,
     pub approved: bool,
+    pub needs_approval: Option<bool>,
+    pub head: Option<String>,
+    pub base: Option<String>,
 }
 
 /// Which list a pull request belongs to.
@@ -130,6 +138,8 @@ struct Placed {
     below: Option<Vec<u64>>,
     /// GitHub merges it once nothing else is left.
     is_automatic: bool,
+    overdue: bool,
+    merged_prefix: bool,
     pull: Pull,
 }
 
@@ -189,6 +199,13 @@ fn stack(pulls: &mut [Placed]) {
                         number: *number,
                         url: item.url(),
                         approved: lower.is_some_and(|lower| lower.pull.approved),
+                        needs_approval: lower
+                            .filter(|l| {
+                                l.pull.stack.map(|s| s.number) == upper.pull.stack.map(|s| s.number)
+                            })
+                            .and_then(|l| l.pull.needs_approval),
+                        head: lower.and_then(|l| l.pull.head.clone()),
+                        base: lower.and_then(|l| l.pull.base.clone()),
                     });
                     next.extend(lower);
                 }
@@ -208,6 +225,152 @@ fn stack(pulls: &mut [Placed]) {
     }
 }
 
+/// Only a complete GitHub stack has a merge target. Keep every other
+/// member in its own list, including its own checks and review findings.
+fn linked_stacks(pulls: &mut [Placed], partial: bool) {
+    let mut groups = HashMap::new();
+    let mut linked = HashMap::new();
+    let mut membership = HashMap::new();
+    for (i, p) in pulls.iter().enumerate() {
+        if let Some(stack) = p.pull.stack {
+            let repo = p.repo.to_ascii_lowercase();
+            membership.insert((repo.clone(), p.number), stack);
+            groups
+                .entry((repo.clone(), stack.number))
+                .or_insert_with(Vec::new)
+                .push(i);
+        }
+    }
+    // Several PRs can share a branch. When one is the known predecessor,
+    // the others are independent. Otherwise any of them may have stale
+    // membership, so withhold their actions until the next look.
+    for p in pulls.iter() {
+        let Some(stack) = p.pull.stack.filter(|s| s.position > 1) else {
+            continue;
+        };
+        let repo = p.repo.to_ascii_lowercase();
+        let candidates = p.below.as_deref().unwrap_or_default();
+        if !candidates.iter().any(|&n| {
+            membership
+                .get(&(repo.clone(), n))
+                .is_some_and(|s| s.number == stack.number && s.position == stack.position - 1)
+        }) {
+            // Consecutive stale looks can hide more than one member.
+            for lower in &p.pull.below {
+                linked.insert((repo.clone(), lower.number), stack.number);
+            }
+        }
+    }
+    let defer = |p: &mut Placed, why: String| {
+        if p.list == List::Ready {
+            p.list = List::Rest;
+            p.pull.state = PullState::Settled;
+            p.pull.why.push(why);
+        }
+    };
+    // Only suspect an unlinked successor when the next position is
+    // actually missing. Other PRs can target the same branch independently.
+    let mut missing_next = HashMap::new();
+    for ((repo, _), group) in &groups {
+        // The former top may still report the old size during a refresh.
+        let size = group
+            .iter()
+            .map(|&i| pulls[i].pull.stack.unwrap().size)
+            .max()
+            .unwrap();
+        for &i in group {
+            let layer = pulls[i].pull.stack.unwrap();
+            if layer.position < size
+                && !group
+                    .iter()
+                    .any(|&j| pulls[j].pull.stack.unwrap().position == layer.position + 1)
+            {
+                missing_next.insert((repo.clone(), pulls[i].number), layer.number);
+            }
+        }
+    }
+    for p in pulls.iter_mut() {
+        let repo = p.repo.to_ascii_lowercase();
+        if let Some(number) = linked.get(&(repo.clone(), p.number)).or_else(|| {
+            p.pull
+                .below
+                .iter()
+                .find_map(|l| missing_next.get(&(repo.clone(), l.number)))
+        }) && p.pull.stack.is_none_or(|s| s.number != *number)
+        {
+            p.pull.stack_changed = true;
+            defer(
+                p,
+                format!("waiting for updated membership of stack #{number}"),
+            );
+        }
+    }
+    for ((_, number), mut group) in groups {
+        group.sort_by_key(|&i| pulls[i].pull.stack.unwrap().position);
+        let top = pulls[*group.last().unwrap()].number;
+        let first = &pulls[group[0]];
+        let offset = if first.merged_prefix {
+            first.pull.stack.unwrap().position.saturating_sub(1)
+        } else {
+            0
+        };
+        let complete = !partial
+            && number > 0
+            && group.iter().enumerate().all(|(position, &i)| {
+                let p = &pulls[i];
+                let layer = p.pull.stack.unwrap();
+                !p.overdue
+                    && !p.pull.stack_changed
+                    && layer.size.checked_sub(offset) == Some(group.len())
+                    && layer.position == offset + position + 1
+                    && p.pull.head.as_ref().is_some_and(|h| !h.is_empty())
+                    && p.pull.base.as_ref().is_some_and(|b| !b.is_empty())
+                    && if position == 0 {
+                        p.pull.onto.is_none() && p.pull.below.is_empty()
+                    } else {
+                        let lower = &pulls[group[position - 1]];
+                        p.below.as_deref() == Some(&[lower.number][..])
+                            && p.pull.base == lower.pull.head
+                    }
+            });
+        // A fully automatic stack has no user action to group. Let
+        // let_go record that on every member before parking any of them.
+        if complete
+            && group
+                .iter()
+                .all(|&i| pulls[i].list == List::Ready && pulls[i].is_automatic)
+        {
+            continue;
+        }
+        let blocked = group
+            .iter()
+            .map(|&i| &pulls[i])
+            .find(|p| p.list != List::Ready || p.pull.release || p.pull.parked.is_some());
+        let why = if !complete {
+            format!("stack #{number} is incomplete or changing")
+        } else if let Some(p) = blocked {
+            format!(
+                "stack #{number} waits for #{}: {}",
+                p.number,
+                p.pull
+                    .why
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("not ready to merge")
+            )
+        } else {
+            // Fully automatic stacks were handled above. If even one
+            // member needs the user, keep the top as the single action.
+            let target = group.pop().unwrap();
+            pulls[target].is_automatic = false;
+            format!("merge stack #{number} from #{top}")
+        };
+        for i in group {
+            defer(&mut pulls[i], why.clone());
+        }
+    }
+}
+
 /// Take those off the lists that GitHub merges by itself. This is after [`stack`], because what is on
 /// top of one isn't worse off for it.
 fn let_go(pulls: &mut [Placed]) {
@@ -221,7 +384,7 @@ fn let_go(pulls: &mut [Placed]) {
     }
 }
 
-/// Apply this last so parking a pull request doesn't change the status of those above it.
+/// Apply parking last so the parked row keeps its auto-merge status.
 fn park(pulls: &mut [Placed]) {
     for placed in pulls {
         if placed.pull.parked.is_some() {
@@ -992,6 +1155,9 @@ impl Store {
                 why: blockers.iter().map(Blocker::to_string).collect(),
                 updated,
                 approved: facts.as_ref().is_some_and(|f| f.approved),
+                needs_approval: facts.as_ref().and_then(|f| f.needs_approval),
+                head: facts.as_ref().map(|f| f.head.clone()),
+                base: facts.as_ref().and_then(|f| f.base.clone()),
                 auto_merge: facts.as_ref().and_then(|f| f.auto_merge),
                 merges_itself: false,
                 onto: facts.as_ref().and_then(|f| f.onto.clone()),
@@ -1001,6 +1167,7 @@ impl Store {
                     .and_then(|f| f.check_counts),
                 report_current: row.report_current.map(|matches| matches != 0),
                 stack: facts.as_ref().and_then(|f| f.stack),
+                stack_changed: false,
                 below: Vec::new(),
                 size: facts.as_ref().and_then(|f| f.size),
                 release: facts.as_ref().is_some_and(|f| f.release),
@@ -1010,6 +1177,8 @@ impl Store {
                 list,
                 repo: row.repo,
                 number: row.number,
+                merged_prefix: facts.as_ref().is_some_and(|f| f.merged_prefix),
+                overdue: row.due_at < (now - BEHIND).as_second(),
                 is_automatic: facts.as_ref().is_some_and(Facts::merges_itself),
                 // Nothing is below one that goes into the default branch.
                 below: facts.and_then(|f| f.below.or(f.onto.is_none().then(Vec::new))),
@@ -1017,6 +1186,7 @@ impl Store {
             });
         }
         stack(&mut placed);
+        linked_stacks(&mut placed, pulls.partial);
         let_go(&mut placed);
         park(&mut placed);
         for Placed { list, pull, .. } in placed {
@@ -1073,6 +1243,7 @@ mod tests {
             onto: None,
             below: Some(Vec::new()),
             stack: None,
+            merged_prefix: false,
             size: None,
             release: false,
             check_counts: None,
@@ -1291,6 +1462,134 @@ mod tests {
         assert_eq!(unpark().as_deref(), Some("example/widget#1"));
         let pulls = look(now + 2800, updated, &[Blocker::Conflict]);
         assert_eq!((pulls.stuck.len(), pulls.parked.len()), (2, 0));
+    }
+
+    #[test]
+    fn only_the_top_of_a_complete_ready_linked_stack_is_actionable() {
+        let lists = |change: &dyn Fn(&mut Facts, u64)| {
+            let store = Store::in_memory().unwrap();
+            let old = NOW - 9000;
+            search(&store, &[1, 2, 3, 4], old, NOW);
+            for due in due(&store, NOW) {
+                let n = due.number;
+                let mut f = seen(NOW, old, Vec::new());
+                if n <= 3 {
+                    f.stack = Some(guichet_core::Stack {
+                        number: 8,
+                        position: n as usize,
+                        size: 3,
+                    });
+                    f.head = format!("commit{n}");
+                    f.base = Some(format!("commit{}", n - 1));
+                    f.onto = (n > 1).then(|| "topic".into());
+                    f.below = Some((1..n).rev().take(1).collect());
+                }
+                change(&mut f, n);
+                ready(store.looked_at_pull(&due, &f, at(NOW + 600))).unwrap();
+            }
+            ready(store.pulls(SignedDuration::from_hours(4), at(NOW))).unwrap()
+        };
+        let all = lists(&|_, _| {});
+        assert_eq!(names(&all.ready), ["example/widget#3", "example/widget#4"]);
+        assert_eq!(all.ready[0].below.len(), 2);
+        assert_eq!(all.rest.len(), 2);
+        for confirmed in [true, false] {
+            let suffix = lists(&|f, n| {
+                let Some(layer) = f.stack.as_mut() else {
+                    return;
+                };
+                layer.size += 1;
+                layer.position += 1;
+                f.merged_prefix = n == 1 && confirmed;
+            });
+            assert_eq!(suffix.ready.len(), if confirmed { 2 } else { 1 });
+        }
+        let sibling = lists(&|f, n| {
+            if n == 4 {
+                f.onto = Some("topic".into());
+                f.below = Some(vec![1]);
+            }
+        });
+        assert_eq!(
+            names(&sibling.ready),
+            ["example/widget#3", "example/widget#4"]
+        );
+        let ambiguous = lists(&|f, n| {
+            if n == 2 {
+                f.below = Some(vec![1, 4]);
+            }
+        });
+        assert_eq!(names(&ambiguous.ready), ["example/widget#4"]);
+        let stale = lists(&|f, n| match n {
+            1 => f.stack = None,
+            2 => f.below = Some(vec![1, 4]),
+            _ => {}
+        });
+        assert!(stale.ready.is_empty());
+        let growing = lists(&|f, n| match n {
+            2 => f.stack.as_mut().unwrap().size = 2,
+            3 => f.stack = None,
+            _ => {}
+        });
+        assert_eq!(names(&growing.ready), ["example/widget#4"]);
+        for fresh in [1, 3] {
+            let consecutive = lists(&|f, n| {
+                if n != fresh {
+                    f.stack = None;
+                }
+            });
+            assert_eq!(names(&consecutive.ready), ["example/widget#4"]);
+        }
+        let top_only = lists(&|f, n| f.auto_merge = Some(n == 3));
+        assert_eq!(
+            names(&top_only.ready),
+            ["example/widget#3", "example/widget#4"]
+        );
+        assert!(!top_only.ready[0].merges_itself);
+        for required in 0..=3 {
+            let automatic = lists(&|f, n| {
+                if n <= 3 {
+                    f.auto_merge = Some(true);
+                    f.needs_approval = Some(required == n);
+                }
+            });
+            if required == 0 {
+                assert_eq!(names(&automatic.ready), ["example/widget#4"]);
+                assert!(automatic.rest.iter().all(|p| p.merges_itself));
+            } else {
+                assert_eq!(
+                    names(&automatic.ready),
+                    ["example/widget#3", "example/widget#4"]
+                );
+            }
+        }
+        let pending = lists(&|f, n| {
+            if n == 3 {
+                f.checks.push(Blocker::Threads(1));
+            }
+        });
+        assert_eq!(names(&pending.ready), ["example/widget#4"]);
+        assert!(
+            pending
+                .rest
+                .iter()
+                .any(|p| p.why[0].contains("waits for #3"))
+        );
+        for change in 0..6 {
+            let mixed = lists(&|f, n| {
+                if n == 2 {
+                    match change {
+                        0 => f.stack = None,
+                        1 => f.stack.as_mut().unwrap().size = 4,
+                        2 => f.stack.as_mut().unwrap().position = 1,
+                        3 => f.head = "new".into(),
+                        4 => f.checks.push(Blocker::ChecksRunning(1)),
+                        _ => f.release = true,
+                    }
+                }
+            });
+            assert_eq!(names(&mixed.ready), ["example/widget#4"]);
+        }
     }
 
     #[test]

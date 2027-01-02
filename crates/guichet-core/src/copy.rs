@@ -334,18 +334,26 @@ impl PullCopy {
     /// Whether only the user's approval is missing, as far as the checks and threads say.
     /// `approval` is the check for it, which isn't there before the first approval.
     pub fn lacks_only_approval(&self, approval: &str) -> bool {
-        let (given, others): (Vec<_>, Vec<_>) =
-            self.checks.iter().partition(|check| check.name == approval);
+        matches!(self.merge_state.as_str(), "BLOCKED" | "UNSTABLE")
+            && !self.checks.iter().any(|c| c.name == approval && c.passed())
+            && self.approval_checks_settled(approval)
+    }
+
+    /// A clean top can still have a required approval below it.
+    pub fn can_approve_below(&self, approval: &str) -> bool {
+        !self.into_default && self.merge_state == "CLEAN" && self.approval_checks_settled(approval)
+    }
+
+    fn approval_checks_settled(&self, approval: &str) -> bool {
+        let others: Vec<_> = self.checks.iter().filter(|c| c.name != approval).collect();
         self.is_open()
             && !self.draft
             && !self.is_commit_new()
             && self.mergeable == "MERGEABLE"
-            && matches!(self.merge_state.as_str(), "BLOCKED" | "UNSTABLE")
             && !matches!(
                 self.review.as_deref(),
                 Some("CHANGES_REQUESTED" | "REVIEW_REQUIRED")
             )
-            && !given.iter().any(|check| check.passed())
             && self.pending_workflows.is_empty()
             && !others.is_empty()
             && others.iter().all(|check| check.passed())

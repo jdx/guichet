@@ -36,7 +36,7 @@ pub async fn of(
         });
     }
     let check = settings.approval_check;
-    if !pull.lacks_only_approval(check) {
+    if !pull.lacks_only_approval(check) && !pull.can_approve_below(check) {
         return Ok(Approval::default());
     }
     // The page doesn't list it as ready then either.
@@ -54,27 +54,67 @@ pub async fn of(
         return Ok(Approval::default());
     }
     Ok(Approval {
-        unapproved: unapproved(pull, store, now).await?,
+        unapproved: unapproved(pull, store, now, check).await?,
         ..Approval::default()
     })
 }
 
 /// The pull requests to approve for this one. If it is on top of others, they go along, but only
 /// if all of them are ready.
-async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Vec<String>> {
-    // Nothing is below one that goes into the default branch.
+async fn unapproved(
+    pull: &PullCopy,
+    store: &Store,
+    now: Timestamp,
+    check: &str,
+) -> Result<Vec<String>> {
+    let lists = store.pulls(STUCK_AFTER, now).await?;
+    // A required check can be withdrawn without pushing a new commit.
+    let required = pull
+        .checks
+        .iter()
+        .any(|c| c.name == check && c.required && !c.passed());
+    let matches = |known: &&Pull| known.url.eq_ignore_ascii_case(&pull.url);
+    // Even a PR into the default branch can be the bottom of a linked stack.
+    if lists
+        .rest
+        .iter()
+        .chain(&lists.ci)
+        .chain(&lists.stuck)
+        .chain(&lists.parked)
+        .filter(matches)
+        .any(|p| p.stack.is_some() || p.stack_changed)
+    {
+        return Ok(Vec::new());
+    }
     if pull.into_default {
+        if let Some(known) = lists.ready.iter().find(matches)
+            && ((!required && known.needs_approval == Some(false))
+                || known.onto.is_some()
+                || known.head.as_ref() != Some(&pull.head))
+        {
+            return Ok(Vec::new());
+        }
         return Ok(vec![pull.url.clone()]);
     }
-    let lists = store.pulls(STUCK_AFTER, now).await?;
     // The last look at it can be older than the copy, and what is below may have changed.
     let is_it = |known: &&Pull| {
         known.url.eq_ignore_ascii_case(&pull.url) && known.onto.as_ref() == Some(&pull.onto)
     };
     if let Some(known) = lists.ready.iter().find(is_it) {
-        let below = known.below.iter().filter(|lower| !lower.approved);
+        let include_top = pull.merge_state != "CLEAN"
+            && (required || (known.needs_approval != Some(false) && !known.approved));
+        if known.head.as_ref() != Some(&pull.head)
+            || (pull.merge_state == "CLEAN" && known.stack.is_none())
+        {
+            return Ok(Vec::new());
+        }
+        let below = known
+            .below
+            .iter()
+            .rev()
+            .filter(|lower| lower.needs_approval == Some(true) && !lower.approved);
         let below = below.map(|lower| lower.url.clone());
-        return Ok(below.chain([pull.url.clone()]).collect());
+        return Ok(below.chain(include_top.then(|| pull.url.clone())).collect());
     }
     Ok(Vec::new())
 }
@@ -168,6 +208,36 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_top_still_offers_the_required_lower_approval() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", time(0))).unwrap();
+        let found = [6, 7].map(|number| guichet_store::Found {
+            repo: "me/widget".into(),
+            number,
+            title: String::new(),
+            created_at: None,
+            updated_at: time(-60),
+        });
+        ready(store.searched(&found, false, time(0), time(5))).unwrap();
+        for due in ready(store.due_pulls(time(0), 2)).unwrap() {
+            let top = due.number == 7;
+            let facts = json!({ "repo_id":1, "head": if top {"def"} else {"abc"}, "base": if top {"abc"} else {"base"},
+                "head_at":time(-60), "looked_at":time(0), "updated_at":time(-60),
+                "stack":{"number":1,"size":2,"position":due.number-5}, "below": if top {vec![6]} else {vec![]},
+                "onto": top.then_some("split"), "finished":true, "approved":top, "needs_approval":!top,
+                "auto_merge":true, "release":false, "reviewers":{}, "checks":[],
+                "talk":{"read_at":time(0),"blockers":[],"reviewers":{},"threads":0}});
+            ready(store.looked_at_pull(&due, &serde_json::from_value(facts).unwrap(), time(5)))
+                .unwrap();
+        }
+        let change = json!({"onto":"split","into_default":false,"merge_state":"CLEAN"});
+        assert_eq!(
+            approval(&store, &Pages::default(), change).unapproved,
+            ["https://github.com/me/widget/pull/6"]
+        );
+    }
+
+    #[test]
     fn one_on_top_of_another_isnt_approved_alone() {
         let store = Store::in_memory().unwrap();
         let found = guichet_store::Found {
@@ -198,6 +268,16 @@ mod tests {
         facts["below"] = json!([]);
         looked(&facts, 30);
         assert_eq!(links(), [LINK]);
+        facts["needs_approval"] = json!(false);
+        facts["approved"] = json!(true);
+        looked(&facts, 60);
+        let withdrawn = json!({"onto":"split","into_default":false,"checks":[
+            {"name":"test","state":"SUCCESS","ended":true,"required":true,"url":null},
+            {"name":"approval","state":"FAILURE","ended":true,"required":true,"url":null}]});
+        assert_eq!(
+            approval(&store, &Pages::default(), withdrawn).unapproved,
+            [LINK]
+        );
         assert!(
             links_onto("other").is_empty(),
             "it is on top of another one now"

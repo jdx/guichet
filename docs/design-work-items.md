@@ -299,7 +299,10 @@ writes there or the user chooses **Unpark**.
   answered before that look, it stays parked, because they have seen it.
 - **It belongs to the repository's number and the number of the pull request.** So it survives a new name of
   the repository, and a time as a draft. GitHub can't move a pull request, so there is nothing to follow.
-- Others on top of a parked one are listed as if it weren't parked.
+- Parking leaves other pull requests based on the same branch alone unless GitHub
+  links them in a stack. Parking a linked member removes the stack's top from
+  **Ready to merge**. Unparking restores the top when every member is ready.
+  Parking leaves an existing GitHub auto-merge request in place.
 
 It is not the same as "Ignore", which silences people and has no effect here. `guichet park` uses the
 address `/ignore` all the same, so that a [proxy](start.md#keep-the-token-on-another-computer) that lets

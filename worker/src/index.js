@@ -15,7 +15,7 @@
 // pull request, issue or discussion has changed. `events.js` checks the signature.
 
 import wasm from "../build/guichet_worker_bg.wasm";
-import { api, check, collect, happened, initSync, merged, refresh, report, tapped } from "../build/guichet_worker.js";
+import { api, check, collect, happened, initSync, merged, refresh, report, ship_pulls, tapped } from "../build/guichet_worker.js";
 import { syncData, syncPage } from "./sync.js";
 import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
@@ -163,12 +163,15 @@ export default {
         return answer(status, data);
       }
       if (pathname.startsWith("/merge/")) {
-        const response = await shipMerge(request, env, ctx, async (repo, numbers) => {
-          try {
-            await merged(new Host(env), repo, JSON.stringify(numbers));
-          } catch {
-            // GitHub already confirmed the merge; keep the response even if D1 hiccups.
-          }
+        const response = await shipMerge(request, env, ctx, {
+          readPulls: async () => JSON.parse(await ship_pulls(new Host(env))),
+          onMerged: async (repo, numbers) => {
+            try {
+              await merged(new Host(env), repo, JSON.stringify(numbers));
+            } catch {
+              // GitHub already confirmed the merge; keep the response even if D1 hiccups.
+            }
+          },
         });
         if ((pathname === "/merge/now" || pathname === "/merge/auto") && response.ok) {
           notifyLive(env, ctx, ["inbox", "ship"], tabId(request));
