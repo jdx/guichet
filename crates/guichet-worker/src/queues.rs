@@ -91,7 +91,7 @@ pub async fn refresh(
         }
         store.checked_queue(due.repository, &found, started).await?;
     }
-    Ok(())
+    store.refresh_queue_charts(clock()).await
 }
 
 async fn look(
@@ -229,7 +229,8 @@ mod tests {
     fn a_check_finds_what_the_events_missed() {
         let store = Store::in_memory().unwrap();
         ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();
-        ready(store.sample_job(1, 1, at(0), &json!({}))).unwrap();
+        let sample = json!({"profile": ["small"], "created": at(0).as_second(), "assigned": false});
+        ready(store.sample_job(1, 1, at(0), &sample)).unwrap();
         let github = Pages::default();
         list(&github, "pending", &[5]);
         list(&github, "queued", &[6]);
@@ -285,7 +286,8 @@ mod tests {
     fn what_cannot_be_read_is_named_and_stays() {
         let store = Store::in_memory().unwrap();
         ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();
-        ready(store.sample_job(1, 1, at(0), &json!({}))).unwrap();
+        let sample = json!({"profile": ["small"], "created": at(0).as_second(), "assigned": false});
+        ready(store.sample_job(1, 1, at(0), &sample)).unwrap();
         check(Pages::default(), &store, 10);
         let found = ready(store.queues(at(11))).unwrap();
         assert_eq!(found.problems[0].why, "GitHub answered 404");

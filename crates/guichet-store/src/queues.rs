@@ -1,4 +1,5 @@
 //! Which jobs of GitHub Actions run, and which wait for a runner.
+use crate::queue_charts::Chart;
 use crate::{Statement, Store, database::sql, parse};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
@@ -102,6 +103,10 @@ pub struct QueueCheck {
 pub struct Queues {
     /// One for each kind of runner. Those where the most jobs wait come first.
     pub runners: Vec<Runner>,
+    /// Those that had jobs in the last week and have none now. Empty if the list is truncated.
+    pub idle: Vec<Runner>,
+    /// How many less busy kinds of runners have no chart, and aren't among the idle ones.
+    pub uncharted: usize,
     /// What waits for another job or run to end, the oldest first.
     pub held: Vec<Waits>,
     /// Where the last check couldn't read everything, and why.
@@ -121,6 +126,7 @@ pub struct Runner {
     /// The oldest first.
     pub waiting: Vec<Waits>,
     pub running: Vec<Waits>,
+    pub chart: Option<Chart>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -168,10 +174,17 @@ pub fn runner(labels: &[String]) -> String {
 }
 
 /// The median for each kind of runner.
-fn usual(jobs: &Value) -> BTreeMap<String, i64> {
+fn usual(jobs: &Value, held: &BTreeMap<u64, Option<i64>>) -> BTreeMap<String, i64> {
     let mut waits = BTreeMap::<String, Vec<i64>>::new();
     for job in jobs.as_array().into_iter().flatten() {
-        let Some(wait) = job["queue"].as_i64() else {
+        let wait = match job["job"].as_u64().and_then(|job| held.get(&job)) {
+            // Only from when it wasn't held anymore.
+            Some(queued) => queued
+                .and_then(|queued| Some(job["start"].as_i64()? - queued))
+                .filter(|wait| *wait >= 0),
+            None => job["queue"].as_i64(),
+        };
+        let Some(wait) = wait else {
             continue;
         };
         let labels: Vec<String> =
@@ -222,7 +235,13 @@ impl Store {
     }
 
     /// Events can arrive in any order, so a job never goes back, and one that has ended stays away.
-    fn joins_queue(repository: u64, jobs: &[LiveJob], seen: Timestamp) -> Result<Statement> {
+    /// A hold since `asked` is newer than what a check read.
+    fn joins_queue(
+        repository: u64,
+        jobs: &[LiveJob],
+        seen: Timestamp,
+        asked: i64,
+    ) -> Result<Statement> {
         let jobs = jobs
             .iter()
             .map(|job| {
@@ -240,25 +259,66 @@ impl Store {
                e.value->>'created',
                e.value->>'started',?3,e.value->>'details' FROM json_each(?2) e
              WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=e.value->>'job')
+               AND NOT EXISTS(SELECT 1 FROM held_jobs WHERE repository=?1 AND job=e.value->>'job'
+                 AND queued IS NULL AND held>=?4 AND e.value->>'state'>0)
              ON CONFLICT(repository,job) DO UPDATE SET state=max(state,excluded.state),
                started=coalesce(started,excluded.started),seen=max(seen,excluded.seen)",
             repository,
             jobs.to_string(),
-            seen.as_millisecond()
+            seen.as_millisecond(),
+            asked
         ))
+    }
+
+    /// Since when those that were held wait for a runner.
+    fn holds(
+        repository: u64,
+        jobs: &[LiveJob],
+        seen: Timestamp,
+        asked: i64,
+    ) -> Result<Vec<Statement>> {
+        let in_state = |state| -> Vec<u64> {
+            let jobs = jobs.iter().filter(|job| job.state == state);
+            jobs.map(|job| job.job).collect()
+        };
+        let (held, queued) = (in_state(JobState::Held), in_state(JobState::Queued));
+        let mut statements = Vec::new();
+        if !held.is_empty() {
+            statements.push(sql!(
+                "INSERT INTO held_jobs(repository,job,held) SELECT ?1,value,?3 FROM json_each(?2)
+                 WHERE NOT EXISTS(
+                   SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=value AND state>0)
+                 AND NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=value)
+                 ON CONFLICT DO NOTHING",
+                repository,
+                serde_json::to_string(&held)?,
+                seen.as_second()
+            ));
+        }
+        if !queued.is_empty() {
+            statements.push(sql!(
+                "UPDATE held_jobs SET queued=?3 WHERE repository=?1 AND queued IS NULL
+                 AND held<?4 AND job IN (SELECT value FROM json_each(?2))",
+                repository,
+                serde_json::to_string(&queued)?,
+                seen.as_second(),
+                asked
+            ));
+        }
+        Ok(statements)
     }
 
     /// An event about a job that hasn't ended.
     pub async fn queue_job(&self, repository: u64, job: LiveJob, now: Timestamp) -> Result<()> {
         let (run, attempt) = (job.run, job.attempt);
-        let statement = Self::joins_queue(repository, &[job], now)?;
-        self.db
-            .batch(&[
-                statement,
-                Self::has_jobs(repository, now),
-                Self::has_begun(repository, Some(run), attempt),
-            ])
-            .await?;
+        let jobs = [job];
+        let mut statements = vec![
+            Self::joins_queue(repository, &jobs, now, i64::MAX)?,
+            Self::has_jobs(repository, now),
+            Self::has_begun(repository, Some(run), attempt),
+        ];
+        statements.extend(Self::holds(repository, &jobs, now, i64::MAX)?);
+        self.db.batch(&statements).await?;
         Ok(())
     }
 
@@ -271,6 +331,17 @@ impl Store {
                     "DELETE FROM queued_jobs WHERE repository=?1 AND job=?2 AND state<2",
                     repository,
                     job
+                ),
+                // If it has begun, the event is late, and what is known of the hold stays. If nothing
+                // is, the event still tells that its wait can't be known.
+                sql!(
+                    "INSERT INTO held_jobs(repository,job,held) VALUES(?1,?2,?3)
+                     ON CONFLICT(repository,job) DO UPDATE SET held=excluded.held,queued=NULL
+                     WHERE NOT EXISTS(SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=?2)
+                       AND NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=?2)",
+                    repository,
+                    job,
+                    now.as_second()
                 ),
                 Self::has_jobs(repository, now),
                 sql!(
@@ -354,7 +425,7 @@ impl Store {
                 repository,
                 serde_json::to_string(&ended)?
             ),
-            Self::joins_queue(repository, &found.jobs, started)?,
+            Self::joins_queue(repository, &found.jobs, started, started.as_second())?,
             sql!(
                 "DELETE FROM queued_jobs WHERE repository=?1 AND seen<?4
                      AND run IN (SELECT value FROM json_each(?2))
@@ -364,7 +435,8 @@ impl Store {
                 serde_json::to_string(&listed)?,
                 started.as_millisecond()
             ),
-            // A held run can have begun and ended since the check read the list of them.
+            // A held run can have begun and ended since the check read the list of them. And an
+            // event that arrived meanwhile can have asked for another check.
             sql!(
                 "INSERT INTO queue_checks(repository,added,active,attempted,checked,error,held)
                      VALUES(?1,?2,?2,?2,iif(?3 IS NULL,?2,NULL),?3,(
@@ -372,7 +444,9 @@ impl Store {
                        WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE finished>=?5
                          AND repository=?1 AND sample->>'run'=h.value->>'run'
                          AND coalesce(sample->>'attempt',1)>=h.value->>'attempt')))
-                     ON CONFLICT(repository) DO UPDATE SET attempted=excluded.attempted,
+                     ON CONFLICT(repository) DO UPDATE SET attempted=iif(EXISTS(
+                         SELECT 1 FROM held_jobs WHERE repository=?1 AND queued IS NULL AND held>=?2),
+                         NULL,excluded.attempted),
                        checked=coalesce(excluded.checked,checked),error=excluded.error,
                        held=iif(?4 IS NULL,held,excluded.held)",
                 repository,
@@ -383,6 +457,12 @@ impl Store {
             ),
         ];
         statements.extend(latest.map(|at| Self::has_jobs(repository, at)));
+        statements.extend(Self::holds(
+            repository,
+            &found.jobs,
+            started,
+            started.as_second(),
+        )?);
         self.db.batch(&statements).await?;
         Ok(())
     }
@@ -399,7 +479,21 @@ impl Store {
         if !rows[0].is_empty() {
             return Ok(());
         }
-        let waits = usual(&self.jobs(now).await?["jobs"]);
+        #[derive(Deserialize)]
+        struct Hold {
+            job: u64,
+            queued: Option<i64>,
+        }
+        let held = self
+            .db
+            .batch(&[sql!("SELECT job,queued FROM held_jobs")])
+            .await?
+            .remove(0);
+        let held = held
+            .iter()
+            .map(|row| parse::<Hold>(row).map(|hold| (hold.job, hold.queued)))
+            .collect::<Result<_>>()?;
+        let waits = usual(&self.jobs(now).await?["jobs"], &held);
         self.db
             .batch(&[sql!(
                 "INSERT INTO queue_usual VALUES(1,?1,?2)
@@ -438,9 +532,11 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT f.repo,q.job,q.run,q.attempt,q.state,q.created,q.started,q.details
+                    "SELECT f.repo,q.job,q.run,q.attempt,q.state,
+                       coalesce(h.queued,q.created) AS created,q.started,q.details
                      FROM queued_jobs q JOIN feed_repositories f ON f.github_id=q.repository
-                     ORDER BY q.state,q.created,q.job LIMIT ?1",
+                     LEFT JOIN held_jobs h ON h.repository=q.repository AND h.job=q.job
+                     ORDER BY q.state,coalesce(h.queued,q.created),q.job LIMIT ?1",
                     MOST_JOBS + 1
                 ),
                 // An old failure can leave jobs in the list that have ended.
@@ -465,8 +561,10 @@ impl Store {
             Some(row) => serde_json::from_str(&parse::<Usual>(row)?.waits)?,
             None => BTreeMap::new(),
         };
+        let (mut charts, uncharted) = self.queue_charts(now).await?;
         let mut found = Queues {
             truncated: results[0].len() > MOST_JOBS,
+            uncharted,
             events: !results[3].is_empty(),
             ..Queues::default()
         };
@@ -494,6 +592,7 @@ impl Store {
             }
             let at = runners.entry(name.clone()).or_insert_with(|| Runner {
                 usual: usual.get(&name).copied(),
+                chart: charts.remove(&name),
                 runner: name,
                 waiting: Vec::new(),
                 running: Vec::new(),
@@ -531,6 +630,17 @@ impl Store {
         }
         found.held.sort_by_key(|waits| waits.since);
         found.runners = runners.into_values().collect();
+        let idle = charts.into_iter().map(|(name, chart)| Runner {
+            usual: usual.get(&name).copied(),
+            runner: name,
+            waiting: Vec::new(),
+            running: Vec::new(),
+            chart: Some(chart),
+        });
+        // With only a part of the jobs, nobody can tell which runners have none.
+        if !found.truncated {
+            found.idle = idle.collect();
+        }
         for runner in &mut found.runners {
             runner.running.sort_by_key(|waits| waits.since);
         }
@@ -607,6 +717,28 @@ mod tests {
         assert_eq!(counts(&store), (0, 0));
         queue(JobState::Queued);
         assert_eq!(counts(&store), (0, 0));
+    }
+
+    #[test]
+    fn a_check_does_not_bring_back_what_began_to_wait_for_an_approval() {
+        let store = store();
+        let found = QueueCheck {
+            jobs: vec![job(7, 3, JobState::Queued)],
+            ..QueueCheck::default()
+        };
+        // It read the job, and then the event arrived.
+        ready(store.unqueue_job(1, 7, at(6))).unwrap();
+        ready(store.checked_queue(1, &found, at(5))).unwrap();
+        assert_eq!(counts(&store), (0, 0));
+        assert_eq!(ready(store.due_queues(at(7))).unwrap().len(), 1);
+        // The next one is newer.
+        ready(store.checked_queue(1, &found, at(7))).unwrap();
+        assert_eq!(counts(&store), (1, 0));
+        assert!(ready(store.due_queues(at(8))).unwrap().is_empty());
+        // So is any event.
+        ready(store.unqueue_job(1, 7, at(9))).unwrap();
+        ready(store.queue_job(1, job(7, 3, JobState::Queued), at(9))).unwrap();
+        assert_eq!(counts(&store), (1, 0));
     }
 
     #[test]
@@ -815,6 +947,24 @@ mod tests {
     }
 
     #[test]
+    fn a_truncated_list_calls_no_runner_idle() {
+        let store = store();
+        let sample = json!({"profile": ["small"], "created": at(0).as_second(), "assigned": false});
+        ready(store.sample_job(1, 1, at(1), &sample)).unwrap();
+        ready(store.refresh_queue_charts(at(2))).unwrap();
+        assert_eq!(ready(store.queues(at(2))).unwrap().idle.len(), 1);
+        let found = QueueCheck {
+            jobs: (0..=MOST_JOBS as u64)
+                .map(|id| job(id + 10, 3, JobState::Queued))
+                .collect(),
+            ..QueueCheck::default()
+        };
+        ready(store.checked_queue(1, &found, at(2))).unwrap();
+        let queues = ready(store.queues(at(3))).unwrap();
+        assert!(queues.truncated && queues.idle.is_empty());
+    }
+
+    #[test]
     fn what_is_usual_needs_enough_jobs() {
         let store = store();
         for id in 0..5 {
@@ -823,6 +973,12 @@ mod tests {
         }
         let sample = json!({"profile": ["small"], "queue": 1});
         ready(store.sample_job(1, 9, at(0), &sample)).unwrap();
+        // Five more were held for hours, and nobody knows until when.
+        for id in 20..25 {
+            ready(store.unqueue_job(1, id, at(0))).unwrap();
+            let sample = json!({"job": id, "profile": ["large"], "start": 9000, "queue": 9000});
+            ready(store.sample_job(1, id, at(0), &sample)).unwrap();
+        }
         ready(store.refresh_usual_waits(at(1))).unwrap();
         for (id, label) in [(11, "large"), (12, "small")] {
             let mut job = job(id, 3, JobState::Queued);

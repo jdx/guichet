@@ -16,10 +16,24 @@ large  2 waiting, 1 running, longest wait 1h 20m, usually 9s
 - **The groups** come from the labels in `runs-on`. `self-hosted` is left out if there are
   others, and so is what follows a `;` in a label.
 - **Usually** is the median wait of the latest 1,000 jobs that ended within seven days. It needs
-  at least five for that runner. A wait is highlighted if it is over five minutes and five times as long.
+  at least five for that runner. The time that a job waited for an approval or for another run
+  doesn't count, and if guichet doesn't know when that ended, neither does the job. A wait is
+  highlighted if it is over five minutes and five times as long.
 - **Waiting for another run or job** lists what a `concurrency` setting holds back. Runs without
   jobs there are as of the last check.
 - Jobs that wait for an approval aren't here. See [Deployments to approve](page.md#deployments-to-approve).
+
+The page also has two charts for each kind of runner:
+
+- **The last 24 hours:** how many jobs waited and ran, on average in each half hour. The last
+  point is now. Point at the chart, tap it or use the arrow keys to read the numbers.
+- **Waits over 7 days:** the median wait, and the wait that the slowest 5% of the jobs reached or
+  exceeded, for the jobs that ended in each 24 hours. With fewer than 20 jobs that is the slowest one.
+
+They are worked out every half hour from the jobs that GitHub reported. Waits are counted as in
+**Usually**. The time before the first job is left empty. If events were missing later, the charts are too low there. Kinds of runners
+without a job now, but with one in the last week, are listed below the others. Only the 100 kinds
+with the most jobs have charts, and the page says how many more there are.
 
 This needs [guichet's GitHub App](start.md#a-limit-of-its-own) with **Actions** set to
 **Read-only**. Subscribe it to **Workflow job** under [Events](start.md#events). The list comes
