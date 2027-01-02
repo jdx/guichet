@@ -41,7 +41,7 @@ pub use pulls::{DuePull, Found, Pull, Pulls};
 pub use states::{Due, Look, Reports, State, Unseen, Waiting, WaitingItem};
 pub use status::status;
 pub use turn::Turn;
-pub use workflows::{Completion, DueWorkflow, Failure, NewerRun};
+pub use workflows::{Completion, DueWorkflow, EndedRun, Failure, NewerRun};
 
 /// The clocks of two computers may differ by this much.
 const CLOCKS: SignedDuration = SignedDuration::from_mins(5);

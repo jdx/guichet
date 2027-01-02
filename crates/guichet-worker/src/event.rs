@@ -2,7 +2,7 @@
 //! For other events, guichet tracks which issues, pull requests and discussions have
 //! changed, and then reads them itself. So a late, repeated or wrong one can do no harm.
 
-use guichet_store::{Completion, Ring, Store};
+use guichet_store::{Completion, EndedRun, Ring, Store};
 use jdx_err::{Result, WrapErr};
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -306,10 +306,17 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         let run = event.workflow_run;
         if !event.repository.private && event.action == "completed" {
             store.end_recovery(run.id, run.run_attempt).await?;
-            let repo = event.repository.full_name.to_ascii_lowercase();
-            store
-                .newer_ended(&repo, run.workflow_id, run.id, run.run_attempt)
-                .await?;
+            if run.on_main(&event.repository) {
+                let ended = EndedRun {
+                    repo: event.repository.full_name.to_ascii_lowercase(),
+                    workflow: run.workflow_id,
+                    event: run.event.clone(),
+                    number: run.run_number,
+                    run: run.id,
+                    attempt: run.run_attempt,
+                };
+                store.newer_ended(&ended, now).await?;
+            }
         }
         let phase = match event.action.as_str() {
             "requested" => Some(1),

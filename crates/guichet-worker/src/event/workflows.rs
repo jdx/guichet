@@ -411,6 +411,60 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_began_before_doesnt_bring_back_a_newer_run() {
+        let send_at = |store: &Store, run: Value, seconds| {
+            let body =
+                json!({"action":"completed","repository":run["repository"],"workflow_run":run});
+            ready(take(
+                store,
+                "workflow_run",
+                &body.to_string(),
+                time(seconds),
+            ))
+            .unwrap();
+        };
+        let save = |store: &Store, due: &DueWorkflow, began| {
+            let newer = NewerRun {
+                run: 103,
+                attempt: 1,
+                status: "in_progress".into(),
+            };
+            ready(store.checked_workflow(due, time(began), true, Some(&newer))).unwrap();
+        };
+        // Whether guichet knew the newer run already or not.
+        for is_known in [true, false] {
+            let store = failed();
+            if is_known {
+                check(&store, 0, Some(json!([run(3, 1, "in_progress", None)])));
+            }
+            let due = ready(store.due_workflows(time(300))).unwrap().remove(0);
+            // What ends before the failure, for another trigger or on another branch is no reason.
+            let mut push = run(3, 1, "completed", Some("cancelled"));
+            push["event"] = json!("push");
+            let mut branch = run(3, 1, "completed", Some("cancelled"));
+            branch["head_branch"] = json!("other");
+            let older = run(1, 1, "completed", Some("cancelled"));
+            for other in [push, branch, older] {
+                send_at(&store, other, 305);
+            }
+            save(&store, &due, 301);
+            assert_eq!(newer(&store, 301).0, json!([103, 1, "in_progress"]));
+
+            let ended = run(3, 1, "completed", Some("cancelled"));
+            send_at(&store, ended, 602);
+            save(&store, &due, 602);
+            assert_eq!(newer(&store, 602), (Value::Null, false), "{is_known}");
+            save(&store, &due, 603);
+            assert_eq!(newer(&store, 603).0, json!([103, 1, "in_progress"]));
+        }
+        let store = failed();
+        let due = ready(store.due_workflows(time(300))).unwrap().remove(0);
+        send_at(&store, run(3, 1, "completed", Some("cancelled")), 301);
+        save(&store, &due, 300);
+        assert_eq!(newer(&store, 301), (Value::Null, false));
+    }
+
+    #[test]
     fn a_newer_run_needs_fresh_evidence() {
         let store = failed();
         let waits = json!([run(3, 1, "waiting", None)]);

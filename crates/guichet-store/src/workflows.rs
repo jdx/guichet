@@ -45,6 +45,16 @@ pub struct NewerRun {
     pub status: String,
 }
 
+/// A run on main that has ended.
+pub struct EndedRun {
+    pub repo: String,
+    pub workflow: u64,
+    pub event: String,
+    pub number: u64,
+    pub run: u64,
+    pub attempt: u64,
+}
+
 /// The failure that is known of a run on main.
 #[derive(Debug, serde::Deserialize)]
 pub struct Failure {
@@ -75,7 +85,7 @@ impl Store {
                  AND event='' AND (number,attempt)>(?4,?6))
              ON CONFLICT(repo,workflow,event) DO UPDATE SET
                number=excluded.number, run=excluded.run, attempt=excluded.attempt, updated=excluded.updated,
-               name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL, newer_run=NULL
+               name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL, newer_run=NULL, newer_ended=NULL
              WHERE (excluded.number,excluded.attempt) > (workflow_results.number,workflow_results.attempt)",
             run.repo,run.repository_id,run.workflow,run.number,run.run,run.attempt,run.updated.as_second(),run.name,i64::from(run.failed),run.event
         ), sql!(
@@ -157,7 +167,8 @@ impl Store {
         Ok(due)
     }
 
-    // Never hide a new failure that arrived while the request was in flight.
+    // Never hide a new failure that arrived while the request was in flight, and never bring back
+    // a newer run that ended since. `now` is when the check began.
     pub async fn checked_workflow(
         &self,
         due: &DueWorkflow,
@@ -170,7 +181,8 @@ impl Store {
                 "UPDATE workflow_results SET checked=?6,retry_until=?7,
                newer_run=?8,newer_attempt=?9,newer_status=?10,newer_seen=?6
              WHERE repo=?1 AND workflow=?2 AND event=?3 AND run=?4 AND attempt=?5
-               AND failed=1 AND (checked IS NULL OR checked<?6)",
+               AND failed=1 AND (checked IS NULL OR checked<?6)
+               AND (newer_ended IS NULL OR newer_ended<?6)",
                 due.repo,
                 due.workflow,
                 due.event,
@@ -186,24 +198,32 @@ impl Store {
         Ok(())
     }
 
-    /// A run has ended. If it was the newer one of a failure, the failure needs attention again,
-    /// and a check soon finds out what there is instead.
-    pub async fn newer_ended(
-        &self,
-        repo: &str,
-        workflow: u64,
-        run: u64,
-        attempt: u64,
-    ) -> Result<()> {
+    /// A run on main has ended without a result that replaces a failure. If it was the newer one
+    /// of a failure, the failure needs attention again, and a check soon finds out what there is
+    /// instead. What a check read before that no longer counts, whether the run is known or not.
+    pub async fn newer_ended(&self, run: &EndedRun, now: Timestamp) -> Result<()> {
         self.db
-            .batch(&[sql!(
-                "UPDATE workflow_results SET checked=NULL,retry_until=NULL,newer_run=NULL
+            .batch(&[
+                sql!(
+                    "UPDATE workflow_results SET newer_ended=?6
+             WHERE repo=?1 AND workflow=?2 AND event IN (?3,'') AND failed=1
+               AND (number,attempt)<(?4,?5)",
+                    run.repo,
+                    run.workflow,
+                    run.event,
+                    run.number,
+                    run.attempt,
+                    now.as_second()
+                ),
+                sql!(
+                    "UPDATE workflow_results SET checked=NULL,retry_until=NULL,newer_run=NULL
              WHERE repo=?1 AND workflow=?2 AND newer_run=?3 AND newer_attempt<=?4",
-                repo,
-                workflow,
-                run,
-                attempt
-            )])
+                    run.repo,
+                    run.workflow,
+                    run.run,
+                    run.attempt
+                ),
+            ])
             .await?;
         Ok(())
     }

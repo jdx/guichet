@@ -5,3 +5,5 @@ ALTER TABLE workflow_results ADD COLUMN newer_run INTEGER;
 ALTER TABLE workflow_results ADD COLUMN newer_attempt INTEGER;
 ALTER TABLE workflow_results ADD COLUMN newer_status TEXT;
 ALTER TABLE workflow_results ADD COLUMN newer_seen INTEGER;
+-- When a run after the failure last ended. A check that began before that may not know it.
+ALTER TABLE workflow_results ADD COLUMN newer_ended INTEGER;
