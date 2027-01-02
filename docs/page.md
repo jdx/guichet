@@ -86,6 +86,20 @@ Expand any group or run `guichet inbox --all` to see its items.
 - **Waiting** gives the reason, including CI or auto-merge. Ignored items and repositories still count here, with the reason shown. Ready and stuck pull requests retain their Ship priority.
 - **Deferred** uses a GitHub label such as `defer:2027-06-01`. Apply it on GitHub to defer until midnight UTC on that date. Guichet uses the earliest valid date among the first 20 labels. To reschedule, remove the old defer labels before adding the new one. Remove all defer labels to resume sooner. A ready merge, a stuck pull request or a waiting reply still takes priority.
 
+**Still open after a merge.** Expand **Needs you** or run `guichet inbox --all`.
+For example, “Still open after example/widget#9 merged” means GitHub linked that
+pull request to close the issue, but a scan at least 15 minutes after the merge
+still found it open. The title opens the issue and **View merged PR** opens the
+change. Check what the change covered before deciding whether to close the issue
+on GitHub. Guichet never closes it.
+
+This hint covers public work in your own unarchived repositories. It skips
+reopened issues, issues updated at or after the merge, incomplete links, and
+issues with another open fix. Ignoring, deferring or claiming an issue also
+suppresses the hint. A failed scan or one over 15 minutes old cannot trigger it.
+The default CLI shows group counts. In `guichet inbox --json`, look for
+`merged_fix` on the issue row, with the PR's `name`, `url` and `merged_at`.
+
 Without a GitHub App, the page and CLI explain that open work is unavailable and JSON has `inventory: null`. The app searches GitHub every five minutes, even without events. A warning means the count
 may be incomplete. The missing-item warning gives the last inventory snapshot time in UTC.
 If GitHub confirms a public item opened after that snapshot, the page lists it as awaiting the

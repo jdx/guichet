@@ -590,6 +590,25 @@ mod tests {
     }
 
     #[test]
+    fn expanded_inventory_shows_the_merge_and_issue_to_review() {
+        let mut input = answer();
+        input["inventory"] = json!({
+            "text":"1 open · 1 issue · 0 PRs",
+            "groups":[{"text":"Needs you (1)", "rows":[{
+                "name":"example/widget#7", "title":"Lever sticks",
+                "url":"https://github.com/example/widget/issues/7",
+                "meta":"example/widget#7 · Still open after example/widget#9 merged · Check whether to close"
+            }]}]
+        });
+        let short = text(input.clone(), false).unwrap();
+        assert!(short.contains("Needs you (1)"));
+        assert!(!short.contains("example/widget#9"));
+        let expanded = text(input, true).unwrap();
+        assert!(expanded.contains("Still open after example/widget#9 merged"));
+        assert!(expanded.contains("https://github.com/example/widget/issues/7"));
+    }
+
+    #[test]
     fn what_is_left_out_is_counted() {
         let short = text(answer(), false).unwrap();
         assert!(short.contains("Never answered: Example 1\n"), "{short}");

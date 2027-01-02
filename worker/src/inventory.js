@@ -59,10 +59,13 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
       links.get(issue).push(pr);
     }
   }
+  // Require a successful observation after the grace period. A cached row
+  // must never age into an alert without another look at GitHub.
+  const fresh = checked > 0 && checked <= now && now - checked <= 900 && !failed && !(attempted > checked);
   const today = new Date(now * 1000).toISOString().slice(0, 10);
   let issues = 0;
   let pulls = 0;
-  for (const [name, item] of Object.entries(rows)) {
+  for (const [name, { merged_fix: fix, ...item }] of Object.entries(rows)) {
     const [repo, number] = name.split("#");
     const pr = item.kind === "pr";
     if (pr) pulls++;
@@ -70,13 +73,23 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
     const url = `https://github.com/${repo}/${pr ? "pull" : "issues"}/${number}`;
     const claim = claims.get(name);
     const linked = links.get(name) ?? [];
+    const reply = waiting.get(name);
+    const merged = Date.parse(fix?.merged_at);
+    const review = fresh && fix && item.kind === "issue" && !item.private && !reply?.private && !reply?.closed &&
+      !linked.length && !rows[fix.name] && !claim && !(item.reminder > today) &&
+      (!reply || Date.parse(reply.since) < merged) && merged <= (checked - 900) * 1000;
     const other = others.get(name);
     const last = Math.max(Date.parse(item.updated), ...linked.map((key) => Date.parse(rows[key].updated)));
     const stale = now - last / 1000 >= 7 * 86400;
     const put = (group, why) => {
       const pull = status.get(name);
+      const extra = {};
+      if (review && group === "Needs you") {
+        why = [why, `Still open after ${fix.name} merged · Check whether to close`].filter(Boolean).join(" · ");
+        extra.merged_fix = { ...fix, url: `https://github.com/${fix.name.replace("#", "/pull/")}` };
+      }
       const meta = [name, pull?.release && "Release", item.draft && "Draft", item.author, why].filter(Boolean).join(" · ");
-      groups[group].rows.push({ ...item, name, url, meta, why, state: pull?.state ?? null, parked: parkedByName.has(name), release: Boolean(pull?.release), claim: claim ?? null, linked_pulls: linked });
+      groups[group].rows.push({ ...item, ...extra, name, url, meta, why, state: pull?.state ?? null, parked: parkedByName.has(name), release: Boolean(pull?.release), claim: claim ?? null, linked_pulls: linked });
     };
     if (readyByName.has(name)) put("Needs you", "Ready to merge");
     else if (stuckByName.has(name)) put("Needs you", stuckByName.get(name).why.join(", ") || "Stuck");
@@ -85,6 +98,7 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
     else if (waiting.has(name)) put("Needs you", "Waiting for your reply");
     else if (item.reminder > today) put("Deferred", `Reminder on ${item.reminder} UTC`);
     else if (item.reminder) put("Needs you", `Reminder due ${item.reminder}`);
+    else if (review) put("Needs you", "");
     else if (claim) {
       const lastActive = claim.activity ?? Date.parse(claim.since) / 1000;
       const reason = claim.waiting ? ` · waiting for ${claim.waiting}` : "";
