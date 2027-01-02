@@ -362,10 +362,14 @@ On confirmation, Ship gets the repository ID from GitHub and requests a fresh
 write token for that repository alone. Protect the app's private key, Worker
 deployments and the signed-in browser.
 
-Ship refreshes the action with the checks. It offers **Merge** when GitHub
-allows every open member to merge, even with optional checks still running.
-While waiting for branch rules, Ship
-can offer **Auto-merge** if the repository allows it. If the action or
+Ship refreshes the action with the checks. For a standalone pull request,
+Ship offers **Merge** when GitHub allows it, even with optional checks still
+running. While waiting for branch rules, Ship can offer **Auto-merge** if the
+repository allows it.
+
+For a linked stack, both actions wait until the whole stack is ready in Ship.
+All running checks must finish, including optional checks. Parking any member
+holds back the stack action until that member is unparked. If the action or
 revision changes during confirmation, review the new plan before proceeding.
 
 **Merge** requests a squash into the default branch, one commit per PR. It
