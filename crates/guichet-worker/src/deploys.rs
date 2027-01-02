@@ -30,7 +30,7 @@ const WHILE_OLD: SignedDuration = SignedDuration::from_mins(10);
 /// So many repositories in one run, so that the other lists get their turn.
 const MOST_REPOS: usize = 10;
 /// Each of them takes a request or two.
-const MOST_RUNS: usize = 10;
+const MOST_RUNS: usize = 30;
 
 /// The user's own site, where they approve what waits for its GitHub App.
 /// See <https://communique.jdx.dev/guide/release-site.html>.
@@ -1246,7 +1246,7 @@ pub(crate) mod tests {
     #[test]
     fn current_active_runs_take_priority_over_first_only_waits() {
         let world = World::new(github(pending(0, user("me"))));
-        let old: Vec<_> = (2..=12)
+        let old: Vec<_> = (2..=32)
             .map(|id| workflow_run(id, "abc", "waiting"))
             .collect();
         world
@@ -1259,10 +1259,10 @@ pub(crate) mod tests {
             ACTIVE,
             list(&[
                 workflow_run(1, "abc", "in_progress"),
-                workflow_run(12, "abc", "in_progress"),
+                workflow_run(32, "abc", "in_progress"),
             ]),
         );
-        for id in 2..=12 {
+        for id in 2..=32 {
             world.github.set(
                 &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
                 json!([]),
@@ -1270,7 +1270,7 @@ pub(crate) mod tests {
         }
         let found = world.look(&Fake::default(), 0);
         assert_eq!(found.waiting.len(), 1);
-        assert!(found.failed[0].why.contains("12 waiting or active"));
+        assert!(found.failed[0].why.contains("32 waiting or active"));
         let requests = world.github.requests.borrow();
         let checked: Vec<_> = requests
             .iter()
@@ -1278,7 +1278,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(checked.len(), MOST_RUNS);
         assert_eq!(checked[0], PENDING);
-        assert!(checked[1].ends_with("/12/pending_deployments"));
+        assert!(checked[1].ends_with("/32/pending_deployments"));
     }
 
     #[test]
@@ -1359,7 +1359,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pagination_and_the_inspection_limit_are_separate() {
-        for n in [11, 100] {
+        for n in [30, 31, 100] {
             let world = World::new(github(pending(0, user("me"))));
             let runs: Vec<_> = (1..=n)
                 .map(|id| workflow_run(id, "abc", "waiting"))
@@ -1367,18 +1367,21 @@ pub(crate) mod tests {
             world
                 .github
                 .set(WAITING, if n == 100 { short(&runs) } else { list(&runs) });
-            for id in 2..=10 {
+            for id in 2..=30 {
                 world.github.set(
                     &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
                     json!([]),
                 );
             }
             let found = world.look(&Fake::default(), 0);
-            let why = &found.failed[0].why;
-            assert!(
-                why.contains(&format!("{n} waiting or active")) && why.contains("only checks 10")
-            );
-            assert_eq!(why.contains("100 returned, 101 reported"), n == 100);
+            if n == 30 {
+                assert!(found.failed.is_empty());
+            } else {
+                let why = &found.failed[0].why;
+                assert!(why.contains(&format!("{n} waiting or active")));
+                assert!(why.contains("only checks 30"));
+                assert_eq!(why.contains("100 returned, 101 reported"), n == 100);
+            }
             assert_eq!(found.waiting.len(), 1);
             let requests = world.github.requests.borrow();
             assert_eq!(requests.iter().filter(|p| *p == WAITING).count(), 1);
@@ -1387,7 +1390,7 @@ pub(crate) mod tests {
                     .iter()
                     .filter(|p| p.ends_with("/pending_deployments"))
                     .count(),
-                10
+                MOST_RUNS
             );
         }
     }
@@ -1430,7 +1433,7 @@ pub(crate) mod tests {
         let world = World::new(github(pending(0, user("me"))));
         assert_eq!(world.look(&Fake::default(), 0).waiting.len(), 1);
         let mut busy = Vec::new();
-        for id in 2..=12 {
+        for id in 2..=32 {
             busy.push(workflow_run(id, "abc", "waiting"));
             world.github.set(
                 &format!("repos/me/widget/actions/runs/{id}/pending_deployments"),
