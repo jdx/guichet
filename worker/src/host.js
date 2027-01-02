@@ -226,6 +226,6 @@ export class Host {
 // goes to the issuer. The key location never comes from a token or a report.
 export function actionsKeys(_url, { signal }) {
   return fetch("https://token.actions.githubusercontent.com/.well-known/jwks", {
-    method: "GET", redirect: "error", signal,
+    method: "GET", redirect: "manual", signal,
   });
 }

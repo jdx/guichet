@@ -31,6 +31,8 @@ pub struct Found {
     pub repo: String,
     pub number: u64,
     pub title: String,
+    /// GitHub creation time in Unix seconds, when supplied.
+    pub created_at: Option<i64>,
     #[serde(serialize_with = "seconds")]
     pub updated_at: Timestamp,
 }
@@ -78,6 +80,7 @@ pub struct Pull {
     /// Why it isn't ready.
     pub why: Vec<String>,
     pub updated: Timestamp,
+    pub created_at: Option<i64>,
     pub approved: bool,
     /// GitHub's auto-merge is on. `None` if guichet doesn't know.
     pub auto_merge: Option<bool>,
@@ -285,11 +288,12 @@ impl Store {
         }
         self.db
             .batch(&[sql!(
-                "INSERT INTO pulls (repo, number, title, updated_at, due_at)
-                 SELECT ?1, ?2, ?3, ?4, ?5 FROM app_login
+                "INSERT INTO pulls (repo, number, title, updated_at, due_at, created_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?8 FROM app_login
                  WHERE me = ?6 COLLATE NOCASE AND me_at > ?7
                  ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
                    updated_at = excluded.updated_at, due_at = excluded.due_at,
+                   created_at = coalesce(excluded.created_at, pulls.created_at),
                    facts = NULL, error = NULL
                  WHERE excluded.updated_at > pulls.updated_at",
                 pull.repo,
@@ -299,6 +303,7 @@ impl Store {
                 due.as_second(),
                 author,
                 (now - SignedDuration::from_hours(1)).as_second(),
+                pull.created_at,
             )])
             .await?;
         Ok(())
@@ -317,16 +322,20 @@ impl Store {
         self.db
             .batch(&[
                 sql!(
-                    "INSERT INTO pulls (repo, number, title, updated_at, due_at)
+                    "INSERT INTO pulls (repo, number, title, updated_at, due_at, created_at)
                      SELECT e.value ->> '$.repo', e.value ->> '$.number', e.value ->> '$.title',
-                       e.value ->> '$.updated_at', max(?2, (e.value ->> '$.updated_at') + ?3)
+                       e.value ->> '$.updated_at', max(?2, (e.value ->> '$.updated_at') + ?3),
+                       e.value ->> '$.created_at'
                      FROM json_each(?1) e WHERE true
                      ON CONFLICT (repo, number) DO UPDATE SET title = excluded.title,
+                       created_at = coalesce(excluded.created_at, pulls.created_at),
                        updated_at = max(updated_at, excluded.updated_at),
                        due_at = iif(excluded.updated_at > updated_at,
                          min(due_at, excluded.due_at), due_at)
                      WHERE excluded.updated_at > updated_at
-                        OR (excluded.updated_at = updated_at AND excluded.title <> title)",
+                        OR (excluded.updated_at = updated_at AND excluded.title <> title)
+                        OR (pulls.created_at IS NULL AND excluded.created_at IS NOT NULL
+                            AND excluded.updated_at = updated_at)",
                     list,
                     now.as_second(),
                     CHANGE_SETTLES.as_secs(),
@@ -598,6 +607,7 @@ impl Store {
     pub async fn pulls(&self, stuck_after: SignedDuration, now: Timestamp) -> Result<Pulls> {
         #[derive(Deserialize)]
         struct PullRow {
+            created_at: Option<i64>,
             repo: String,
             number: u64,
             title: String,
@@ -623,7 +633,7 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT p.repo, p.number, p.title, p.updated_at, p.due_at, p.facts, p.error,
+                    "SELECT p.repo, p.number, p.title, p.created_at, p.updated_at, p.due_at, p.facts, p.error,
                        EXISTS (SELECT 1 FROM subjects s JOIN items i ON i.subject_id = s.id
                            JOIN claims c ON c.item_id = coalesce(i.moved_to, i.id)
                          WHERE s.repo_id = p.facts ->> '$.repo_id' AND s.type = 'PullRequest'
@@ -696,6 +706,7 @@ impl Store {
                 number: row.number,
             };
             let pull = Pull {
+                created_at: row.created_at,
                 name: item.to_string(),
                 url: item.url(),
                 title: row.title,
@@ -758,6 +769,7 @@ mod tests {
 
     fn search(store: &Store, numbers: &[u64], updated: i64, now: i64) {
         let found = numbers.iter().map(|number| Found {
+            created_at: None,
             repo: "example/widget".into(),
             number: *number,
             title: format!("Example {number}"),
@@ -849,6 +861,7 @@ mod tests {
             repo: checking.repo.clone(),
             number: checking.number,
             title: "Open again".into(),
+            created_at: None,
             updated_at: at(NOW),
         };
         ready(store.pull_opened("alex", &reopened, at(NOW))).unwrap();

@@ -442,7 +442,7 @@ export function view(row, now, timeZone, settings = {}) {
   const { facts, overdue } = proof(row, now, time, releases, others);
   if (read) facts.push({ text: `guichet read the security reports of ${count(read, "repository", "repositories")} ${ago(seconds(readAt), now)}. It only looks where a notification about one came from`, bad: false });
   const open = row.inventory === undefined ? null : inventory(row.inventory, {
-    replies: lists.waiting.rows, work, states: row.pulls, ignored, ignoredRepositories: ignored_repositories,
+    replies: items, work, states: row.pulls, ignored, ignoredRepositories: ignored_repositories,
   }, now);
   if (open?.warning) unsure.push(open.warning);
   const sure = !unsure.length;

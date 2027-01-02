@@ -478,6 +478,7 @@ mod tests {
             repo: "example/widget".into(),
             number: 7,
             title: "Example".into(),
+            created_at: None,
             updated_at: now,
         };
         ready(store.pull_opened("me", &pull, now)).unwrap();

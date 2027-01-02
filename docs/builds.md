@@ -63,10 +63,14 @@ The first five fields are required. Keep `repo` and `task` fixed for each
 provider and ID. Use a fresh ID for each attempt. IDs start with an ASCII
 letter or digit and may include letters, digits, dots, underscores, hyphens
 and slashes up to 128 characters. Repository names use `owner/name`.
+Each component is 1 to 80 ASCII letters, digits, dots, underscores or hyphens.
 The optional positive `item` is an issue or pull request number in that
-repository. Task and artifact names fit on one line of 80 characters,
-summaries on one line of 240. Include up to eight artifacts and limit each
-URL to 1024 characters.
+repository and must be a safe JavaScript integer.
+
+Use nonblank, single-line text without control or formatting characters.
+The limits are 80 UTF-16 code units for task and artifact names, 240 for the
+summary and 1024 for each URL. HTTPS URLs must omit whitespace, backslashes
+and embedded credentials. Include up to eight artifacts.
 
 Send the full snapshot again with a larger `seq` for each change or heartbeat.
 Use integers from 1 to 4294967295. For long builds, report every 30 seconds.
