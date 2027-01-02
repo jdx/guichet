@@ -468,6 +468,12 @@ mod tests {
         save(&store, &due, 302);
         assert_eq!(newer(&store, 303), (Value::Null, false));
 
+        // A failure can be checked in the same second as it came.
+        let store = failed();
+        send_at(&store, run(3, 1, "completed", Some("failure")), 300);
+        check(&store, 300, Some(json!([run(4, 1, "waiting", None)])));
+        assert_eq!(newer(&store, 300).0, json!([104, 1, "waiting"]));
+
         // The check itself finds out that another run failed in between.
         let store = failed();
         send_at(&store, run(4, 1, "completed", Some("cancelled")), 305);

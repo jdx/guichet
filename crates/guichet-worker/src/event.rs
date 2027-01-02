@@ -306,7 +306,8 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         let run = event.workflow_run;
         if !event.repository.private && event.action == "completed" {
             store.end_recovery(run.id, run.run_attempt).await?;
-            if run.on_main(&event.repository) {
+            // With a result, it takes the place of the failure itself.
+            if completed.is_none() && run.on_main(&event.repository) {
                 let ended = EndedRun {
                     repo: event.repository.full_name.to_ascii_lowercase(),
                     workflow: run.workflow_id,
