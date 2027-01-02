@@ -4,6 +4,7 @@ import { faviconHref } from "../brand.js";
 import { BuildsView } from "./builds.jsx";
 import { ActivityView } from "./activity.jsx";
 import { EVERY, ON_RETURN, UNTOUCHED, fetchInbox, readInitialData, repoOf, seconds, sendTap } from "./api.js";
+import { FALLBACK_EVERY, isLiveConnected, onLiveStatus, subscribeLive } from "./live.js";
 import {
   AgentRow,
   Banners,
@@ -169,6 +170,7 @@ function App({ initial }) {
   const [stale, setStale] = useState(false);
   const [outdated, setOutdated] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(isLiveConnected);
   const [pendingKeys, setPendingKeys] = useState(() => new Set());
   const [toast, setToast] = useState(null);
 
@@ -185,6 +187,7 @@ function App({ initial }) {
     refreshing: false,
     pendingReturn: false,
     pendingForce: false,
+    pendingPush: false,
     touched: 0,
     started: 0,
     tapping: 0,
@@ -338,7 +341,8 @@ function App({ initial }) {
     setRefreshing(true);
     s.requested = Date.now();
     const mine = ++s.started;
-    let nextDelay = EVERY;
+    let nextDelay = null;
+    let failed = false;
     try {
       const next = await fetchInbox(controller.signal);
       if (s.controller !== controller || !s.dashboardActive || mine !== s.started) return;
@@ -357,6 +361,7 @@ function App({ initial }) {
       s.updated = Date.now();
       resetAging();
     } catch {
+      failed = true;
       if (s.controller !== controller || !s.dashboardActive || mine !== s.started) return;
       setStale(true);
       if (!force) {
@@ -374,17 +379,21 @@ function App({ initial }) {
         s.refreshing = false;
         setRefreshing(false);
         if (s.dashboardActive) {
-          if (nextDelay !== EVERY) {
+          const pollDelay = !failed && isLiveConnected() ? FALLBACK_EVERY : EVERY;
+          if (nextDelay !== null) {
             scheduleUpdate(nextDelay, () => runUpdate(false));
           } else if (s.pendingForce && !s.tapping) {
             s.pendingForce = false;
             runUpdate(true);
+          } else if (s.pendingPush && !s.tapping) {
+            s.pendingPush = false;
+            runUpdate(false);
           } else if (s.pendingReturn && !s.tapping) {
             s.pendingReturn = false;
             const old = Date.now() - s.updated;
-            scheduleUpdate(old < ON_RETURN ? EVERY - old : Math.max(0, s.requested + ON_RETURN - Date.now()), () => runUpdate(false));
+            scheduleUpdate(old < ON_RETURN ? pollDelay - old : Math.max(0, s.requested + ON_RETURN - Date.now()), () => runUpdate(false));
           } else {
-            scheduleUpdate(EVERY, () => runUpdate(false));
+            scheduleUpdate(pollDelay, () => runUpdate(false));
           }
         }
       }
@@ -399,11 +408,15 @@ function App({ initial }) {
     s.pendingReturn = false;
     const now = Date.now();
     const old = now - s.updated;
-    if (old < ON_RETURN) scheduleUpdate(EVERY - old, () => runUpdate(false));
+    const interval = isLiveConnected() ? FALLBACK_EVERY : EVERY;
+    if (old < ON_RETURN) scheduleUpdate(interval - old, () => runUpdate(false));
     else scheduleUpdate(Math.max(0, s.requested + ON_RETURN - now), () => runUpdate(false));
   }, [runUpdate, scheduleUpdate]);
 
-  // Dashboard polling & visibility listeners: only active when on a dashboard view.
+  // Keep live connection status synced for the header indicator.
+  useEffect(() => onLiveStatus(setLiveConnected), []);
+
+  // Dashboard push updates, fallback polling & visibility listeners: only active on dashboard views.
   useEffect(() => {
     if (!isDashboard) return;
     const s = syncRef.current;
@@ -413,7 +426,8 @@ function App({ initial }) {
       runUpdate(true);
     } else if (document.hidden) {
       if (Date.now() - s.updated > 2 * EVERY) setStale(true);
-      scheduleUpdate(Math.max(0, EVERY - (Date.now() - s.updated)), () => runUpdate(false));
+      const interval = isLiveConnected() ? FALLBACK_EVERY : EVERY;
+      scheduleUpdate(Math.max(0, interval - (Date.now() - s.updated)), () => runUpdate(false));
     } else {
       if (Date.now() - s.updated > 2 * EVERY) setStale(true);
       resume();
@@ -428,6 +442,20 @@ function App({ initial }) {
       s.touched = 0;
       resume();
     };
+    const unsubLive = subscribeLive(["inbox"], () => {
+      if (!s.dashboardActive) return;
+      if (s.tapping || s.refreshing) {
+        s.pendingPush = true;
+        return;
+      }
+      runUpdate(false);
+    });
+    const unsubStatus = onLiveStatus((connected) => {
+      if (!s.dashboardActive || s.tapping || s.refreshing) return;
+      const interval = connected ? FALLBACK_EVERY : EVERY;
+      const remaining = Math.max(0, s.updated + interval - Date.now());
+      scheduleUpdate(remaining, () => runUpdate(false));
+    });
     for (const ev of ["pointerdown", "touchmove", "wheel", "scroll", "keydown"]) {
       addEventListener(ev, onTouch, { capture: true, passive: true });
     }
@@ -436,10 +464,13 @@ function App({ initial }) {
     addEventListener("focus", resume);
     return () => {
       s.dashboardActive = false;
+      unsubLive();
+      unsubStatus();
       const active = s.controller;
       s.controller = null;
       active?.abort();
       s.refreshing = false;
+      s.pendingPush = false;
       setRefreshing(false);
       clearTimeout(s.timer);
       clearTimeout(s.aging);
@@ -612,10 +643,13 @@ function App({ initial }) {
           });
         }
         if (!--s.tapping && s.dashboardActive) {
-          scheduleUpdate(EVERY, () => runUpdate(false));
+          scheduleUpdate(isLiveConnected() ? FALLBACK_EVERY : EVERY, () => runUpdate(false));
           if (s.pendingForce && !s.refreshing) {
             s.pendingForce = false;
             runUpdate(true);
+          } else if (s.pendingPush && !s.refreshing) {
+            s.pendingPush = false;
+            runUpdate(false);
           } else if (s.pendingReturn && !s.refreshing) {
             resume();
           }
@@ -942,6 +976,7 @@ function App({ initial }) {
           data={data}
           stale={stale}
           refreshing={false}
+          live={liveConnected}
           onRefresh={null}
         />
         {view === "builds" && <BuildsView initial={bootstrap} />}
@@ -973,6 +1008,7 @@ function App({ initial }) {
           data={null}
           stale={stale}
           refreshing={refreshing}
+          live={liveConnected}
           onRefresh={() => runUpdate(true)}
         />
         {outdated ? (
@@ -1014,6 +1050,7 @@ function App({ initial }) {
         data={data}
         stale={stale}
         refreshing={refreshing}
+        live={liveConnected}
         onRefresh={() => runUpdate(true)}
       />
       <Banners data={data} outdated={outdated} onReload={() => runUpdate(true)} />

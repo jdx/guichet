@@ -20,7 +20,7 @@ export async function actionsIdentity(request, trust, verifier = keys) {
   if (!token || token.length > 16384) return null;
   try {
     const { payload: p } = await jwtVerify(token, verifier, {
-      issuer, audience: trust.audience, algorithms: ["RS256"], maxTokenAge: "10m",
+      issuer, audience: trust.audience, algorithms: ["RS256"], maxTokenAge: "10m", clockTolerance: 5,
       requiredClaims: ["exp", "iat", "sub", "run_id", "run_attempt"],
     });
     if (p.repository !== trust.repository || p.repository_id !== trust.repository_id ||

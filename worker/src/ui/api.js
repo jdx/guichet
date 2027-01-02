@@ -1,5 +1,7 @@
-// Client-side state sync with the Worker: periodic polling, touch deferral,
-// serialized taps, and staleness tracking.
+// Client-side state sync with the Worker: WebSocket push notifications with
+// periodic polling fallback, touch deferral, serialized taps, and staleness tracking.
+
+import { TAB_ID } from "./live.js";
 
 export const EVERY = 60_000;
 export const ON_RETURN = 10_000;
@@ -37,7 +39,7 @@ export async function sendTap(path, fields) {
   }
   const response = await fetch(path, {
     method: "POST",
-    headers: { accept: "application/json" },
+    headers: { accept: "application/json", "x-guichet-tab": TAB_ID },
     body,
     signal: AbortSignal.timeout(TIMEOUT),
   });
@@ -63,7 +65,7 @@ export async function markActivityRead(marks, search = "") {
   const body = new URLSearchParams({ marks: JSON.stringify(marks) });
   const response = await fetch(`/activity/read${qs}`, {
     method: "POST",
-    headers: { accept: "application/json" },
+    headers: { accept: "application/json", "x-guichet-tab": TAB_ID },
     body,
     signal: AbortSignal.timeout(TIMEOUT),
   });
