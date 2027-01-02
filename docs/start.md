@@ -625,7 +625,7 @@ This works on Linux and macOS.
    | `/integrations/v1/approvals` | `guichet approvals`: read the requests of providers. It can't answer them |
    | `/integrations/v1/builds` | `guichet builds`: read the builds that providers reported |
    | `/jobs` | `guichet jobs`: read public runner telemetry |
-   | `/list` | `guichet list`: read who works on what. `guichet pr` and others show claims with it too |
+   | `/list` | `guichet list`: read who works on what. `guichet wait` also reminds of claims with it, and `guichet feed --claim` skips what is taken |
    | `/owners` | `guichet list --json`: the same with the sessions and their last activity |
    | `/pr` | `guichet pr`, `guichet wait` and `guichet wait-batch`: read public pull requests |
    | `/read` | `guichet read`: read public issues and discussions |
