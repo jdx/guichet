@@ -1218,7 +1218,9 @@ function App({ initial }) {
                         return (
                           <div class={selectedKey === key ? "row selected" : "row"} key={key} id={key}>
                             <a class="title" href={item.url}>{item.title}</a>
-                            <span class="meta">{item.meta}</span>
+                            <span class="meta">{item.meta}
+                              {item.merged_fix && <> · <a href={item.merged_fix.url}>View merged PR</a></>}
+                            </span>
                           </div>
                         );
                       })}

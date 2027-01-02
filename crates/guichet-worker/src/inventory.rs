@@ -12,7 +12,10 @@ const QUERY: &str = "query($q:String!,$after:String){
  search(query:$q,type:ISSUE,first:100,after:$after){
  issueCount pageInfo{hasNextPage endCursor}
  nodes{__typename
- ... on Issue{number title updatedAt author{login} repository{nameWithOwner visibility isArchived}
+ ... on Issue{number title updatedAt state stateReason
+ closedByPullRequestsReferences(first:5,includeClosedPrs:true){
+ pageInfo{hasNextPage} nodes{number state mergedAt repository{nameWithOwner visibility isArchived}}}
+ author{login} repository{nameWithOwner visibility isArchived}
  labels(first:20){nodes{name}}}
  ... on PullRequest{number title createdAt updatedAt isDraft author{login} repository{nameWithOwner visibility isArchived}
  labels(first:20){nodes{name}} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner visibility isArchived}}}}
@@ -49,6 +52,28 @@ struct Nodes<T> {
     nodes: Vec<T>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Closers {
+    page_info: PageInfo,
+    nodes: Vec<Option<Closer>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Closer {
+    #[serde(flatten)]
+    reference: Reference,
+    state: String,
+    merged_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
 struct Label {
     name: String,
 }
@@ -64,6 +89,9 @@ struct Item {
     #[serde(rename = "__typename")]
     kind: String,
     title: String,
+    state: Option<String>,
+    state_reason: Option<String>,
+    closed_by_pull_requests_references: Option<Closers>,
     /// Only asked for pull requests.
     created_at: Option<Timestamp>,
     updated_at: Timestamp,
@@ -71,6 +99,34 @@ struct Item {
     author: Option<Author>,
     labels: Nodes<Label>,
     closing_issues_references: Option<Nodes<Option<Reference>>>,
+}
+
+impl Item {
+    // Only keep one verified closing link. A partial list could hide an open
+    // replacement. Later issue activity could be a deliberate reopen.
+    fn merged_fix(&self, owner: &str) -> Option<Value> {
+        if self.kind != "Issue" || self.state.as_deref()? != "OPEN" || self.state_reason.is_some() {
+            return None;
+        }
+        let links = self.closed_by_pull_requests_references.as_ref()?;
+        if links.page_info.has_next_page {
+            return None;
+        }
+        let mut latest = None;
+        for node in &links.nodes {
+            let pr = node.as_ref()?;
+            match pr.state.as_str() {
+                "CLOSED" => continue,
+                "MERGED" => {
+                    let candidate = (pr.merged_at?, pr.reference.key(owner)?);
+                    latest = latest.max(Some(candidate));
+                }
+                _ => return None,
+            }
+        }
+        let (merged, name) = latest?;
+        (self.updated_at < merged).then(|| json!({"name":name, "merged_at":merged}))
+    }
 }
 
 async fn search(
@@ -113,6 +169,7 @@ async fn search(
             if item.kind != typename || rows.contains_key(&name) {
                 bail!("unexpected search result")
             }
+            let fix = item.merged_fix(owner);
             let linked: Vec<_> = item
                 .closing_issues_references
                 .into_iter()
@@ -131,19 +188,20 @@ async fn search(
                 })
                 .min()
                 .map(|d| d.to_string());
-            rows.insert(
-                name,
-                json!({
-                    "title": visible_line(&item.title),
-                    "created": item.created_at,
-                    "updated": item.updated_at,
-                    "author": item.author.map(|a| a.login),
-                    "draft": item.is_draft.unwrap_or(false),
-                    "kind": kind,
-                    "linked": linked,
-                    "reminder": reminder
-                }),
-            );
+            let mut row = json!({
+                "title": visible_line(&item.title),
+                "created": item.created_at,
+                "updated": item.updated_at,
+                "author": item.author.map(|a| a.login),
+                "draft": item.is_draft.unwrap_or(false),
+                "kind": kind,
+                "linked": linked,
+                "reminder": reminder
+            });
+            if let Some(fix) = fix {
+                row["merged_fix"] = fix;
+            }
+            rows.insert(name, row);
         }
         let info = &search["pageInfo"];
         if info["hasNextPage"] == false {
@@ -253,10 +311,74 @@ mod tests {
                 item["isDraft"] = json!(true);
                 item["createdAt"] = json!("2025-01-01T00:00:00Z");
                 item["closingIssuesReferences"] = json!({"nodes":[null,{"repository":null,"number":4},{"repository":repo,"number":1}]});
+            } else {
+                assert!(
+                    request["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("closedByPullRequestsReferences(first:5,includeClosedPrs:true)")
+                );
+                item["state"] = json!("OPEN");
+                item["stateReason"] = Value::Null;
+                item["closedByPullRequestsReferences"] = json!({
+                    "pageInfo":{"hasNextPage":false},
+                    "nodes":[{"repository":repo,"number":9,"state":"MERGED","mergedAt":"2025-01-03T00:00:00Z"}]
+                });
             }
             let facts = json!({"data":{"search":{"nodes":[item],"issueCount":if pr{1}else{2},
                 "pageInfo":{"hasNextPage":!pr && !second && !self.short.get(),"endCursor":"next"}}}});
             Ok(Response::new(200, &[], facts.to_string()))
+        }
+    }
+
+    #[test]
+    fn only_complete_public_closing_links_before_any_later_activity() {
+        let repo =
+            json!({"nameWithOwner":"Example/Widget","visibility":"PUBLIC","isArchived":false});
+        let pr = json!({"number":8,"repository":repo,"state":"MERGED","mergedAt":"2025-01-02T00:00:00Z"});
+        let issue = json!({
+            "__typename":"Issue","number":1,"repository":repo,"title":"Lever sticks",
+            "state":"OPEN","stateReason":null,"updatedAt":"2025-01-01T00:00:00Z","labels":{"nodes":[]},
+            "closedByPullRequestsReferences":{"pageInfo":{"hasNextPage":false},"nodes":[
+                {"number":9,"repository":repo,"state":"MERGED","mergedAt":"2025-01-03T00:00:00Z"},pr
+            ]}
+        });
+        let check = |value| {
+            serde_json::from_value::<Item>(value)
+                .unwrap()
+                .merged_fix("example")
+        };
+        assert_eq!(check(issue.clone()).unwrap()["name"], "example/widget#9");
+        for (path, value) in [
+            ("/state", json!("CLOSED")),
+            ("/stateReason", json!("REOPENED")),
+            ("/updatedAt", json!("2025-01-03T00:00:00Z")),
+            (
+                "/closedByPullRequestsReferences/pageInfo/hasNextPage",
+                json!(true),
+            ),
+            ("/closedByPullRequestsReferences/nodes", json!([])),
+            ("/closedByPullRequestsReferences/nodes/1", Value::Null),
+            (
+                "/closedByPullRequestsReferences/nodes/1/state",
+                json!("OPEN"),
+            ),
+            (
+                "/closedByPullRequestsReferences/nodes/1/mergedAt",
+                Value::Null,
+            ),
+            (
+                "/closedByPullRequestsReferences/nodes/1/repository/visibility",
+                json!("PRIVATE"),
+            ),
+            (
+                "/closedByPullRequestsReferences/nodes/1/repository/nameWithOwner",
+                json!("other/widget"),
+            ),
+        ] {
+            let mut changed = issue.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert_eq!(check(changed), None, "{path}");
         }
     }
 
@@ -291,6 +413,10 @@ mod tests {
         );
         assert_eq!(rows["example/widget#3"]["created"], "2025-01-01T00:00:00Z");
         assert!(rows["example/widget#1"]["created"].is_null());
+        assert_eq!(
+            rows["example/widget#2"]["merged_fix"],
+            json!({"name":"example/widget#9","merged_at":"2025-01-03T00:00:00Z"})
+        );
         assert_eq!(rows["example/widget#2"]["reminder"], "2027-02-01");
         assert_eq!(collect(200), first);
         assert_eq!(app.calls.get(), 5);

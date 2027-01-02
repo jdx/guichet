@@ -676,6 +676,45 @@ test("an issue that an open pull request of the user's will close doesn't wait f
   ]) assert.equal(seen(change).waiting.count, 1, JSON.stringify(change));
 });
 
+test("a verified merge needs one decision in open work on the page and CLI", () => {
+  const name = "example/widget#1";
+  const fix = { name: "example/widget#2", merged_at: at(NOW - 900) };
+  const issue = { title: "Lever sticks", kind: "issue", updated: at(NOW - 3600), linked: [], merged_fix: fix };
+  const input = ({ scan = {}, change = {}, more = {}, ...rest } = {}) => row({
+    inventory: { owner: "example", checked: NOW, rows: { [name]: { ...issue, ...change }, ...more }, ...scan },
+    ...rest,
+  });
+  const open = data(input()).inventory;
+  assert.deepEqual(open, JSON.parse(JSON.stringify(inbox(input(), "UTC", {}, NOW).inventory)));
+  assert.equal(open.total, 1);
+  const [decision] = open.groups.find((g) => g.label === "Needs you").rows;
+  assert.match(decision.meta, /Still open after example\/widget#2 merged · Check whether to close/);
+  assert.equal(decision.url, "https://github.com/example/widget/issues/1");
+  assert.deepEqual(decision.merged_fix, { ...fix, url: "https://github.com/example/widget/pull/2" });
+  const reply = data(input({ waiting: waiting([item(1)]) }));
+  assert.equal(reply.inventory.total, 1);
+  assert.match(reply.inventory.groups[0].rows[0].why, /Waiting for your reply · Still open/);
+  for (const change of [
+    { scan: { checked: NOW - 1 } }, // grace hadn't elapsed at the scan
+    { scan: { checked: NOW - 901 }, change: { merged_fix: { ...fix, merged_at: at(NOW - 2000) } } },
+    { scan: { checked: NOW + 1 } },
+    { scan: { failed: 1 } },
+    { scan: { attempted: NOW + 1 } },
+    { change: { reminder: "2028-01-01" } },
+    { work: [{ name, by: { agent: "helper" }, since: at(NOW - 60) }] },
+    { waiting: waiting([], { ignored: [item(1)] }) },
+    { waiting: waiting([item(1, { closed: true })]) },
+    { waiting: waiting([item(1, { private: true })]) },
+    { change: { merged_fix: undefined } },
+    { scan: { private_checked: NOW, private_issues: { rows: [[name, issue.updated]], all: true } } },
+    { more: { "example/widget#3": { kind: "pr", updated: at(NOW), linked: [name] } } },
+  ]) {
+    const rows = data(input(change)).inventory.groups.flatMap((g) => g.rows);
+    assert.equal(rows.filter((r) => r.name === name).length, 1);
+    assert.ok(rows.every((r) => !r.merged_fix && !r.meta.includes("Still open")));
+  }
+});
+
 test("open inventory warns about disagreements and leaves auto-merge folded", () => {
   const rows = { "example/widget#9": { kind: "pr", linked: [], updated: at(NOW), title: "Fix" } };
   const seen = data(row({

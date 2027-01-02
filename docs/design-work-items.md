@@ -243,6 +243,21 @@ requests, repeating multi-page searches once to compare identities. Each result 
 and closing links are hints from the first 20 labels and first 10 closing references per PR.
 Only links within the inventory owner are kept.
 
+In the same search each public issue asks for up to five
+`closedByPullRequestsReferences` including closed PRs. This adds no requests or
+D1 reads. A truncated list, a missing node or any open closer rules out a hint.
+For an open issue without a state reason, keep only the latest merged closer's
+public owner-scoped name and merge time, and only if the issue predates the
+merge and has had no updates since. This deliberately misses some comments to
+avoid flagging deliberate reopens. Mentions and closed unmerged PRs cannot
+supply evidence.
+
+The page and inbox require a successful snapshot no older than 15 minutes,
+taken at least 15 minutes after the merge. A conflicting open PR in the
+inventory takes precedence. The hint shares the issue's **Needs you** row
+with any reply or due reminder. It never creates a notification or changes
+the waiting list, claims, or GitHub state.
+
 Every five minutes the Worker also pages through the owner's installation with a metadata
 token. Each attempt starts at the next repository in ID order so a slow read can't
 repeatedly crowd out later repositories. For each active private repository it asks for a read-only Issues token scoped to

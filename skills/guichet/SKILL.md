@@ -418,6 +418,12 @@ Null means unknown even when `found` is zero. A selected installation or access 
 leave gaps. Older Workers without this field cover public projects only. Compare `inventory.groups[].rows` by
 `name`, group label, `updated`, `why`, `claim`, `linked_pulls` and `reminder` across runs. Check that
 unique names add up to `inventory.total`. Verify disappearances on GitHub before reporting closure.
+A **Needs you** issue with `merged_fix` was still open in a fresh scan at least 15 minutes
+after a linked PR merged. Use `guichet inbox --all` for the reason or `--json` for
+`merged_fix.name`, `url` and `merged_at`. Report the issue and PR together for human
+review. Verify both on GitHub and never close an issue on this signal alone. Absence
+proves nothing. Later issue activity, reopens, incomplete links, open fixes, claims,
+deferrals, ignores and stale scans can suppress it.
 Keep reporting approvals, ready merges and CI separately. A stale claim still belongs to its holder.
 Deferred items use an explicit GitHub label like `defer:2027-06-01` and return on that UTC date
 only if the label is among the first 20. Later labels do not trigger reminders. The earliest valid date wins, so rescheduling requires replacing earlier defer labels.
