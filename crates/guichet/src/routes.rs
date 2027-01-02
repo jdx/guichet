@@ -34,6 +34,7 @@ routes! {
     List = "list",
     Owners = "owners",
     Pull = "pr",
+    Queues = "queues",
     Read = "read",
     Report = "report",
     ReportRevision = "report-revision",

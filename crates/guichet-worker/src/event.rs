@@ -236,7 +236,7 @@ fn completion(event: &WorkflowEvent) -> Result<Option<Completion>> {
     run.result(repository)
 }
 
-mod jobs;
+pub(crate) mod jobs;
 pub mod workflows;
 
 impl WorkflowRun {

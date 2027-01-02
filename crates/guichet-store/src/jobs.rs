@@ -12,13 +12,22 @@ impl Store {
         sample: &Value,
     ) -> Result<()> {
         self.db
-            .batch(&[sql!(
-                "INSERT INTO job_samples VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-                repository,
-                job,
-                finished.as_second(),
-                sample.to_string()
-            )])
+            .batch(&[
+                sql!(
+                    "INSERT INTO job_samples VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+                    repository,
+                    job,
+                    finished.as_second(),
+                    sample.to_string()
+                ),
+                Self::leaves_queue(repository, job),
+                Self::has_jobs(repository, finished),
+                Self::has_begun(
+                    repository,
+                    sample["run"].as_u64(),
+                    sample["attempt"].as_u64(),
+                ),
+            ])
             .await?;
         Ok(())
     }

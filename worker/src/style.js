@@ -45,7 +45,15 @@ ul { list-style: none; }
 .builds .bar { margin: 1.6rem 0 1rem; }
 .builds input { width: 100%; border: 1px solid var(--line); background: var(--raised); color: inherit; padding: .7rem; border-radius: 7px; font: inherit; }
 .builds h2 { margin-top: 1.6rem; }
+.builds h3 { margin-top: 1rem; font-size: 1rem; }
 .builds p { margin-top: .4rem; }
+.queue-runner { padding: .9rem 0; border-bottom: 1px solid var(--line); }
+.queue-runner ul { margin-top: .4rem; }
+.queue-runner summary { cursor: pointer; color: var(--soft); font-size: .87rem; padding-top: .4rem; }
+.queue-job { display: flex; flex-wrap: wrap; gap: .1rem .65rem; padding: .25rem 0; font-size: .93rem; }
+.queue-soft, .queue-time { color: var(--soft); }
+.queue-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.queue-doubt { color: var(--doubt); background: var(--doubt-bg); border-radius: 7px; padding: .3rem .8rem .7rem; margin-top: .6rem; }
 .builds [role=alert] { color: var(--bad); }
 .build-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: .9rem 0; border-bottom: 1px solid var(--line); gap: .6rem; }
 .build-name, .build-links { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }

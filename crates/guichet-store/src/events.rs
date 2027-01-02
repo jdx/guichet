@@ -33,7 +33,7 @@ impl Ring {
     }
 }
 
-fn hour(at: Timestamp) -> i64 {
+pub(crate) fn hour(at: Timestamp) -> i64 {
     at.as_second().div_euclid(3600)
 }
 
@@ -153,6 +153,20 @@ impl Store {
         self.db
             .batch(&[
                 sql!("DELETE FROM job_samples WHERE rowid IN (SELECT rowid FROM job_samples WHERE finished < ?1 ORDER BY finished LIMIT 500)",(now-KEPT).as_second()),
+                // Only the repositories that the app can see are checked.
+                sql!(
+                    "DELETE FROM queued_jobs WHERE seen<?1
+                     AND repository NOT IN (SELECT github_id FROM feed_repositories)",
+                    (now - SignedDuration::from_hours(1)).as_millisecond()
+                ),
+                sql!(
+                    "DELETE FROM queue_checks WHERE (added<?1
+                         AND NOT EXISTS(SELECT 1 FROM feed_repositories WHERE github_id=repository))
+                       OR (active<?2 AND held='[]'
+                         AND NOT EXISTS(SELECT 1 FROM queued_jobs q WHERE q.repository=queue_checks.repository))",
+                    (now - DAY).as_second(),
+                    (now - KEPT).as_second()
+                ),
                 sql!("DELETE FROM run_signals WHERE (repo,run) IN (SELECT repo,run FROM run_signals WHERE seen<?1 LIMIT 500)",(now-KEPT).as_millisecond()),
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),
                 sql!(

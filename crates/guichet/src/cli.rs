@@ -48,6 +48,7 @@ enum Commands {
     List(List),
     Park(ParkPull),
     Pr(ShowPull),
+    Queues(Queues),
     Read(ShowTopic),
     Report(SendReport),
     Run(ShowRun),
@@ -170,6 +171,14 @@ struct Builds {
 /// Export recent public workflow job samples and runner statistics as JSON
 #[derive(Debug, usage_rs::Args)]
 struct Jobs {}
+
+/// Show which GitHub Actions jobs wait for a runner, and which run
+#[derive(Debug, usage_rs::Args)]
+struct Queues {
+    /// Output everything as JSON
+    #[usage(long)]
+    json: bool,
+}
 
 /// Show what is being worked on, and by whom
 #[derive(Debug, usage_rs::Args)]
@@ -544,6 +553,15 @@ pub fn run() -> Result<()> {
             let mut report = client()?.get::<serde_json::Value>(Route::Jobs)?;
             report["groups"] = crate::jobs::groups(&report["jobs"]);
             println!("{report}");
+            Ok(())
+        }
+        Commands::Queues(args) => {
+            let answer = client()?.get::<serde_json::Value>(Route::Queues)?;
+            if args.json {
+                println!("{}", inbox::json(&answer)?);
+            } else {
+                print!("{}", crate::queues::text(answer, jiff::Timestamp::now())?);
+            }
             Ok(())
         }
         Commands::List(args) if args.json => {

@@ -606,7 +606,7 @@ This works on Linux and macOS.
    paths = [
      "/activity", "/agent-inbox", "/done", "/feed", "/feed-read", "/ignore", "/inbox", "/incident",
      "/integrations/v1/approvals", "/integrations/v1/builds", "/jobs", "/list", "/owners", "/pr",
-     "/read", "/report", "/report-revision", "/run", "/signals", "/start", "/status", "/stop",
+     "/queues", "/read", "/report", "/report-revision", "/run", "/signals", "/start", "/status", "/stop",
    ]
    ```
 
@@ -629,6 +629,7 @@ This works on Linux and macOS.
    | `/list` | `guichet list`: read who works on what. `guichet wait` also reminds of claims with it, and `guichet feed --claim` skips what is taken |
    | `/owners` | `guichet list --json`: the same with the sessions and their last activity |
    | `/pr` | `guichet pr`, `guichet wait` and `guichet wait-batch`: read public pull requests |
+   | `/queues` | `guichet queues`: read which public jobs wait for a runner |
    | `/read` | `guichet read`: read public issues and discussions |
    | `/report` | `guichet report` with a file: save or replace a change report in Ship |
    | `/report-revision` | `guichet report` without a file: read the commits that a report is for |
@@ -671,9 +672,11 @@ First enable the webhook under [Events](#events), configure `WEBHOOK_SECRET`
 and the `/events` URL, and install the App on the public repositories to measure.
 
 With **Actions** set to **Read-only**, subscribe the App to **Workflow job**
-and accept the permission change on the installation if requested. Leave the
-event unchecked to avoid the added deliveries. Every delivery adds one counter
-write. Only public completions add a sample, once per repository and job ID.
+and accept the permission change on the installation if requested. The same
+event keeps the [CI queues](builds.md#ci-queues) current. Leave it unchecked to
+avoid the added deliveries. Every delivery adds one counter write. A public job
+is also saved until it ends. Only public completions add a sample, once per
+repository and job ID.
 No steps, raw payloads or runner names are retained. The scheduled cleanup
 deletes up to 500 expired rows per pass.
 
