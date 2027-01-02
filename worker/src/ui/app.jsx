@@ -824,6 +824,11 @@ function App({ initial }) {
           items.push({ key: `inventory-${it.name}`, url: it.url, type: "inventory", item: it });
         }
       }
+      if (expandedFolds.handling) {
+        for (const it of filtered.handling) {
+          items.push({ key: `handling-${it.runId}`, url: it.url, type: "failure", item: it });
+        }
+      }
     } else if (view === "ship") {
       for (const it of slice("ready", filtered.ready, 7)) {
         items.push({ key: `pr-${it.name}`, url: `/ship/${it.name.replace("#", "/")}`, type: "ship", item: it });
@@ -1218,10 +1223,14 @@ function App({ initial }) {
               </section>
             )}
             {filtered.handling.length > 0 && (
-              <details class="fold" id="handling">
+              <details class="fold" id="handling" open={Boolean(expandedFolds.handling)}
+                onToggle={event => {
+                  const open = event.currentTarget.open;
+                  setExpandedFolds(prev => ({ ...prev, handling: open }));
+                }}>
                 <summary id="handling-summary">Workflows being handled ({filtered.handling.length})</summary>
                 {filtered.handling.map(item => (
-                  <div class="row" id={`handling-${item.runId}`} key={item.runId}>
+                  <div class={selectedKey === `handling-${item.runId}` ? "row selected" : "row"} id={`handling-${item.runId}`} key={item.runId}>
                     <a class="title" href={item.url}>{item.title}</a>
                     <span class="meta">{item.meta}</span>
                   </div>

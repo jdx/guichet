@@ -301,7 +301,9 @@ repository is recovering this specific failure, it can hand
 off to monitoring with `guichet incident 42 recovery --note 123/2@v1.2.3` for run
 123, attempt 2 on v1.2.3. Omitting the ref selects main. The session establishes the relationship, for example by
 checking the exact release tag and failed step. The app checks the
-repository, workflow, trigger, ref, attempt and active state. The link
+repository, workflow, trigger, ref, attempt and active state. If validation
+fails, the session can correct the link or escalate before its claim expires.
+The link
 expires after 30 minutes at most. A failed lookup or a completed linked
 run brings the original failure back unless its own workflow recovered.
 Publishing an artifact alone cannot confirm a successful merge back.

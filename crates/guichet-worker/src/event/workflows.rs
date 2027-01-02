@@ -15,15 +15,10 @@ struct Runs {
 
 // Only the session holding the incident can attest to the relationship.
 // The app independently verifies identity, origin, attempt and live state.
-pub async fn verify_link(
-    github: &impl GitHub,
-    store: &Store,
-    due: &DueWorkflow,
-    now: Timestamp,
-) -> Result<()> {
+pub async fn link_active(github: &impl GitHub, due: &DueWorkflow, now: Timestamp) -> Option<bool> {
     if let (Some(id), Some(attempt)) = (due.recovery, due.recovery_attempt) {
         let path = format!("repos/{}/actions/runs/{id}", due.repo);
-        let active = github
+        return github
             .get(&path, None)
             .await
             .ok()
@@ -46,9 +41,8 @@ pub async fn verify_link(
                     && run.event == "workflow_dispatch"
                     && run.active(now)
             });
-        store.verify_recovery(due, now, active).await?;
     }
-    Ok(())
+    None
 }
 
 pub async fn refresh(
@@ -67,8 +61,10 @@ pub async fn refresh(
         }
         if due.recovery.is_some() {
             remaining -= 1;
-            verify_link(github, store, &due, now).await?;
-            if remaining == 0 || github.is_quarter_spent(clock()) {
+            let active = link_active(github, &due, now).await;
+            store.verify_recovery(&due, now, active).await?;
+            if remaining == 0 {
+                store.checked_workflow(&due, now, false).await?;
                 break;
             }
         }

@@ -283,6 +283,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   }).then(r => r.json());
   assert.equal(await investigate("claim"), true);
   assert.equal((await inbox()).failures.count, 0);
+  assert.equal(await investigate("recovery", "988/1@wrong"), false);
+  assert.equal(await investigate("check"), true);
   assert.equal(await investigate("recovery", "988/1@v1.2.3"), true);
   const linked = await inbox();
   assert.equal(linked.failures.count, 0);

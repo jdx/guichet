@@ -1,5 +1,8 @@
 //! Completed workflows on main, observed through signed GitHub events.
-use crate::{Row, Store, database::sql};
+use crate::{
+    Row, Store,
+    database::{Statement, sql},
+};
 use jdx_err::Result;
 use jiff::Timestamp;
 
@@ -36,8 +39,9 @@ impl Store {
     // Keep the pre-upgrade ordering until the old row has a known trigger.
     // Otherwise a delayed failure can undo a recovery recorded before the upgrade.
     pub async fn workflow_completed(&self, run: &Completion) -> Result<()> {
-        let results=self.db.batch(&[sql!(
-            "SELECT run,attempt FROM workflow_results WHERE repo=?1 AND workflow=?2 AND event=?3 AND failed=1",
+        let mut batch=vec![sql!(
+            "INSERT INTO replacing_failures SELECT item FROM main_failures
+             WHERE repo=?1 AND workflow=?2 AND event IN (?3,'') AND item IS NOT NULL",
             run.repo,run.workflow,run.event
         ),sql!(
             "INSERT INTO workflow_results(repo,workflow,number,run,attempt,updated,name,failed,event)
@@ -47,72 +51,52 @@ impl Store {
              ON CONFLICT(repo,workflow,event) DO UPDATE SET
                number=excluded.number, run=excluded.run, attempt=excluded.attempt, updated=excluded.updated,
                name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL
-             WHERE (excluded.number,excluded.attempt) > (workflow_results.number,workflow_results.attempt) RETURNING run",
+             WHERE (excluded.number,excluded.attempt) > (workflow_results.number,workflow_results.attempt)",
             run.repo,run.repository_id,run.workflow,run.number,run.run,run.attempt,run.updated.as_second(),run.name,i64::from(run.failed),run.event
         ), sql!(
             "DELETE FROM workflow_results WHERE repo=?1 AND workflow=?2 AND event='' AND run=?3
-             AND attempt<=?4 AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?5) RETURNING run,attempt",
+             AND attempt<=?4 AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?5)",
             run.repo,run.workflow,run.run,run.attempt,run.repository_id
-        )]).await?;
-        let accepted = !results[1].is_empty();
-        // Identifying the trigger can remove a legacy attempt even if a
-        // newer result already occupies the identified trigger's slot.
-        for previous in results[0].iter().filter(|_| accepted).chain(&results[2]) {
-            if previous["run"] == run.run
-                && previous["attempt"] == run.attempt
-                && run.failed
-                && accepted
-            {
-                continue;
-            }
-            let state = if run.failed { "cancelled" } else { "resolved" };
-            self.failure_event(
+        ),sql!(
+            "INSERT INTO provider_history(item,seq,state,title,received)
+             SELECT w.item,2,?1,w.title,?2 FROM replacing_failures r JOIN provider_work w ON w.item=r.item
+             WHERE w.state='open' AND NOT EXISTS(SELECT 1 FROM main_failures f
+               WHERE f.repo=?3 AND f.workflow=?4 AND f.item=w.item)",
+            if run.failed {"cancelled"} else {"resolved"},run.updated.as_second(),run.repo,run.workflow
+        ),sql!(
+            "UPDATE provider_work SET seq=2,state=?1,updated=?2
+             WHERE item IN (SELECT item FROM replacing_failures) AND state='open'
+             AND EXISTS(SELECT 1 FROM provider_history h WHERE h.item=provider_work.item AND h.seq=2)",
+            if run.failed {"cancelled"} else {"resolved"},run.updated.as_second()
+        ),sql!("DELETE FROM replacing_failures")];
+        if run.failed {
+            batch.extend(Self::offer(
                 run.repository_id,
-                serde_json::from_value(previous["run"].clone())?,
-                serde_json::from_value(previous["attempt"].clone())?,
-                run.updated,
-                state,
-            )
-            .await?;
+                run.run,
+                run.attempt,
+                &run.repo,
+                run.workflow,
+            ));
         }
-        if accepted && run.failed {
-            self.failure_event(run.repository_id, run.run, run.attempt, run.updated, "open")
-                .await?;
-        }
+        self.db.batch(&batch).await?;
         Ok(())
     }
 
-    // A delayed delivery cannot grant ownership: discovery and every mutation
-    // also require this exact attempt to still be the current failure.
-    async fn failure_event(
-        &self,
-        repository: u64,
-        run: u64,
-        attempt: u64,
-        updated: Timestamp,
-        state: &str,
-    ) -> Result<()> {
-        use crate::provider::{Dispatch, Incident};
+    // Only the winning attempt can open a reservation. Keep all three rows
+    // in the same D1 transaction as the workflow result and prior closure.
+    fn offer(repository: u64, run: u64, attempt: u64, repo: &str, workflow: u64) -> [Statement; 3] {
         let resource = format!("{run}/{attempt}");
-        self.route_incident(
-            "@main",
-            0,
-            Some(Dispatch {
-                seconds: 7 * 86400,
-                shared: true,
-            }),
-            &Incident {
-                id: format!("{repository}/{resource}"),
-                resource,
-                kind: "workflow".into(),
-                seq: if state == "open" { 1 } else { 2 },
-                state: state.into(),
-                title: format!("Main workflow run {run}, attempt {attempt}"),
-            },
-            updated,
-        )
-        .await?;
-        Ok(())
+        let id = format!("{repository}/{resource}");
+        let key = serde_json::json!(["@main", id]).to_string();
+        [sql!("INSERT OR IGNORE INTO items(provider_key,created_at)
+             SELECT ?1,w.updated FROM workflow_results w JOIN feed_repositories f USING(repo)
+             WHERE repo=?2 AND f.github_id=?3 AND w.workflow=?4 AND run=?5 AND attempt=?6 AND failed=1",
+             key,repo,repository,workflow,run,attempt),
+         sql!("INSERT OR IGNORE INTO provider_work(item,provider,external_id,resource,kind,due,seq,state,title,updated,agent_until,shared)
+             SELECT id,'@main',?2,?3,'workflow',created_at,1,'open',?4,created_at,created_at+604800,1
+             FROM items WHERE provider_key=?1",key,id,resource,format!("Main workflow run {run}, attempt {attempt}")),
+         sql!("INSERT OR IGNORE INTO provider_history(item,seq,state,title,received)
+             SELECT item,seq,state,title,updated FROM provider_work WHERE item=(SELECT id FROM items WHERE provider_key=?1)",key)]
     }
 
     pub async fn due_workflows(&self, now: Timestamp) -> Result<Vec<DueWorkflow>> {
@@ -133,14 +117,15 @@ impl Store {
         for row in &rows[0] {
             let job: DueWorkflow = crate::parse(row)?;
             if row["item"].is_null() {
-                self.failure_event(
-                    job.repository_id,
-                    job.run,
-                    job.attempt,
-                    Timestamp::from_second(job.updated)?,
-                    "open",
-                )
-                .await?;
+                self.db
+                    .batch(&Self::offer(
+                        job.repository_id,
+                        job.run,
+                        job.attempt,
+                        &job.repo,
+                        job.workflow,
+                    ))
+                    .await?;
             }
             due.push(job);
         }
@@ -171,13 +156,24 @@ impl Store {
         Ok(())
     }
 
-    pub async fn linked_failure(&self, item: i64, now: Timestamp) -> Result<Option<DueWorkflow>> {
+    // Check the session before spending an app request. The final write in
+    // investigate checks it again after the lookup, including the deadline.
+    pub async fn recovery_candidate(
+        &self,
+        request: &crate::provider::Investigation,
+        now: Timestamp,
+    ) -> Result<Option<DueWorkflow>> {
+        let Some((run, attempt, reference)) = request.target() else {
+            return Ok(None);
+        };
         let rows=self.db.batch(&[sql!(
-            "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,recovery,recovery_ref,recovery_attempt
+            "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,
+             ?5 AS recovery,?6 AS recovery_attempt,?7 AS recovery_ref
              FROM main_failures JOIN feed_repositories USING(repo)
-             WHERE item=?1 AND recovery IS NOT NULL AND EXISTS
-              (SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?2)",
-            item,now.as_millisecond()-86_400_000)]).await?;
+             WHERE item=?1 AND run<>?5 AND outcome IS NULL AND agent_until>?2 AND agent=?3
+             AND item IN (SELECT item FROM provider_work WHERE item=?1 AND session=?4 AND state='open')
+             AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
+            request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000)]).await?;
         rows[0].first().map(crate::parse).transpose()
     }
 
@@ -312,7 +308,7 @@ fn identifying_a_later_attempt_closes_the_legacy_incident() {
     ])).unwrap();
     let now = Timestamp::UNIX_EPOCH;
     ready(store.due_workflows(now)).unwrap();
-    ready(store.workflow_completed(&Completion {
+    let success = Completion {
         repo: "example/widget".into(),
         repository_id: 7,
         workflow: 9,
@@ -323,8 +319,20 @@ fn identifying_a_later_attempt_closes_the_legacy_incident() {
         name: "Build".into(),
         failed: false,
         event: "push".into(),
-    }))
+    };
+    ready(store.db.batch(&[sql!(
+        "CREATE TRIGGER interrupted BEFORE INSERT ON provider_history
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+    )]))
     .unwrap();
+    assert!(ready(store.workflow_completed(&success)).is_err());
+    assert_eq!(
+        ready(store.workflow_failures(now)).unwrap().unwrap().len(),
+        1
+    );
+    ready(store.db.batch(&[sql!("DROP TRIGGER interrupted")])).unwrap();
+    ready(store.workflow_completed(&success)).unwrap();
+    ready(store.workflow_completed(&success)).unwrap();
     let history = ready(store.incident_history(100)).unwrap();
     assert_eq!(history[0]["state"], "resolved");
     assert_eq!(history[1]["state"], "open");

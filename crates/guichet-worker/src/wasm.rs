@@ -466,15 +466,17 @@ pub async fn api(
             }
             "/incident" => {
                 let investigation: guichet_store::provider::Investigation = request(&body)?;
-                let accepted = store.investigate(&investigation, clock()).await?;
-                if accepted
-                    && investigation.action == "recovery"
-                    && let Some(due) = store.linked_failure(investigation.item, clock()).await?
-                {
-                    event::workflows::verify_link(&needed_app(&host)?, &store, &due, clock())
-                        .await?;
+                if investigation.action == "recovery" {
+                    let Some(due) = store.recovery_candidate(&investigation, clock()).await? else {
+                        return json(&false);
+                    };
+                    if event::workflows::link_active(&needed_app(&host)?, &due, clock()).await
+                        != Some(true)
+                    {
+                        return json(&false);
+                    }
                 }
-                json(&accepted)
+                json(&store.investigate(&investigation, clock()).await?)
             }
             "/provider-history" => json(&store.incident_history(request(&body)?).await?),
             "/ship-status" => {

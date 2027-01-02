@@ -18,3 +18,7 @@ FROM workflow_results w JOIN feed_repositories f USING(repo)
 LEFT JOIN items i ON i.provider_key=json_array('@main',f.github_id||'/'||w.run||'/'||w.attempt)
 LEFT JOIN provider_work p ON p.item=i.id
 WHERE w.failed=1;
+
+-- Only populated inside a workflow result transaction. Identify displaced
+-- attempts after applying the existing run ordering and legacy trigger rules.
+CREATE TABLE replacing_failures(item INTEGER PRIMARY KEY) STRICT;

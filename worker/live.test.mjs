@@ -1176,12 +1176,15 @@ describe("in a browser", { concurrency: true, skip }, () => {
   test("handled workflows retain an anchor and return to the failure list", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;
+    const key = (key) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"${key}", bubbles:true}))`);
     const failure = { run: 12, name: "Build", repo: "example/widget", attempt: 1, updated: NOW };
     world.failures = [{ ...failure, quiet: 1, agent: "bot", agent_until: NOW + 60 }];
     await until('!!document.getElementById("handling-12")');
     assert.equal(await run('!!document.getElementById("failure-12")'), false);
     await run('document.getElementById("handling-summary").click()');
     assert.match(await run('document.getElementById("handling-12").innerText'), /investigating/);
+    await key("j");
+    await until('document.querySelector(".selected")?.id === "handling-12"');
     world.failures = [failure];
     await until('!!document.getElementById("failure-12")');
     assert.equal(await run('!!document.getElementById("handling")'), false);

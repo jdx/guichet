@@ -418,6 +418,7 @@ Only after confirming a specific manual recovery in another workflow
 (for example from the failed step and exact release tag), use
 `guichet incident 42 recovery --note 123/2@v1.2.3` to end the claim and monitor run 123
 attempt 2 on v1.2.3. Omitting the ref selects main. Repository and timing alone are insufficient. Check the inbox again.
+If linking fails, check ownership before correcting the link or escalating.
 The app verifies run state for at most 30 minutes. If the failure returns,
 report any remaining retry. Publication does not prove a merge back succeeded.
 These commands grant no permission to rerun workflows.

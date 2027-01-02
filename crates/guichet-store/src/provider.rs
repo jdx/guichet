@@ -30,6 +30,17 @@ pub struct Investigation {
     pub note: Option<String>,
 }
 
+impl Investigation {
+    pub(crate) fn target(&self) -> Option<(i64, i64, &str)> {
+        let (run, attempt) = self.note.as_deref()?.split_once('/')?;
+        let (attempt, reference) = attempt.split_once('@').unwrap_or((attempt, "main"));
+        let run = run.parse().ok()?;
+        let attempt = attempt.parse().ok()?;
+        (run > 0 && attempt > 0 && !reference.is_empty() && reference.len() <= 255)
+            .then_some((run, attempt, reference))
+    }
+}
+
 impl Store {
     /// The authenticated connection and its delay come from configuration, never the report.
     /// A cancellation can arrive first. Keep it so a late open cannot resurrect the incident.
@@ -175,16 +186,8 @@ impl Store {
                 action
             ),
             "recovery" => {
-                let Some((run, attempt)) = note.as_deref().and_then(|n| n.split_once('/')) else {
-                    return Ok(false);
-                };
-                let (attempt, reference) = attempt.split_once('@').unwrap_or((attempt, "main"));
-                if reference.is_empty() || reference.len()>255 { return Ok(false); }
-                let (Ok(run), Ok(attempt)) = (run.parse::<i64>(), attempt.parse::<i64>()) else {
-                    return Ok(false);
-                };
-                if run <= 0 || attempt <= 0 { return Ok(false); }
-                sql!("UPDATE provider_work SET outcome='investigated',note=?5,activity=?4,recovery=?6,recovery_attempt=?7,recovery_ref=?8
+                let Some((run,attempt,reference))=request.target() else {return Ok(false)};
+                sql!("UPDATE provider_work SET outcome='investigated',note=?5,activity=?4,recovery=?6,recovery_attempt=?7,recovery_ref=?8,verified_until=?4+600
                     WHERE item=?1 AND provider='@main' AND agent=?2 AND session=?3 AND state='open'
                     AND outcome IS NULL AND agent_until>?4
                     AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000)
