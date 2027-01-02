@@ -5,6 +5,7 @@ CREATE TABLE queued_jobs (
   repository INTEGER NOT NULL,
   job INTEGER NOT NULL,
   run INTEGER NOT NULL,
+  attempt INTEGER NOT NULL,
   -- 0 waits for another job or run, 1 waits for a runner, 2 runs.
   state INTEGER NOT NULL,
   created INTEGER NOT NULL,

@@ -143,14 +143,21 @@ pub struct Problem {
 
 /// What kind of runner these labels ask for.
 pub fn runner(labels: &[String]) -> String {
-    // What comes after a `;` only changes how a hosted runner is set up.
+    // What comes after a `;` only changes how a hosted runner is set up. GitHub ignores the case.
     let mut names: Vec<_> = labels
         .iter()
-        .map(|label| label.split(';').next().unwrap_or_default().trim())
+        .map(|label| {
+            label
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        })
         .filter(|name| !name.is_empty())
         .collect();
     if names.len() > 1 {
-        names.retain(|name| !name.eq_ignore_ascii_case("self-hosted"));
+        names.retain(|name| name != "self-hosted");
     }
     names.sort_unstable();
     names.dedup();
@@ -220,7 +227,7 @@ impl Store {
             .iter()
             .map(|job| {
                 Ok(json!({
-                    "job": job.job, "run": job.run, "state": job.state as u8,
+                    "job": job.job, "run": job.run, "attempt": job.attempt.unwrap_or(1), "state": job.state as u8,
                     "created": job.created.as_second(),
                     "started": job.started.map(Timestamp::as_second),
                     "details": serde_json::to_string(&job.details)?,
@@ -228,8 +235,9 @@ impl Store {
             })
             .collect::<Result<Value>>()?;
         Ok(sql!(
-            "INSERT INTO queued_jobs(repository,job,run,state,created,started,seen,details)
-             SELECT ?1,e.value->>'job',e.value->>'run',e.value->>'state',e.value->>'created',
+            "INSERT INTO queued_jobs(repository,job,run,attempt,state,created,started,seen,details)
+             SELECT ?1,e.value->>'job',e.value->>'run',e.value->>'attempt',e.value->>'state',
+               e.value->>'created',
                e.value->>'started',?3,e.value->>'details' FROM json_each(?2) e
              WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=e.value->>'job')
              ON CONFLICT(repository,job) DO UPDATE SET state=max(state,excluded.state),
@@ -409,6 +417,7 @@ impl Store {
             repo: String,
             job: u64,
             run: u64,
+            attempt: u64,
             state: u8,
             created: i64,
             started: Option<i64>,
@@ -429,7 +438,7 @@ impl Store {
             .db
             .batch(&[
                 sql!(
-                    "SELECT f.repo,q.job,q.run,q.state,q.created,q.started,q.details
+                    "SELECT f.repo,q.job,q.run,q.attempt,q.state,q.created,q.started,q.details
                      FROM queued_jobs q JOIN feed_repositories f ON f.github_id=q.repository
                      ORDER BY q.state,q.created,q.job LIMIT ?1",
                     MOST_JOBS + 1
@@ -478,7 +487,7 @@ impl Store {
                 branch: details.branch,
                 since: job.started.unwrap_or(job.created),
             };
-            with_jobs.push(job.run);
+            with_jobs.push((job.run, job.attempt));
             if job.state == JobState::Held as u8 {
                 found.held.push(waits);
                 continue;
@@ -498,8 +507,12 @@ impl Store {
         for row in &results[1] {
             let check: Check = parse(row)?;
             let held: Vec<HeldRun> = serde_json::from_str(&check.held)?;
-            // It may have begun since the check.
-            let held = held.into_iter().filter(|run| !with_jobs.contains(&run.run));
+            // It may have begun since the check. A job of an attempt before it doesn't tell that.
+            let begun = |held: &HeldRun| {
+                let mut jobs = with_jobs.iter();
+                jobs.any(|&(run, attempt)| run == held.run && attempt >= held.attempt)
+            };
+            let held = held.into_iter().filter(|run| !begun(run));
             found.held.extend(held.map(|run| Waits {
                 url: format!("https://github.com/{}/actions/runs/{}", check.repo, run.run),
                 repo: check.repo.clone(),
@@ -578,7 +591,8 @@ mod tests {
         assert_eq!(name(&["self-hosted", "large"]), "large");
         assert_eq!(name(&["self-hosted"]), "self-hosted");
         assert_eq!(name(&["hosted-linux;cache=a"]), name(&["hosted-linux"]));
-        assert_eq!(name(&["macOS", "ARM64"]), "ARM64, macOS");
+        assert_eq!(name(&["macOS", "ARM64"]), "arm64, macos");
+        assert_eq!(name(&["Self-Hosted", "Linux", "linux"]), "linux");
         assert_eq!(name(&[]), "no label");
     }
 
@@ -691,6 +705,28 @@ mod tests {
         assert_eq!(runs(), ["9", "10"]);
         ready(store.sample_job(1, 9, at(6), &json!({"run": 9, "attempt": 2}))).unwrap();
         assert_eq!(runs(), ["10"]);
+    }
+
+    #[test]
+    fn a_job_hides_only_its_own_attempt_of_a_held_run() {
+        let store = store();
+        let held = |attempt| QueueCheck {
+            held: Some(vec![HeldRun {
+                run: 9,
+                attempt,
+                workflow: None,
+                branch: None,
+                created: 1,
+            }]),
+            ..QueueCheck::default()
+        };
+        ready(store.queue_job(1, job(7, 9, JobState::Running), at(4))).unwrap();
+        let count = || ready(store.queues(at(7))).unwrap().held.len();
+        ready(store.checked_queue(1, &held(1), at(5))).unwrap();
+        assert_eq!(count(), 0);
+        // The end of job 7 got lost, and the run was started again.
+        ready(store.checked_queue(1, &held(2), at(6))).unwrap();
+        assert_eq!(count(), 1);
     }
 
     #[test]
