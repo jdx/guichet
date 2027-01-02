@@ -1402,13 +1402,16 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.push(["ship"]);
     await shipTab.until(`document.body.textContent.includes("4 of 4 checks finished")`);
 
-    // Dropping the WebSocket switches back to disconnected status and resumes polling.
+    // Dropping the WebSocket switches back to disconnected status and resumes 1-minute polling.
     const fallbackTab = await browser.tab(world.origin, { script: FASTER });
     await fallbackTab.until(`document.getElementById("state")?.dataset.live === "true"`);
     world.wsDown = true;
     world.dropWs();
     await fallbackTab.until(`document.getElementById("state")?.dataset.live === "false"`);
+    const disconnectedAt = Date.now();
     world.items = many(4);
     await fallbackTab.until(`!!document.getElementById("w4")`);
+    // With FASTER (60x), 1-minute polling fires in ~1s while the 5-minute safety poll takes ~5s.
+    assert.ok(Date.now() - disconnectedAt < 3_000, "resumed 1-minute fallback polling instead of waiting 5 minutes");
   });
 });

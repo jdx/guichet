@@ -189,6 +189,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     pendingPush: false,
     missedWhileHidden: false,
     queryLoading: false,
+    queryFailed: false,
     gen: 0,
     timer: null,
     request: null,
@@ -229,6 +230,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     s.pending = null;
     const settleQuery = (failed = false) => {
       s.queryLoading = false;
+      s.queryFailed = failed;
       if (s.paused || document.hidden) return;
       if (s.pendingPush) {
         s.pendingPush = false;
@@ -334,7 +336,8 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
       }
     };
 
-    const nextInterval = () => (s.delay > INTERVAL ? s.delay : isLiveConnected() ? FALLBACK_EVERY : INTERVAL);
+    const nextInterval = () =>
+      s.delay > INTERVAL ? s.delay : s.queryFailed ? INTERVAL : isLiveConnected() ? FALLBACK_EVERY : INTERVAL;
 
     const schedule = (ms = nextInterval()) => {
       clearTimeout(s.timer);
@@ -354,6 +357,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
         if (s.request !== controller || myGen !== s.gen) return;
         s.last = Date.now();
         s.delay = INTERVAL;
+        s.queryFailed = false;
         s.pending = incoming;
         reconcile();
       } catch {
