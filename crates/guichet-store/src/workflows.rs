@@ -85,7 +85,7 @@ impl Store {
                  AND event='' AND (number,attempt)>(?4,?6))
              ON CONFLICT(repo,workflow,event) DO UPDATE SET
                number=excluded.number, run=excluded.run, attempt=excluded.attempt, updated=excluded.updated,
-               name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL, newer_run=NULL, newer_ended=NULL
+               name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL, newer_run=NULL
              WHERE (excluded.number,excluded.attempt) > (workflow_results.number,workflow_results.attempt)",
             run.repo,run.repository_id,run.workflow,run.number,run.run,run.attempt,run.updated.as_second(),run.name,i64::from(run.failed),run.event
         ), sql!(
@@ -400,7 +400,8 @@ impl Store {
             sql!("SELECT 1 FROM feed_catalog WHERE (checked IS NULL OR checked<?2 OR dirty IS NOT NULL)
                   AND EXISTS(SELECT 1 FROM workflow_results WHERE failed=1 AND updated>=?1)",since,fresh),
             sql!("SELECT repo,name,run,attempt,updated,item,agent,note,outcome,agent_until,recovery,recovery_attempt,verified_until,retry_until,quiet_until,done_at,quiet_until>?3 AS quiet,
-                  event,newer_attempt,newer_status,CASE WHEN newer_seen=checked AND newer_seen>?3-600 THEN newer_run END AS newer_run FROM main_failures
+                  event,newer_attempt,newer_status,CASE WHEN newer_seen=checked AND newer_seen>?3-600
+                    AND (newer_run,newer_attempt)>(run,attempt) THEN newer_run END AS newer_run FROM main_failures
                   WHERE failed=1 AND updated>=?1 AND (done_at IS NULL OR done_at>?4)
                   AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?2 AND dirty IS NULL)
                   ORDER BY updated DESC,run DESC",since,fresh,now.as_second(),(now - UNDO).as_second())

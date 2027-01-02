@@ -467,6 +467,33 @@ mod tests {
         send_at(&store, run(3, 1, "completed", Some("cancelled")), 300);
         save(&store, &due, 302);
         assert_eq!(newer(&store, 303), (Value::Null, false));
+
+        // The check itself finds out that another run failed in between.
+        let store = failed();
+        send_at(&store, run(4, 1, "completed", Some("cancelled")), 305);
+        let between = run(3, 1, "completed", Some("failure"));
+        let page = json!([between, run(4, 1, "in_progress", None)]);
+        check(&store, 300, Some(page));
+        assert_eq!(visible(&store, 305), [json!([103, 1])]);
+        assert_eq!(newer(&store, 305), (Value::Null, false));
+        // A check that begins later counts.
+        check(
+            &store,
+            306,
+            Some(json!([between, run(4, 1, "waiting", None)])),
+        );
+        assert_eq!(newer(&store, 306).0, json!([104, 1, "waiting"]));
+
+        // An older Worker can leave a link that is about the failure before this one.
+        let store = failed();
+        let due = ready(store.due_workflows(time(300))).unwrap().remove(0);
+        let before = NewerRun {
+            run: 101,
+            attempt: 1,
+            status: "waiting".into(),
+        };
+        ready(store.checked_workflow(&due, time(300), false, Some(&before))).unwrap();
+        assert_eq!(newer(&store, 300).0, Value::Null);
     }
 
     #[test]
