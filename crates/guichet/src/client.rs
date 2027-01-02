@@ -1,6 +1,7 @@
 //! guichet's Worker, as seen from here.
 
 use crate::config::Config;
+use crate::routes::Route;
 use jdx_err::{Result, WrapErr, bail, err};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -60,13 +61,13 @@ impl Client {
         })
     }
 
-    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        self.get_within(path, LONGEST_REQUEST)
+    pub fn get<T: DeserializeOwned>(&self, route: Route) -> Result<T> {
+        self.get_within(route, LONGEST_REQUEST)
     }
 
     /// The same for someone who has only that much time.
-    pub fn get_within<T: DeserializeOwned>(&self, path: &str, time: Duration) -> Result<T> {
-        let request = self.agent.get(format!("{}/{path}", self.url));
+    pub fn get_within<T: DeserializeOwned>(&self, route: Route, time: Duration) -> Result<T> {
+        let request = self.agent.get(format!("{}/{}", self.url, route.path()));
         let request = request.config();
         let request = request.timeout_global(Some(time.min(LONGEST_REQUEST)));
         let request = request.build();
@@ -74,18 +75,18 @@ impl Client {
         read(request.call(), self.proxied)
     }
 
-    pub fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
-        self.post_within(path, body, LONGEST_REQUEST)
+    pub fn post<T: DeserializeOwned>(&self, route: Route, body: &impl Serialize) -> Result<T> {
+        self.post_within(route, body, LONGEST_REQUEST)
     }
 
     /// The same for someone who has only that much time.
     pub fn post_within<T: DeserializeOwned>(
         &self,
-        path: &str,
+        route: Route,
         body: &impl Serialize,
         time: Duration,
     ) -> Result<T> {
-        let request = self.agent.post(format!("{}/{path}", self.url));
+        let request = self.agent.post(format!("{}/{}", self.url, route.path()));
         let request = request.config();
         let request = request.timeout_global(Some(time.min(LONGEST_REQUEST)));
         let request = request.build();
@@ -220,7 +221,9 @@ mod tests {
             token: "not-a-secret".into(),
             socket: Some(socket),
         });
-        let answer = client.unwrap().post("start", &serde_json::json!({"a": 1}));
+        let answer = client
+            .unwrap()
+            .post(Route::Start, &serde_json::json!({"a": 1}));
         (answer, proxy.join().unwrap())
     }
 
@@ -270,7 +273,7 @@ mod tests {
             token: "not-a-secret".into(),
             socket: Some(socket),
         });
-        let answer = client.unwrap().get::<serde_json::Value>("status");
+        let answer = client.unwrap().get::<serde_json::Value>(Route::Status);
         let error = answer.unwrap_err();
         assert!(temporary(&error));
         let error = error.to_string();

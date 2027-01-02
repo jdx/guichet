@@ -5,6 +5,7 @@ mod inbox;
 mod jobs;
 mod pr;
 mod remind;
+mod routes;
 mod session;
 #[cfg(unix)]
 mod socket;
