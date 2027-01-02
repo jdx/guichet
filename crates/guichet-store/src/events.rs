@@ -160,12 +160,12 @@ impl Store {
                     (now - SignedDuration::from_hours(1)).as_millisecond()
                 ),
                 sql!(
-                    "DELETE FROM queue_checks WHERE
-                       NOT EXISTS(SELECT 1 FROM feed_repositories WHERE github_id=repository)
-                       OR (held='[]' AND added<?1
-                         AND NOT EXISTS(SELECT 1 FROM queued_jobs q WHERE q.repository=queue_checks.repository)
-                         AND NOT EXISTS(SELECT 1 FROM job_samples s WHERE s.repository=queue_checks.repository))",
-                    (now - DAY).as_second()
+                    "DELETE FROM queue_checks WHERE (added<?1
+                         AND NOT EXISTS(SELECT 1 FROM feed_repositories WHERE github_id=repository))
+                       OR (active<?2 AND held='[]'
+                         AND NOT EXISTS(SELECT 1 FROM queued_jobs q WHERE q.repository=queue_checks.repository))",
+                    (now - DAY).as_second(),
+                    (now - KEPT).as_second()
                 ),
                 sql!("DELETE FROM run_signals WHERE (repo,run) IN (SELECT repo,run FROM run_signals WHERE seen<?1 LIMIT 500)",(now-KEPT).as_millisecond()),
                 sql!("DELETE FROM events WHERE hour < ?1", hour(now - KEPT)),

@@ -55,15 +55,15 @@ function Runner({ row, now, filtered }) {
 /** Which jobs of GitHub Actions run, and which wait for a runner. */
 export function Queues({ queues, query, now }) {
   if (!queues) return null;
-  const matches = (job, runner = "") => [runner, ...text(job)].some(v => v.toLowerCase().includes(query));
+  const matches = (job, ...more) => [...more, ...text(job)].some(v => v.toLowerCase().includes(query));
   const runners = queues.runners
     .map(row => ({
       ...row,
-      waiting: row.waiting.filter(job => matches(job, row.runner)),
-      running: row.running.filter(job => matches(job, row.runner)),
+      waiting: row.waiting.filter(job => matches(job, row.runner, "waiting")),
+      running: row.running.filter(job => matches(job, row.runner, "running")),
     }))
     .filter(row => row.waiting.length + row.running.length);
-  const held = queues.held.filter(job => matches(job));
+  const held = queues.held.filter(job => matches(job, "waiting"));
   const unsure = queues.behind > 0 || queues.problems.length > 0;
   return (
     <section class="queues">
@@ -80,7 +80,7 @@ export function Queues({ queues, query, now }) {
       )}
       {queues.truncated && <p>Only the first 500 jobs are shown.</p>}
       {queues.configured && !runners.length && !held.length && (
-        <p>{query ? "No matching jobs." : unsure ? "No known jobs are waiting or running." : "No jobs are waiting or running."}</p>
+        <p>{query ? "No matching jobs." : unsure || !queues.events ? "No known jobs are waiting or running." : "No jobs are waiting or running."}</p>
       )}
       <ul>{runners.map(row => <Runner key={row.runner} row={row} now={now} filtered={Boolean(query)} />)}</ul>
       {held.length > 0 && (

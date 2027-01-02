@@ -387,6 +387,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('{ const input = document.querySelector(".builds input"); input.value = "bench"; input.dispatchEvent(new Event("input", { bubbles: true })); }');
     await until('document.querySelector(".queue-runner details").open');
     assert.doesNotMatch(await text(), /count/);
+    await run('{ const input = document.querySelector(".builds input"); input.value = "waiting"; input.dispatchEvent(new Event("input", { bubbles: true })); }');
+    await until('document.querySelector(".queues").textContent.includes("count")');
+    assert.doesNotMatch(await text(), /bench/);
   });
 
   test("sync refresh shows progress, tolerates failures and can pause", async (t) => {

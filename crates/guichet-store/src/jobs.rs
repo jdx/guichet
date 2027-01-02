@@ -22,6 +22,7 @@ impl Store {
                 ),
                 Self::leaves_queue(repository, job),
                 Self::has_jobs(repository, finished),
+                Self::has_begun(repository, sample["run"].as_u64()),
             ])
             .await?;
         Ok(())

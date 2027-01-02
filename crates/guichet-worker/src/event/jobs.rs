@@ -1,15 +1,15 @@
 use super::{Repository, Store, Timestamp};
 use guichet_core::visible_line;
-use guichet_store::queues::{JobDetails, JobState, LiveJob};
+use guichet_store::queues::{EndedJob, JobDetails, JobState, LiveJob};
 use jdx_err::Result;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 struct Delivery {
     action: String,
     repository: Repository,
-    workflow_job: serde_json::Value,
+    workflow_job: Value,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +26,48 @@ struct Job {
     runner_id: Option<u64>,
     conclusion: String,
 }
+
+impl Job {
+    /// What is kept of it.
+    fn sample(&self, repo: &str) -> Value {
+        let assigned = self.runner_id.unwrap_or_default() > 0;
+        let created = self.created_at.as_second();
+        let finished = self.completed_at.as_second();
+        let start = self
+            .started_at
+            .map(|s| s.as_second())
+            .filter(|s| assigned && (created..=finished).contains(s));
+        let mut labels: Vec<_> = self.labels.iter().collect();
+        labels.sort_unstable();
+        let short = |s: &str| s.chars().take(100).collect::<String>();
+        let profile: Vec<_> = labels.iter().take(8).map(|s| short(s)).collect();
+        json!({
+            "repo": repo, "job": self.id, "run": self.run_id, "attempt": self.run_attempt,
+            "workload": [self.workflow_name.as_deref().map(short), short(&self.name)],
+            "profile": profile, "created": created, "assigned": assigned,
+            "start": start, "finished": finished, "queue": start.map(|s| s-created),
+            "execution": start.map(|s| finished-s), "conclusion": self.conclusion
+        })
+    }
+}
+
+/// What GitHub lists as a job that has ended. `None` if it hasn't.
+pub(crate) fn ended(job: &Value) -> Option<EndedJob> {
+    if job["status"] != "completed" {
+        return None;
+    }
+    // Only the link has the repository's name as its owner writes it, as events do.
+    let link = job["html_url"].as_str()?;
+    let path = link.strip_prefix("https://github.com/")?;
+    let (repo, _) = path.split_once("/actions/")?;
+    let job = Job::deserialize(job).ok()?;
+    Some(EndedJob {
+        job: job.id,
+        finished: job.completed_at.as_second(),
+        sample: job.sample(repo).to_string(),
+    })
+}
+
 /// One that hasn't ended.
 #[derive(Deserialize)]
 pub(crate) struct Unfinished {
@@ -44,8 +86,10 @@ pub(crate) struct Unfinished {
 
 impl Unfinished {
     /// `None` if it has ended, or waits for something other than a runner.
-    pub fn live(self) -> Option<LiveJob> {
+    pub fn live(mut self) -> Option<LiveJob> {
         let state = JobState::of(&self.status)?;
+        // The same eight as in the sample that is saved when it ends.
+        self.labels.sort_unstable();
         let short = |text: &str| -> String { visible_line(text).chars().take(100).collect() };
         Some(LiveJob {
             job: self.id,
@@ -99,40 +143,19 @@ pub(super) async fn take(store: &Store, body: &str, now: Timestamp) -> Result<bo
             let id = job.id;
             match job.live() {
                 Some(job) => store.queue_job(repo.id, job, now).await?,
-                None => store.unqueue_job(repo.id, id).await?,
+                None => store.unqueue_job(repo.id, id, now).await?,
             }
             None
         }
     };
-    if let Some((repo, mut j)) = parsed {
+    if let Some((repo, j)) = parsed {
         let finished = j.completed_at.as_second();
         if !(now.as_second() - 604800..=now.as_second() + 300).contains(&finished) {
-            store.unqueue_job(repo.id, j.id).await?;
+            store.unqueue_job(repo.id, j.id, now).await?;
             return Ok(false);
         }
-        let assigned = j.runner_id.unwrap_or_default() > 0;
-        let created = j.created_at.as_second();
-        let start = j
-            .started_at
-            .map(|s| s.as_second())
-            .filter(|s| assigned && (created..=finished).contains(s));
-        j.labels.sort_unstable();
-        let short = |s: &str| s.chars().take(100).collect::<String>();
-        let profile = j
-            .labels
-            .iter()
-            .take(8)
-            .map(|s| short(s))
-            .collect::<Vec<_>>();
-        let sample = json!({
-            "repo": repo.full_name, "job": j.id, "run": j.run_id, "attempt": j.run_attempt,
-            "workload": [j.workflow_name.as_deref().map(short), short(&j.name)],
-            "profile": profile, "created": created, "assigned": assigned,
-            "start": start, "finished": finished, "queue": start.map(|s| s-created),
-            "execution": start.map(|s| finished-s), "conclusion": j.conclusion
-        });
         store
-            .sample_job(repo.id, j.id, j.completed_at, &sample)
+            .sample_job(repo.id, j.id, j.completed_at, &j.sample(&repo.full_name))
             .await?;
     }
     Ok(false)
@@ -184,6 +207,8 @@ fn a_job_is_in_the_queue_until_it_ends() {
     assert_eq!(send("waiting", "waiting", false), (0, 0));
     assert_eq!(send("queued", "queued", false), (1, 0));
     assert_eq!(send("in_progress", "in_progress", false), (0, 1));
+    // This one is late.
+    assert_eq!(send("waiting", "waiting", false), (0, 1));
     assert_eq!(send("completed", "completed", false), (0, 0));
     assert_eq!(send("in_progress", "in_progress", false), (0, 0));
 }

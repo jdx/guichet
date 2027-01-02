@@ -2,16 +2,17 @@
 //! repositories that had a job lately are read, because an app can see a thousand others.
 
 use crate::budget::Lookups;
-use crate::event::jobs::Unfinished;
+use crate::event::jobs::{Unfinished, ended};
 use crate::look::read;
 use crate::work::follow;
 use guichet_core::visible_line;
 use guichet_github::GitHub;
 use guichet_store::Store;
 use guichet_store::queues::{HeldRun, QueueCheck};
-use jdx_err::Result;
+use jdx_err::{Result, WrapErr};
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -39,7 +40,7 @@ struct Run {
 #[derive(Deserialize)]
 struct Jobs {
     total_count: usize,
-    jobs: Vec<Unfinished>,
+    jobs: Vec<Value>,
 }
 
 /// What the check of one repository has used.
@@ -166,9 +167,12 @@ async fn jobs(
         let Jobs { total_count, jobs } = read(&response)?;
         count += jobs.len();
         let is_last = jobs.is_empty();
-        found
-            .jobs
-            .extend(jobs.into_iter().filter_map(Unfinished::live));
+        for job in jobs {
+            found.ended.extend(ended(&job));
+            let job = serde_json::from_value::<Unfinished>(job);
+            let job = job.wrap_err("GitHub's answer is unreadable")?;
+            found.jobs.extend(job.live());
+        }
         if count >= total_count || is_last {
             return Ok(count >= total_count);
         }
@@ -181,7 +185,7 @@ mod tests {
     use super::*;
     use crate::deploys::tests::Pages;
     use guichet_store::ready;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(1_800_000_000 + second).unwrap()
@@ -203,7 +207,9 @@ mod tests {
             .iter()
             .map(|(id, status)| {
                 json!({"id": id, "run_id": run, "status": status, "name": "test",
-                    "labels": ["large"], "created_at": at(0), "started_at": at(1)})
+                    "labels": ["large"], "created_at": at(0), "started_at": at(1), "runner_id": 4,
+                    "completed_at": (*status == "completed").then(|| at(3)), "conclusion": "success",
+                    "html_url": format!("https://github.com/Example/widget/actions/runs/{run}/job/{id}")})
             })
             .collect();
         github.set(
@@ -256,6 +262,21 @@ mod tests {
         assert!(found.held.is_empty());
         assert_eq!(found.runners[0].waiting.len(), 1);
         assert!(found.runners[0].running.is_empty());
+
+        // The event about the end of job 60 got lost.
+        let github = Pages::default();
+        for status in ["pending", "queued", "in_progress"] {
+            list(&github, status, &[]);
+        }
+        jobs_of(&github, 6, &[(60, "completed")]);
+        check(github, &store, 800);
+        assert!(ready(store.queues(at(801))).unwrap().runners.is_empty());
+        let samples = ready(store.jobs(at(801))).unwrap();
+        let sample = &samples["jobs"][0];
+        assert_eq!(
+            (&sample["repo"], &sample["queue"]),
+            (&json!("Example/widget"), &json!(1))
+        );
     }
 
     #[test]

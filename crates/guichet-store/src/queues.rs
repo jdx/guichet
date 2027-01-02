@@ -74,10 +74,20 @@ pub struct DueQueue {
     pub repository: u64,
 }
 
+#[derive(Debug, Serialize)]
+pub struct EndedJob {
+    pub job: u64,
+    pub finished: i64,
+    /// As an event would have saved it.
+    pub sample: String,
+}
+
 /// What a check found in one repository.
 #[derive(Debug, Default)]
 pub struct QueueCheck {
     pub jobs: Vec<LiveJob>,
+    /// Jobs that have ended, and maybe without an event.
+    pub ended: Vec<EndedJob>,
     /// The runs of which every job was read.
     pub read: Vec<u64>,
     /// `None` if they couldn't be read.
@@ -178,9 +188,23 @@ impl Store {
     /// It is checked from now on.
     pub(crate) fn has_jobs(repository: u64, now: Timestamp) -> Statement {
         sql!(
-            "INSERT INTO queue_checks(repository,added) VALUES(?1,?2) ON CONFLICT DO NOTHING",
+            "INSERT INTO queue_checks(repository,added,active) VALUES(?1,?2,?2)
+             ON CONFLICT(repository) DO UPDATE SET active=excluded.active
+             WHERE active<excluded.active-86400",
             repository,
             now.as_second()
+        )
+    }
+
+    /// A run with a job isn't held anymore, also after that job has ended.
+    pub(crate) fn has_begun(repository: u64, run: Option<u64>) -> Statement {
+        sql!(
+            "UPDATE queue_checks SET held=(SELECT json_group_array(json(value))
+               FROM json_each(queue_checks.held) WHERE value->>'run'<>?2)
+             WHERE repository=?1 AND EXISTS(
+               SELECT 1 FROM json_each(queue_checks.held) WHERE value->>'run'=?2)",
+            repository,
+            run
         )
     }
 
@@ -212,22 +236,39 @@ impl Store {
 
     /// An event about a job that hasn't ended.
     pub async fn queue_job(&self, repository: u64, job: LiveJob, now: Timestamp) -> Result<()> {
+        let run = job.run;
         let statement = Self::joins_queue(repository, &[job], now)?;
         self.db
-            .batch(&[statement, Self::has_jobs(repository, now)])
+            .batch(&[
+                statement,
+                Self::has_jobs(repository, now),
+                Self::has_begun(repository, Some(run)),
+            ])
             .await?;
         Ok(())
     }
 
-    /// It ended, or waits for something other than a runner.
-    pub async fn unqueue_job(&self, repository: u64, job: u64) -> Result<()> {
+    /// It waits for something other than a runner, or ended long ago. That event can be late too,
+    /// and nothing in it tells. So a job that runs stays, and GitHub is asked at the next check.
+    pub async fn unqueue_job(&self, repository: u64, job: u64, now: Timestamp) -> Result<()> {
         self.db
-            .batch(&[Self::leaves_queue(repository, job)])
+            .batch(&[
+                sql!(
+                    "DELETE FROM queued_jobs WHERE repository=?1 AND job=?2 AND state<2",
+                    repository,
+                    job
+                ),
+                Self::has_jobs(repository, now),
+                sql!(
+                    "UPDATE queue_checks SET attempted=NULL WHERE repository=?1",
+                    repository
+                ),
+            ])
             .await?;
         Ok(())
     }
 
-    /// Those with jobs come first. They are checked too seldom to hold up the others.
+    /// Those with jobs come first, and one that is overdue has its turn among them.
     pub async fn due_queues(&self, now: Timestamp) -> Result<Vec<DueQueue>> {
         let ago = |time: SignedDuration| (now - time).as_second();
         let rows = self
@@ -239,10 +280,11 @@ impl Store {
                    FROM queue_checks c JOIN feed_repositories f ON f.github_id=c.repository)
                  WHERE attempted IS NULL OR attempted<=CASE
                    WHEN error IS NOT NULL THEN ?2 WHEN busy THEN ?1 ELSE ?3 END
-                 ORDER BY busy DESC,attempted,repo LIMIT 20",
+                 ORDER BY (busy OR coalesce(attempted,0)<?4) DESC,attempted,repo LIMIT 20",
                 ago(WHILE_BUSY),
                 ago(AFTER_FAILURE),
-                ago(WHILE_IDLE)
+                ago(WHILE_IDLE),
+                ago(WHILE_IDLE + WHILE_BUSY)
             )])
             .await?
             .remove(0);
@@ -276,6 +318,15 @@ impl Store {
         let listed: Vec<_> = found.jobs.iter().map(|job| job.job).collect();
         self.db
             .batch(&[
+                // A late event must not bring them back, and they count for the usual wait.
+                sql!(
+                    "INSERT INTO job_samples SELECT ?1,e.value->>'job',e.value->>'finished',
+                       e.value->>'sample' FROM json_each(?2) e WHERE EXISTS(
+                       SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=e.value->>'job')
+                     ON CONFLICT DO NOTHING",
+                    repository,
+                    serde_json::to_string(&found.ended)?
+                ),
                 Self::joins_queue(repository, &found.jobs, started)?,
                 sql!(
                     "DELETE FROM queued_jobs WHERE repository=?1 AND seen<?4
@@ -287,8 +338,8 @@ impl Store {
                     started.as_millisecond()
                 ),
                 sql!(
-                    "INSERT INTO queue_checks(repository,added,attempted,checked,error,held)
-                     VALUES(?1,?2,?2,iif(?3 IS NULL,?2,NULL),?3,coalesce(?4,'[]'))
+                    "INSERT INTO queue_checks(repository,added,active,attempted,checked,error,held)
+                     VALUES(?1,?2,?2,?2,iif(?3 IS NULL,?2,NULL),?3,coalesce(?4,'[]'))
                      ON CONFLICT(repository) DO UPDATE SET attempted=excluded.attempted,
                        checked=coalesce(excluded.checked,checked),error=excluded.error,
                        held=coalesce(?4,held)",
@@ -360,7 +411,9 @@ impl Store {
                 // An old failure can leave jobs in the list that have ended.
                 sql!(
                     "SELECT f.repo,c.error,c.held,coalesce(c.checked,c.added)<iif(c.held<>'[]'
-                       OR c.repository IN (SELECT repository FROM queued_jobs),?1,?2) AS late
+                       OR c.repository IN (SELECT repository FROM queued_jobs),?1,?2)
+                       OR EXISTS(SELECT 1 FROM queued_jobs q
+                         WHERE q.repository=c.repository AND q.seen<?1*1000) AS late
                      FROM queue_checks c JOIN feed_repositories f ON f.github_id=c.repository
                      ORDER BY f.repo",
                     (now - WHILE_BUSY - LATE).as_second(),
@@ -516,6 +569,69 @@ mod tests {
     }
 
     #[test]
+    fn a_late_wait_for_approval_is_checked_soon() {
+        let store = store();
+        ready(store.checked_queue(1, &QueueCheck::default(), at(0))).unwrap();
+        for (id, state) in [(7, JobState::Running), (8, JobState::Queued)] {
+            ready(store.queue_job(1, job(id, 3, state), at(1))).unwrap();
+        }
+        assert!(ready(store.due_queues(at(2))).unwrap().is_empty());
+        for id in [7, 8] {
+            ready(store.unqueue_job(1, id, at(2))).unwrap();
+        }
+        assert_eq!(counts(&store), (0, 1));
+        assert_eq!(ready(store.due_queues(at(2))).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_overdue_repository_has_its_turn_among_busy_ones() {
+        let store = store();
+        ready(store.checked_queue(1, &QueueCheck::default(), at(0))).unwrap();
+        ready(store.queue_job(2, job(7, 3, JobState::Queued), at(0))).unwrap();
+        let first = |second| {
+            ready(store.checked_queue(2, &QueueCheck::default(), at(second - 300))).unwrap();
+            ready(store.due_queues(at(second)))
+                .unwrap()
+                .remove(0)
+                .repository
+        };
+        assert_eq!(first(3700), 2);
+        assert_eq!(first(4000), 1);
+    }
+
+    #[test]
+    fn a_lost_end_is_saved_by_the_check() {
+        let store = store();
+        ready(store.queue_job(1, job(7, 3, JobState::Queued), at(1))).unwrap();
+        let ended = |job| EndedJob {
+            job,
+            finished: at(2).as_second(),
+            sample: json!({"job": job}).to_string(),
+        };
+        let found = QueueCheck {
+            // The other one wasn't in the queue, so its event has arrived.
+            ended: vec![ended(7), ended(8)],
+            read: vec![3],
+            ..QueueCheck::default()
+        };
+        ready(store.checked_queue(1, &found, at(5))).unwrap();
+        let samples = ready(store.jobs(at(6))).unwrap();
+        assert_eq!(samples["jobs"], json!([{"job": 7}]));
+        ready(store.queue_job(1, job(7, 3, JobState::Queued), at(6))).unwrap();
+        assert_eq!(counts(&store), (0, 0));
+    }
+
+    #[test]
+    fn a_job_that_checks_never_reach_is_a_doubt() {
+        let store = store();
+        ready(store.queue_job(1, job(7, 3, JobState::Queued), at(0))).unwrap();
+        // The check had no requests left for its run.
+        ready(store.checked_queue(1, &QueueCheck::default(), at(1300))).unwrap();
+        assert_eq!(ready(store.queues(at(1100))).unwrap().behind, 0);
+        assert_eq!(ready(store.queues(at(1301))).unwrap().behind, 1);
+    }
+
+    #[test]
     fn a_check_corrects_only_what_it_read_and_keeps_newer_events() {
         let store = store();
         let queue = |id, run, second| {
@@ -528,7 +644,7 @@ mod tests {
             jobs: vec![job(4, 3, JobState::Running)],
             read: vec![3],
             held: Some(vec![]),
-            error: None,
+            ..QueueCheck::default()
         };
         ready(store.checked_queue(1, &found, at(5))).unwrap();
         assert_eq!(counts(&store), (2, 1));
@@ -567,6 +683,8 @@ mod tests {
         // The run has a job now, so it isn't held anymore.
         ready(store.queue_job(1, job(7, 9, JobState::Queued), at(302))).unwrap();
         assert!(ready(store.queues(at(303))).unwrap().held.is_empty());
+        ready(store.sample_job(1, 7, at(304), &json!({"run": 9}))).unwrap();
+        assert!(ready(store.queues(at(305))).unwrap().held.is_empty());
     }
 
     #[test]
@@ -578,6 +696,13 @@ mod tests {
         assert_eq!(ready(store.due_queues(at(6 * day))).unwrap().len(), 1);
         ready(store.forget_events(at(8 * day))).unwrap();
         assert!(ready(store.due_queues(at(8 * day))).unwrap().is_empty());
+
+        // An event can be faster than the list of the app's repositories.
+        let now = at(8 * day);
+        ready(store.queue_job(3, job(9, 4, JobState::Queued), now)).unwrap();
+        ready(store.forget_events(now)).unwrap();
+        ready(store.catalog(&[("example/new".into(), 3)], now)).unwrap();
+        assert_eq!(ready(store.due_queues(now)).unwrap().len(), 1);
     }
 
     #[test]
