@@ -38,7 +38,7 @@ impl Job {
             .map(|s| s.as_second())
             .filter(|s| assigned && (created..=finished).contains(s));
         let mut labels: Vec<_> = self.labels.iter().collect();
-        labels.sort_unstable();
+        labels.sort_by_key(|label| label.to_lowercase());
         let short = |s: &str| s.chars().take(100).collect::<String>();
         let profile: Vec<_> = labels.iter().take(8).map(|s| short(s)).collect();
         json!({
@@ -90,7 +90,7 @@ impl Unfinished {
     pub fn live(mut self) -> Option<LiveJob> {
         let state = JobState::of(&self.status)?;
         // The same eight as in the sample that is saved when it ends.
-        self.labels.sort_unstable();
+        self.labels.sort_by_key(|label| label.to_lowercase());
         let short = |text: &str| -> String { visible_line(text).chars().take(100).collect() };
         Some(LiveJob {
             job: self.id,

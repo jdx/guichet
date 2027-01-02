@@ -233,7 +233,13 @@ impl Store {
     }
 
     /// Events can arrive in any order, so a job never goes back, and one that has ended stays away.
-    fn joins_queue(repository: u64, jobs: &[LiveJob], seen: Timestamp) -> Result<Statement> {
+    /// A hold since `asked` is newer than what a check read.
+    fn joins_queue(
+        repository: u64,
+        jobs: &[LiveJob],
+        seen: Timestamp,
+        asked: i64,
+    ) -> Result<Statement> {
         let jobs = jobs
             .iter()
             .map(|job| {
@@ -251,16 +257,24 @@ impl Store {
                e.value->>'created',
                e.value->>'started',?3,e.value->>'details' FROM json_each(?2) e
              WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=e.value->>'job')
+               AND NOT EXISTS(SELECT 1 FROM held_jobs WHERE repository=?1 AND job=e.value->>'job'
+                 AND queued IS NULL AND held>=?4 AND e.value->>'state'>0)
              ON CONFLICT(repository,job) DO UPDATE SET state=max(state,excluded.state),
                started=coalesce(started,excluded.started),seen=max(seen,excluded.seen)",
             repository,
             jobs.to_string(),
-            seen.as_millisecond()
+            seen.as_millisecond(),
+            asked
         ))
     }
 
     /// Since when those that were held wait for a runner.
-    fn holds(repository: u64, jobs: &[LiveJob], seen: Timestamp) -> Result<Vec<Statement>> {
+    fn holds(
+        repository: u64,
+        jobs: &[LiveJob],
+        seen: Timestamp,
+        asked: i64,
+    ) -> Result<Vec<Statement>> {
         let in_state = |state| -> Vec<u64> {
             let jobs = jobs.iter().filter(|job| job.state == state);
             jobs.map(|job| job.job).collect()
@@ -281,10 +295,11 @@ impl Store {
         if !queued.is_empty() {
             statements.push(sql!(
                 "UPDATE held_jobs SET queued=?3 WHERE repository=?1 AND queued IS NULL
-                 AND job IN (SELECT value FROM json_each(?2))",
+                 AND held<?4 AND job IN (SELECT value FROM json_each(?2))",
                 repository,
                 serde_json::to_string(&queued)?,
-                seen.as_second()
+                seen.as_second(),
+                asked
             ));
         }
         Ok(statements)
@@ -295,11 +310,11 @@ impl Store {
         let (run, attempt) = (job.run, job.attempt);
         let jobs = [job];
         let mut statements = vec![
-            Self::joins_queue(repository, &jobs, now)?,
+            Self::joins_queue(repository, &jobs, now, i64::MAX)?,
             Self::has_jobs(repository, now),
             Self::has_begun(repository, Some(run), attempt),
         ];
-        statements.extend(Self::holds(repository, &jobs, now)?);
+        statements.extend(Self::holds(repository, &jobs, now, i64::MAX)?);
         self.db.batch(&statements).await?;
         Ok(())
     }
@@ -316,7 +331,7 @@ impl Store {
                 ),
                 sql!(
                     "INSERT INTO held_jobs(repository,job,held) VALUES(?1,?2,?3)
-                     ON CONFLICT(repository,job) DO UPDATE SET queued=NULL",
+                     ON CONFLICT(repository,job) DO UPDATE SET held=excluded.held,queued=NULL",
                     repository,
                     job,
                     now.as_second()
@@ -403,7 +418,7 @@ impl Store {
                 repository,
                 serde_json::to_string(&ended)?
             ),
-            Self::joins_queue(repository, &found.jobs, started)?,
+            Self::joins_queue(repository, &found.jobs, started, started.as_second())?,
             sql!(
                 "DELETE FROM queued_jobs WHERE repository=?1 AND seen<?4
                      AND run IN (SELECT value FROM json_each(?2))
@@ -413,7 +428,8 @@ impl Store {
                 serde_json::to_string(&listed)?,
                 started.as_millisecond()
             ),
-            // A held run can have begun and ended since the check read the list of them.
+            // A held run can have begun and ended since the check read the list of them. And an
+            // event that arrived meanwhile can have asked for another check.
             sql!(
                 "INSERT INTO queue_checks(repository,added,active,attempted,checked,error,held)
                      VALUES(?1,?2,?2,?2,iif(?3 IS NULL,?2,NULL),?3,(
@@ -421,7 +437,9 @@ impl Store {
                        WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE finished>=?5
                          AND repository=?1 AND sample->>'run'=h.value->>'run'
                          AND coalesce(sample->>'attempt',1)>=h.value->>'attempt')))
-                     ON CONFLICT(repository) DO UPDATE SET attempted=excluded.attempted,
+                     ON CONFLICT(repository) DO UPDATE SET attempted=iif(EXISTS(
+                         SELECT 1 FROM held_jobs WHERE repository=?1 AND queued IS NULL AND held>=?2),
+                         NULL,excluded.attempted),
                        checked=coalesce(excluded.checked,checked),error=excluded.error,
                        held=iif(?4 IS NULL,held,excluded.held)",
                 repository,
@@ -432,7 +450,12 @@ impl Store {
             ),
         ];
         statements.extend(latest.map(|at| Self::has_jobs(repository, at)));
-        statements.extend(Self::holds(repository, &found.jobs, started)?);
+        statements.extend(Self::holds(
+            repository,
+            &found.jobs,
+            started,
+            started.as_second(),
+        )?);
         self.db.batch(&statements).await?;
         Ok(())
     }
@@ -686,6 +709,28 @@ mod tests {
         assert_eq!(counts(&store), (0, 0));
         queue(JobState::Queued);
         assert_eq!(counts(&store), (0, 0));
+    }
+
+    #[test]
+    fn a_check_does_not_bring_back_what_began_to_wait_for_an_approval() {
+        let store = store();
+        let found = QueueCheck {
+            jobs: vec![job(7, 3, JobState::Queued)],
+            ..QueueCheck::default()
+        };
+        // It read the job, and then the event arrived.
+        ready(store.unqueue_job(1, 7, at(6))).unwrap();
+        ready(store.checked_queue(1, &found, at(5))).unwrap();
+        assert_eq!(counts(&store), (0, 0));
+        assert_eq!(ready(store.due_queues(at(7))).unwrap().len(), 1);
+        // The next one is newer.
+        ready(store.checked_queue(1, &found, at(7))).unwrap();
+        assert_eq!(counts(&store), (1, 0));
+        assert!(ready(store.due_queues(at(8))).unwrap().is_empty());
+        // So is any event.
+        ready(store.unqueue_job(1, 7, at(9))).unwrap();
+        ready(store.queue_job(1, job(7, 3, JobState::Queued), at(9))).unwrap();
+        assert_eq!(counts(&store), (1, 0));
     }
 
     #[test]
