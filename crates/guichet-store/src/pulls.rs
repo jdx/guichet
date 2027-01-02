@@ -382,7 +382,7 @@ impl Store {
             updated,
         ));
         statements.push(sql!(
-            "UPDATE pulls SET due_at = min(due_at, ?4)
+            "UPDATE pulls SET due_at = iif(due_at = ?4, ?4 + 1, ?4)
              WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at = ?3",
             repo,
             number as i64,
@@ -470,7 +470,7 @@ impl Store {
             before_due,
         ));
         statements.push(sql!(
-            "UPDATE pulls SET due_at = min(due_at, ?4)
+            "UPDATE pulls SET due_at = iif(due_at = ?4, ?4 + 1, ?4)
              WHERE lower(repo) = lower(?1) AND number = ?2 AND updated_at = ?3",
             repo,
             number as i64,

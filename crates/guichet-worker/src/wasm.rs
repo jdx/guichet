@@ -521,7 +521,7 @@ pub async fn api(
                     &needed_app(&host)?,
                     &store,
                     &request::<String>(&body)?,
-                    clock(),
+                    clock,
                 )
                 .await?,
             ),

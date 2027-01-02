@@ -178,11 +178,12 @@ pub async fn detail(
     app: &impl GitHub,
     store: &Store,
     name: &str,
-    now: Timestamp,
+    clock: impl Fn() -> Timestamp,
 ) -> Result<Detail> {
     let link = pull_link(name)?;
     let before = store.pull_snapshot(&link.repo, link.number).await?;
     let pull = current(app, &link).await?;
+    let now = clock();
     if pull.merged == Some(true) {
         store
             .pulls_merged(&link.repo, &[link.number], true, now)

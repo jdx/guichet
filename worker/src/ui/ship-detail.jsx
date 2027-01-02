@@ -338,7 +338,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
     if (staleRef.current) return;
     staleRef.current = true;
     setStale(true);
-    if (!submittedRef.current) {
+    if (!submittedRef.current && prStateRef.current === "OPEN") {
       setMergeMessage({ text: "Reload to review the current revision before merging.", error: false });
     }
   }, []);
@@ -480,11 +480,13 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
         const nextState = result.state ? String(result.state).toUpperCase() : "OPEN";
         const nextDraft = Boolean(result.draft);
         let planRefreshed = false;
+        let accepted = false;
         if (!staleCopy) {
           minFreshMs = 0;
           if (Number.isFinite(readMs)) lastAppliedReadMs = Math.max(lastAppliedReadMs, readMs);
           if (nextState !== "OPEN") {
             // Keep confirmed MERGED state terminal; never downgrade it to CLOSED.
+            if (prStateRef.current !== "MERGED" || nextState === "MERGED") accepted = true;
             if (prStateRef.current !== "MERGED") {
               const wasOpen = prStateRef.current === "OPEN";
               prStateRef.current = nextState;
@@ -500,6 +502,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
               if (wasOpen) onPullClosedRef.current?.();
             }
           } else if (prStateRef.current !== "MERGED" && (prStateRef.current !== "CLOSED" || wantLatest)) {
+            accepted = true;
             // Never revert a confirmed merge, and only reopen a closed diff from a fresh latest read.
             const reopened = prStateRef.current === "CLOSED";
             if (reopened) {
@@ -521,11 +524,6 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
                   setMergeMessage({ text: "Drafts, forks and release pull requests can't merge here.", error: false });
                 }
               }
-            }
-            if (result.head !== expectedHead) {
-              markOutdated();
-              setChecks({ text: "Checks are for another revision. Reload to check again.", tone: "doubt", bar: null });
-              return;
             }
             if (!reopened && nextDraft !== isDraftRef.current) {
               isDraftRef.current = nextDraft;
@@ -549,6 +547,11 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
                 void refreshPlan();
               }
             }
+          }
+          if (accepted && result.head && result.head !== expectedHead) {
+            markOutdated();
+            setChecks({ text: "Checks are for another revision. Reload to check again.", tone: "doubt", bar: null });
+            return;
           }
           if (prStateRef.current === "OPEN" && useFast) {
             fastConfirmedOpen = true;
@@ -673,6 +676,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
       if (lastReadAt === 0) {
         if (reading) {
           pendingPush = true;
+          pendingPushLatest = true;
         } else {
           showChecks(false, false);
         }
