@@ -31,7 +31,7 @@ import DIAGRAM from "../build/diagram.txt";
 import SYNTAX from "../build/syntax.txt";
 import { faviconSvg } from "./brand.js";
 import { reportPreview } from "./report-preview.js";
-import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
+import { approveLink, errorPage, inbox, page, spaResponse, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
@@ -69,6 +69,10 @@ export default {
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
+      if (route === "GET /builds" && (await isSignedIn(ctx))) {
+        const data = JSON.parse(await api(new Host(env), "/builds", "", settings(env)));
+        return spaResponse("Builds", { view: "builds", ...data });
+      }
       if (route === "GET /sync" && (await isSignedIn(ctx))) {
         return syncPage(JSON.parse(await api(new Host(env), "/sync", "", settings(env))));
       }

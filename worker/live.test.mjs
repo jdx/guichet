@@ -73,6 +73,9 @@ async function visit(t, items, size) {
     if (request.url === "/app.js" || request.url === "/syntax.js" || request.url === "/diagram.js") {
       return new Response(await readFile(new URL("build" + request.url.replace(".js", ".txt"), import.meta.url)), { headers: { "content-type": "text/javascript" } });
     }
+    if (request.url === "/ui/builds") {
+      return world.down ? new Response("offline", { status: 503 }) : Response.json({ rows: world.builds });
+    }
     if (request.url === "/sync") {
       if (world.down) return new Response("offline", { status: 503 });
       return syncPage({ configured: true, progress: { backfilled: world.indexed, repositories: 9, failed: 0 }, hours: [], recent: 0 });
@@ -230,6 +233,26 @@ const top = (id) => `document.getElementById("${id}").getBoundingClientRect().to
 
 // Each has its own tab and server, so they can run at the same time.
 describe("in a browser", { concurrency: true, skip }, () => {
+  test("Builds shows provider links, stale reports and refresh failures", async t => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const build = { id: "run-1", repo: "example/widget", task: "test", state: "running",
+      logs: "https://ci.example.org/logs", artifacts: [{ name: "Report", url: "https://ci.example.org/report" }] };
+    world.builds = [{ provider: "forge", updated: NOW, build, stale: true }];
+    await run(`document.querySelector('nav a[href="/builds"]').click()`);
+    await until('document.querySelector(".build-state")?.textContent.includes("stale")');
+    assert.equal(await run('document.querySelector(".build-links a").href'), build.logs);
+    assert.equal(await run('document.querySelector(".build-links a:last-child").textContent'), "Report");
+    world.down = true;
+    await run('document.querySelector(".builds button").click()');
+    await until('!!document.querySelector(".builds [role=alert]")');
+    assert.match(await run('document.querySelector(".build-row").textContent'), /forge/);
+    world.down = false;
+    world.builds = [{ provider: "forge", updated: NOW, build: { ...build, state: "succeeded" } }];
+    await run('document.querySelector(".builds button").click()');
+    await until('!!document.querySelector(".build-state.succeeded")');
+  });
+
   test("sync refresh shows progress, tolerates failures and can pause", async (t) => {
     const world = await visit(t, []);
     world.indexed = 1;

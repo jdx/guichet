@@ -143,6 +143,73 @@ struct Fact {
     text: String,
 }
 
+pub fn builds(answer: Value) -> Result<String> {
+    use std::fmt::Write as _;
+    #[derive(Deserialize)]
+    struct Recent {
+        rows: Vec<Snapshot>,
+        truncated: bool,
+    }
+    #[derive(Deserialize)]
+    struct Snapshot {
+        provider: String,
+        stale: bool,
+        build: Build,
+    }
+    #[derive(Deserialize)]
+    struct Build {
+        repo: String,
+        item: Option<u64>,
+        task: String,
+        state: String,
+        id: String,
+        summary: Option<String>,
+        url: Option<String>,
+        logs: Option<String>,
+        #[serde(default)]
+        artifacts: Vec<Artifact>,
+    }
+    #[derive(Deserialize)]
+    struct Artifact {
+        name: String,
+        url: String,
+    }
+    let recent: Recent = serde_json::from_value(answer)?;
+    let mut out = String::new();
+    if recent.rows.is_empty() {
+        return Ok("No builds reported.\n".into());
+    }
+    for row in recent.rows {
+        let b = row.build;
+        let item = b.item.map(|i| format!("#{i}")).unwrap_or_default();
+        let stale = if row.stale { " (stale)" } else { "" };
+        writeln!(
+            out,
+            "{}{}  {}  {}{}  {}/{}",
+            b.repo, item, b.task, b.state, stale, row.provider, b.id
+        )?;
+        for text in [b.summary, b.url, b.logs].into_iter().flatten() {
+            writeln!(out, "  {text}")?;
+        }
+        for a in b.artifacts {
+            writeln!(out, "  {}  {}", a.name, a.url)?;
+        }
+    }
+    if recent.truncated {
+        writeln!(out, "Only the latest 100 builds are shown.")?;
+    }
+    Ok(out
+        .chars()
+        .map(|c| {
+            if c != '\n' && is_hidden(c) {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect())
+}
+
 /// The Worker's answer as JSON. Nothing in it is left out, also if this command doesn't know it.
 pub fn json(answer: &impl Serialize) -> Result<String> {
     let text = serde_json::to_string_pretty(answer)?;
