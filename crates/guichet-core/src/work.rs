@@ -46,6 +46,54 @@ impl Link {
     }
 }
 
+/// A link to a workflow run on GitHub, or to one attempt of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLink {
+    pub repo: String,
+    pub run: u64,
+    pub attempt: Option<u64>,
+}
+
+impl RunLink {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (_, path) = text.trim().split_once("://")?;
+        let path = path.split(['?', '#']).next()?;
+        let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
+        let (host, owner, name, run, attempt) = match parts[..] {
+            [host, owner, name, "actions", "runs", run] => (host, owner, name, run, None),
+            [
+                host,
+                owner,
+                name,
+                "actions",
+                "runs",
+                run,
+                "attempts",
+                attempt,
+            ] => (host, owner, name, run, Some(attempt)),
+            _ => return None,
+        };
+        let host = host.to_ascii_lowercase();
+        if !matches!(host.as_str(), "github.com" | "www.github.com") {
+            return None;
+        }
+        // The database and JavaScript can't hold more.
+        let number = |text: &str| {
+            let digits = text.bytes().all(|b| b.is_ascii_digit());
+            let number = text.parse().ok()?;
+            (digits && (1..=9_007_199_254_740_991).contains(&number)).then_some(number)
+        };
+        Some(Self {
+            repo: (is_name(owner) && is_name(name)).then(|| format!("{owner}/{name}"))?,
+            run: number(run)?,
+            attempt: match attempt {
+                Some(attempt) => Some(number(attempt)?),
+                None => None,
+            },
+        })
+    }
+}
+
 /// Only what GitHub allows, because it becomes part of a request's path.
 pub(crate) fn is_name(text: &str) -> bool {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
@@ -195,8 +243,9 @@ pub enum Stopped {
 /// `guichet done`, as the Worker gets it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DoneRequest {
+    /// To an issue, pull request or discussion, or to a failed workflow run on main.
     pub link: String,
-    /// When the last word that the user knows about was written. `None` stands for
+    /// When the last word that the user knows about was written, or the run failed. `None` stands for
     /// whatever guichet knows about.
     pub seen: Option<Timestamp>,
     /// Take it back instead.
@@ -211,7 +260,19 @@ pub enum Done {
     Done { by: String, since: Timestamp },
     /// This was written after what the user has seen, so it stays on the list.
     Newer { by: String, since: Timestamp },
-    /// Nobody waits for the user there.
+    /// This attempt of a workflow is off the list of failures.
+    FailureDone {
+        name: String,
+        attempt: u64,
+        since: Timestamp,
+    },
+    /// Another attempt of that run is on the list, or it failed after what the user has seen.
+    OtherFailure {
+        name: String,
+        attempt: u64,
+        since: Timestamp,
+    },
+    /// Nobody waits for the user there, or that run isn't on the list of failures.
     NotWaiting,
     /// It isn't done anymore.
     Undone,
@@ -284,6 +345,38 @@ mod tests {
                 ("example/widget", number, discussion),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn reads_links_to_runs_and_attempts() {
+        let run = "https://github.com/example/widget/actions/runs/42";
+        for (text, attempt) in [
+            (run.to_string(), None),
+            (format!(" {run}/?pr=7 "), None),
+            (format!("{run}/attempts/3"), Some(3)),
+            (format!("{run}/attempts/3#summary"), Some(3)),
+        ] {
+            let link = RunLink::parse(&text).unwrap();
+            assert_eq!(
+                (link.repo.as_str(), link.run, link.attempt),
+                ("example/widget", 42, attempt),
+                "{text}"
+            );
+            assert_eq!(Link::parse(&text), None);
+        }
+        for text in [
+            "example/widget#42".to_string(),
+            run.replace("42", "0"),
+            run.replace("42", "+4"),
+            run.replace("42", "9007199254740992"),
+            run.replace("example/", "../"),
+            run.replace("github.com", "github.com.example.com"),
+            format!("{run}/job/9"),
+            format!("{run}/attempts"),
+            format!("{run}/attempts/x"),
+        ] {
+            assert_eq!(RunLink::parse(&text), None, "{text}");
         }
     }
 

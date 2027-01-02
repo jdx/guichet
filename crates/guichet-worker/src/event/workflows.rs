@@ -200,6 +200,7 @@ async fn reconcile(
 mod tests {
     use super::*;
     use crate::{deploys::tests::Pages, event::take};
+    use guichet_core::Done;
     use guichet_store::ready;
     use serde_json::{Value, json};
 
@@ -499,6 +500,115 @@ mod tests {
         assert_eq!(
             ready(store.workflow_status(time(4))).unwrap().unwrap()[0]["note"],
             "Needs approval"
+        );
+    }
+
+    fn mark(store: &Store, path: &str, seen: Option<i64>, undo: bool) -> Done {
+        let request = guichet_core::DoneRequest {
+            link: format!("https://github.com/Example/widget/actions/runs/{path}"),
+            seen: seen.map(time),
+            undo,
+        };
+        let github = Lookups::new(Pages::default(), None, time(0));
+        ready(crate::work::done(&github, store, &request, time(1))).unwrap()
+    }
+
+    #[test]
+    fn done_covers_one_failed_attempt() {
+        let store = failed();
+        let ask = |path: &str, seen, undo| mark(&store, path, seen, undo);
+        let listed = |second| ready(store.workflow_status(time(second))).unwrap().unwrap();
+        let shown = |second| {
+            ready(store.workflow_failures(time(second)))
+                .unwrap()
+                .unwrap()
+        };
+        let off = |attempt| Done::FailureDone {
+            name: "Workflow 5".into(),
+            attempt,
+            since: time(0),
+        };
+        let other = |attempt| Done::OtherFailure {
+            name: "Workflow 5".into(),
+            attempt,
+            since: time(0),
+        };
+        assert_eq!(ask("999", None, false), Done::NotWaiting);
+        assert_eq!(ask("102/attempts/2", None, false), other(1));
+        assert_eq!(ask("102", Some(-1), false), other(1));
+        assert_eq!(ask("102", None, true), Done::NotDone);
+        assert_eq!(shown(1).len(), 1);
+
+        assert_eq!(ask("102/attempts/1", Some(0), false), off(1));
+        assert_eq!(ask("102/attempts/1", None, false), Done::NotWaiting);
+        assert!(shown(1).is_empty());
+        // For Undo, as long as what waits.
+        assert_eq!(listed(600).len(), 1);
+        assert!(listed(601).is_empty());
+        assert_eq!(ask("102/attempts/2", None, true), Done::NotDone);
+        assert_eq!(ask("102/attempts/1", None, true), Done::Undone);
+        assert_eq!(shown(1).len(), 1);
+
+        // The next attempt is another failure, and so is the next run.
+        assert_eq!(ask("102", None, false), off(1));
+        send(&store, run(2, 2, "completed", Some("failure")));
+        assert_eq!(visible(&store, 1), [json!([102, 2])]);
+        assert_eq!(ask("102/attempts/1", None, true), Done::NotDone);
+        assert_eq!(ask("102/attempts/1", None, false), other(2));
+        assert_eq!(ask("102", None, false), off(2));
+        send(&store, run(3, 1, "completed", Some("failure")));
+        assert_eq!(visible(&store, 1), [json!([103, 1])]);
+        assert_eq!(ask("102", None, true), Done::NotDone);
+        // Nothing is left to bring back after a success.
+        assert_eq!(ask("103", None, false), off(1));
+        send(&store, run(3, 2, "completed", Some("success")));
+        assert_eq!(ask("103", None, true), Done::NotDone);
+        assert!(listed(1).is_empty());
+    }
+
+    #[test]
+    fn done_withdraws_the_investigation_until_undo() {
+        let store = failed();
+        let done = || {
+            matches!(
+                mark(&store, "102/attempts/1", None, false),
+                Done::FailureDone { .. }
+            )
+        };
+        let undone = || mark(&store, "102/attempts/1", None, true) == Done::Undone;
+        let offered = || ready(store.agent_inbox(time(1))).unwrap().len();
+        let item = ready(store.agent_inbox(time(0))).unwrap()[0]["item"]
+            .as_i64()
+            .unwrap();
+        assert!(done());
+        assert!(!done());
+        assert_eq!(offered(), 0);
+        assert!(!act(&store, item, "a", "claim", None, 1));
+        assert!(undone());
+        assert!(!undone());
+        assert_eq!(offered(), 1);
+
+        assert!(act(&store, item, "a", "claim", None, 1));
+        assert!(done());
+        for (action, note) in [
+            ("claim", None),
+            ("check", None),
+            ("progress", Some("Reading logs")),
+            ("escalated", Some("Needs approval")),
+            ("recovery", Some("103/1")),
+        ] {
+            assert!(!act(&store, item, "a", action, note, 3), "{action}");
+        }
+        // The claim goes on after Undo, until its old deadline.
+        assert!(undone());
+        assert!(act(&store, item, "a", "check", None, 4));
+        assert!(!act(&store, item, "a", "check", None, 901));
+        // A successful retry still resolves the incident.
+        assert!(done());
+        send(&store, run(2, 2, "completed", Some("success")));
+        assert_eq!(
+            ready(store.incident_history(100)).unwrap()[0]["state"],
+            "resolved"
         );
     }
 

@@ -45,6 +45,18 @@ state, deadline and session for each write. A claim retains the latest note and
 outcome on the incident. History lists provider events with that current context.
 As with other claims, clients share the CLI token and declare their session honestly.
 
+A failed workflow on main has such an incident for each failed attempt, under the reserved
+name `@main`. [Done](page.md#failed-workflows-on-main) is saved there as a time:
+
+- **The next failure is always listed,** because it has an incident of its own. This also holds
+  if an older version of the Worker saves it.
+- **Done doesn't resolve the incident.** The workflow still fails, and only its runs on GitHub tell when
+  that ends. guichet goes on checking for newer runs, in case an event never arrived.
+- **It withdraws the investigation.** Nobody can claim it, and every write by the session that has it is
+  refused. The claim, its note and its deadline stay, so Undo brings back exactly what was there. It can't
+  extend a deadline.
+- **Activity still lists it,** because that shows what happened and not what needs the user.
+
 ## Claims
 
 A claim says that an agent works on an item. It has a start and, once the work

@@ -187,6 +187,11 @@ async function visit(t, items, size) {
         return reply();
       }
       const id = Number(params.get("item"));
+      if (["/failure-done", "/undo-failure"].includes(request.url)) {
+        const link = params.get("link");
+        world.failures = world.failures.map((it) => (link === `https://github.com/${it.repo}/actions/runs/${it.run}/attempts/${it.attempt}` ? { ...it, done_at: request.url === "/failure-done" ? NOW : null } : it));
+        return reply();
+      }
       world.sent.push([id, Number(params.get("until"))]);
       const { loads } = world;
       await new Promise((done) => setTimeout(done, world.slow));
@@ -1190,6 +1195,40 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('!!document.getElementById("handling")'), false);
     world.failures = [{ ...failure, quiet: 1 }];
     await until('document.activeElement.matches("#handling[open] #failure-12.selected a")');
+  });
+
+  test("a failed workflow can be marked done and taken back", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.failures = [1, 2].map((id) => ({ run: id, item: id + 10, name: `Build ${id}`, repo: "example/widget", attempt: 1, updated: NOW }));
+    await until('!!document.getElementById("failure-2")');
+    await run('document.querySelector("#failure-1 button").focus()');
+    await run('document.querySelector("#failure-1 button").click()');
+    await until('!document.getElementById("failure-1")');
+    await until('document.activeElement.closest(".row")?.id === "failure-2"');
+    assert.match(await run('document.getElementById("headline").textContent'), /1 failed workflow/);
+    await until('!!document.querySelector(".toast-undo")');
+    await run('document.querySelector(".toast-undo").click()');
+    await until('!!document.getElementById("failure-1")');
+    await until('document.body.innerText.includes("Restored — Build 1")');
+    // The same with the keyboard, and from Settings.
+    await run('location.hash = "failure-2"');
+    await until('document.querySelector(".selected")?.id === "failure-2"');
+    await run('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true }))');
+    await until('!document.getElementById("failure-2")');
+    await run('location.hash = "done"');
+    await until('document.querySelector("#done .title")?.textContent === "Build 2"');
+    await run('document.querySelector("#done button").click()');
+    await until('!document.getElementById("done")');
+    assert.equal(world.failures.some((it) => it.done_at), false);
+    // A success can end it before Undo.
+    await run('location.hash = "failure-1"');
+    await until('!!document.querySelector("#failure-1 button")');
+    await run('document.querySelector("#failure-1 button").click()');
+    await until('!!document.querySelector(".toast-undo")');
+    world.failures = [];
+    await run('document.querySelector(".toast-undo").click()');
+    await until('document.body.innerText.includes("Already changed — Build 1")');
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {

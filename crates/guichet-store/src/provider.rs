@@ -117,7 +117,7 @@ impl Store {
                 "SELECT item,provider,resource,kind,agent_until,
                 (SELECT repo FROM main_failures f WHERE f.item=provider_work.item) AS repo FROM provider_work
              WHERE state='open' AND agent_until IS NOT NULL AND outcome IS NULL
-               AND due<=?1 AND agent_until>?1 AND agent IS NULL
+               AND due<=?1 AND agent_until>?1 AND agent IS NULL AND done_at IS NULL
                AND (provider<>'@main' OR item IN (SELECT item FROM main_failures WHERE quiet_until<=?1
                  AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?1-86400)*1000)))
                ORDER BY due,item LIMIT 101",
@@ -128,7 +128,8 @@ impl Store {
     }
 
     /// One session per incident. The provider closing it or the deadline passing
-    /// revokes ownership even if the agent never gets to send another update.
+    /// revokes ownership even if the agent never gets to send another update. So does the
+    /// user, by marking a failed workflow as done.
     pub async fn investigate(&self, request: &Investigation, now: Timestamp) -> Result<bool> {
         self.investigate_after_lookup(request, now, None).await
     }
@@ -160,7 +161,7 @@ impl Store {
             "claim" if note.is_none() => sql!(
                 "UPDATE provider_work SET agent=?2,session=?3,activity=?4,
                    agent_until=CASE WHEN provider='@main' AND agent IS NULL THEN min(agent_until,?4+900) ELSE agent_until END
-                 WHERE item=?1 AND state='open' AND due<=?4 AND agent_until>?4
+                 WHERE item=?1 AND state='open' AND due<=?4 AND agent_until>?4 AND done_at IS NULL
                  AND (provider<>'@main' OR item IN (SELECT item FROM main_failures
                    WHERE EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000))) AND outcome IS NULL
                  AND (agent IS NULL OR (agent=?2 AND session=?3))
@@ -173,7 +174,7 @@ impl Store {
             ),
             "check" if note.is_none() => sql!(
                 "SELECT item FROM provider_work WHERE item=?1 AND agent=?2 AND session=?3
-                 AND state='open' AND outcome IS NULL AND agent_until>?4
+                 AND state='open' AND outcome IS NULL AND agent_until>?4 AND done_at IS NULL
                  AND (provider<>'@main' OR item IN (SELECT item FROM main_failures
                    WHERE EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000)))",
                 item,
@@ -184,7 +185,7 @@ impl Store {
             "progress" | "investigated" | "escalated" if note.is_some() => sql!(
                 "UPDATE provider_work SET activity=?4,note=?5,outcome=NULLIF(?6,'progress')
                  WHERE item=?1 AND agent=?2 AND session=?3 AND state='open'
-                 AND outcome IS NULL AND agent_until>?4
+                 AND outcome IS NULL AND agent_until>?4 AND done_at IS NULL
                  AND (provider<>'@main' OR item IN (SELECT item FROM main_failures
                    WHERE EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000))) RETURNING item",
                 item,
@@ -198,7 +199,7 @@ impl Store {
                 let Some((run,attempt,reference))=request.target() else {return Ok(false)};
                 sql!("UPDATE provider_work SET outcome='investigated',note=?5,activity=?4,recovery_checked=?9,verified_until=?4+600
                     WHERE item=?1 AND provider='@main' AND agent=?2 AND session=?3 AND state='open'
-                    AND outcome IS NULL AND agent_until>?4
+                    AND outcome IS NULL AND agent_until>?4 AND done_at IS NULL
                     AND recovery=?6 AND recovery_attempt=?7 AND recovery_ref=?8 AND validation=?10
                     AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000)
                     AND item IN (SELECT item FROM main_failures WHERE run<>?6) RETURNING item",

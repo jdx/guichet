@@ -310,6 +310,26 @@ expires after 30 minutes at most. A failed lookup or a completed linked
 run brings the original failure back unless its own workflow recovered.
 Publishing an artifact alone cannot confirm a successful merge back.
 
+**Done** takes a failure that needs nothing more off the list. In a terminal, give
+`guichet done` the link that `guichet inbox` prints:
+
+```bash
+guichet done https://github.com/example/widget/actions/runs/123/attempts/2
+guichet done --undo https://github.com/example/widget/actions/runs/123/attempts/2
+```
+
+- It covers only that attempt. The next failed attempt or run of the workflow is listed again.
+  If the link names another attempt than the listed one, the failure stays on the list and the
+  command exits with 1. Without an attempt, the link stands for the one that is listed.
+- It no longer counts in the headline or the icon, and isn't under **Workflows being handled**.
+  Undo works as for [what waits for you](#who-is-waiting): in a brief toast, for 10 minutes under
+  **Settings**, and with `--undo` for as long as the failure could be listed. It stays in
+  [Activity](#repository-activity).
+- `guichet inbox --agent` doesn't offer it. If an agent is investigating it, its next
+  `guichet incident` command fails, so it stops. After Undo, the claim continues until its old deadline.
+- The incident stays open in the history until a success or a newer failure closes it.
+- Nothing changes on GitHub.
+
 Failures disappear seven days after GitHub's update time for the run. This list relies on webhook deliveries
 after guichet discovers the repository. A missed event can leave a failure
 missing or out of date. Check GitHub Actions to confirm the current state.

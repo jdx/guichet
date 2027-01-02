@@ -334,7 +334,7 @@ not the comments there. For the independent check, it shows
 when each update was saved and which repository, type and number it is about. It doesn't open
 the database or GitHub's JSON. All it can change is who works on what, what is done,
 ignored or parked, and the result of the independent check. So it can take items off the list of who
-is waiting: with a claim until that ends, with `guichet done` until someone writes again,
+is waiting: with a claim until that ends, with `guichet done` until someone writes again or the workflow fails again,
 and with `guichet ignore` for good. It can also park any of your listed pull requests.
 
 ### The status page

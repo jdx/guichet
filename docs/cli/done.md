@@ -3,12 +3,12 @@
 
 - **Usage:** `guichet done [--seen <TIME>] [--undo] <LINK>`
 
-Take something off the list of who is waiting for you
+Take something off the list of who is waiting for you, or of failed workflows on main
 
-It comes back when someone writes there again. Agents: only do this when the user says so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
+It comes back when someone writes there again, or when the workflow fails again. Agents: only do this when the user says so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
 
 ## Arguments
-- **`<LINK>`** — A link to it, or `owner/repository#7`
+- **`<LINK>`** — A link to it, `owner/repository#7`, or the link of a failed run as `guichet inbox` prints it
 
 ## Flags
 - **`--seen <TIME>`** — Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`

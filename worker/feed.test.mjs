@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
@@ -291,4 +295,46 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.match(linked.handling.rows[0].meta, /Recovery running/);
   await complete(6, "failure");
   assert.equal((await inbox()).failures.rows[0].attempt, 6);
+
+  // Done covers that attempt, for the page, the CLI and agents alike.
+  const dir = await mkdtemp(join(tmpdir(), "guichet-"));
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(join(dir, "config.toml"), `url = "${url}"\n`);
+  await writeFile(join(dir, "token"), process.env.GUICHET_TEST_TOKEN, { mode: 0o600 });
+  const command = (...args) => new Promise((resolve) => {
+    execFile(join(process.env.CARGO_TARGET_DIR || "target", "debug/guichet"), ["done", ...args], {
+      env: { ...process.env, GUICHET_CONFIG_DIR: dir },
+    }, (error, stdout, stderr) => resolve([error?.code ?? 0, stdout + stderr]));
+  });
+  const offered = async () => (await fetch(url + "/agent-inbox", { headers }).then(r => r.json())).rows.length;
+  const link = "https://github.com/example/widget/actions/runs/987";
+  assert.equal(await offered(), 1);
+  const [stays, why] = await command(`${link}/attempts/5`);
+  assert.equal(stays, 1);
+  assert.match(why, /^Still on the list: <Build>, attempt 6, failed /);
+  const [code, off] = await command((await inbox()).failures.rows[0].url);
+  assert.equal(code, 0, off);
+  assert.match(off, /^Taken off the list: <Build>, attempt 6, failed /);
+  const without = await inbox();
+  assert.equal(without.failures.count, 0);
+  assert.doesNotMatch(without.headline, /failed workflow/);
+  assert.equal(without.done.rows[0].url, `${link}/attempts/6`);
+  assert.equal(await offered(), 0);
+  assert.match((await command(link))[1], /^That failure isn't on the list/);
+  assert.match((await command("--undo", link))[1], /^Not done anymore/);
+  assert.equal((await inbox()).failures.count, 1);
+  assert.equal(await offered(), 1);
+  const tap = (path, fields, from = url) => fetch(url + path, {
+    method: "POST", redirect: "manual", headers: { origin: from }, body: new URLSearchParams(fields),
+  }).then(r => r.status);
+  const shown = (await inbox()).failures.rows[0].url;
+  assert.equal(await tap("/failure-done", { link: shown }, "https://other.example"), 403);
+  assert.equal(await tap("/failure-done", { link }), 400);
+  assert.equal(await tap("/failure-done", { link: shown }), 303);
+  assert.equal((await inbox()).failures.count, 0);
+  assert.equal(await tap("/undo-failure", { link: shown }), 303);
+  assert.equal((await inbox()).failures.count, 1);
+  assert.equal(await tap("/failure-done", { link: shown }), 303);
+  await complete(7, "failure");
+  assert.equal((await inbox()).failures.rows[0].attempt, 7);
 });

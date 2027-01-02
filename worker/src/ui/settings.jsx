@@ -89,7 +89,7 @@ export function SettingsView({ data, busy, onUndoDone, onUnignore, onUnignoreRep
           </div>
           <ul class="settings-list">
             {doneRows.map((item) => (
-              <li key={item.id} class="row settings-row">
+              <li key={item.failure ? item.url : item.id} class="row settings-row">
                 <a class="title" href={item.url}>
                   {item.title}
                 </a>

@@ -1,11 +1,11 @@
 //! What `guichet start`, `stop`, `list`, `done`, `ignore` and `park` ask for.
 
 use guichet_core::{
-    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, ParkRequest, Parked, Start,
+    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, ParkRequest, Parked, RunLink, Start,
     StartRequest, Started, StopRequest, Stopped, Subject,
 };
 use guichet_github::{GitHub, Response};
-use guichet_store::Store;
+use guichet_store::{Failure, Store};
 use jdx_err::{Result, WrapErr, bail};
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -47,6 +47,9 @@ pub async fn done(
     request: &DoneRequest,
     now: Timestamp,
 ) -> Result<Done> {
+    if let Some(run) = RunLink::parse(&request.link) {
+        return failure_done(store, &run, request, now).await;
+    }
     let link = link(&request.link)?;
     // What waits is in the database. Only a new name of a repository may not be there yet.
     let item = match store.find(&link).await? {
@@ -74,6 +77,47 @@ pub async fn done(
         Some((by, since)) => Done::Newer { by, since },
         None => Done::Done { by, since },
     })
+}
+
+/// The same for a failed workflow on main. Everything about it is in the database.
+pub async fn failure_done(
+    store: &Store,
+    link: &RunLink,
+    request: &DoneRequest,
+    now: Timestamp,
+) -> Result<Done> {
+    let is_this = |attempt| link.attempt.is_none_or(|asked| asked == attempt);
+    let failure = store.failure(&link.repo, link.run, now).await?;
+    if request.undo {
+        return Ok(match failure {
+            Some(it) if is_this(it.attempt) && store.undo_failure(&it).await? => Done::Undone,
+            _ => Done::NotDone,
+        });
+    }
+    let listed = |it: Option<Failure>| it.filter(|it| it.done_at.is_none());
+    let Some(failure) = listed(failure) else {
+        return Ok(Done::NotWaiting);
+    };
+    let since = Timestamp::from_second(failure.updated)?;
+    let is_seen = request.seen.is_none_or(|seen| since <= seen);
+    if is_this(failure.attempt) && is_seen && store.failure_done(&failure, now).await? {
+        return Ok(Done::FailureDone {
+            name: failure.name,
+            attempt: failure.attempt,
+            since,
+        });
+    }
+    // A newer attempt can have replaced it meanwhile.
+    Ok(
+        match listed(store.failure(&link.repo, link.run, now).await?) {
+            Some(other) => Done::OtherFailure {
+                name: other.name,
+                attempt: other.attempt,
+                since: Timestamp::from_second(other.updated)?,
+            },
+            None => Done::NotWaiting,
+        },
+    )
 }
 
 /// Do what "Ignore" on the page does, also for what isn't on the page now.

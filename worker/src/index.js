@@ -71,9 +71,12 @@ const INBOX = "GET /inbox";
 
 const ADVISORIES = "GET /advisories";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark", "POST /hide": "park", "POST /unhide": "unpark" };
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /failure-done": "failure-done", "POST /undo-failure": "undo-failure", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark", "POST /hide": "park", "POST /unhide": "unpark" };
 /** The name of a pull request, as "Park" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
+
+/** A failed attempt, as "Done" on the page sends it. */
+const ATTEMPT = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+\/attempts\/\d+$/;
 
 const SCRIPTS = { "GET /app.js": APP, "GET /syntax.js": SYNTAX, "GET /diagram.js": DIAGRAM };
 const SPA_ROUTES = new Set(["GET /", "GET /ship", "GET /agents", "GET /settings"]);
@@ -236,12 +239,12 @@ export default {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
         const form = new URLSearchParams(await request.text());
         const [item, until, repo] = ["item", "until", "repo"].map((name) => Number(form.get(name) || NaN));
-        const pull = form.get("pull");
-        const names = ["POST /park", "POST /unpark", "POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
+        const [pull, link] = [form.get("pull"), form.get("link")];
+        const names = ["POST /failure-done", "POST /undo-failure"].includes(route) ? ATTEMPT.test(link) : ["POST /park", "POST /unpark", "POST /hide", "POST /unhide"].includes(route) ? PULL.test(pull) : Number.isSafeInteger(route.endsWith("-repository") ? repo : item);
         if (!names || (route === "POST /nothing-to-do" && !Number.isSafeInteger(until))) {
           return answer(400, { error: "the request is unreadable" });
         }
-        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, repo, pull }));
+        await tapped(new Host(env), JSON.stringify({ action: TAPS[route], item, until, repo, pull, link }));
         notifyLive(env, ctx, ["inbox"], tabId(request));
         if (request.headers.get("accept")?.includes("application/json")) {
           return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));

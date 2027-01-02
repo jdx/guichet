@@ -5,7 +5,7 @@ use crate::budget::Lookups;
 use crate::deploys::{Asked, Site};
 use crate::pulls::Settings;
 use crate::{approval, catch, copy, deploys, event, look, pulls, topic, work};
-use guichet_core::{IgnoreRequest, Outcome, ParkRequest, Parked, PullAnswer};
+use guichet_core::{DoneRequest, IgnoreRequest, Outcome, ParkRequest, Parked, PullAnswer, RunLink};
 use guichet_github::{GitHub, Response};
 use guichet_store::{Answer, Database, Statement, Store, status};
 use jdx_err::{Result, WrapErr, bail, err};
@@ -316,6 +316,13 @@ enum Tap {
     Undo {
         item: i64,
     },
+    /// `link` is the one of a failed attempt on the page.
+    FailureDone {
+        link: String,
+    },
+    UndoFailure {
+        link: String,
+    },
     Ignore {
         item: i64,
     },
@@ -376,6 +383,8 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
             Tap::Undo { item } => {
                 store.undo(item, clock()).await?;
             }
+            Tap::FailureDone { link } => failure_done(&store, link, false).await?,
+            Tap::UndoFailure { link } => failure_done(&store, link, true).await?,
             Tap::Ignore { item } => store.ignore(item, clock()).await?,
             Tap::Unignore { item } => store.unignore(item, clock()).await?,
             Tap::IgnoreRepository { repo } => store.ignore_repository(repo, true).await?,
@@ -386,6 +395,20 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
         Ok(())
     };
     run.await.map_err(thrown)
+}
+
+/// The page sees from the lists whether that changed anything.
+async fn failure_done(store: &Store, link: String, undo: bool) -> Result<()> {
+    let Some(run) = RunLink::parse(&link) else {
+        bail!("this isn't a link to a workflow run on GitHub");
+    };
+    let ask = DoneRequest {
+        link,
+        seen: None,
+        undo,
+    };
+    work::failure_done(store, &run, &ask, clock()).await?;
+    Ok(())
 }
 
 /// The repository may have a new name since the page was loaded, or the pull request may be a draft

@@ -30,18 +30,18 @@ cmd builds help="Show recent provider builds and links to their logs and artifac
     flag --json help="Output all snapshot fields as JSON"
     flag "-h --help" help="Print help" action=help builtin=#true
 }
-cmd done help="Take something off the list of who is waiting for you" {
+cmd done help="Take something off the list of who is waiting for you, or of failed workflows on main" {
     long_help #"""
-Take something off the list of who is waiting for you
+Take something off the list of who is waiting for you, or of failed workflows on main
 
-It comes back when someone writes there again. Agents: only do this when the user says so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
+It comes back when someone writes there again, or when the workflow fails again. Agents: only do this when the user says so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
 """#
     flag --seen help="Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`" {
         arg <TIME>
     }
     flag --undo help="Put it back on the list"
     flag "-h --help" help="Print help" action=help builtin=#true
-    arg <LINK> help="A link to it, or `owner/repository#7`"
+    arg <LINK> help="A link to it, `owner/repository#7`, or the link of a failed run as `guichet inbox` prints it"
 }
 cmd feed help="List public issues and discussions by last update, including ones you never heard about" {
     flag --triage help="Apply this saved view's rules, including marking matching updates read in guichet"

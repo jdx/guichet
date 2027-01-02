@@ -415,10 +415,10 @@ export function view(row, now, timeZone, settings = {}) {
   const oldest = Math.min(...items.map(({ since }) => seconds(since)));
   const { waiting: deploys = [], others = 0 } = row.deploys ?? {};
   const failures = (row.failures ?? []).map(it => {
-    const { repo, name, run, attempt, updated, item, agent, outcome, note, quiet } = it;
+    const { repo, name, run, attempt, updated, item, agent, outcome, note, quiet, done_at } = it;
     const status = agent && (outcome ?? (it.agent_until > now ? "investigating" : "expired"));
     return {
-      title: name, name: repo, runId: run, attempt, updated, item, quiet: Boolean(quiet),
+      title: name, name: repo, runId: run, attempt, updated, item, quiet: Boolean(quiet), done: done_at != null,
       url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`,
       meta: [repo, "main", ago(updated, now), item && `incident ${item}`,
         agent && `${agent} (${status})`, note,
@@ -427,14 +427,23 @@ export function view(row, now, timeZone, settings = {}) {
       ].filter(Boolean).join(" · "),
     };
   });
+  // A failure that is done stays there for Undo too, like what someone wrote.
+  const failing = failures.filter((it) => !it.done);
+  const doneRows = [
+    ...done.map(({ id, name, url, private: hidden, title, by, since }) => ({ id, title: inboxTitle(name, url, title, hidden), name, url, by, since, meta: `${name} · ${by}, ${ago(seconds(since), now)}` })),
+    ...failures.filter((it) => it.done).map(({ runId, attempt, updated, title, name, url }) => ({
+      failure: true, runId, attempt, title, name, url, since: new Date(updated * 1000).toISOString(),
+      meta: `${name} · failed on main, ${ago(updated, now)}`,
+    })),
+  ];
   const lists = {
     incidents: listView((row.incidents ?? []).slice(0, 100).map(it => ({
       ...it, meta: [it.provider, it.resource, it.kind, ago(it.updated, now),
         it.agent && `${it.agent} (${it.outcome ?? (it.agent_until <= now ? "expired" : "investigating")})`,
         it.note].filter(Boolean).join(" · "),
     })), ROWS.incidents, more),
-    failures: listView(failures.filter(it => !it.quiet), ROWS.failures, more),
-    handling: listView(failures.filter(it => it.quiet), ROWS.failures, more),
+    failures: listView(failing.filter(it => !it.quiet), ROWS.failures, more),
+    handling: listView(failing.filter(it => it.quiet), ROWS.failures, more),
     deployments: {
       ...listView(deploys.map((deployment) => deploymentView(deployment, now)), ROWS.deployments, more),
       incomplete: Boolean(!row.report || !row.last_check || row.app_error ||
@@ -520,11 +529,11 @@ export function view(row, now, timeZone, settings = {}) {
           })),
         }
       : null,
-    done: done.length
+    done: doneRows.length
       ? {
-          text: `${number(done.length)} just taken off the list`,
-          note: "Each is here for 10 minutes. It is back on the list if someone writes there again.",
-          rows: done.map(({ id, name, url, private: hidden, title, by, since }) => ({ id, title: inboxTitle(name, url, title, hidden), name, url, by, since, meta: `${name} · ${by}, ${ago(seconds(since), now)}` })),
+          text: `${number(doneRows.length)} just taken off the list`,
+          note: "Each is here for 10 minutes. It is back on the list if someone writes there again, or if the workflow fails again.",
+          rows: doneRows,
         }
       : null,
     ignored: ignored.length

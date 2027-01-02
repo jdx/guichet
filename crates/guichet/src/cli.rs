@@ -11,8 +11,8 @@ use crate::watch::{self, Again, Reason, Start, Watched};
 use guichet_core::{
     Approval, Claim, Comparison, Done, DoneRequest, EventCount, Events, Gap, IgnoreRequest,
     Ignored, InProgress, Link, ParkRequest, Parked, PullAnswer, PullCopy, ReadAnswer, ReadRequest,
-    StartRequest, Started, Status, StopRequest, Stopped, TopicAnswer, TopicCopy, TopicRequest,
-    Worker, ago,
+    RunLink, StartRequest, Started, Status, StopRequest, Stopped, TopicAnswer, TopicCopy,
+    TopicRequest, Worker, ago, is_hidden,
 };
 use jdx_err::{OptionExt as _, Result, WrapErr, bail, bail_exit};
 use jiff::{SignedDuration, Timestamp};
@@ -100,13 +100,14 @@ struct Incident {
     note: Option<String>,
 }
 
-/// Take something off the list of who is waiting for you
+/// Take something off the list of who is waiting for you, or of failed workflows on main
 ///
-/// It comes back when someone writes there again. Agents: only do this when the user says
-/// so. Exits with 1 if it stays on the list. Nothing on GitHub is changed.
+/// It comes back when someone writes there again, or when the workflow fails again. Agents:
+/// only do this when the user says so. Exits with 1 if it stays on the list. Nothing on GitHub
+/// is changed.
 #[derive(Debug, usage_rs::Args)]
 struct MarkDone {
-    /// A link to it, or `owner/repository#7`
+    /// A link to it, `owner/repository#7`, or the link of a failed run as `guichet inbox` prints it
     link: String,
     /// Only if guichet knows of nothing newer: the `since` of it in `guichet inbox --json`
     #[usage(long, value_name = "TIME")]
@@ -1049,9 +1050,19 @@ fn stop(args: StopWork) -> Result<()> {
     Ok(())
 }
 
+/// A name from GitHub on one line, without what a terminal would act on.
+fn printable(name: &str) -> String {
+    let visible = |c| if is_hidden(c) { '\u{fffd}' } else { c };
+    name.chars().map(visible).collect()
+}
+
 fn done(args: MarkDone) -> Result<()> {
+    let run = RunLink::parse(&args.link);
     let request = DoneRequest {
-        link: link(args.link)?,
+        link: match &run {
+            Some(_) => args.link,
+            None => link(args.link)?,
+        },
         seen: args
             .seen
             .map(|time| {
@@ -1072,7 +1083,37 @@ fn done(args: MarkDone) -> Result<()> {
             println!("Still on the list: {by} wrote {}.", ago(since, now));
             bail_exit!(1);
         }
+        Done::FailureDone {
+            name,
+            attempt,
+            since,
+        } => {
+            let when = ago(since, now);
+            println!(
+                "Taken off the list: {}, attempt {attempt}, failed {when}.",
+                printable(&name)
+            );
+            println!("It is listed again if the workflow fails again.");
+        }
+        Done::OtherFailure {
+            name,
+            attempt,
+            since,
+        } => {
+            let when = ago(since, now);
+            println!(
+                "Still on the list: {}, attempt {attempt}, failed {when}.",
+                printable(&name)
+            );
+            bail_exit!(1);
+        }
+        Done::NotWaiting if run.is_some() => println!(
+            "That failure isn't on the list. It is done already, has cleared, or a newer run has replaced it."
+        ),
         Done::NotWaiting => println!("Nobody waits for you there."),
+        Done::Undone if run.is_some() => {
+            println!("Not done anymore. It is on the list again, unless it is being handled.");
+        }
         Done::Undone => println!("Not done anymore. guichet looks at it again within minutes."),
         Done::NotDone => println!("It wasn't marked as done."),
     }

@@ -915,6 +915,29 @@ test("Actions build identity requires the pinned workflow, repository and branch
   }
 });
 
+test("a failed workflow that is done only stays for Undo", async () => {
+  const { faviconHref } = await import("./src/brand.js");
+  const failure = { run: 123, repo: "example/widget", attempt: 2, name: "<Build>", updated: NOW - 3600, item: 7 };
+  for (const other of [{}, { quiet: 1, agent: "bot", agent_until: NOW + 600 }]) {
+    const source = row({ failures: [{ ...failure, ...other, done_at: NOW }] });
+    const seen = data(source);
+    assert.equal(seen.headline, "Nothing needs you");
+    assert.equal(seen.failures.count, 0);
+    assert.equal(seen.handling.count, 0);
+    assert.equal(faviconHref(seen), "/favicon.svg");
+    assert.equal(seen.done.text, "1 just taken off the list");
+    assert.deepEqual(seen.done.rows, [{
+      failure: true, runId: 123, attempt: 2, title: "<Build>", name: "example/widget",
+      url: "https://github.com/example/widget/actions/runs/123/attempts/2", since: at(NOW - 3600),
+      meta: "example/widget · failed on main, 1 h ago",
+    }]);
+  }
+  const both = data(row({ waiting: waiting([item(1, { done: true })]), failures: [{ ...failure, done_at: NOW }, { ...failure, run: 124, item: 8 }] }));
+  assert.equal(both.headline, "1 failed workflow on main");
+  assert.equal(both.done.text, "2 just taken off the list");
+  assert.deepEqual(both.failures.rows.map((r) => r.runId), [124]);
+});
+
 test("investigations stay available without counting as actionable failures", () => {
   const source = row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW,
     item: 7, agent: "bot", agent_until: NOW + 600, quiet: 1 }] });

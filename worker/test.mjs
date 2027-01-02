@@ -701,7 +701,7 @@ test("nobody gets in without a token or a login", { skip: !url }, async () => {
   for (const base of [url, signedIn]) {
     for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "Bearer" }]) {
       for (const path of ["/status", "/list", "/inbox"]) assert.equal(await get(base, path, headers), 401);
-      for (const path of ["/saved", "/compared", "/run", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/ignore", "/unignore", "/park", "/unpark", "/hide", "/unhide"] : [])]) {
+      for (const path of ["/saved", "/compared", "/run", "/pr", "/report-revision", "/report", "/read", "/start", "/stop", "/done", ...(base === url ? ["/nothing-to-do", "/undo", "/failure-done", "/undo-failure", "/ignore", "/unignore", "/park", "/unpark", "/hide", "/unhide"] : [])]) {
         const answer = await fetch(base + path, { method: "POST", body: "[]", headers });
         assert.equal(answer.status, 401);
       }
