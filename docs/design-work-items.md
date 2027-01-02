@@ -545,7 +545,7 @@ waited before. guichet tries again after 5 minutes. guichet reads the first page
 If a short page has no next page and its count disagrees with the list, guichet asks once more
 while its share of requests and time lasts. If the counts still disagree, the warning gives both
 counts and the status. A second page gets a separate warning. Of the runs it finds, guichet checks
-at most 10 per repository, waiting runs first, and says how many it found if there are more. A failed site lookup gets its own warning even if GitHub lists no gates.
+at most 30 per repository, waiting runs first, and says how many it found if there are more. A failed site lookup gets its own warning even if GitHub lists no gates.
 
 **It can't approve anything.** It never sends anything but `GET` to either, the key for the site can only
 read, and the site's page takes the user's sign-in and passkey.

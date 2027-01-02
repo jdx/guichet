@@ -134,27 +134,26 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
   }
   const missing = [...absent.keys()];
   const pending = scanWarning ? [] : missing.filter((name) => absent.get(name) > checked && absent.get(name) <= now);
-  const publicWarning = scanWarning ?? (missing.length ? missingWarning(missing.length - pending.length, pending.length, checked) : null);
+  // New items are expected between scans, so they leave the total incomplete without a warning.
+  const unexplained = missing.length - pending.length;
+  const publicWarning = scanWarning ?? (unexplained ? missingWarning(unexplained, checked) : null);
   const warning = [publicWarning, privateWarning].filter(Boolean).join(" ") || null;
+  const complete = !warning && !pending.length;
   const total = issues + pulls;
   const found = scan?.rows.length ?? 0;
   const privateCount = privateWarning ? null : found;
   return {
-    owner, checked, attempted, missing, pending, scope: "unarchived-issues-and-public-prs", complete: !warning, warning, total, issues, pulls,
+    owner, checked, attempted, missing, pending, scope: "unarchived-issues-and-public-prs", complete, warning, total, issues, pulls,
     private_issues: { count: privateCount, found, checked: private_checked ?? null, repositories: scan?.checked ?? null, failed: scan?.failed ?? null, warning: privateWarning || null },
-    text: `${total} open${warning ? " found" : ""} · ${issues} issues · ${pulls} public PRs · private issues ${privateCount ?? "unknown"}`,
+    text: `${total} open${complete ? "" : " found"} · ${issues} issues · ${pulls} public PRs · private issues ${privateCount ?? "unknown"}`,
     groups: Object.values(groups).map((group) => ({
       ...group, count: group.rows.length, text: `${group.label} (${group.rows.length})`,
     })),
   };
 }
 
-function missingWarning(count, pending, checked) {
+function missingWarning(count, checked) {
   const time = new Date(checked * 1000).toISOString().slice(0, 19).replace("T", " ");
   const subject = count === 1 ? "1 open item seen elsewhere is" : `${count} open items seen elsewhere are`;
-  const gap = count ? `${subject} missing from the last inventory snapshot (${time} UTC).` : "";
-  if (!pending) return gap;
-  const arrivals = pending === 1 ? "1 item opened" : `${pending} items opened`;
-  const when = gap ? "that snapshot" : `the last inventory snapshot (${time} UTC)`;
-  return `${gap ? gap + " " : ""}${arrivals} after ${when} and ${pending === 1 ? "is" : "are"} awaiting the next scan.`;
+  return `${subject} missing from the last inventory snapshot (${time} UTC).`;
 }

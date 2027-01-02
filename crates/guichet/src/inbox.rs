@@ -41,6 +41,9 @@ struct Inbox {
 #[derive(Deserialize)]
 struct Inventory {
     text: String,
+    /// Opened after the last scan. An older Worker doesn't say.
+    #[serde(default)]
+    pending: Vec<String>,
     groups: Vec<Fold>,
 }
 
@@ -413,6 +416,10 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
     }
     if let Some(open) = &inbox.inventory {
         out.heading(&open.text);
+        if !open.pending.is_empty() {
+            let names = open.pending.join(", ");
+            out.line(2, &format!("Awaiting the next scan · {names}"));
+        }
         for group in &open.groups {
             out.line(2, &group.text);
             if all {
@@ -583,6 +590,10 @@ mod tests {
         });
         let short = text(input.clone(), false).unwrap();
         assert!(short.contains("Unclaimed (1)"));
+        assert!(!short.contains("Awaiting the next scan"));
+        input["inventory"]["pending"] = json!(["example/widget#8", "example/widget#9"]);
+        let short = text(input.clone(), false).unwrap();
+        assert!(short.contains("Awaiting the next scan · example/widget#8, example/widget#9"));
         assert!(!short.contains("A quiet issue"));
         let expanded = text(input, true).unwrap();
         assert!(expanded.contains("A quiet issue"));

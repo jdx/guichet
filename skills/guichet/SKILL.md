@@ -408,7 +408,7 @@ Escalate when human help is needed. A claim never authorizes changes.
 For scheduled reads, check `inventory.complete`, `warning`, `missing` and `checked` (Unix seconds)
 inside `inventory`. A missing inventory (see `inventory_unavailable`) or a warning means you cannot conclude the inbox is clear.
 `inventory.pending` lists public names in `missing` confirmed to have opened after the snapshot.
-Report them as awaiting the next scan. Treat other missing names as unexplained, including
+Report them as awaiting the next scan. They alone make `complete` false without a `warning`. Treat other missing names as unexplained, including
 all missing names when an older Worker omits `pending`. Coverage stays incomplete in both cases.
 GitHub indexing can miss recent items even when `complete` is true and `warning` is null.
 This covers open issues and public pull requests in the user's own unarchived repositories.
