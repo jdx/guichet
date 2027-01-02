@@ -522,12 +522,12 @@ mod tests {
                 .unwrap()
         };
         let off = |attempt| Done::FailureDone {
-            name: "Workflow".into(),
+            name: "Workflow 5".into(),
             attempt,
             since: time(0),
         };
         let other = |attempt| Done::OtherFailure {
-            name: "Workflow".into(),
+            name: "Workflow 5".into(),
             attempt,
             since: time(0),
         };
