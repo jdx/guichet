@@ -981,3 +981,69 @@ test("approval providers own immutable requests and cannot decide native ones", 
   assert.equal((await send({ id: external.id, state: "approved" })).status, 200);
   assert.equal((await send({ id: external.id, state: "cancelled" })).status, 409);
 });
+
+test("dashboard passkey binds a batch and signs only still pending requests", { skip: !signedIn }, async () => {
+  const { credential } = await import("./software-passkey.mjs");
+  const { jwtVerify, importJWK } = await import("jose");
+  const origin = signedIn.replace("127.0.0.1", "localhost");
+  const path = origin + "/ui/approvals";
+  const post = (body, extra) => fetch(path, {
+    method: "POST", body: JSON.stringify(body),
+    headers: { "sec-fetch-site": "same-origin", origin, "content-type": "application/json", ...extra },
+  });
+  const start = async data => {
+    const response = await post({ action: "start", ...data });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const enroll = { decision: "enroll", code: "made-up-dashboard-enrollment-secret" };
+  assert.equal((await post({ action: "start", ...enroll }, { origin: url })).status, 403);
+  assert.equal((await post({ action: "start", decision: "enroll" })).status, 422);
+  const add = await start(enroll);
+  const finish = ({ id, options }, register = false, flags = 5) =>
+    ({ action: "finish", id, credential: credential(origin, options, register, flags) });
+  assert.equal((await post(finish(add, true))).status, 200);
+  assert.equal((await post({ action: "start", ...enroll })).status, 422);
+  const headers = { authorization: "Bearer made-up-gate-key", "x-guichet-provider": "gate" };
+  const api = url + "/integrations/v1/approvals";
+  const send = body => fetch(api, { method: "POST", headers, body: JSON.stringify(body) });
+  const read = id => fetch(api + "?id=" + id, { headers }).then(r => r.json());
+  const items = [];
+  for (const id of ["first", "second", "third"]) {
+    const request = { id, mode: "native", title: "Publish", summary: "Release widget",
+      target: "sha256:" + id, risk: "high", expires: Math.floor(Date.now() / 1000) + 600 };
+    assert.equal((await send(request)).status, 200);
+    items.push({ provider: "gate", request });
+  }
+  const batch = { decision: "approved", items };
+  assert.equal((await post({ action: "start", ...batch, items: [items[0], items[0]] })).status, 422);
+  const invalid = finish(await start(batch), false, 1);
+  assert.equal((await post(invalid)).status, 422);
+  const prompt = await start(batch);
+  assert.equal((await send({ id: "second", state: "superseded" })).status, 200);
+  const confirm = finish(prompt);
+  const outcome = await post(confirm);
+  assert.equal(outcome.status, 200);
+  assert.deepEqual((await outcome.json()).results.map(r => r.state), ["approved", "skipped", "approved"]);
+  assert.equal((await post(confirm)).status, 422);
+  assert.equal((await read("second")).receipt, null);
+  const key = await importJWK(JSON.parse(process.env.GUICHET_TEST_VERIFIER), "ES256");
+  for (const { request } of [items[0], items[2]]) {
+    const { receipt } = await read(request.id);
+    const { payload } = await jwtVerify(receipt, key, { algorithms: ["ES256"], issuer: origin,
+      audience: "gate", subject: request.id, typ: "guichet-approval+jwt" });
+    assert.deepEqual(payload.request, request);
+    assert.equal(payload.decision, "approved");
+  }
+
+  const denied = { ...items[0].request, id: "deny" };
+  assert.equal((await send(denied)).status, 200);
+  const deny = { decision: "denied", items: [{ provider: "gate", request: denied }] };
+  const old = await start(deny);
+  const latest = await start(deny);
+  assert.equal((await post(finish(old))).status, 422);
+  assert.equal((await post({ ...finish(latest), decision: "approved" })).status, 422);
+  assert.equal((await post(finish(latest))).status, 200);
+  const { receipt } = await read(denied.id);
+  assert.equal((await jwtVerify(receipt, key)).payload.decision, "denied");
+});
