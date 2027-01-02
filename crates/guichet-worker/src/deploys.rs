@@ -32,6 +32,9 @@ const MOST_REPOS: usize = 10;
 /// Each of them takes a request or two.
 const MOST_RUNS: usize = 30;
 
+/// The workflow whose job `release-preview` is confirmed on guichet's approvals site.
+const PREVIEW: &str = ".github/workflows/release-preview.yml";
+
 /// The user's own site, where they approve what waits for its GitHub App.
 /// See <https://communique.jdx.dev/guide/release-site.html>.
 #[allow(async_fn_in_trait)] // nothing here moves between threads
@@ -371,7 +374,6 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
     }
 
     fn is_preview(&self, run: &Run, pending: &Pending) -> bool {
-        const PREVIEW: &str = ".github/workflows/release-preview.yml";
         pending.environment.name == "release-preview"
             && run.path.as_deref().is_some_and(|path| {
                 let path = path.split_once('@').map_or(path, |(file, _)| file);
@@ -396,7 +398,17 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             note: Some(note.into()),
         };
         if let Some(url) = self.site.site.previews(self.repo) {
-            let is_taken = run.run_attempt == Some(1)
+            let (path, branch) = (run.path.as_deref())
+                .and_then(|path| path.split_once('@'))
+                .unzip();
+            let is_named = match branch {
+                // Without a branch it has no repository either.
+                None => run.path.as_deref() == Some(PREVIEW),
+                Some(branch) => path.is_some() && branch == "refs/heads/main",
+            };
+            let is_taken = is_named
+                && run.status.as_deref() == Some("waiting")
+                && run.run_attempt == Some(1)
                 && run.head_branch.as_deref() == Some("main")
                 && matches!(run.event.as_deref(), Some("schedule" | "workflow_dispatch"));
             return Some(if is_taken {
@@ -404,7 +416,7 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
             } else {
                 look(
                     "You can't confirm this one, because the approvals site only takes the first \
-                     attempt of a manual or scheduled run on main",
+                     attempt of a manual or scheduled run on main, while the whole run waits",
                 )
             });
         }
@@ -1524,6 +1536,9 @@ pub(crate) mod tests {
             ("run_attempt", json!(2)),
             ("head_branch", json!("dev")),
             ("event", json!("push")),
+            // Another job of it still runs.
+            ("status", json!("in_progress")),
+            ("path", json!(".github/workflows/release-preview.yml@main")),
         ] {
             let (url, note) = one(preview(|run| run[field] = value.clone()), &both());
             assert_eq!(url, run, "{field}");

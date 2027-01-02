@@ -410,7 +410,7 @@ mise run set-setting PREVIEWS
 
 It needs no key, because guichet doesn't ask that site anything. The button leads to its page **Release
 previews**. Choose **Check waiting runs** there. That site only takes the first attempt of a manual or
-scheduled run on `main`, so for any other run the button is **Look** and leads to the run.
+scheduled run on `main`, while the whole run waits. So for any other run the button is **Look** and leads to the run.
 
 It only covers the environment `release-preview` of the workflow `release-preview.yml`. Without `PREVIEWS`,
 guichet says that it is missing, also if `DEPLOYMENTS` is set.
