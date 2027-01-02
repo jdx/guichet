@@ -1,7 +1,20 @@
 // One partition of the last complete owner search. The short action lists
 // remain independent, including work outside this owner.
 export function inventory(snapshot, { replies, work, states, ignored, ignoredRepositories }, now) {
-  const { owner, checked, attempted, failed, rows = {} } = snapshot ?? {};
+  const { owner, checked, attempted, failed, rows: publicRows = {}, private_checked, private_issues } = snapshot ?? {};
+  const scan = private_checked != null && now - private_checked <= 900 ? private_issues : null;
+  const rows = { ...publicRows };
+  for (const [name, updated] of scan?.rows ?? []) {
+    rows[name] = { title: `Private issue · ${name}`, kind: "issue", private: true, updated, linked: [] };
+  }
+  const privateMissing = replies.some((r) => r.private && !r.closed && /\/issues\/\d+$/.test(r.url) &&
+    r.name.toLowerCase().startsWith(owner + "/") && !rows[r.name.toLowerCase()]?.private);
+  const privateWarning = !scan ? "Private issue coverage is unknown. Check the owner's GitHub App installation."
+    : [
+      privateMissing && "A private issue awaiting a reply is missing from the scan.",
+      !scan.all && "Private issue coverage is limited to selected repositories.",
+      scan.failed && `Could not verify private issues in ${scan.failed} ${scan.failed === 1 ? "repository" : "repositories"}. Check Issues read access.`,
+    ].filter(Boolean).join(" ");
   const groups = Object.fromEntries(
     ["Needs you", "Unclaimed", "In progress", "Waiting", "Deferred"].map((label) =>
       [label, { label, rows: [] }]),
@@ -75,14 +88,18 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
   ];
   const missing = [...new Set(known.map((r) => r.name.toLowerCase())
     .filter((name) => owner && name.startsWith(owner + "/") && !rows[name]))];
-  const warning = !checked ? "Open work has not been verified yet."
+  const publicWarning = !checked ? "Open work has not been verified yet."
     : failed ? "GitHub search was incomplete. Showing the previous inventory."
     : now - checked > 900 ? "Open work was last checked over 15 minutes ago."
     : missing.length ? missingWarning(missing.length, checked) : null;
+  const warning = [publicWarning, privateWarning].filter(Boolean).join(" ") || null;
   const total = issues + pulls;
+  const found = scan?.rows.length ?? 0;
+  const privateCount = privateWarning ? null : found;
   return {
-    owner, checked, attempted, missing, scope: "public-unarchived", complete: !warning, warning, total, issues, pulls,
-    text: `${total} open · ${issues} issues · ${pulls} PRs · public, unarchived only`,
+    owner, checked, attempted, missing, scope: "unarchived-issues-and-public-prs", complete: !warning, warning, total, issues, pulls,
+    private_issues: { count: privateCount, found, checked: private_checked ?? null, repositories: scan?.checked ?? null, failed: scan?.failed ?? null, warning: privateWarning || null },
+    text: `${total} open${warning ? " found" : ""} · ${issues} issues · ${pulls} public PRs · private issues ${privateCount ?? "unknown"}`,
     groups: Object.values(groups).map((group) => ({
       ...group, count: group.rows.length, text: `${group.label} (${group.rows.length})`,
     })),
