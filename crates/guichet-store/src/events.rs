@@ -167,6 +167,10 @@ impl Store {
                     "DELETE FROM rings WHERE rung_at < ?1",
                     (now - RUNG).as_millisecond(),
                 ),
+                sql!(
+                    "DELETE FROM closed_pulls WHERE expires_at <= ?1",
+                    now.as_second(),
+                ),
             ])
             .await?;
         Ok(())

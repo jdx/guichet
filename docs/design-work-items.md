@@ -318,6 +318,9 @@ open ones every five minutes, by author. A signed event can add a public pull re
 sooner when it is opened, reopened or marked ready for review. Its author must match
 the user's cached login from the last hour. The first look still waits two minutes
 after the change. Until then, a search can miss it while GitHub indexes it.
+Likewise, a signed `closed` or `converted_to_draft` event, or a confirmed merge from
+Ship, removes the pull request from `pulls` immediately and keeps a short tombstone so
+a lagging search doesn't re-add it before GitHub's index catches up.
 After that, a complete search removes anything it no longer finds. The search shows the Worker only what its login
 can see, so pull requests in private repositories are missing, also those that the app
 [may look at](design-catching.md#private-repositories).

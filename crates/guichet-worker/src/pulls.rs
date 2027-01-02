@@ -111,8 +111,8 @@ pub async fn run(
             break;
         }
         match look(github, store, at, &people, settings, &clock).await {
-            Ok(None) => store.forget_pull(at).await?,
-            Ok(Some(facts)) => {
+            Ok(Looked::Closed(closed_at)) => store.forget_pull(at, closed_at, now).await?,
+            Ok(Looked::Open(facts)) => {
                 store
                     .looked_at_pull(at, &facts, now + again(&facts, now))
                     .await?;
@@ -254,7 +254,12 @@ struct Repository {
     default_branch: String,
 }
 
-/// See how far along a pull request is. `None` if it is closed or a draft.
+enum Looked {
+    Open(Box<Facts>),
+    Closed(Timestamp),
+}
+
+/// See how far along a pull request is, or when it was last updated if closed or a draft.
 async fn look(
     github: &Lookups<impl GitHub>,
     store: &Store,
@@ -262,13 +267,13 @@ async fn look(
     people: &People<'_>,
     settings: &Settings<'_>,
     clock: &impl Fn() -> Timestamp,
-) -> Result<Option<Facts>> {
+) -> Result<Looked> {
     let now = clock();
     let path = format!("repos/{}/pulls/{}", at.repo, at.number);
     let answer = follow(github, &path, None).await?;
     let pull: PullRequest = read(&answer)?;
     if pull.state != "open" || pull.draft {
-        return Ok(None);
+        return Ok(Looked::Closed(pull.updated_at));
     }
     let mut checks = checks(github, &at.repo, &pull.head.sha, settings).await?;
     let copy = match github.has_app() {
@@ -392,7 +397,7 @@ async fn look(
         );
         blockers.push(Blocker::Blocked(why));
     }
-    Ok(Some(Facts {
+    Ok(Looked::Open(Box::new(Facts {
         node_id: pull.node_id,
         base: Some(base.sha),
         repo_id: base.repo.id,
@@ -413,7 +418,7 @@ async fn look(
         reviewers: checks.reviewers,
         checks: blockers,
         talk,
-    }))
+    })))
 }
 
 /// Read all of it, also for everyone who asks for it next. `None` if it isn't public.

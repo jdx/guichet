@@ -67,7 +67,7 @@ async function visit(t, items, size) {
       { file: "<img>", side: "old", line: 1, symbol: "before", why: "Drop old path", test: "Unit" },
       { file: "<img>", side: "new", line: 10, symbol: "missing", why: "Context", test: "None" },
     ] } },
-    pull: { node_id: "PR_" + number, title: "Example " + number, head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
+    pull: { node_id: "PR_" + number, title: "Example " + number, state: world.pullState ?? "open", merged: world.pullMerged ?? false, head: { sha: "abcdef123" }, base: { sha: "base1" }, changed_files: 3, additions: 1, deletions: 1 },
   });
   const answer = async (request, body) => {
     if (request.url === "/ui/incidents") return Response.json(world.history);
@@ -102,8 +102,9 @@ async function visit(t, items, size) {
     }
     if (request.url === "/ship-status") {
       world.statusReads = (world.statusReads ?? 0) + 1;
-      if (world.checks) return world.checks();
-      return Response.json({ head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
+      (world.statusBodies ??= []).push(JSON.parse(body));
+      if (world.checks) return world.checks(JSON.parse(body));
+      return Response.json({ state: world.pullMerged ? "MERGED" : "OPEN", head: "abcdef123", total: 4, failed: 2, running: 0, open: 3, read: at(NOW) });
     }
     if (request.url === "/activity/preview") {
       if (!world.busySeen) {
@@ -139,14 +140,18 @@ async function visit(t, items, size) {
       return new Response(null, { status: 426 });
     }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
-    if (request.url === "/merge/plan") return Response.json({
-      stack: 10, branch: "main", revision: "reviewed", canEnable: true, canMerge: false,
-      members: [{ number: 7, head: "abcdef123" }, { number: 8, head: "b1234567" }],
-      ...world.plan,
-    });
+    if (request.url === "/merge/plan") {
+      world.planReads = (world.planReads ?? 0) + 1;
+      return Response.json({
+        stack: 10, branch: "main", revision: "reviewed", canEnable: true, canMerge: false,
+        members: [{ number: 7, head: "abcdef123" }, { number: 8, head: "b1234567" }],
+        ...world.plan,
+      });
+    }
     if (request.url.startsWith("/merge/")) {
       world.sent.push([request.url, JSON.parse(body)]);
-      return Response.json({ message: "Auto-merge enabled." });
+      if (world.mergeReply) return world.mergeReply(request.url, JSON.parse(body));
+      return Response.json({ message: "Auto-merge enabled.", status: "auto" });
     }
     world.asked++;
     if (world.down) {
@@ -802,6 +807,130 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.match(await run('document.querySelector("#merge").textContent'), /Auto-merge enabled\./);
     assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
     assert.deepEqual(world.sent, [["/merge/auto", { pull: "example/widget#7", id: "PR_7", head: "abcdef123", base: "base1", revision: "reviewed" }]]);
+  });
+
+  test("Ship shows merged state on load, detects merges while open, and refreshes Ship on return", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.ready = [pull(7)];
+    world.plan = { canMerge: true };
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('location.hash = "ship"');
+    await until('!!document.getElementById("pr-example/widget#7")');
+    await run('document.querySelector("#ship .row").click()');
+    await until('!!document.querySelector(".merge-actions button")');
+
+    // A pending async merge triggers fast latest polling until /ship-status reports MERGED.
+    world.mergeReply = () => Response.json({ message: "Merge requested. Checking status…", status: "pending" }, { status: 202 });
+    await run('document.querySelector(".merge-actions button").click()');
+    await run('document.querySelector(".merge-confirm .main").click()');
+    await until('document.querySelector("#merge").textContent.includes("Checking status")');
+
+    let polls = 0;
+    world.checks = () => {
+      polls++;
+      return Response.json({
+        state: polls >= 2 ? "MERGED" : "OPEN",
+        head: "abcdef123", total: 4, failed: 0, running: 0, open: 0, read: at(NOW),
+      });
+    };
+    await until('!!document.querySelector(".pr-state.merged")');
+    assert.match(await run('document.querySelector("#merge").textContent'), /Merged\./);
+    assert.match(await run('document.querySelector("#merge-bottom").textContent'), /Merged\./);
+    assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
+    assert.ok(world.statusBodies.some((b) => b && typeof b === "object" && b.latest === true));
+
+    // Polling stops once merged (wait beyond one full 60s simulated interval = 1000ms).
+    const stopped = world.statusReads;
+    await sleep(1200);
+    assert.equal(world.statusReads, stopped);
+
+    // Opening an already-merged PR shows Merged immediately and skips /merge/plan.
+    world.pullState = "closed";
+    world.pullMerged = true;
+    world.checks = undefined;
+    const plansBefore = world.planReads;
+    await run('window.beforeOpen = true');
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!window.beforeOpen && !!document.querySelector(".pr-state.merged") && document.querySelector("#merge")?.textContent.includes("Merged.")');
+    assert.match(await run('document.querySelector("#merge").textContent'), /Merged\./);
+    assert.equal(world.planReads, plansBefore);
+    assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
+  });
+
+  test("returning to Ship after a merged or already-closed diff refreshes inside the 10s window", async (t) => {
+    const world = await visit(t, [], { script: "window.now = 100000; Date.now = () => window.now" });
+    const { run, until } = world.tab;
+    world.ready = [pull(7)];
+    world.plan = { canMerge: true };
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    await run('window.now += 12000; location.hash = "ship"');
+    await until('!!document.getElementById("pr-example/widget#7")');
+
+    // Open a diff that is already MERGED; returning within 2s (< ON_RETURN) must still refresh Ship.
+    world.pullState = "closed";
+    world.pullMerged = true;
+    await run('window.now += 1000; document.querySelector("#ship .row").click()');
+    await until('!!document.querySelector(".pr-state.merged")');
+    world.ready = [];
+    const loadsBefore = world.loads;
+    await run('window.now += 1000; document.querySelector(".ship-crumb a").click()');
+    await until('location.pathname === "/ship" && !document.getElementById("pr-example/widget#7")');
+    assert.equal(world.loads, loadsBefore + 1);
+  });
+
+  test("Ship hides merge controls on draft conversion and restores a reopened closed diff on return", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    world.plan = { canMerge: true };
+    world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+    let reply = { state: "OPEN", draft: false, head: "abcdef123", total: 4, failed: 0, running: 0, open: 0, read: at(NOW) };
+    world.checks = () => Response.json(reply);
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!!document.querySelector(".merge-actions button")');
+
+    // A pending merge followed by draft -> ready restores working merge controls.
+    world.mergeReply = () => Response.json({ message: "Merge requested. Checking status…", status: "pending" }, { status: 202 });
+    await run('document.querySelector(".merge-actions button").click()');
+    await run('document.querySelector(".merge-confirm .main").click()');
+    await until('document.querySelector("#merge").textContent.includes("Checking status")');
+    assert.equal(world.sent.length, 1);
+
+    // Converting to draft removes merge controls and shows Draft badge.
+    reply = { ...reply, draft: true };
+    await until('!!document.querySelector(".pr-state.draft")');
+    assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
+
+    // Returning to ready-for-review restores working merge controls that can confirm again.
+    world.plan = { canMerge: false, canEnable: true };
+    reply = { ...reply, draft: false };
+    await until('!!document.querySelector(".merge-actions button")');
+    world.mergeReply = () => Response.json({ message: "Auto-merge enabled.", status: "auto" });
+    await run('document.querySelector(".merge-actions button").click()');
+    await run('document.querySelector(".merge-confirm .main").click()');
+    await until('document.querySelector("#merge").textContent.includes("Auto-merge enabled.")');
+    assert.equal(world.sent.length, 2);
+
+    // Closing shows Closed badge and stops periodic polling, but returning refreshes and restores if reopened.
+    reply = { ...reply, state: "CLOSED", draft: false };
+    await until('!!document.querySelector(".pr-state.closed")');
+    const closedReads = world.statusReads;
+    await sleep(1200);
+    assert.equal(world.statusReads, closedReads);
+
+    reply = { ...reply, state: "OPEN", draft: false };
+    await run('dispatchEvent(new Event("focus"))');
+    await until('!!document.querySelector(".merge-actions button")');
+    assert.equal(await run('document.querySelector(".pr-state.closed")'), null);
+
+    // Opening an already-CLOSED diff must not flip back to OPEN from a cached non-latest OPEN read.
+    world.pullState = "closed";
+    world.pullMerged = false;
+    world.checks = () => Response.json({ state: "OPEN", draft: false, head: "abcdef123", total: 4, failed: 0, running: 0, open: 0, read: at(NOW) });
+    await run('window.beforeOpen = true');
+    await run('location.pathname = "/ship/example/widget/7"');
+    await until('!window.beforeOpen && !!document.querySelector(".pr-state.closed") && document.getElementById("checks")?.textContent.includes("4 of 4 checks finished")');
+    assert.equal(await run('document.querySelectorAll(".merge-actions button").length'), 0);
   });
 
   test("returning or opening Ship refreshes an older page before the next minute", async (t) => {

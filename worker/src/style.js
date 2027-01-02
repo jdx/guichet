@@ -257,6 +257,10 @@ summary:hover { color: var(--ink); }
 .pr-card h1 { margin: 0 0 .85rem; font-size: clamp(1.32rem, 2.5vw, 1.7rem); font-weight: 680; line-height: 1.24; letter-spacing: -.025em; }
 .change .links { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .95rem; }
 .pr-stat { font-size: .88rem; font-weight: 600; padding: .24rem .6rem; background: var(--page); border: 1px solid var(--line); border-radius: 99px; font-variant-numeric: tabular-nums; }
+.pr-state { display: inline-flex; align-items: center; gap: .32rem; font-size: .84rem; font-weight: 620; padding: .24rem .65rem; border-radius: 99px; border: 1px solid var(--line); }
+.pr-state.merged { color: var(--good); border-color: color-mix(in srgb, var(--good) 32%, var(--line)); background: color-mix(in srgb, var(--good) 10%, var(--page)); }
+.pr-state.closed { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 32%, var(--line)); background: color-mix(in srgb, var(--bad) 10%, var(--page)); }
+.pr-state.draft { color: var(--soft); border-color: var(--line); background: var(--page); }
 .sha-chip { font-size: .84rem; color: var(--soft); }
 .sha-chip code { font-family: ui-monospace, monospace; font-size: .82rem; color: var(--ink); background: var(--page); padding: .14rem .4rem; border-radius: 5px; border: 1px solid var(--line); }
 .layers-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .6rem .8rem; margin-bottom: .8rem; background: var(--page); border: 1px solid var(--line); border-radius: 10px; font-size: .86rem; }

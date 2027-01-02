@@ -38,9 +38,11 @@ const reply = (status, body) => Response.json(body, { status, headers: { "cache-
 const problem = (status, error) => reply(status, { error });
 const changed = () => problem(409, "The pull request or stack changed. Reload and review it again.");
 
-async function github(token, path, method, body) {
+const REQUEST_TIMEOUT = 15_000;
+
+async function github(token, path, method, body, timeout = REQUEST_TIMEOUT) {
   return fetch("https://api.github.com/" + path, {
-    method, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(15000),
+    method, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(Math.max(1, timeout)),
     headers: {
       "user-agent": "guichet-merge", authorization: "Bearer " + token,
       "content-type": "application/json", "x-github-api-version": "2026-03-10",
@@ -56,7 +58,9 @@ const directStates = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
 // every edge before targeting the top, even when viewing the bottom.
 function scope(repo, request, planning) {
   const selected = repo.pullRequest;
-  if (!selected || selected.state !== "OPEN") return problem(409, "This pull request is no longer open.");
+  if (!selected) return problem(409, "This pull request is no longer open.");
+  if (selected.state === "MERGED") return problem(409, "This pull request is already merged.");
+  if (selected.state !== "OPEN") return problem(409, "This pull request is no longer open.");
   if (selected.id !== request.id || selected.headRefOid !== request.head || selected.baseRefOid !== request.base) return changed();
   const branch = repo.defaultBranchRef?.name;
   const { stack } = selected;
@@ -111,7 +115,13 @@ function scope(repo, request, planning) {
   return { plan, top };
 }
 
-async function merge(send, repo, top) {
+const MERGE_POLL_DELAYS = [1000, 1500, 2000, 2500, 3000];
+// Bound the whole /merge/now request (upstream reads, PUT, and status polls) so
+// we still return 202 pending well before the browser's 50s abort.
+const MERGE_POLL_BUDGET = 25_000;
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+async function merge(send, repo, top, sleep = wait, now = Date.now, deadline = now() + MERGE_POLL_BUDGET) {
   const path = "repos/" + repo + "/pulls/" + top.number + "/merge-async";
   let response = await send(path, "PUT", {
     sha: top.headRefOid, merge_method: "squash", merge_action: "direct_merge", bypass_rules: false,
@@ -121,15 +131,26 @@ async function merge(send, repo, top) {
   let result = await response.json();
   const uuid = result.details?.uuid;
   if (result.status === "pending" && /^[a-f0-9-]{36}$/i.test(uuid)) {
-    await new Promise((done) => setTimeout(done, 1500));
-    response = await send(path + "/" + uuid, "GET");
-    if (response.ok) result = await response.json();
+    for (const delay of MERGE_POLL_DELAYS) {
+      if (now() + delay >= deadline) break;
+      await sleep(delay);
+      const remaining = deadline - now();
+      if (remaining < 1000) break;
+      try {
+        response = await send(path + "/" + uuid, "GET", undefined, Math.min(REQUEST_TIMEOUT, remaining));
+        if (!response.ok) break;
+        result = await response.json();
+      } catch {
+        break;
+      }
+      if (result.status !== "pending") break;
+    }
   }
   switch (result.status) {
-    case "merged": return reply(200, { message: "Merged." });
-    case "enqueued": return reply(200, { message: "In the merge queue." });
-    case "pending": return reply(202, { message: "Merge requested. Reload to check the result." });
-    case "failed": return problem(409, "Merge failed. Check required reviews, checks and branch rules.");
+    case "merged": return { merged: true, response: reply(200, { message: "Merged.", status: "merged" }) };
+    case "enqueued": return { merged: false, response: reply(200, { message: "In the merge queue.", status: "enqueued" }) };
+    case "pending": return { merged: false, response: reply(202, { message: "Merge requested. Checking status…", status: "pending" }) };
+    case "failed": return { merged: false, response: problem(409, "Merge failed. Check required reviews, checks and branch rules.") };
     default: throw new Error();
   }
 }
@@ -150,7 +171,9 @@ async function inspect(response, repo, input, planning) {
 
 // Only these fixed operations are available. Never accept a URL, query,
 // merge method, bypass option or target PR from a confirmation.
-export async function handle(request, ctx, app, call = github) {
+export async function handle(request, ctx, app, call = github, { onMerged, sleep, now } = {}) {
+  const clock = now ?? Date.now;
+  const deadline = clock() + MERGE_POLL_BUDGET;
   const url = new URL(request.url);
   const action = url.pathname;
   if (request.method !== "POST" || !["/merge/plan", "/merge/now", "/merge/auto"].includes(action)) return problem(404, "Unknown action.");
@@ -197,7 +220,12 @@ export async function handle(request, ctx, app, call = github) {
   if (plan.blocked) return problem(409, plan.blocked);
   const send = (...args) => call(token, ...args);
   if ((action === "/merge/now") !== plan.canMerge) return changed();
-  if (action === "/merge/now") return merge(send, repo, top);
+  if (action === "/merge/now") {
+    const outcome = await merge(send, repo, top, sleep, clock, deadline);
+    if (outcome instanceof Response) return outcome;
+    if (outcome.merged && onMerged) await onMerged(repo, plan.members.map((p) => p.number));
+    return outcome.response;
+  }
   if (plan.automatic || !plan.canEnable) return problem(409, "Auto-merge isn't available. Reload to check the status.");
   const options = { pullRequestId: top.id, expectedHeadOid: top.headRefOid, mergeMethod: "SQUASH", includeStack: Boolean(plan.stack) };
   const auto = await send("graphql", "POST", { query: enable, variables: { input: options } });
@@ -205,14 +233,17 @@ export async function handle(request, ctx, app, call = github) {
   const answer = await auto.json();
   const pull = answer.data?.enablePullRequestAutoMerge?.pullRequest;
   if (answer.errors?.length || pull?.id !== top.id) return problem(409, "GitHub didn't confirm auto-merge. Reload to check whether you can merge now.");
-  if (pull.state === "MERGED") return reply(200, { message: "Merged." });
+  if (pull.state === "MERGED") {
+    if (onMerged) await onMerged(repo, plan.members.map((p) => p.number));
+    return reply(200, { message: "Merged.", status: "merged" });
+  }
   if ((pull.covered ?? pull.autoMergeRequest)?.mergeMethod !== "SQUASH") throw new Error();
-  return reply(200, { message: "Auto-merge enabled." });
+  return reply(200, { message: "Auto-merge enabled.", status: "auto" });
 }
 
-export async function shipMerge(request, env, ctx) {
+export async function shipMerge(request, env, ctx, onMerged) {
   try {
-    return await handle(request, ctx, App.from(env, GITHUB));
+    return await handle(request, ctx, App.from(env, GITHUB), github, { onMerged });
   } catch {
     return problem(502, "Couldn't confirm the result with GitHub. Check the app permissions and reload.");
   }

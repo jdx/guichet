@@ -177,10 +177,12 @@ On **Ship**, **Agent report** marks a pull request with a report for the head an
 commits guichet last saw. **Outdated report** means either commit has changed.
 Select a row to open its [agent report](pull-requests.md#change-reports)
 and diff. The check and open thread counts come from the same copy as `guichet pr`
-and show when guichet read it. While the diff is visible, they refresh every minute and
-sooner when webhook events arrive over the live connection.
-If the newest commit changes, Ship stops refreshing and asks you to reload before
-merging. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
+and show when guichet read it. While the diff is visible, they refresh every minute,
+sooner when webhook events arrive over the live connection, and again when you return
+to the tab if the last read is at least ten seconds old. If the pull request merges or
+closes, Ship shows that status, removes the merge controls and stops polling. If the
+newest commit changes while it is open, Ship stops refreshing and asks you to reload
+before merging. The GitHub icon opens the pull request in a new tab. The diff shows 30 files at
 a time, up to GitHub's limit of 3,000. Expand a file to read its patch, or use **Expand all** /
 **Collapse all** in the diff header. GitHub can omit
 patches, for example for binary files. Use **Files on GitHub** to check those changes.
@@ -207,9 +209,12 @@ report. Either action covers the **whole open stack**, even when you start at
 the bottom. The confirmation names each pull request and commit. Check all
 of them. The checks and report below it describe only the selected pull request.
 
-With [events](start.md#events), Ship can pick up a finished check, a resolved
-review thread or a closed pull request after GitHub has had ten seconds to catch up,
-and pushes the update to open tabs as soon as the refresh finishes. Busy runs can take longer.
+With [events](start.md#events), a closed, merged or draft pull request leaves
+**Ship** as soon as the event arrives, without waiting for the next search or look,
+and pushes the update to open tabs right away. Finished checks and resolved review
+threads are picked up after GitHub has had ten seconds to catch up, and pushed to
+open tabs as soon as the refresh finishes. Returning to Ship after merging or closing
+a pull request in a diff also refreshes right away. Busy runs can take longer.
 
 **Only CI is left** has those whose reviews and findings are settled, and that become ready by
 themselves once the checks that are left pass: those that are still running, and required ones
@@ -361,8 +366,10 @@ can offer **Auto-merge** if the repository allows it. If the action or
 revision changes during confirmation, review the new plan before proceeding.
 
 **Merge** requests a squash into the default branch, one commit per PR. It
-never bypasses branch rules. A pending request or a queue entry is distinct
-from a completed merge. Reload to see whether GitHub finished it.
+never bypasses branch rules. When GitHub accepts a merge asynchronously, Ship
+waits several seconds for GitHub to finish, and if it is still pending or queued,
+checks status automatically until it lands. Confirmed merges leave the Ship list
+immediately.
 
 **Auto-merge** requires GitHub auto-merge to be available to the app and
 repository. GitHub waits for its own requirements, which can differ from

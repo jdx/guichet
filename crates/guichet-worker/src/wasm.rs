@@ -448,11 +448,33 @@ pub async fn api(
             "/incident" => json(&store.investigate(&request(&body)?, clock()).await?),
             "/provider-history" => json(&store.incident_history(request(&body)?).await?),
             "/ship-status" => {
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum ShipStatus {
+                    Link(String),
+                    Asked {
+                        pull: String,
+                        #[serde(default)]
+                        latest: bool,
+                    },
+                }
                 let app = needed_app(&host)?;
+                let (link, latest) = match request(&body)? {
+                    ShipStatus::Link(link) => (link, false),
+                    ShipStatus::Asked { pull, latest } => (pull, latest),
+                };
                 let asked = guichet_core::ReadRequest {
-                    link: request(&body)?,
+                    link,
                     fresh: true,
+                    latest,
                     ..Default::default()
+                };
+                let started = clock();
+                let before = match guichet_core::Link::parse(&asked.link) {
+                    Some(link) if !link.discussion => {
+                        store.pull_snapshot(&link.repo, link.number).await?
+                    }
+                    _ => None,
                 };
                 let found = copy::answer(&app, &store, &asked, &settings_in(&env), clock).await?;
                 if matches!(found, guichet_core::ReadAnswer::Busy) {
@@ -461,8 +483,31 @@ pub async fn api(
                 let guichet_core::ReadAnswer::Read { pull, .. } = found else {
                     bail!("checks and reviews aren't available yet");
                 };
+                if pull.state == "MERGED" {
+                    store
+                        .pulls_merged(&pull.repo, &[pull.number], false, clock())
+                        .await?;
+                } else if !pull.is_open() || pull.draft {
+                    if pull.read_at >= started {
+                        store
+                            .pull_closed_confirmed(
+                                &pull.repo,
+                                pull.number,
+                                pull.updated_at,
+                                before,
+                                clock(),
+                            )
+                            .await?;
+                    } else {
+                        store
+                            .pull_closed(None, &pull.repo, pull.number, pull.updated_at, clock())
+                            .await?;
+                    }
+                }
                 let counts = pull.check_counts();
                 json(&serde_json::json!({
+                    "state": pull.state,
+                    "draft": pull.draft,
                     "head": pull.head,
                     "read": pull.read_at,
                     "total": counts.total,
@@ -472,8 +517,13 @@ pub async fn api(
                 }))
             }
             "/ship" => json(
-                &crate::diff::detail(&needed_app(&host)?, &store, &request::<String>(&body)?)
-                    .await?,
+                &crate::diff::detail(
+                    &needed_app(&host)?,
+                    &store,
+                    &request::<String>(&body)?,
+                    clock(),
+                )
+                .await?,
             ),
             "/report-revision" => {
                 json(&crate::diff::revision(&needed_app(&host)?, &request::<String>(&body)?).await?)
@@ -581,6 +631,19 @@ pub async fn api(
 #[wasm_bindgen]
 pub async fn happened(host: Host, name: String, body: String) -> Result<bool, JsError> {
     let run = async { event::take(&store(&host).await?, &name, &body, clock()).await };
+    run.await.map_err(thrown)
+}
+
+/// Ship confirmed that these pull requests merged on GitHub.
+#[wasm_bindgen]
+pub async fn merged(host: Host, repo: String, numbers: String) -> Result<(), JsError> {
+    let run = async {
+        let numbers: Vec<u64> = request(&numbers)?;
+        store(&host)
+            .await?
+            .pulls_merged(&repo, &numbers, true, clock())
+            .await
+    };
     run.await.map_err(thrown)
 }
 

@@ -53,7 +53,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 42] = [
+const MIGRATIONS: [&str; 43] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -96,6 +96,7 @@ const MIGRATIONS: [&str; 42] = [
     include_str!("private_inventory.sql"),
     include_str!("creation_times.sql"),
     include_str!("builds.sql"),
+    include_str!("closed_pulls.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without

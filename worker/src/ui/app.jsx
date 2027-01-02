@@ -188,6 +188,8 @@ function App({ initial }) {
     pendingReturn: false,
     pendingForce: false,
     pendingPush: false,
+    dirtyDashboard: false,
+    dirtyEpoch: 0,
     touched: 0,
     started: 0,
     tapping: 0,
@@ -341,6 +343,7 @@ function App({ initial }) {
     setRefreshing(true);
     s.requested = Date.now();
     const mine = ++s.started;
+    const dirtyAtStart = s.dirtyEpoch;
     let nextDelay = null;
     let failed = false;
     try {
@@ -358,6 +361,7 @@ function App({ initial }) {
       setData(next);
       setStale(false);
       setOutdated(false);
+      if (s.dirtyEpoch === dirtyAtStart) s.dirtyDashboard = false;
       s.updated = Date.now();
       resetAging();
     } catch {
@@ -422,7 +426,7 @@ function App({ initial }) {
     const s = syncRef.current;
     s.dashboardActive = true;
     resetAging();
-    if (!dataRef.current) {
+    if (!dataRef.current || s.dirtyDashboard) {
       runUpdate(true);
     } else if (document.hidden) {
       if (Date.now() - s.updated > 2 * EVERY) setStale(true);
@@ -609,6 +613,7 @@ function App({ initial }) {
       }
     };
     s.taps = s.taps.then(async () => {
+      const dirtyAtStart = s.dirtyEpoch;
       try {
         const next = await sendTap(path, fields);
         await waitUntilUntouched();
@@ -621,6 +626,7 @@ function App({ initial }) {
           setData(next);
           setStale(false);
           setOutdated(false);
+          if (s.dirtyEpoch === dirtyAtStart) s.dirtyDashboard = false;
           s.updated = Date.now();
           if (s.dashboardActive) resetAging();
         }
@@ -992,6 +998,15 @@ function App({ initial }) {
             number={route.number}
             onBack={() => navigate("ship")}
             onOpenPull={openPull}
+            onPullClosed={() => {
+              const s = syncRef.current;
+              s.dirtyEpoch++;
+              s.dirtyDashboard = true;
+              if (s.dashboardActive) {
+                if (s.tapping || s.refreshing) s.pendingForce = true;
+                else runUpdate(true);
+              }
+            }}
           />
         )}
         {toastNode}

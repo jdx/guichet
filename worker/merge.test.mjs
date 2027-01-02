@@ -27,18 +27,32 @@ function desk(stacked = false) {
   };
   const nodes = [1, 2, 3].map((position) => ({ position, pullRequest: member(position) }));
   if (stacked) selected.stack = { number: 29, size: 3, baseRefName: "main", entries: { totalCount: 3, nodes } };
-  const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, installation: 9, outcome: "merged" };
-  const call = async (token, path, method, body) => {
-    assert.ok(token === "write" || (token === "read" && body.query?.startsWith("query")));
+  const state = { repo, nodes, writes: [], logins: 0, writeTokens: 0, installation: 9, outcome: "merged", mergedCalls: [], polls: [], now: 0 };
+  const call = async (token, path, method, body, timeout = 15_000) => {
+    assert.ok(token === "write" || (token === "read" && body?.query?.startsWith("query")));
     if (state.expired === token) return new Response(null, { status: 401 });
-    if (body.query?.startsWith("query")) {
+    if (body?.query?.startsWith("query")) {
+      if (state.readLatency) state.now += state.readLatency;
       const repository = token === "write" ? state.writerRepo ?? repo : repo;
       return Response.json({ data: { repository } });
     }
-    state.writes.push({ path, method, body });
-    if (method === "PUT") return Response.json({ status: state.outcome });
+    state.writes.push(method === "GET" ? { path, method, body, timeout } : { path, method, body });
+    if (method === "GET") {
+      if (state.pollLatency) {
+        if (state.pollLatency > timeout) {
+          state.now += timeout;
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        }
+        state.now += state.pollLatency;
+      }
+      return Response.json(state.polls.shift() ?? { status: state.outcome });
+    }
+    if (method === "PUT") {
+      if (state.putLatency) state.now += state.putLatency;
+      return Response.json(state.putResponse ?? { status: state.outcome });
+    }
     assert.match(body.query, /^mutation Auto/);
-    const pullRequest = { id: body.variables.input.pullRequestId, covered: { mergeMethod: "SQUASH" } };
+    const pullRequest = { id: body.variables.input.pullRequestId, state: state.autoState ?? "OPEN", covered: { mergeMethod: "SQUASH" } };
     return Response.json({ data: { enablePullRequestAutoMerge: { pullRequest } } });
   };
   state.ask = async (action, extra, headers, email = user) => {
@@ -61,7 +75,11 @@ function desk(stacked = false) {
         state.writeTokens++;
         return "write";
       },
-    }, call);
+    }, call, {
+      onMerged: (name, numbers) => state.mergedCalls.push([name, numbers]),
+      sleep: async (ms) => { state.now += ms; },
+      now: () => state.now,
+    });
   };
   state.plan = async () => (await state.ask("plan")).json();
   return state;
@@ -248,7 +266,70 @@ test("pending, queued and failed requests never report a merge", async () => {
     const result = await world.ask("now", await world.plan());
     assert.equal(result.status, { pending: 202, enqueued: 200, failed: 409 }[outcome]);
     assert.notEqual((await result.json()).message, "Merged.");
+    assert.deepEqual(world.mergedCalls, []);
   }
+});
+
+test("pending async merge polls until merged and notifies all merged stack members", async () => {
+  const uuid = "12345678-1234-1234-1234-123456789abc";
+  const world = desk(true);
+  world.putResponse = { status: "pending", details: { uuid } };
+  world.polls = [{ status: "pending" }, { status: "pending" }, { status: "merged" }];
+  const result = await world.ask("now", await world.plan());
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { message: "Merged.", status: "merged" });
+  assert.equal(world.writes.filter((w) => w.method === "GET").length, 3);
+  assert.deepEqual(world.mergedCalls, [["example/widget", [1, 2, 3]]]);
+
+  // Immediate merge via auto-merge also notifies onMerged.
+  const immediate = desk(true);
+  immediate.nodes.at(-1).pullRequest.mergeStateStatus = "BLOCKED";
+  immediate.autoState = "MERGED";
+  const auto = await immediate.ask("auto", await immediate.plan());
+  assert.equal(auto.status, 200);
+  assert.deepEqual(await auto.json(), { message: "Merged.", status: "merged" });
+  assert.deepEqual(immediate.mergedCalls, [["example/widget", [1, 2, 3]]]);
+
+  // Slow GitHub polls cap each GET to the remaining request-wide budget and return 202 pending on time.
+  const slow = desk();
+  slow.putResponse = { status: "pending", details: { uuid } };
+  slow.outcome = "pending";
+  slow.pollLatency = 12_000;
+  const slowPlan = await slow.plan();
+  const slowStart = slow.now;
+  const timed = await slow.ask("now", slowPlan);
+  assert.equal(timed.status, 202);
+  assert.equal((await timed.json()).status, "pending");
+  assert.ok(slow.now - slowStart <= 25_000, `expected elapsed <= 25000ms, got ${slow.now - slowStart}ms`);
+  const slowGets = slow.writes.filter((w) => w.method === "GET");
+  assert.equal(slowGets.length, 2);
+  assert.equal(slowGets[1].timeout, 10_500);
+  assert.deepEqual(slow.mergedCalls, []);
+
+  // Slow upstream reads + PUT count against the same request-wide budget.
+  const slowUpstream = desk();
+  const upstreamPlan = await slowUpstream.plan();
+  slowUpstream.putResponse = { status: "pending", details: { uuid } };
+  slowUpstream.outcome = "pending";
+  slowUpstream.readLatency = 6_000;
+  slowUpstream.putLatency = 6_000;
+  slowUpstream.pollLatency = 10_000;
+  const upstreamStart = slowUpstream.now;
+  const upstreamTimed = await slowUpstream.ask("now", upstreamPlan);
+  assert.equal(upstreamTimed.status, 202);
+  assert.equal((await upstreamTimed.json()).status, "pending");
+  assert.ok(slowUpstream.now - upstreamStart <= 25_000, `expected elapsed <= 25000ms, got ${slowUpstream.now - upstreamStart}ms`);
+  const upstreamGets = slowUpstream.writes.filter((w) => w.method === "GET");
+  assert.equal(upstreamGets.length, 1);
+  assert.equal(upstreamGets[0].timeout, 6_000);
+  assert.deepEqual(slowUpstream.mergedCalls, []);
+
+  // Planning an already-merged PR says so specifically.
+  const done = desk();
+  done.repo.pullRequest.state = "MERGED";
+  const planned = await done.ask("plan");
+  assert.equal(planned.status, 409);
+  assert.match((await planned.json()).error, /already merged/);
 });
 
 test("the same app uses an uncached write token scoped to one repository", async (t) => {
