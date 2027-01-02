@@ -79,6 +79,10 @@ export function Header({ view, onNavigate, data, stale, refreshing, live, onRefr
           <span>Agents</span>
           {agentsCount > 0 && <em class="nav-count">{num(agentsCount)}</em>}
         </a>
+        <a href="/builds" aria-current={view === "builds" ? "page" : undefined} onClick={navClick("builds")}>
+          <IconLayers />
+          <span>Builds</span>
+        </a>
         <a href="/activity" aria-current={view === "activity" ? "page" : undefined} onClick={navClick("activity")}>
           <IconActivity />
           <span>Activity</span>

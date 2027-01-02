@@ -33,6 +33,22 @@ ul { list-style: none; }
 .wrap:has(.sync) { max-width: 74rem; }
 .wrap:has(.activity) { max-width: 70rem; }
 
+/* Build reports */
+.builds .bar { margin: 1.6rem 0 1rem; }
+.builds input { width: 100%; border: 1px solid var(--line); background: var(--raised); color: inherit; padding: .7rem; border-radius: 7px; font: inherit; }
+.builds h2 { margin-top: 1.6rem; }
+.builds p { margin-top: .4rem; }
+.builds [role=alert] { color: var(--bad); }
+.build-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: .9rem 0; border-bottom: 1px solid var(--line); gap: .6rem; }
+.build-name, .build-links { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.build-links, .build-source { font-size: .87rem; }
+.build-source { color: var(--soft); margin-top: .25rem; }
+.build-state { color: var(--act); background: var(--raised); font-size: .8rem; font-weight: 600; border-radius: .4rem; padding: .1rem .45rem; }
+.build-state.succeeded { color: var(--good); }
+.build-state.failed, .build-state.infrastructure_error { color: var(--bad); }
+.build-state.stale { color: var(--doubt); background: var(--doubt-bg); }
+.build-state.cancelled { color: var(--soft); }
+
 /* Header & Navigation */
 .top, nav, nav a, .brand, .bar, .does, .buttons, .ship-end, .row-actions, .summary-chips, .all-clear, .doubt-head { display: flex; align-items: center; }
 .top, .bar { justify-content: space-between; gap: .75rem; }
@@ -41,7 +57,7 @@ ul { list-style: none; }
 .brand:hover { color: var(--ink); text-decoration: none; }
 .brand-mark { width: 1.4rem; height: 1.4rem; flex: none; fill: light-dark(#1b1158, #c3c0ff); }
 .brand-mark rect { fill: light-dark(#ff4c0a, #ff7842); }
-nav { gap: .15rem; margin: 0 auto 0 .85rem; }
+nav { overflow-x: auto; gap: .15rem; margin: 0 auto 0 .85rem; }
 nav a { position: relative; gap: .38rem; color: var(--soft); padding: .85rem .55rem; font-size: .9rem; font-weight: 550; text-decoration: none; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; transition: color .12s ease, background .12s ease; white-space: nowrap; }
 nav a:hover { color: var(--ink); background: var(--raised); }
 nav a[aria-current] { color: var(--ink); border-bottom-color: var(--act); }

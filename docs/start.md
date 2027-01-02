@@ -593,11 +593,12 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/signals", "/owners", "/activity", "/jobs", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
+   paths = ["/signals", "/owners", "/activity", "/jobs", "/integrations/v1/builds", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
    ```
 
    For an existing proxy, add `/report-revision` to let agents read the commits for a
    change report. Add `/report` to let them submit or replace reports in Ship.
+   Include `/integrations/v1/builds` for `guichet builds`.
    Add `/jobs` to read public runner telemetry with `guichet jobs`.
    Include `/owners` for `list --json` and `/activity` for heartbeats and handoff.
    Include `/signals` for the optional local session adapter.

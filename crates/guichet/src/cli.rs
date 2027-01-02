@@ -35,6 +35,7 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Activity(Activity),
+    Builds(Builds),
     Done(MarkDone),
     Feed(ShowFeed),
     Ignore(IgnoreItem),
@@ -141,6 +142,14 @@ struct IgnoreItem {
 /// Export recent public change hints and workflow attempts as JSON
 #[derive(Debug, usage_rs::Args)]
 struct Signals {}
+
+/// Show recent provider builds and links to their logs and artifacts
+#[derive(Debug, usage_rs::Args)]
+struct Builds {
+    /// Output all snapshot fields as JSON
+    #[usage(long)]
+    json: bool,
+}
 
 /// Export recent public workflow job samples and runner statistics as JSON
 #[derive(Debug, usage_rs::Args)]
@@ -490,6 +499,15 @@ pub fn run() -> Result<()> {
                 bail!("incident unavailable to this session or invalid note");
             }
             println!("{}: {}", args.item, args.action);
+            Ok(())
+        }
+        Commands::Builds(args) => {
+            let answer = client()?.get::<serde_json::Value>("integrations/v1/builds")?;
+            if args.json {
+                println!("{}", inbox::json(&answer)?);
+            } else {
+                print!("{}", inbox::builds(answer)?);
+            }
             Ok(())
         }
         Commands::Jobs(_) => {

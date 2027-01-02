@@ -3,7 +3,7 @@
 // no Durable Object duration billing. No private text, titles, repository names
 // or security advisories pass through this object.
 
-const TOPICS = new Set(["inbox", "activity", "sync", "ship"]);
+const TOPICS = new Set(["inbox", "activity", "sync", "ship", "builds"]);
 const MAX_SOCKETS = 64;
 // Cloudflare Access validates the session only on the initial HTTP upgrade.
 // Recycle long-lived sockets periodically so the browser re-authenticates.

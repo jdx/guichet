@@ -32,7 +32,7 @@ import DIAGRAM from "../build/diagram.txt";
 import SYNTAX from "../build/syntax.txt";
 import { faviconSvg } from "./brand.js";
 import { reportPreview } from "./report-preview.js";
-import { approveLink, errorPage, inbox, page, stuckHours } from "./page.js";
+import { approveLink, errorPage, inbox, page, spaResponse, stuckHours } from "./page.js";
 
 initSync({ module: wasm });
 
@@ -113,6 +113,10 @@ export default {
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
+      if (route === "GET /builds" && (await isSignedIn(ctx))) {
+        const data = JSON.parse(await api(new Host(env), "/builds", "", settings(env)));
+        return spaResponse("Builds", { view: "builds", ...data });
+      }
       if (route === "GET /ui/ws" && (await isSignedIn(ctx))) {
         if (!isFromHere(request)) return answer(403, { error: "this came from another site" });
         return connectLive(request, env);
@@ -243,6 +247,7 @@ export default {
             build.id === identity.prefix)) return answer(403, { error: "build is outside this workflow run" });
         const body = JSON.stringify({ provider: provider.name, build });
         const accepted = JSON.parse(await api(new Host(env), "/record-build", body, settings(env)));
+        if (accepted) notifyLive(env, ctx, ["builds"]);
         return accepted ? answer(200, { accepted }) : answer(409, { error: "stale or conflicting build" });
       }
       if ((route === "GET /integrations/v1/builds" && (await hasToken(request, env.TOKEN_SHA256))) ||
