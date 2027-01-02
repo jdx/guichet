@@ -368,7 +368,8 @@ running. While waiting for branch rules, Ship can offer **Auto-merge** if the
 repository allows it.
 
 For a linked stack, both actions wait until the whole stack is ready in Ship.
-All running checks must finish, including optional checks. Parking any member
+Running checks, including optional ones, must finish. The configured approval
+check can remain pending so you can approve the stack. Parking any member
 holds back the stack action until that member is unparked. If the action or
 revision changes during confirmation, review the new plan before proceeding.
 
