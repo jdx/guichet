@@ -17,3 +17,14 @@ export async function signed(request, secret) {
   const isGood = await crypto.subtle.verify("HMAC", key, Uint8Array.fromHex(signature), body);
   return isGood ? { name, body: new TextDecoder().decode(body) } : undefined;
 }
+
+/** A run can hold a list for 45 seconds, and the repeats are 11 seconds apart. */
+const REPEATS = 5;
+
+/** The message that repeats these deliveries, or nothing if they were repeated enough. Without a
+ * limit, two of them could keep each other going over a list that always fails. A scheduled run
+ * takes what is left. */
+export function repeated(messages) {
+  const repeats = Math.min(...messages.map(({ body }) => body?.repeats ?? 0));
+  return repeats < REPEATS ? { repeats: repeats + 1 } : undefined;
+}

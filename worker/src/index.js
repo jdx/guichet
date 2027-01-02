@@ -24,7 +24,7 @@ import { ceremony, ownerFor } from "./decisions.js";
 import { providerApproval, publicRow } from "./approvals.js";
 import { buildReport } from "./builds.js";
 import { incident, providers } from "./providers.js";
-import { signed } from "./events.js";
+import { repeated, signed } from "./events.js";
 import { Host } from "./host.js";
 import { LiveHub, connectLive, notifyLive, tabId } from "./live-hub.js";
 import { shipMerge } from "./merge.js";
@@ -106,9 +106,11 @@ export default {
     }
   },
 
-  async queue(_batch, env, ctx) {
+  async queue({ messages }, env, ctx) {
     try {
-      await refresh(new Host(env));
+      // Another run can be reading the same list, from before the change.
+      const again = (await refresh(new Host(env))) && repeated(messages);
+      if (again) await env.FEED_REFRESH?.send(again, { delaySeconds: 11 });
     } finally {
       notifyLive(env, ctx, ["inbox", "activity", "sync", "ship"]);
     }

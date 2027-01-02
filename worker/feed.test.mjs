@@ -7,12 +7,23 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { test } from "node:test";
 import { GitHub } from "./github.mjs";
+import { repeated } from "./src/events.js";
 
 const url = process.env.GUICHET_TEST_FEED_URL;
+
+test("a delivery is repeated at most five times, and a new one in its batch starts over", () => {
+  let body = "refresh";
+  const counts = [];
+  while ((body = repeated([{ body }]))) counts.push(body.repeats);
+  assert.deepEqual(counts, [1, 2, 3, 4, 5]);
+  assert.deepEqual(repeated([{ body: { repeats: 5 } }, { body: "refresh" }]), { repeats: 1 });
+});
 
 test("a feed without a personal token uses the app and serves subsequent reads from D1", { skip: !url }, async (t) => {
   const github = new GitHub(0);
   let title = "Example";
+  // While set, GitHub has read the issues but its answer doesn't arrive.
+  let held;
   github.app = async ({ path, authorization }, request) => {
     if (path === "/app/installations") return [200, [{ id: 5 }]];
     if (path === "/app/installations/5/access_tokens") {
@@ -41,7 +52,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
     }
     assert.equal(path, "/graphql");
     assert.equal(authorization, "Bearer feed-app");
-    const { query } = await new Response(request).json();
+    const { query, variables } = await new Response(request).json();
     const issue = query.includes("page:issues(");
     assert.match(query, /author\{login __typename\}/);
     assert.equal(query.includes("assignees("), issue);
@@ -49,6 +60,12 @@ test("a feed without a personal token uses the app and serves subsequent reads f
       labels: { totalCount: 1, nodes: [{ name: issue ? "Good First Issue" : "tips" }] },
       assignees: issue ? { totalCount: 1, nodes: [{ name: "Sam" }] } : undefined,
       number: issue ? 1 : 2, title, comments: { totalCount: 0 }, closed: !issue, updatedAt: "2026-01-01T00:00:00Z" }];
+    if (held && issue && variables.name === "widget") {
+      const { reading, released } = held;
+      held = undefined;
+      reading();
+      await released;
+    }
     const page = { totalCount: 1, nodes, pageInfo: { hasNextPage: false } };
     return [200, { data: { repository: { enabled: true, isPrivate: false, nameWithOwner: "example/widget", page } } },
       { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4031", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) }];
@@ -88,6 +105,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal((await (await feedFor("example/widget")).json()).checked, null);
   // No more scheduled runs. A queue delivery handles both the first read and a later event.
   const until = async (condition) => {
+    let last;
     for (let attempt = 0; attempt < 100; attempt++) {
       await pause(250);
       // Poll the aggregate so the test never sends a second immediate
@@ -95,18 +113,25 @@ test("a feed without a personal token uses the app and serves subsequent reads f
       const response = await feedFor();
       const feed = await response.json();
       if (response.ok && condition(feed)) return;
+      last = { status: response.status, feed };
     }
-    assert.fail("the queue did not refresh the feed");
+    const { panels } = await (await fetch(`${url}/ui/sync`)).json();
+    const queue = panels.find((p) => p.id === "queue").facts;
+    const requests = github.requests.slice(-5).map((r) => r.path);
+    assert.fail("the queue did not refresh the feed: " + JSON.stringify({ last, progress: (await status()).feeds, queue, requests }));
   };
   await until((feed) => feed.entries.length === 2);
   assert.equal(github.requests.length, 15);
   title = "Edited";
-  const body = JSON.stringify({ repository: { id: 1000, full_name: "example/widget", private: false }, issue: { number: 1 } });
-  const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
-  const event = await fetch(`${url}/events`, {
-    method: "POST", body, headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${signature}` },
-  });
-  assert.equal(event.status, 204);
+  const edited = async () => {
+    const body = JSON.stringify({ repository: { id: 1000, full_name: "example/widget", private: false }, issue: { number: 1 } });
+    const signature = createHmac("sha256", "made-up-webhook-secret").update(body).digest("hex");
+    const event = await fetch(`${url}/events`, {
+      method: "POST", body, headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${signature}` },
+    });
+    assert.equal(event.status, 204);
+  };
+  await edited();
   await until((feed) => feed.entries.some((entry) => entry.title === "Edited"));
   github.down = true;
   const { feeds: progress, events } = await status();
@@ -337,4 +362,33 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal(await tap("/failure-done", { link: shown }), 303);
   await complete(7, "failure");
   assert.equal((await inbox()).failures.rows[0].attempt, 7);
+
+  // A scheduled run reads the issues just before the next edit, and is still
+  // waiting for the answer when that edit's delivery comes. Another delivery
+  // has to follow, without another scheduled run.
+  title = "Before";
+  await edited();
+  const release = Promise.withResolvers();
+  const reading = Promise.withResolvers();
+  held = { reading: reading.resolve, released: release.promise };
+  const slow = fetch(`${url}/__scheduled`);
+  await Promise.race([reading.promise, slow.then(() => assert.fail("the scheduled run didn't read the issues"))]);
+  title = "After";
+  // The page shows whole seconds, so send it at the start of one.
+  await pause(1005 - (Date.now() % 1000));
+  const due = Math.floor(Date.now() / 1000) * 1000 + 11_000;
+  await edited();
+  const batch = async () => {
+    const { panels } = await (await fetch(`${url}/ui/sync`)).json();
+    const shown = panels.find((p) => p.id === "queue").facts.find(([k]) => k === "Last queue batch")[1];
+    return Date.parse(shown.replace(" UTC", "Z").replace(" ", "T"));
+  };
+  for (let attempt = 0; (await batch()) < due; attempt++) {
+    assert.ok(attempt < 100, "the delivery didn't come");
+    await pause(250);
+  }
+  release.resolve();
+  const ended = await slow;
+  assert.equal(ended.status, 200, await ended.text());
+  await until((feed) => feed.entries.some((entry) => entry.title === "After"));
 });

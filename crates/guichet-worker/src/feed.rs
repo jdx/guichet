@@ -371,15 +371,18 @@ async fn repair(
 }
 
 pub async fn sync(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
-    drain(github, store, now, false).await
+    drain(github, store, now, false).await.map(drop)
 }
 
+/// Whether a queue delivery left something that was due, such as a list that
+/// another run is reading. That run can have read GitHub before the change, so
+/// the delivery has to be repeated.
 pub async fn drain(
     github: &impl GitHub,
     store: &Store,
     now: Timestamp,
     urgent: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let mut result = Ok(());
     if !urgent && store.needs_catalog(now).await? {
         match github.repositories().await {
@@ -405,16 +408,19 @@ pub async fn drain(
             budget.spare = false;
         }
         if budget.exhausted {
-            return result;
+            return result.map(|()| false);
         }
     }
-    if !urgent
-        && result.is_ok()
+    if urgent {
+        result?;
+        return store.has_due_wake(now).await;
+    }
+    if result.is_ok()
         && (count == 0 || budget.spare)
         && let Some(job) = store.missing_pull(now).await?
     {
         repair(github, store, job, &mut budget).await?;
-        return result;
+        return Ok(false);
     }
     if budget.spare {
         for scan in store.spare_feed(now).await? {
@@ -427,7 +433,7 @@ pub async fn drain(
             }
         }
     }
-    result
+    result.map(|()| false)
 }
 
 #[cfg(test)]
@@ -500,6 +506,16 @@ mod tests {
                 &[],
                 json!({"data":{"repository":repository}}).to_string(),
             ))
+        }
+    }
+
+    struct Down;
+    impl GitHub for Down {
+        async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+            panic!("only GraphQL")
+        }
+        async fn query(&self, _: &str) -> Result<Response> {
+            bail!("request timed out")
         }
     }
 
@@ -613,6 +629,120 @@ mod tests {
         .unwrap();
         ready(drain(&app, &store, now + minute, true)).unwrap();
         assert_eq!(app.calls.get(), 2);
+    }
+
+    #[test]
+    fn a_delivery_during_a_scan_is_repeated_until_the_list_is_free() {
+        struct Busy<'a> {
+            store: &'a Store,
+            at: Timestamp,
+        }
+        impl GitHub for Busy<'_> {
+            async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+                panic!("only GraphQL")
+            }
+            // The edit and its delivery come while GitHub's answer is on its way.
+            async fn query(&self, body: &str) -> Result<Response> {
+                let app = Metered {
+                    calls: Cell::new(0),
+                    remaining: &[],
+                };
+                if body.contains("page:issues(") {
+                    let event = r#"{"repository":{"id":1,"full_name":"example/widget","private":false},"issue":{"number":1}}"#;
+                    let second = jiff::SignedDuration::from_secs(1);
+                    assert!(
+                        crate::event::take(self.store, "issues", event, self.at + second).await?
+                    );
+                    assert!(drain(&app, self.store, self.at + second * 12, true).await?);
+                    assert_eq!(app.calls.get(), 0);
+                }
+                app.query(body).await
+            }
+        }
+        // The same holds while a list that failed before is retried.
+        for failed in [false, true] {
+            let store = Store::in_memory().unwrap();
+            let now = Timestamp::from_second(1_800_000_000).unwrap();
+            ready(store.catalog(&[(REPO.into(), 1)], now)).unwrap();
+            let mut at = now + jiff::SignedDuration::from_mins(1);
+            if failed {
+                assert!(ready(sync(&Down, &store, at)).is_err());
+                assert_eq!(ready(store.feed_status(at, true)).unwrap().failed, 1);
+                at += jiff::SignedDuration::from_mins(1);
+            }
+            ready(sync(&Busy { store: &store, at }, &store, at)).unwrap();
+            let pending = |now| ready(store.feed_status(now, true)).unwrap().pending;
+            let later = at + jiff::SignedDuration::from_secs(23);
+            assert_eq!(pending(later), 1);
+            let app = Metered {
+                calls: Cell::new(0),
+                remaining: &[],
+            };
+            // Only the edited list is read again, and then nothing is left.
+            assert!(!ready(drain(&app, &store, later, true)).unwrap());
+            assert_eq!(app.calls.get(), 1);
+            assert_eq!(pending(later), 0);
+        }
+    }
+
+    #[test]
+    fn repeats_end_when_the_list_cannot_be_read() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let second = jiff::SignedDuration::from_secs(1);
+        ready(store.catalog(&[(REPO.into(), 1)], now)).unwrap();
+        let event = r#"{"repository":{"id":1,"full_name":"example/widget","private":false},"issue":{"number":1}}"#;
+        ready(crate::event::take(&store, "issues", event, now)).unwrap();
+        let app = App {
+            count: Cell::new(1),
+            private: Cell::new(true),
+            discussions_off: Cell::new(false),
+            timeout: Cell::new(false),
+            listing_down: Cell::new(false),
+            calls: Cell::new(0),
+        };
+        // Another run found it private. A delivery can't tell that from a retry.
+        ready(sync(&app, &store, now + second * 11)).unwrap();
+        let calls = app.calls.get();
+        let deliver = |after| ready(drain(&app, &store, now + second * after, true)).unwrap();
+        assert!(deliver(12));
+        assert!(deliver(50));
+        assert_eq!(app.calls.get(), calls);
+        // It tries once itself, and then leaves the rest to the scheduled runs.
+        assert!(!deliver(61));
+        assert!(app.calls.get() > calls);
+    }
+
+    #[test]
+    fn failed_lists_that_one_delivery_cannot_take_are_repeated() {
+        let store = Store::in_memory().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let second = jiff::SignedDuration::from_secs(1);
+        let repos = ["a", "b", "c"].map(|name| format!("example/{name}"));
+        let list = [1, 2, 3].map(|id| (repos[id as usize - 1].clone(), id));
+        ready(store.catalog(&list, now)).unwrap();
+        for (repo, id) in &list {
+            let event = json!({"repository":{"id":id,"full_name":repo,"private":false},"issue":{"number":1}});
+            ready(crate::event::take(
+                &store,
+                "issues",
+                &event.to_string(),
+                now,
+            ))
+            .unwrap();
+        }
+        // Six lists, and a run takes four.
+        for after in [11, 12] {
+            assert!(ready(drain(&Down, &store, now + second * after, true)).is_err());
+        }
+        let app = Metered {
+            calls: Cell::new(0),
+            remaining: &[],
+        };
+        assert!(ready(drain(&app, &store, now + second * 80, true)).unwrap());
+        assert_eq!(app.calls.get(), 4);
+        assert!(!ready(drain(&app, &store, now + second * 81, true)).unwrap());
+        assert_eq!(app.calls.get(), 6);
     }
 
     #[test]
