@@ -1,4 +1,5 @@
 //! Which jobs of GitHub Actions run, and which wait for a runner.
+use crate::queue_charts::Chart;
 use crate::{Statement, Store, database::sql, parse};
 use jdx_err::Result;
 use jiff::{SignedDuration, Timestamp};
@@ -102,6 +103,8 @@ pub struct QueueCheck {
 pub struct Queues {
     /// One for each kind of runner. Those where the most jobs wait come first.
     pub runners: Vec<Runner>,
+    /// Those that had jobs in the last week and have none now.
+    pub idle: Vec<Runner>,
     /// What waits for another job or run to end, the oldest first.
     pub held: Vec<Waits>,
     /// Where the last check couldn't read everything, and why.
@@ -121,6 +124,7 @@ pub struct Runner {
     /// The oldest first.
     pub waiting: Vec<Waits>,
     pub running: Vec<Waits>,
+    pub chart: Option<Chart>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -465,6 +469,7 @@ impl Store {
             Some(row) => serde_json::from_str(&parse::<Usual>(row)?.waits)?,
             None => BTreeMap::new(),
         };
+        let mut charts = self.queue_charts(now).await?;
         let mut found = Queues {
             truncated: results[0].len() > MOST_JOBS,
             events: !results[3].is_empty(),
@@ -494,6 +499,7 @@ impl Store {
             }
             let at = runners.entry(name.clone()).or_insert_with(|| Runner {
                 usual: usual.get(&name).copied(),
+                chart: charts.remove(&name),
                 runner: name,
                 waiting: Vec::new(),
                 running: Vec::new(),
@@ -531,6 +537,14 @@ impl Store {
         }
         found.held.sort_by_key(|waits| waits.since);
         found.runners = runners.into_values().collect();
+        let idle = charts.into_iter().map(|(name, chart)| Runner {
+            usual: usual.get(&name).copied(),
+            runner: name,
+            waiting: Vec::new(),
+            running: Vec::new(),
+            chart: Some(chart),
+        });
+        found.idle = idle.collect();
         for runner in &mut found.runners {
             runner.running.sort_by_key(|waits| waits.since);
         }

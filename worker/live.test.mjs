@@ -392,6 +392,39 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.doesNotMatch(await text(), /bench/);
   });
 
+  test("Builds charts how a queue grew and how long jobs waited", async t => {
+    const world = await visit(t, [], { ws: true, script: "" });
+    const { run, until } = world.tab;
+    await until('document.getElementById("state")?.dataset.live === "true"');
+    const since = Math.floor(Date.now() / 1000) - 60;
+    const waiting = Array.from({ length: 48 }, (_, i) => (i < 10 ? null : i === 20 ? 6.5 : 1));
+    const chart = { from: since - 86400, step: 1800, waiting, running: waiting.map(n => n && 2),
+      days: [null, null, null, null, null, { jobs: 30, median: 9, slow: 4800 }, { jobs: 3, median: 40, slow: 60 }] };
+    const job = { repo: "example/widget", workflow: "perf", job: "count", branch: "main", since, url: "https://github.com/example/widget/actions/runs/1/job/1" };
+    world.builds = [];
+    world.queues = { configured: true, events: true, behind: 0, truncated: false, problems: [], held: [],
+      runners: [{ runner: "large", usual: 9, waiting: [job, { ...job, url: job.url + "2" }], running: [], chart }],
+      idle: [{ runner: "small", usual: null, waiting: [], running: [], chart }] };
+    await run(`document.querySelector('nav a[href="/builds"]').click()`);
+    await until('!!document.querySelector(".queue-chart svg")');
+    const caption = () => run('document.querySelector(".queue-chart-text").textContent');
+    assert.match(await run('document.querySelector(".queue-chart svg").getAttribute("aria-label")'), /^Jobs for large .*Most waiting: 6.5, /);
+    assert.match(await caption(), /up to 6.5/);
+    // What isn't known isn't drawn as zero.
+    assert.match(await run('document.querySelector(".queue-chart .waiting").getAttribute("d")'), /^M10 /);
+    const press = key => run(`document.querySelector(".queue-chart svg").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true }))`);
+    await press("ArrowLeft");
+    await until('document.querySelector(".queue-chart-text").textContent.includes("now: 2 waiting, 0 running")');
+    await run('{ const svg = document.querySelector(".queue-chart svg"), { left, width } = svg.getBoundingClientRect(); svg.dispatchEvent(new PointerEvent("pointermove", { clientX: left + width * 20 / 48, bubbles: true })); }');
+    await until('document.querySelector(".queue-chart-text").textContent.includes("6.5 waiting, 2 running")');
+    assert.match(await run('document.querySelector(".queue-days").textContent'), /Median–––––9s40sSlowest 5%–––––1h 20m1mJobs–––––303/);
+    assert.match(await run('document.querySelector(".queues").textContent'), /1 idle runner type/);
+    // A part of the jobs must not stand next to a chart of all.
+    await run('{ const input = document.querySelector(".builds input"); input.value = "widget"; input.dispatchEvent(new Event("input", { bubbles: true })); }');
+    await until('!document.querySelector(".queue-chart")');
+    assert.equal(await run('!!document.querySelector(".queue-job")'), true);
+  });
+
   test("sync refresh shows progress, tolerates failures and can pause", async (t) => {
     const world = await visit(t, []);
     world.indexed = 1;

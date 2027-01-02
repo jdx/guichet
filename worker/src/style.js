@@ -53,6 +53,25 @@ ul { list-style: none; }
 .queue-job { display: flex; flex-wrap: wrap; gap: .1rem .65rem; padding: .25rem 0; font-size: .93rem; }
 .queue-soft, .queue-time { color: var(--soft); }
 .queue-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.queue-note { color: var(--soft); font-size: .87rem; }
+.queue-chart { position: relative; margin-top: .6rem; max-width: 44rem; }
+.queue-chart svg { display: block; width: 100%; height: 3.5rem; border-bottom: 1px solid var(--line); touch-action: pan-y; }
+.queue-chart path, .queue-chart line { fill: none; vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+.queue-chart .waiting { stroke: var(--act); }
+.queue-chart .waiting-area { fill: var(--act); fill-opacity: .22; stroke: none; }
+.queue-chart .running { stroke: var(--soft); stroke-dasharray: 4 3; }
+.queue-chart .cursor { stroke: var(--ink); stroke-width: 1; }
+.queue-chart-text { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .1rem .8rem; color: var(--soft); font-size: .8rem; font-variant-numeric: tabular-nums; padding-top: .25rem; }
+.queue-key { display: inline-block; width: 1rem; margin-right: .3rem; vertical-align: middle; border-top: 2px solid var(--act); }
+.queue-key.running { border-top: 2px dashed var(--soft); }
+.queue-days { overflow-x: auto; max-width: 44rem; }
+.queue-days table { width: 100%; border-collapse: collapse; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.queue-days th, .queue-days td { padding: .15rem .3rem; text-align: center; font-weight: 400; white-space: nowrap; }
+.queue-days th { color: var(--soft); }
+.queue-days th[scope=row] { text-align: left; padding-left: 0; }
+.queue-days svg { display: block; width: 100%; height: 3rem; }
+.queue-days .slow { fill: var(--act); fill-opacity: .25; }
+.queue-days .median { fill: var(--act); }
 .queue-doubt { color: var(--doubt); background: var(--doubt-bg); border-radius: 7px; padding: .3rem .8rem .7rem; margin-top: .6rem; }
 .builds [role=alert] { color: var(--bad); }
 .build-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: .9rem 0; border-bottom: 1px solid var(--line); gap: .6rem; }

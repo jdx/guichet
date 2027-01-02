@@ -1,0 +1,344 @@
+//! How the CI queues changed: the last day in half hours, and the waits of the last seven days.
+use crate::queues::{JobDetails, JobState, runner};
+use crate::{Store, database::sql, parse};
+use jdx_err::Result;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// In seconds.
+const STEP: i64 = 1800;
+const STEPS: usize = 48;
+const DAY: i64 = 86400;
+const DAYS: usize = 7;
+/// Charts that end longer ago aren't shown.
+const LATEST: i64 = 3 * STEP;
+const MOST_SAMPLES: usize = 20_000;
+
+/// For one kind of runner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chart {
+    /// When the first half hour begins, in seconds.
+    pub from: i64,
+    pub step: i64,
+    /// How many jobs waited, on average in each half hour. `None` before guichet knew of jobs.
+    pub waiting: Vec<Option<f64>>,
+    pub running: Vec<Option<f64>>,
+    /// The last one is the last 24 hours. `None` if no job got a runner.
+    pub days: Vec<Option<DayOfWaits>>,
+}
+
+/// How long the jobs that ended in 24 hours had waited, in seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DayOfWaits {
+    pub jobs: i64,
+    pub median: i64,
+    /// One job in 20 waited at least about as long.
+    pub slow: i64,
+}
+
+/// A job waits until it starts or ends, and then runs until it ends.
+struct Job {
+    created: i64,
+    started: Option<i64>,
+    ended: i64,
+}
+
+/// For how much of each step something lasted, on average.
+fn averages(spans: impl Iterator<Item = (i64, i64)>, from: i64, since: i64) -> Vec<Option<f64>> {
+    let mut seconds = [0; STEPS];
+    for (begin, end) in spans {
+        for (i, total) in seconds.iter_mut().enumerate() {
+            let at = from + STEP * i as i64;
+            *total += (end.min(at + STEP) - begin.max(at)).max(0);
+        }
+    }
+    let average = |(i, total): (usize, i64)| {
+        let is_known = from + STEP * i as i64 >= since;
+        is_known.then(|| (total as f64 * 10.0 / STEP as f64).round() / 10.0)
+    };
+    seconds.into_iter().enumerate().map(average).collect()
+}
+
+/// From how many jobs waited how long.
+fn day(mut waits: Vec<(i64, i64)>) -> Option<DayOfWaits> {
+    waits.sort_unstable();
+    let jobs: i64 = waits.iter().map(|(_, jobs)| jobs).sum();
+    let nth = |n: i64| {
+        let mut passed = 0;
+        let mut waits = waits.iter();
+        waits.find_map(|(wait, jobs)| {
+            passed += jobs;
+            (passed > n).then_some(*wait)
+        })
+    };
+    Some(DayOfWaits {
+        jobs,
+        median: nth((jobs - 1) / 2)?,
+        slow: nth((95 * jobs - 1) / 100)?,
+    })
+}
+
+fn labels(profile: &str) -> Vec<String> {
+    serde_json::from_str(profile).unwrap_or_default()
+}
+
+impl Store {
+    /// Work out the charts again if another half hour is over.
+    pub async fn refresh_queue_charts(&self, now: Timestamp) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Ended {
+            profile: String,
+            created: i64,
+            start: Option<i64>,
+            finished: i64,
+            assigned: i64,
+        }
+        #[derive(Deserialize)]
+        struct Live {
+            details: String,
+            state: u8,
+            created: i64,
+            started: Option<i64>,
+        }
+        #[derive(Deserialize)]
+        struct Waited {
+            age: usize,
+            profile: String,
+            wait: i64,
+            jobs: i64,
+        }
+        #[derive(Deserialize)]
+        struct First {
+            finished: Option<i64>,
+        }
+        let now = now.as_second();
+        let end = now - now.rem_euclid(STEP);
+        let from = end - STEP * STEPS as i64;
+        let made = sql!("SELECT 1 FROM queue_charts WHERE made>=?1", end);
+        if !self.db.batch(&[made]).await?[0].is_empty() {
+            return Ok(());
+        }
+        let results = self
+            .db
+            .batch(&[
+                sql!(
+                    "SELECT sample->>'profile' AS profile,sample->>'created' AS created,
+                       sample->>'start' AS start,finished,sample->>'assigned' AS assigned
+                     FROM job_samples WHERE finished>=?1 ORDER BY finished DESC LIMIT ?2",
+                    from,
+                    MOST_SAMPLES
+                ),
+                sql!(
+                    "SELECT details,state,created,started FROM queued_jobs
+                     WHERE state>0 AND repository IN (SELECT github_id FROM feed_repositories)"
+                ),
+                sql!(
+                    "SELECT (?1-finished)/?2 AS age,sample->>'profile' AS profile,
+                       sample->>'queue' AS wait,count(*) AS jobs
+                     FROM job_samples WHERE finished>?1-?2*?3 AND sample->>'queue' IS NOT NULL
+                     GROUP BY 1,2,3",
+                    now,
+                    DAY,
+                    DAYS
+                ),
+                sql!("SELECT min(finished) AS finished FROM job_samples"),
+            ])
+            .await?;
+        // Nothing is known of the time before the first event, so that isn't zero.
+        let mut since = match results[3].first() {
+            Some(row) => parse::<First>(row)?.finished.unwrap_or(end),
+            None => end,
+        };
+        let mut jobs = BTreeMap::<String, Vec<Job>>::new();
+        for row in &results[0] {
+            let job: Ended = parse(row)?;
+            if results[0].len() == MOST_SAMPLES {
+                since = since.max(job.finished);
+            }
+            // GitHub gave no usable start, so nobody knows how long it waited.
+            if job.assigned != 0 && job.start.is_none() {
+                continue;
+            }
+            jobs.entry(runner(&labels(&job.profile)))
+                .or_default()
+                .push(Job {
+                    created: job.created,
+                    started: job.start,
+                    ended: job.finished,
+                });
+        }
+        for row in &results[1] {
+            let job: Live = parse(row)?;
+            let details: JobDetails = serde_json::from_str(&job.details)?;
+            let runs = job.state == JobState::Running as u8;
+            jobs.entry(runner(&details.labels)).or_default().push(Job {
+                created: job.created,
+                started: runs.then(|| job.started.unwrap_or(job.created)),
+                ended: end,
+            });
+        }
+        let mut waits = BTreeMap::<String, Vec<Vec<(i64, i64)>>>::new();
+        for row in &results[2] {
+            let waited: Waited = parse(row)?;
+            let days = waits
+                .entry(runner(&labels(&waited.profile)))
+                .or_insert_with(|| vec![Vec::new(); DAYS]);
+            days[DAYS - 1 - waited.age.min(DAYS - 1)].push((waited.wait, waited.jobs));
+        }
+        for name in waits.keys() {
+            jobs.entry(name.clone()).or_default();
+        }
+        let charts: BTreeMap<_, _> = jobs
+            .into_iter()
+            .map(|(name, jobs)| {
+                let waiting = jobs
+                    .iter()
+                    .map(|job| (job.created, job.started.unwrap_or(job.ended)));
+                let running = jobs
+                    .iter()
+                    .filter_map(|job| Some((job.started?, job.ended)));
+                let days = waits.remove(&name);
+                let chart = Chart {
+                    from,
+                    step: STEP,
+                    waiting: averages(waiting, from, since),
+                    running: averages(running, from, since),
+                    days: days
+                        .unwrap_or_else(|| vec![Vec::new(); DAYS])
+                        .into_iter()
+                        .map(day)
+                        .collect(),
+                };
+                (name, chart)
+            })
+            .collect();
+        self.db
+            .batch(&[sql!(
+                "INSERT INTO queue_charts(singleton,made,charts) VALUES(1,?1,?2)
+                 ON CONFLICT(singleton) DO UPDATE SET made=excluded.made,charts=excluded.charts",
+                now,
+                serde_json::to_string(&charts)?
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// One for each kind of runner that had a job in the last week.
+    pub(crate) async fn queue_charts(&self, now: Timestamp) -> Result<BTreeMap<String, Chart>> {
+        #[derive(Deserialize)]
+        struct Saved {
+            charts: String,
+        }
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "SELECT charts FROM queue_charts WHERE made>?1",
+                now.as_second() - LATEST
+            )])
+            .await?
+            .remove(0);
+        match rows.first() {
+            Some(row) => Ok(serde_json::from_str(&parse::<Saved>(row)?.charts)?),
+            None => Ok(BTreeMap::new()),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::{queues::LiveJob, ready};
+    use serde_json::json;
+
+    /// It is the start of a half hour.
+    const NOW: i64 = 1_800_000_000;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(NOW + second).unwrap()
+    }
+
+    /// A job that ended, with times relative to now.
+    fn sample(store: &Store, id: u64, label: &str, created: i64, start: Option<i64>, end: i64) {
+        let sample = json!({"profile": [label], "created": NOW + created, "assigned": start.is_some(),
+            "start": start.map(|start| NOW + start), "queue": start.map(|start| start - created)});
+        ready(store.sample_job(1, id, at(end), &sample)).unwrap();
+    }
+
+    #[test]
+    fn a_chart_has_what_ended_and_what_still_waits() {
+        let store = Store::in_memory().unwrap();
+        ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();
+        // Ten hours ago, the first that guichet knows of.
+        sample(&store, 1, "small", -36000, Some(-36000), -35900);
+        // It waited for one half hour and ran for half of the next.
+        sample(&store, 2, "large;cache=a", -3600, Some(-1800), -900);
+        // Someone cancelled it before it got a runner.
+        sample(&store, 3, "large", -1800, None, -900);
+        let waits = LiveJob {
+            job: 4,
+            run: 2,
+            state: JobState::Queued,
+            created: at(-2700),
+            started: None,
+            details: JobDetails {
+                labels: vec!["large".into()],
+                ..JobDetails::default()
+            },
+        };
+        ready(store.queue_job(1, waits, at(-2700))).unwrap();
+        ready(store.refresh_queue_charts(at(60))).unwrap();
+        let charts = ready(store.queue_charts(at(60))).unwrap();
+        let large = &charts["large"];
+        assert_eq!(large.from, NOW - DAY);
+        assert_eq!(large.waiting[45..], [Some(0.0), Some(1.5), Some(1.5)]);
+        assert_eq!(large.running[45..], [Some(0.0), Some(0.0), Some(0.5)]);
+        // It isn't known until the half hour after the first job.
+        assert_eq!(large.waiting[28..30], [None, Some(0.0)]);
+        let queues = ready(store.queues(at(60))).unwrap();
+        assert_eq!(queues.runners[0].chart.as_ref(), Some(large));
+        assert_eq!(queues.idle[0].runner, "small");
+
+        // The next half hour isn't over, and then it is.
+        sample(&store, 5, "late", 0, Some(0), 100);
+        ready(store.refresh_queue_charts(at(1799))).unwrap();
+        assert!(
+            !ready(store.queue_charts(at(1799)))
+                .unwrap()
+                .contains_key("late")
+        );
+        ready(store.refresh_queue_charts(at(1800))).unwrap();
+        assert!(
+            ready(store.queue_charts(at(1800)))
+                .unwrap()
+                .contains_key("late")
+        );
+        assert!(ready(store.queue_charts(at(9000))).unwrap().is_empty());
+    }
+
+    #[test]
+    fn each_day_has_its_own_waits() {
+        let store = Store::in_memory().unwrap();
+        for id in 0..20 {
+            let wait = if id == 0 { 900 } else { 10 };
+            sample(&store, id, "large", -wait - 50, Some(-50), -40);
+        }
+        sample(
+            &store,
+            50,
+            "large",
+            -2 * DAY - 70,
+            Some(-2 * DAY - 40),
+            -2 * DAY - 30,
+        );
+        ready(store.refresh_queue_charts(at(0))).unwrap();
+        let charts = ready(store.queue_charts(at(0))).unwrap();
+        let days = &charts["large"].days;
+        let of = |jobs, median, slow| Some(DayOfWaits { jobs, median, slow });
+        assert_eq!(days[6], of(20, 10, 10));
+        assert_eq!(days[4], of(1, 30, 30));
+        assert_eq!(days[5], None);
+        assert_eq!(days.len(), DAYS);
+        assert_eq!(day(vec![(900, 2), (10, 18)]), of(20, 10, 900));
+    }
+}

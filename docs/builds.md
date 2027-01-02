@@ -21,6 +21,17 @@ large  2 waiting, 1 running, longest wait 1h 20m, usually 9s
   jobs there are as of the last check.
 - Jobs that wait for an approval aren't here. See [Deployments to approve](page.md#deployments-to-approve).
 
+The page also has two charts for each kind of runner:
+
+- **The last 24 hours:** how many jobs waited and ran, on average in each half hour. The last
+  point is now. Point at the chart, tap it or use the arrow keys to read the numbers.
+- **Waits over 7 days:** the median wait, and the wait that the slowest 5% of the jobs reached or
+  exceeded, for the jobs that ended in each 24 hours. With fewer than 20 jobs that is the slowest one.
+
+They are worked out every half hour from the jobs that GitHub reported. The time before the first
+one is left empty. If events were missing later, the charts are too low there. Kinds of runners
+without a job now, but with one in the last week, are listed below the others.
+
 This needs [guichet's GitHub App](start.md#a-limit-of-its-own) with **Actions** set to
 **Read-only**. Subscribe it to **Workflow job** under [Events](start.md#events). The list comes
 from these events. guichet also compares it with GitHub, in case one got lost: every five minutes

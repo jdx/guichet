@@ -1,3 +1,5 @@
+import { Trend, Waited } from "./queue-charts.jsx";
+
 /** How long something has lasted, such as `1h 20m`. */
 export function lasted(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -28,8 +30,8 @@ function Jobs({ jobs, now }) {
   );
 }
 
-function Runner({ row, now, filtered }) {
-  const { runner, usual, waiting, running } = row;
+function Runner({ row, now, filtered, charted }) {
+  const { runner, usual, waiting, running, chart } = row;
   const wait = waiting.length ? now - waiting[0].since : 0;
   return (
     <li class="queue-runner">
@@ -41,6 +43,8 @@ function Runner({ row, now, filtered }) {
         )}
         {usual != null && <span class="queue-soft">usually {lasted(usual)}</span>}
       </div>
+      {charted && chart && <Trend chart={chart} name={runner} waiting={waiting.length} running={running.length} />}
+      {charted && chart && <Waited days={chart.days} lasted={lasted} />}
       {waiting.length > 0 && <Jobs jobs={waiting} now={now} />}
       {running.length > 0 && (
         <details open={filtered}>
@@ -63,6 +67,10 @@ export function Queues({ queues, query, now }) {
       running: row.running.filter(job => matches(job, row.runner, "running")),
     }))
     .filter(row => row.waiting.length + row.running.length);
+  // A chart is about all jobs of a runner, so it would mislead next to some of them.
+  const isNamed = ({ runner }) => runner.toLowerCase().includes(query);
+  const idle = (queues.idle ?? []).filter(isNamed);
+  const charted = [...runners, ...idle].some(row => row.chart && isNamed(row));
   const held = queues.held.filter(job => matches(job, "waiting"));
   const unsure = queues.behind > 0 || queues.problems.length > 0;
   return (
@@ -82,13 +90,20 @@ export function Queues({ queues, query, now }) {
       {queues.configured && !runners.length && !held.length && (
         <p>{query ? "No matching jobs." : unsure || !queues.events ? "No known jobs are waiting or running." : "No jobs are waiting or running."}</p>
       )}
-      <ul>{runners.map(row => <Runner key={row.runner} row={row} now={now} filtered={Boolean(query)} />)}</ul>
+      <ul>{runners.map(row => <Runner key={row.runner} row={row} now={now} filtered={Boolean(query)} charted={isNamed(row)} />)}</ul>
       {held.length > 0 && (
         <div class="queue-runner">
           <div class="build-name"><strong>Waiting for another run or job</strong><span>{held.length}</span></div>
           <Jobs jobs={held} now={now} />
         </div>
       )}
+      {idle.length > 0 && (
+        <details class="queue-runner" open={Boolean(query)}>
+          <summary>{idle.length} idle {idle.length === 1 ? "runner type" : "runner types"} with jobs in the last week</summary>
+          <ul>{idle.map(row => <Runner key={row.runner} row={row} now={now} charted />)}</ul>
+        </details>
+      )}
+      {charted && <p class="queue-note">Charts come from the jobs that GitHub reported. Where events are missing, they are too low.</p>}
     </section>
   );
 }
