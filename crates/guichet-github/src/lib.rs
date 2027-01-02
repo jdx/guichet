@@ -32,6 +32,11 @@ pub trait GitHub {
         bail!("only guichet's GitHub App may ask this")
     }
 
+    /// Fixed metadata projection for the owner's open private issues.
+    async fn private_issues(&self, _owner: &str) -> Result<String> {
+        bail!("private inventory requires the app")
+    }
+
     /// All public active repositories and archived repositories selected across the app's active installations,
     /// most recently active first for the initial backfill.
     async fn repositories(&self) -> Result<Repositories> {
@@ -73,6 +78,10 @@ impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
         (**self).query(body).await
     }
 
+    async fn private_issues(&self, owner: &str) -> Result<String> {
+        (**self).private_issues(owner).await
+    }
+
     async fn repositories(&self) -> Result<Repositories> {
         (**self).repositories().await
     }
@@ -97,6 +106,10 @@ impl<T: GitHub + ?Sized> GitHub for &T {
 
     async fn query(&self, body: &str) -> Result<Response> {
         (**self).query(body).await
+    }
+
+    async fn private_issues(&self, owner: &str) -> Result<String> {
+        (**self).private_issues(owner).await
     }
 
     async fn repositories(&self) -> Result<Repositories> {

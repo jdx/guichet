@@ -43,6 +43,9 @@ extern "C" {
         etag: Option<String>,
     ) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = privateIssues)]
+    async fn private_issues(this: &Host, owner: String) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(method, catch)]
     async fn repositories(this: &Host) -> Result<JsValue, JsValue>;
 
@@ -133,6 +136,16 @@ impl GitHub for Login {
         let etag = etag.map(Into::into);
         answer(self.host.get(path.into(), etag, self.as_app).await)
             .wrap_err("no answer from GitHub")
+    }
+
+    async fn private_issues(&self, owner: &str) -> Result<String> {
+        if self.as_app
+            && let Ok(value) = self.host.private_issues(owner.into()).await
+            && let Some(text) = value.as_string()
+        {
+            return Ok(text);
+        }
+        bail!("private inventory unavailable")
     }
 
     async fn repositories(&self) -> Result<guichet_github::Repositories> {

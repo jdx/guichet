@@ -190,8 +190,9 @@ async fn scan(github: &impl GitHub, owner: &str) -> Result<String> {
 pub async fn refresh(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
     if let Some(owner) = store.begin_inventory(now).await? {
         let snapshot = scan(github, &owner).await.ok();
+        let issues = crate::look::private_inventory(github, &owner).await;
         store
-            .finish_inventory(&owner, now, snapshot.as_deref())
+            .finish_inventory(&owner, now, snapshot.as_deref(), issues.as_deref())
             .await?;
     }
     Ok(())
@@ -213,6 +214,16 @@ mod tests {
         moved: Cell<bool>,
     }
     impl GitHub for App {
+        async fn private_issues(&self, _: &str) -> Result<String> {
+            if self.short.get() || self.private.get() {
+                bail!("access lost")
+            }
+            Ok(
+                json!({"all":true,"checked":1,"failed":0,"title":"must disappear",
+                "rows":[["example/hidden#2","2027-01-01T00:00:00Z"]]})
+                .to_string(),
+            )
+        }
         async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
             panic!("GraphQL only")
         }
@@ -262,6 +273,8 @@ mod tests {
         assert!(collect(0).is_null());
         ready(store.save_me("Example", at(10))).unwrap();
         let first = collect(10);
+        assert_eq!(first["private_issues"]["rows"][0][0], "example/hidden#2");
+        assert!(!first.to_string().contains("must disappear"));
         let rows = &first["rows"];
         assert_eq!(rows.as_object().unwrap().len(), 3);
         assert_eq!(rows["example/widget#3"]["draft"], true);
@@ -273,7 +286,9 @@ mod tests {
         assert_eq!(collect(200), first);
         assert_eq!(app.calls.get(), 5);
         app.short.set(true);
-        assert_eq!(collect(310)["failed"], 1);
+        let failed = collect(310);
+        assert_eq!(failed["failed"], 1);
+        assert!(failed["private_issues"].is_null());
         app.private.set(true);
         app.short.set(false);
         assert_eq!(collect(610)["checked"], 10);
