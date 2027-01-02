@@ -108,7 +108,8 @@ export default {
 
   async queue(_batch, env, ctx) {
     try {
-      await refresh(new Host(env));
+      // Another run can be reading the same list, from before the change.
+      if (await refresh(new Host(env))) await env.FEED_REFRESH?.send("refresh", { delaySeconds: 11 });
     } finally {
       notifyLive(env, ctx, ["inbox", "activity", "sync", "ship"]);
     }

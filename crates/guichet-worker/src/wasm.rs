@@ -764,8 +764,9 @@ pub async fn collect(host: Host, standalone: bool) -> Result<(), JsError> {
 }
 
 /// Queue deliveries wake the same D1 work as cron, without walking inactive repositories.
+/// Returns whether the delivery has to be repeated.
 #[wasm_bindgen]
-pub async fn refresh(host: Host) -> Result<(), JsError> {
+pub async fn refresh(host: Host) -> Result<bool, JsError> {
     let run = async {
         let store = store(&host).await?;
         let result =

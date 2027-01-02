@@ -195,6 +195,21 @@ impl Store {
         rows[5].iter().map(parse).collect()
     }
 
+    /// Whether something that was due at this time is still waiting. Another run
+    /// can hold the list, or there was more than one run takes. Failed checks
+    /// have their own retries, and nothing is read while the catalog is too old.
+    pub async fn has_due_wake(&self, now: Timestamp) -> Result<bool> {
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "SELECT 1 FROM feeds WHERE dirty<=?1-10000 AND NOT failed
+                 AND (SELECT checked FROM feed_catalog)>=?1-1200000 LIMIT 1",
+                now.as_millisecond()
+            )])
+            .await?;
+        Ok(!rows[0].is_empty())
+    }
+
     /// Use two otherwise idle slots for one more repository. Both statements
     /// run together so concurrent deliveries cannot seed the same lists twice.
     pub async fn spare_feed(&self, now: Timestamp) -> Result<Vec<Scan>> {

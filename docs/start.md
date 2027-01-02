@@ -172,7 +172,8 @@ scoped to the Worker. It needs no permission to manage queues.
 
 The queue message contains no repository data. A first read can wake the
 consumer right away. For a webhook the Worker waits 11 seconds to give GitHub
-time to show the change. If the queue is absent or a message fails, the
+time to show the change. If another run is still reading the list by then, the
+Worker sends the message again. If the queue is absent or a message fails, the
 scheduled run still sees the pending refresh.
 
 The feed shows up to 100 summaries per page, most recently updated first. Pass
