@@ -1173,6 +1173,20 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelector("#incident-history .title").textContent'), "Space recovered");
   });
 
+  test("handled workflows retain an anchor and return to the failure list", async (t) => {
+    const world = await visit(t, []);
+    const { run, until } = world.tab;
+    const failure = { run: 12, name: "Build", repo: "example/widget", attempt: 1, updated: NOW };
+    world.failures = [{ ...failure, quiet: 1, agent: "bot", agent_until: NOW + 60 }];
+    await until('!!document.getElementById("handling-12")');
+    assert.equal(await run('!!document.getElementById("failure-12")'), false);
+    await run('document.getElementById("handling-summary").click()');
+    assert.match(await run('document.getElementById("handling-12").innerText'), /investigating/);
+    world.failures = [failure];
+    await until('!!document.getElementById("failure-12")');
+    assert.equal(await run('!!document.getElementById("handling")'), false);
+  });
+
   test("a bookmarked workflow selects that run in the inbox", async (t) => {
     const world = await visit(t, []);
     const { run, until } = world.tab;

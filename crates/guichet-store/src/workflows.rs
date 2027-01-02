@@ -51,13 +51,20 @@ impl Store {
             run.repo,run.repository_id,run.workflow,run.number,run.run,run.attempt,run.updated.as_second(),run.name,i64::from(run.failed),run.event
         ), sql!(
             "DELETE FROM workflow_results WHERE repo=?1 AND workflow=?2 AND event='' AND run=?3
-             AND attempt<=?4 AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?5)",
+             AND attempt<=?4 AND EXISTS(SELECT 1 FROM feed_repositories WHERE repo=?1 AND github_id=?5) RETURNING run,attempt",
             run.repo,run.workflow,run.run,run.attempt,run.repository_id
         )]).await?;
-        if results[1].is_empty() {
-            return Ok(());
-        }
-        if let Some(previous) = results[0].first() {
+        let accepted = !results[1].is_empty();
+        // Identifying the trigger can remove a legacy attempt even if a
+        // newer result already occupies the identified trigger's slot.
+        for previous in results[0].iter().filter(|_| accepted).chain(&results[2]) {
+            if previous["run"] == run.run
+                && previous["attempt"] == run.attempt
+                && run.failed
+                && accepted
+            {
+                continue;
+            }
             let state = if run.failed { "cancelled" } else { "resolved" };
             self.failure_event(
                 run.repository_id,
@@ -68,7 +75,7 @@ impl Store {
             )
             .await?;
         }
-        if run.failed {
+        if accepted && run.failed {
             self.failure_event(run.repository_id, run.run, run.attempt, run.updated, "open")
                 .await?;
         }
@@ -178,21 +185,22 @@ impl Store {
         &self,
         due: &DueWorkflow,
         now: Timestamp,
-        active: bool,
+        active: Option<bool>,
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
                 "UPDATE provider_work SET verified_until=min(?1,activity+1800),
-            recovery=CASE WHEN ?1 IS NULL OR activity+1800<=?7 THEN NULL ELSE recovery END
+            recovery=CASE WHEN ?8 OR activity+1800<=?7 THEN NULL ELSE recovery END
             WHERE recovery=?2 AND recovery_attempt=?3 AND item IN
               (SELECT item FROM main_failures WHERE repo=?4 AND run=?5 AND attempt=?6)",
-                active.then_some(now.as_second() + 600),
+                (active == Some(true)).then_some(now.as_second() + 600),
                 due.recovery,
                 due.recovery_attempt,
                 due.repo,
                 due.run,
                 due.attempt,
-                now.as_second()
+                now.as_second(),
+                i64::from(active == Some(false))
             )])
             .await?;
         Ok(())
@@ -289,4 +297,35 @@ fn old_failures_keep_their_identity_until_the_trigger_is_known() {
         ready(store.workflow_failures(now)).unwrap().unwrap()[0]["attempt"],
         3
     );
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+#[test]
+fn identifying_a_later_attempt_closes_the_legacy_incident() {
+    use crate::{Memory, ready};
+    let db = Memory::new(Default::default()).unwrap();
+    let store = ready(Store::open(Box::new(db))).unwrap();
+    ready(store.db.batch(&[
+        sql!("UPDATE feed_catalog SET checked=0"),
+        sql!("INSERT INTO feed_repositories(repo,github_id) VALUES('example/widget',7)"),
+        sql!("INSERT INTO workflow_results(repo,workflow,number,run,attempt,updated,name,failed,event) VALUES('example/widget',9,2,22,1,0,'Build',1,'')"),
+    ])).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    ready(store.due_workflows(now)).unwrap();
+    ready(store.workflow_completed(&Completion {
+        repo: "example/widget".into(),
+        repository_id: 7,
+        workflow: 9,
+        number: 2,
+        run: 22,
+        attempt: 2,
+        updated: now,
+        name: "Build".into(),
+        failed: false,
+        event: "push".into(),
+    }))
+    .unwrap();
+    let history = ready(store.incident_history(100)).unwrap();
+    assert_eq!(history[0]["state"], "resolved");
+    assert_eq!(history[1]["state"], "open");
 }

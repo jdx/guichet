@@ -28,7 +28,7 @@ pub async fn verify_link(
             .await
             .ok()
             .and_then(|response| read::<WorkflowRun>(&response).ok())
-            .is_some_and(|run| {
+            .map(|run| {
                 run.id == id
                     && run.run_attempt == attempt
                     && run.workflow_id != due.workflow
@@ -490,6 +490,29 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_lookup_error_shows_the_failure_but_rechecks_the_link() {
+        let store = failed();
+        let item = claim(&store);
+        assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+        lookup(&store, 2, dispatch());
+        assert!(visible(&store, 2).is_empty());
+        check(&store, 302, None);
+        assert_eq!(visible(&store, 302).len(), 1);
+        lookup(&store, 602, dispatch());
+        assert!(visible(&store, 602).is_empty());
+        let mut fresh = dispatch();
+        fresh["updated_at"] = json!(time(1799));
+        lookup(&store, 1799, fresh);
+        assert_eq!(
+            ready(store.workflow_failures(time(1801)))
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn unrelated_or_stalled_recovery_and_terminal_events_cannot_hide_work() {
         for (path, value) in [
             ("/repository/id", json!(2)),
@@ -519,7 +542,7 @@ mod tests {
         done["status"] = json!("completed");
         done["conclusion"] = json!("cancelled");
         send(&store, done);
-        ready(store.verify_recovery(&stale, time(302), true)).unwrap();
+        ready(store.verify_recovery(&stale, time(302), Some(true))).unwrap();
         assert_eq!(visible(&store, 303).len(), 1);
     }
 }

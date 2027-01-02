@@ -223,7 +223,7 @@ function App({ initial }) {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
     if (hovered) push(hovered);
     if (active) push(active);
-    for (const el of document.querySelectorAll(".row[id]")) {
+    for (const el of document.querySelectorAll(".row[id], #handling-summary")) {
       const rect = el.getBoundingClientRect();
       if (rect.bottom > 0 && rect.top < innerHeight) {
         push(el);
@@ -1218,10 +1218,10 @@ function App({ initial }) {
               </section>
             )}
             {filtered.handling.length > 0 && (
-              <details class="fold">
-                <summary>Workflows being handled ({filtered.handling.length})</summary>
+              <details class="fold" id="handling">
+                <summary id="handling-summary">Workflows being handled ({filtered.handling.length})</summary>
                 {filtered.handling.map(item => (
-                  <div class="row" key={item.runId}>
+                  <div class="row" id={`handling-${item.runId}`} key={item.runId}>
                     <a class="title" href={item.url}>{item.title}</a>
                     <span class="meta">{item.meta}</span>
                   </div>
