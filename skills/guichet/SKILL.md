@@ -176,6 +176,29 @@ All agents share what guichet read, so this doesn't use up the user's hourly lim
 
 Don't run it in a loop to wait for something. Use `guichet wait` instead.
 
+## Wait for several pinned pull requests
+
+Run this in the background with each full head SHA, once per pull request.
+
+```bash
+guichet wait-batch --json --timeout 30m \
+  --pr example/widget#7@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --pr example/tools#8@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+```
+
+One deadline covers the whole batch. Optional checks count too. Repeated
+`--except CHECK` flags apply to every entry. Only exclude checks you intend to
+ignore even on failure. A newer run of the same check can replace a cancellation.
+
+Read every row in input order, even on exit 1. Each wait stops independently.
+`failed` and `findings` can occur together, including findings from earlier commits.
+Check both arrays and `waiting_for`, then use `guichet pr` for full details.
+`changed` means the head differs from the pin. Allow up to two minutes for a push
+to appear. On `timeout` or `error`, fields may reflect an older read or be empty.
+Only `finished` and `merged` count toward exit 0. A `closed` PR needs separate
+attention. `finished` says nothing about permission to merge. Check `merge_state`
+and read the reviews before acting. This command never enables auto-merge.
+
 ### Wait for checks and reviews
 
 ```bash
