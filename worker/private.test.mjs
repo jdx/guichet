@@ -130,3 +130,65 @@ test("a token that GitHub ended early is replaced once", async (t) => {
   assert.equal(tokens, 2);
   assert.equal(requests.filter(({ path }) => path === ISSUE).length, 2);
 });
+
+test("owned private inventory uses only issue metadata and drops a repository on access loss", async (t) => {
+  const installation = { id: 5, account: { login: "Example" }, repository_selection: "all", permissions: ALL };
+  const repo = { id: 7, full_name: "Example/Hidden", archived: false, private: true, visibility: "private", description: "forbidden" };
+  const archived = Array.from({ length: 100 }, (_, i) => ({ ...repo, id: i + 10, full_name: "Example/old" + i, archived: true }));
+  const updatedAt = "2027-01-01T00:00:00.000Z";
+  let mode;
+  const { host, requests } = await github(t, {
+    "/users/example/installation": [200, installation],
+    [TOKENS]: (request) => granted({ token: request.body.repository_ids ? "reader" : "catalog" })(request),
+    "/installation/repositories?per_page=100&page=1": [200, { total_count: 101, repositories: archived }],
+    "/installation/repositories?per_page=100&page=2": [200, { total_count: 101, repositories: [repo] }],
+    "/graphql": ({ body: { variables: { after } } }) => {
+      if (after && mode === "lost") return [403, { message: "forbidden" }];
+      const number = after && mode !== "duplicate" ? 2 : 1;
+      const issues = { totalCount: 2, pageInfo: { hasNextPage: !after, endCursor: "next" },
+        nodes: [{ number, updatedAt, title: "forbidden", body: "forbidden", comments: ["forbidden"] }] };
+      return [200, { data: { repository: { databaseId: 7, nameWithOwner: repo.full_name, isArchived: false, visibility: "PRIVATE", issues } } }];
+    },
+  });
+  const read = async () => JSON.parse(await host.privateIssues("example"));
+  assert.deepEqual(await read(), { all: true, checked: 1, failed: 0, rows: [["example/hidden#1", updatedAt], ["example/hidden#2", updatedAt]] });
+  assert.deepEqual(requests.filter((r) => r.path === TOKENS).map((r) => r.body), [
+    { permissions: { metadata: "read" } },
+    { repository_ids: [7], permissions: { metadata: "read", issues: "read" } },
+  ]);
+  for (const request of requests.filter((r) => r.path === "/graphql")) {
+    assert.equal(request.authorization, "Bearer reader");
+    assert.doesNotMatch(request.body.query, /title|body|comments|labels|author/);
+  }
+  for (mode of ["lost", "duplicate"]) {
+    assert.deepEqual(await read(), { all: true, checked: 0, failed: 1, rows: [] });
+  }
+  installation.permissions = { metadata: "read" };
+  installation.repository_selection = "selected";
+  const before = requests.length;
+  assert.deepEqual(await read(), { all: false, checked: 0, failed: 1, rows: [] });
+  assert.ok(!requests.slice(before).some((r) => r.path === "/graphql"));
+});
+
+test("a short private scan rotates which repository gets the remaining budget", async () => {
+  const { privateInventory } = await import("./src/private-inventory.js");
+  const app = {
+    ownerCatalog: async () => ({ id: 5, issues: true, all: true }),
+    issueReader: async (id) => id,
+  };
+  async function* catalog() {
+    for (const id of [2, 1]) yield { id, full_name: `example/r${id}`, private: true, visibility: "private", archived: false };
+  }
+  const send = async (_, id) => ({
+    status: 200, headers: { "x-ratelimit-remaining": "499" },
+    body: JSON.stringify({ data: { repository: {
+      databaseId: id, nameWithOwner: `example/r${id}`, visibility: "PRIVATE", isArchived: false,
+      issues: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ number: 1, updatedAt: "2027-01-01T00:00:00Z" }] },
+    } } }),
+  });
+  for (const turn of [0, 1, 2]) {
+    const result = JSON.parse(await privateInventory("example", turn, app, send, catalog));
+    assert.deepEqual([result.checked, result.failed], [1, 1]);
+    assert.equal(result.rows[0][0], `example/r${turn % 2 + 1}#1`);
+  }
+});

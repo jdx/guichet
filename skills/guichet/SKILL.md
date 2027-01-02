@@ -384,7 +384,11 @@ Escalate when human help is needed. A claim never authorizes changes.
 For scheduled reads, check `inventory.complete`, `warning`, `missing` and `checked` (Unix seconds)
 inside `inventory`. A missing inventory (see `inventory_unavailable`) or a warning means you cannot conclude the inbox is clear.
 GitHub indexing can miss recent items even when `complete` is true and `warning` is null.
-This covers the user's public unarchived projects only. Compare `inventory.groups[].rows` by
+This covers open issues and public pull requests in the user's own unarchived repositories.
+Private issues have `private: true` and a generated identifier for the title. Use the link
+for the conversation. Check `inventory.private_issues.count` for the verified private total.
+Null means unknown even when `found` is zero. A selected installation or access loss can
+leave gaps. Older Workers without this field cover public projects only. Compare `inventory.groups[].rows` by
 `name`, group label, `updated`, `why`, `claim`, `linked_pulls` and `reminder` across runs. Check that
 unique names add up to `inventory.total`. Verify disappearances on GitHub before reporting closure.
 Keep reporting approvals, ready merges and CI separately. A stale claim still belongs to its holder.
