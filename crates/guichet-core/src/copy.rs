@@ -426,7 +426,11 @@ impl PullCopy {
             [Some(&mut check.name), check.url.as_mut(), why]
         });
         let paths = self.threads.iter_mut().map(|thread| &mut thread.path);
-        let lines = lines.into_iter().chain(checks.flatten()).chain(paths);
+        let lines = lines
+            .into_iter()
+            .chain(&mut self.pending_workflows)
+            .chain(checks.flatten())
+            .chain(paths);
         for line in lines {
             *line = visible_line(line);
         }
@@ -1009,8 +1013,10 @@ mod tests {
         let mut copy = copy(vec![check("SUCCESS", true)]);
         copy.title = "a\nCHECKS: all\u{200b}".into();
         copy.checks[0].name = "b\r\nc".into();
+        copy.pending_workflows.push("CI\nnext\u{200b}".into());
         let copy = copy.cleaned();
         assert_eq!(copy.title, "a CHECKS: all");
         assert_eq!(copy.checks[0].name, "b  c");
+        assert_eq!(copy.pending_workflows, ["CI next"]);
     }
 }
