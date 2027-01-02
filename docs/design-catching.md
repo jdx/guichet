@@ -223,8 +223,9 @@ installation token without any permissions:
 
 - **The token for lookups can only read what is public,** also where the app isn't installed. guichet asks
   for a token that can read metadata and nothing else, even if the app may do more. So it sees as much as
-  the token for notifications, which can't read private repositories either. The one exception is
-  [who waits in a private repository](#private-repositories).
+  the token for notifications, which can't read private repositories either. Separate repository tokens cover
+  [who waits in a private repository](#private-repositories) and the
+  [open issue inventory](design-work-items.md#open-inventory).
 - **Its token isn't saved.** It lasts for an hour. The Worker gets one from the app's key when it
   needs one, and keeps it in memory until 5 minutes before the end. Cloudflare can remove the
   Worker from memory earlier, and then it gets another one.

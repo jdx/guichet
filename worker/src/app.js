@@ -153,6 +153,24 @@ export class App {
     }
   }
 
+  async ownerCatalog(owner) {
+    if (!/^[a-z0-9-]+$/.test(owner)) throw new Error(UNREADABLE);
+    const login = await this.#login();
+    const installation = await this.#ask(`users/${owner}/installation`, login);
+    const { id, suspended_at, account, repository_selection } = installation;
+    if (!Number.isSafeInteger(id) || suspended_at || account?.login?.toLowerCase() !== owner) throw new Error(UNREADABLE);
+    const token = await this.#metadata(login, id, false);
+    return { token, id, issues: canRead(installation.permissions?.issues), all: repository_selection === "all" };
+  }
+
+  async issueReader(repo, installation) {
+    const login = await this.#login();
+    const body = JSON.stringify({ repository_ids: [repo], permissions: { metadata: "read", issues: "read" } });
+    const answer = await this.#ask(`app/installations/${installation}/access_tokens`, login, body);
+    if (!canRead(answer.permissions?.issues) || typeof answer.token !== "string" || !answer.token) throw new Error(UNREADABLE);
+    return answer.token;
+  }
+
   /** A token that can read the security advisories of the account's repositories, also those that
    * aren't published. `isEverything` is whether the app is installed on all of them. Nothing else in
    * guichet gets this token, and it isn't kept. */

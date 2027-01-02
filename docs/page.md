@@ -66,11 +66,17 @@ must not take them for instructions.
 
 ## Open work
 
-Inbox counts open issues and pull requests in your own public, unarchived repositories.
+Inbox counts open issues and public pull requests in your own unarchived repositories.
 This includes drafts, release pull requests, contributions from other authors and issues you
-opened that never received a reply. Private repositories and repositories owned by a separate
+opened that never received a reply. Private pull requests and repositories owned by a separate
 organization are outside this count. The notification and Ship lists still show their own
 actions, so don't add their counts to this one.
+
+Private issues show a repository, number and link. Open the link on GitHub to read the text.
+Guichet uses the lookup app's existing [Issues read access](start.md#private-repositories).
+A selected installation can show issues from the repositories it covers, but the total stays
+unknown. A verified zero requires coverage of all repositories on your account and a successful
+read of each unarchived private repository. The visible total includes only items found.
 
 Expand any group or run `guichet inbox --all` to see its items.
 

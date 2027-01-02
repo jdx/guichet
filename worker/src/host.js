@@ -1,6 +1,7 @@
 // What the Rust code gets from JavaScript: the database, and the way to GitHub.
 // This is the only place that uses the user's GitHub token. `app.js` has the app's login.
 
+import { privateInventory } from "./private-inventory.js";
 import { App } from "./app.js";
 import { deploymentSite, waitingDeployments } from "./deployments.js";
 
@@ -107,6 +108,37 @@ export class Host {
     return JSON.stringify(answer.status === 401 ? await send() : answer);
   }
 
+  async privateIssues(owner, turn = 0) {
+    return privateInventory(owner, turn, this.#app, this.#send.bind(this), this.#catalog.bind(this));
+  }
+
+  async *#catalog(token) {
+    const seen = new Set();
+    let total;
+    for (let page = 1; ; page++) {
+      const result = await this.#send(`installation/repositories?per_page=100&page=${page}`, token, { method: "GET" });
+      if (result.status !== 200) {
+        this.#app.forget(token);
+        throw new Error("cannot list the app's repositories");
+      }
+      const { total_count, repositories } = JSON.parse(result.body);
+      total ??= total_count;
+      if (!Number.isSafeInteger(total) || total !== total_count || !Array.isArray(repositories)) {
+        throw new Error("the repository count changed");
+      }
+      for (const repository of repositories) {
+        const { id, full_name, private: hidden } = repository;
+        if (!Number.isSafeInteger(id) || seen.has(id) || typeof hidden !== "boolean" || typeof full_name !== "string") {
+          throw new Error("incomplete repository list");
+        }
+        seen.add(id);
+        yield repository;
+      }
+      if (seen.size === total) break;
+      if (seen.size > total || repositories.length !== 100) throw new Error("incomplete repository list");
+    }
+  }
+
   /** Publish only complete installation lists. A page that moved while we
    * were reading must never make us discard an existing feed. */
   async repositories() {
@@ -115,34 +147,14 @@ export class Host {
     const nonpublic = [];
     const timestamp = (value) => typeof value === "string" ? Date.parse(value) || 0 : 0;
     for await (const token of this.#app.installations()) {
-      const seen = new Set();
-      let total;
-      for (let page = 1; ; page++) {
-        const result = await this.#send(`installation/repositories?per_page=100&page=${page}`, token, { method: "GET" });
-        if (result.status !== 200) {
-          this.#app.forget(token);
-          throw new Error("cannot list the app's repositories");
-        }
-        const { total_count, repositories } = JSON.parse(result.body);
-        total ??= total_count;
-        if (!Number.isSafeInteger(total) || total !== total_count || !Array.isArray(repositories)) {
-          throw new Error("the repository count changed");
-        }
-        for (const { id, full_name, private: hidden, visibility, archived: inactive, updated_at, pushed_at } of repositories) {
-          if (!Number.isSafeInteger(id) || seen.has(id) || typeof hidden !== "boolean" || typeof full_name !== "string") {
-            throw new Error("incomplete repository list");
-          }
-          seen.add(id);
-          if (inactive === true) archived.push([full_name.toLowerCase(), id]);
-          else if (!hidden && visibility === "public") {
-            // These dates are only hints for the first sweep. Actual conversations
-            // come from the feed queries, and webhooks can jump the queue.
-            const activity = Math.max(timestamp(updated_at), timestamp(pushed_at));
-            repos.set(full_name.toLowerCase(), { id, activity });
-          } else nonpublic.push(id);
-        }
-        if (seen.size === total) break;
-        if (seen.size > total || repositories.length !== 100) throw new Error("incomplete repository list");
+      for await (const { id, full_name, private: hidden, visibility, archived: inactive, updated_at, pushed_at } of this.#catalog(token)) {
+        if (inactive === true) archived.push([full_name.toLowerCase(), id]);
+        else if (!hidden && visibility === "public") {
+          // These dates are only hints for the first sweep. Actual conversations
+          // come from the feed queries, and webhooks can jump the queue.
+          const activity = Math.max(timestamp(updated_at), timestamp(pushed_at));
+          repos.set(full_name.toLowerCase(), { id, activity });
+        } else nonpublic.push(id);
       }
     }
     // Sort across all pages and installations before dropping the timestamps.
