@@ -93,6 +93,13 @@ test("a deployment has the link to where it is approved", () => {
     deployment(502, { note: "guichet doesn't know where", pull: null, age: 30 }),
   ], { others: 2 }) }));
   assert.equal(seen.headline, "2 deployments to approve");
+  assert.equal(seen.deployments.incomplete, false);
+  for (const change of [{ report: null }, { app_error: "offline", app_failed_since: NOW - 10 }, { last_check: NOW - 301 }]) {
+    assert.equal(data(row(change)).deployments.incomplete, true);
+  }
+  assert.equal(data(row({ deploys: deploys([], { behind: 1 }) })).deployments.incomplete, true);
+  assert.equal(data(row({ deploys: deploys([], { site_error: "offline" }) })).deployments.incomplete, true);
+  assert.equal(data(row({ pulls: pulls({ partial: true }) })).deployments.incomplete, false);
   const [first, second] = seen.deployments.rows;
   assert.equal(first.run, "https://github.com/example/widget/actions/runs/501");
   assert.equal(first.title, "deploy-site wants to deploy to live");

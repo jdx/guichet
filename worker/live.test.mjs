@@ -9,7 +9,7 @@ import { syncData, syncPage } from "./src/sync.js";
 import { activity, activityData } from "./src/activity.js";
 import { faviconSvg } from "./src/brand.js";
 import { findBrowser, open } from "./browser.mjs";
-import { NOW, at, item, pull, pulls, row, waiting } from "./examples.mjs";
+import { NOW, at, deployment, deploys, item, pull, pulls, row, waiting } from "./examples.mjs";
 import { shipData, shipPage } from "./src/ship.js";
 import { errorPage, inbox, page } from "./src/page.js";
 
@@ -54,6 +54,7 @@ async function visit(t, items, size) {
   const currentRow = () =>
     row({
       failures: world.failures,
+      deploys: world.deploys ?? deploys([]),
       incidents: world.incidents,
       has_incidents: Boolean(world.history),
       inventory: world.inventory,
@@ -318,6 +319,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const { run, until } = world.tab;
     const request = { id: "one", title: "Update <em>widget</em>", target: "sha256:1234",
       risk: "high", summary: "Review this package", mode: "native", expires: NOW + 100 };
+    world.deploys = deploys([deployment(502, { url: "https://release.example.org/gate" })]);
     world.approvals = { native: "ready", rows: [
       { provider: "gate", request, state: "pending" },
       { provider: "gate", request: { ...request, id: "two", mode: "external", url: "https://gate.example.org/review" }, state: "pending" },
@@ -327,7 +329,8 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run('document.querySelectorAll(".approvals input").length'), 1);
     assert.equal(await run('document.querySelector(".approvals input").checked'), false);
     assert.equal(await run('document.querySelector(".approvals bdi").textContent'), request.title);
-    assert.equal(await run('document.querySelector(".approvals a").hostname'), "gate.example.org");
+    assert.equal(await run('document.querySelector(".approvals .build-row a").hostname'), "gate.example.org");
+    await until('document.querySelector(".approvals .deploy-row .btn")?.href === "https://release.example.org/gate"');
     await run('document.querySelector(".approvals input").click()');
     await until('document.querySelector(".approvals").textContent.includes("Approve 1 with passkey")');
   });
