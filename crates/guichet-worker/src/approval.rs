@@ -91,9 +91,10 @@ async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Ve
         known.url.eq_ignore_ascii_case(&pull.url) && known.onto.as_ref() == Some(&pull.onto)
     };
     if let Some(known) = lists.ready.iter().find(is_it) {
-        let include_top = known.needs_approval != Some(false) && !known.approved;
+        let include_top =
+            pull.merge_state != "CLEAN" && known.needs_approval != Some(false) && !known.approved;
         if known.head.as_ref() != Some(&pull.head)
-            || (pull.merge_state == "CLEAN" && (known.stack.is_none() || include_top))
+            || (pull.merge_state == "CLEAN" && known.stack.is_none())
         {
             return Ok(Vec::new());
         }

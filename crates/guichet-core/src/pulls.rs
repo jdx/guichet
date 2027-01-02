@@ -152,6 +152,9 @@ pub struct Facts {
     pub onto: Option<String>,
     #[serde(default)]
     pub stack: Option<Stack>,
+    /// GitHub confirmed that all earlier positions have merged.
+    #[serde(default)]
+    pub merged_prefix: bool,
     /// The open pull requests of that branch, whoever opened them. `None` if there are more
     /// than guichet reads, or the look was by a version that didn't ask.
     #[serde(default)]
@@ -329,6 +332,7 @@ mod tests {
             onto: None,
             below: Some(Vec::new()),
             stack: None,
+            merged_prefix: false,
             size: None,
             release: false,
             check_counts: None,

@@ -540,6 +540,16 @@ impl<'a, G: GitHub, C: Fn() -> Timestamp> Reader<'a, G, C> {
         }
     }
 
+    /// GitHub keeps merged entries in the stack. A gap in our open PR
+    /// search alone never proves that those entries have landed.
+    pub async fn merged_prefix(&self, stack: guichet_core::Stack, head: &str) -> Result<bool> {
+        let fields = "stack { number size entries(first:100) { totalCount nodes { position pullRequest { number state } } } }";
+        let Answer::Pull(pull) = self.pull(fields, None).await? else {
+            return Ok(false);
+        };
+        Ok(pull["headRefOid"] == head && prefix_matches(&pull["stack"], stack, self.number))
+    }
+
     /// Ask for these fields of the pull request.
     async fn pull(&self, fields: &str, after: Option<&str>) -> Result<Answer> {
         let (owner, name) = self.repo.split_once('/').unwrap_or_default();
@@ -641,6 +651,32 @@ impl<'a, G: GitHub, C: Fn() -> Timestamp> Reader<'a, G, C> {
         let nodes = complete(nodes, total_count)?;
         Ok(nodes.into_iter().map(Post::from).collect())
     }
+}
+
+fn prefix_matches(value: &Value, stack: guichet_core::Stack, number: u64) -> bool {
+    let entries = &value["entries"];
+    let Some(nodes) = entries["nodes"].as_array() else {
+        return false;
+    };
+    if value["number"] != stack.number
+        || value["size"] != stack.size
+        || entries["totalCount"] != stack.size
+        || nodes.len() != stack.size
+        || !(2..=stack.size).contains(&stack.position)
+    {
+        return false;
+    }
+    let mut ordered: Vec<_> = nodes.iter().collect();
+    ordered.sort_by_key(|n| n["position"].as_u64());
+    ordered.iter().enumerate().all(|(i, node)| {
+        let pr = &node["pullRequest"];
+        node["position"] == i + 1
+            && if i + 1 < stack.position {
+                pr["state"] == "MERGED"
+            } else {
+                pr["state"] == "OPEN" && (i + 1 != stack.position || pr["number"] == number)
+            }
+    })
 }
 
 /// The pull request in an answer, if everyone can see it.
@@ -1144,6 +1180,24 @@ mod tests {
     use super::*;
     use crate::pulls::{APPROVAL_CHECK, REVIEWERS};
     use guichet_store::ready;
+
+    #[test]
+    fn missing_entries_must_have_merged() {
+        let stack = guichet_core::Stack {
+            number: 9,
+            size: 2,
+            position: 2,
+        };
+        let mut data = json!({"number":9,"size":2,"entries":{"totalCount":2,"nodes":[
+            {"position":1,"pullRequest":{"number":6,"state":"MERGED"}},
+            {"position":2,"pullRequest":{"number":7,"state":"OPEN"}}]}});
+        assert!(prefix_matches(&data, stack, 7));
+        assert!(!prefix_matches(&data, stack, 8));
+        data["entries"]["nodes"][0]["pullRequest"]["state"] = json!("OPEN");
+        assert!(!prefix_matches(&data, stack, 7));
+        data["entries"]["nodes"][0] = Value::Null;
+        assert!(!prefix_matches(&data, stack, 7));
+    }
 
     const SETTINGS: Settings<'_> = Settings {
         machines: "robot",

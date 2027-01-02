@@ -139,6 +139,7 @@ struct Placed {
     /// GitHub merges it once nothing else is left.
     is_automatic: bool,
     overdue: bool,
+    merged_prefix: bool,
     pull: Pull,
 }
 
@@ -234,8 +235,12 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
                 .entry((repo.clone(), stack.number))
                 .or_insert_with(Vec::new)
                 .push(i);
-            for lower in &p.pull.below {
-                linked.insert((repo.clone(), lower.number), stack.number);
+            // A branch can have multiple PRs. Only an unambiguous direct
+            // predecessor can signal a missing stack membership.
+            if stack.position > 1
+                && let Some([lower]) = p.below.as_deref()
+            {
+                linked.insert((repo, *lower), stack.number);
             }
         }
     }
@@ -266,6 +271,12 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
     for ((_, number), mut group) in groups {
         group.sort_by_key(|&i| pulls[i].pull.stack.unwrap().position);
         let top = pulls[*group.last().unwrap()].number;
+        let first = &pulls[group[0]];
+        let offset = if first.merged_prefix {
+            first.pull.stack.unwrap().position.saturating_sub(1)
+        } else {
+            0
+        };
         let complete = !partial
             && number > 0
             && group.iter().enumerate().all(|(position, &i)| {
@@ -273,8 +284,8 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
                 let layer = p.pull.stack.unwrap();
                 !p.overdue
                     && !p.pull.stack_changed
-                    && layer.size == group.len()
-                    && layer.position == position + 1
+                    && layer.size.checked_sub(offset) == Some(group.len())
+                    && layer.position == offset + position + 1
                     && p.pull.head.as_ref().is_some_and(|h| !h.is_empty())
                     && p.pull.base.as_ref().is_some_and(|b| !b.is_empty())
                     && if position == 0 {
@@ -1125,6 +1136,7 @@ impl Store {
                 list,
                 repo: row.repo,
                 number: row.number,
+                merged_prefix: facts.as_ref().is_some_and(|f| f.merged_prefix),
                 overdue: row.due_at < (now - BEHIND).as_second(),
                 is_automatic: facts.as_ref().is_some_and(Facts::merges_itself),
                 // Nothing is below one that goes into the default branch.
@@ -1190,6 +1202,7 @@ mod tests {
             onto: None,
             below: Some(Vec::new()),
             stack: None,
+            merged_prefix: false,
             size: None,
             release: false,
             check_counts: None,
@@ -1439,6 +1452,21 @@ mod tests {
         assert_eq!(names(&all.ready), ["example/widget#3", "example/widget#4"]);
         assert_eq!(all.ready[0].below.len(), 2);
         assert_eq!(all.rest.len(), 2);
+        for confirmed in [true, false] {
+            let suffix = lists(&|f, n| {
+                let layer = f.stack.as_mut().unwrap();
+                layer.size += 1;
+                layer.position += 1;
+                f.merged_prefix = n == 1 && confirmed;
+            });
+            assert_eq!(suffix.ready.len(), if confirmed { 2 } else { 1 });
+        }
+        let ambiguous = lists(&|f, n| {
+            if n == 2 {
+                f.below = Some(vec![1, 4]);
+            }
+        });
+        assert_eq!(names(&ambiguous.ready), ["example/widget#4"]);
         for required in 0..=3 {
             let automatic = lists(&|f, n| {
                 f.auto_merge = Some(true);
