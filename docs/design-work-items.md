@@ -237,8 +237,19 @@ requests, repeating multi-page searches once to compare identities. Each result 
 and closing links are hints from the first 20 labels and first 10 closing references per PR.
 Only links within the inventory owner are kept.
 
+Every five minutes the Worker also pages through the owner's installation with a metadata
+token. Each attempt starts at the next repository in ID order so a slow read can't
+repeatedly crowd out later repositories. For each active private repository it asks for a read-only Issues token scoped to
+that repository ID. A fixed GraphQL query verifies the repository, pages through open
+issues and requests only numbers and update times from them. No issue text or labels are
+requested. The Worker saves identifiers, timestamps and coverage separately in the same row.
+A failed page drops that repository's results. A failed catalog or private snapshot over
+150 KB clears private results. Results older than 15 minutes are hidden. A partial installation
+or failed repository leaves the private total unknown. A matching private identifier takes
+precedence over an older public result.
+
 The single `inventory` row records the attempt before reading. Only the latest attempt for
-that owner can replace the snapshot. A bad response, duplicate, changing or mismatched count,
+that owner can replace the public snapshot. A bad response, duplicate, changing or mismatched count,
 search cap, low rate limit or snapshot above 1.8 MB leaves the previous answer with a warning.
 A missing or 15-minute-old snapshot and disagreements with the public action lists also
 warn readers. Search can lag behind GitHub and cannot prove that a change was indexed.

@@ -25,6 +25,36 @@ const PER_PAGE: i64 = 100;
 /// So many pages with nothing but machines are read for one item.
 const MOST_PAGES: i64 = 10;
 
+/// Never pass raw host answers to storage. Only identifiers, timestamps and
+/// coverage survive this projection, even if the host adds extra fields.
+pub(crate) async fn private_inventory(
+    github: &impl GitHub,
+    owner: &str,
+    turn: u32,
+) -> Option<String> {
+    #[derive(Deserialize, serde::Serialize)]
+    struct Inventory {
+        #[serde(skip_deserializing)]
+        owner: String,
+        all: bool,
+        checked: u64,
+        failed: u64,
+        rows: Vec<(String, Timestamp)>,
+    }
+    let answer = github.private_issues(owner, turn).await.ok()?;
+    let mut scan: Inventory = serde_json::from_str(&answer).ok()?;
+    scan.owner = owner.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    for (name, _) in &scan.rows {
+        if name.split_once('/')?.0 != owner || Link::parse(name).is_none() || !seen.insert(name) {
+            return None;
+        }
+    }
+    serde_json::to_string(&scan)
+        .ok()
+        .filter(|s| s.len() <= 150_000)
+}
+
 /// Look at what is due. An `Err` is about the run, or about the last item. That one
 /// is tried again later, so it can't hold up the others.
 ///

@@ -174,11 +174,15 @@ function kind({ closed, mine, answered, url }) {
   return answered ? "Replied after you" : "Had the last word";
 }
 
+function inboxTitle(name, url, title, hidden) {
+  return hidden && /\/issues\/\d+$/.test(url) ? name : title ?? name;
+}
+
 function waitingView(item, now) {
   const { id, name, url, by, since, closed, claim } = item;
   const claimed = claim ? ` · claimed by ${claim.by.agent} ${ago(seconds(claim.since), now)}, but not answered` : "";
   const meta = `${name} · ${by}, ${ago(seconds(since), now)}${claimed}`;
-  return { id, repo_id: item.repo_id, why: kind(item), title: item.title ?? name, name, url, by, since, text: item.text ?? null, private: Boolean(item.private), closed, claim: claim ?? null, meta };
+  return { id, repo_id: item.repo_id, why: kind(item), title: inboxTitle(name, url, item.title, item.private), name, url, by, since, text: item.private ? null : item.text ?? null, private: Boolean(item.private), closed, claim: claim ?? null, meta };
 }
 
 /** The worst come first. What nobody has rated yet can be bad too, so it comes right after them. */
@@ -455,7 +459,7 @@ export function view(row, now, timeZone, settings = {}) {
     time: time(now * 1000),
     inventory: open,
     inventory_unavailable: row.inventory_unavailable,
-    headline: open?.total ? `${isEmpty && sure ? "" : headline(said) + " · "}${open.total} open in public projects` : headline(said),
+    headline: open?.total ? `${isEmpty && sure ? "" : headline(said) + " · "}${open.total} open in your projects` : headline(said),
     hasIncidents: Boolean(row.has_incidents),
     state: sure
       ? `Nothing missed, ${ago(row.last_check, now)}`
@@ -469,7 +473,7 @@ export function view(row, now, timeZone, settings = {}) {
       ? {
           text: `${number(unseen.length)} that guichet can't look into`,
           note: "guichet doesn't know if someone waits for you there. If you give its GitHub App more access, it looks again within 6 hours, or at once if GitHub sends it events.",
-          rows: unseen.map(({ id, repo_id, name, url, title, why }) => ({ id, repo_id, title: title ?? name, name, url, why: why ?? null, meta: why ? `${name} · ${why}` : name })),
+          rows: unseen.map(({ id, repo_id, name, url, private: hidden, title, why }) => ({ id, repo_id, title: inboxTitle(name, url, title, hidden), name, url, why: why ?? null, meta: why ? `${name} · ${why}` : name })),
         }
       : null,
     parked: parkedFold,
@@ -500,14 +504,14 @@ export function view(row, now, timeZone, settings = {}) {
       ? {
           text: `${number(done.length)} just taken off the list`,
           note: "Each is here for 10 minutes. It is back on the list if someone writes there again.",
-          rows: done.map(({ id, name, url, title, by, since }) => ({ id, title: title ?? name, name, url, by, since, meta: `${name} · ${by}, ${ago(seconds(since), now)}` })),
+          rows: done.map(({ id, name, url, private: hidden, title, by, since }) => ({ id, title: inboxTitle(name, url, title, hidden), name, url, by, since, meta: `${name} · ${by}, ${ago(seconds(since), now)}` })),
         }
       : null,
     ignored: ignored.length
       ? {
           text: `${number(ignored.length)} ignored`,
           note: "They aren't listed as waiting for you, whoever writes there.",
-          rows: ignored.map(({ id, name, url, title, since }) => ({ id, title: title ?? name, name, url, since, meta: `${name} · ignored ${ago(seconds(since), now)}` })),
+          rows: ignored.map(({ id, name, url, private: hidden, title, since }) => ({ id, title: inboxTitle(name, url, title, hidden), name, url, since, meta: `${name} · ignored ${ago(seconds(since), now)}` })),
         }
       : null,
     ignored_repositories,
