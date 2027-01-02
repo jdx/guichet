@@ -229,11 +229,12 @@ function withoutReleases({ ready = [], unreviewed = [], ci = [], stuck = [], par
   return { releases, ready: others, unreviewed: missing, ci: running, stuck: halted, parked: quiet, rest: unready };
 }
 
-function deploymentView({ repo, workflow, environment, commit, pull, since, url, run, note }, now) {
-  const by = pull ? [`#${pull.number} ${pull.title}`] : [];
+function deploymentView({ repo, workflow, environment, commit, pull, started, release, since, url, run, note }, now) {
+  // The pull request of a commit isn't what a scheduled or manual run is about.
+  const by = started ? [`started ${started}`] : pull ? [`#${pull.number} ${pull.title}`] : [];
   const waits = `waiting for ${lasted(seconds(since), now)}`;
   const meta = [repo, ...by, `commit ${commit.slice(0, 7)}`, waits, ...(note ? [note] : [])].join(" · ");
-  return { title: `${workflow} wants to deploy to ${environment}`, name: repo, repo, workflow, environment, commit, pull, since, url, run, note, meta, next: { label: note ? "Look" : "Approve", url } };
+  return { title: `${workflow} wants to deploy ${release ? `${release} ` : ""}to ${environment}`, name: repo, repo, workflow, environment, commit, pull, started: started ?? null, release: release ?? null, since, url, run, note, meta, next: { label: note ? "Look" : "Approve", url } };
 }
 
 /** The pull requests that have to be approved for this one, with those below it. */

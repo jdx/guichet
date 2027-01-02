@@ -376,12 +376,13 @@ a list, such as a repository's Actions page, where they have to search.
   guichet to an approval page. Then say what is missing, and give the link of the pull request.
 - **`Look:` instead of `Approve:`** means that guichet doesn't know the exact page. Pass on the link
   with the reason that is next to it.
-- A merged pull request identifies the commit a run used. Check the workflow and environment
-  before describing what a preview publishes. The guichet-approve App confirmation for
+- Describe a deployment by its workflow, environment and `release`. `started` says how it began if no push
+  did it, such as "on a schedule". The commit is then only what was on the branch, so never say that the run is for the
+  pull request of that commit. Check the workflow before describing what a preview publishes. The guichet-approve App confirmation for
   `release-preview` in `.github/workflows/release-preview.yml` expires after 12 hours
   even when GitHub still shows the run waiting.
 - **If guichet says that deployments or release approvals may be missing,** say so. Don't report that nothing waits.
-- Say what it is too: repository, workflow, environment, and pull request or commit. In
+- Say what it is too: repository, workflow, environment, and release, pull request or commit. In
   `guichet inbox --json`, that is in `deployments`, and `url` is the link.
 - Only the user approves. Never open the link to approve it yourself, and never look for a way around.
 

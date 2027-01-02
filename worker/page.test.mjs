@@ -87,6 +87,18 @@ test("the headline summarizes non-empty lists and leaves out what is empty", () 
   assert.equal(stuck.ci.count, 0);
 });
 
+test("a deployment says what it is for and how it was started", () => {
+  const seen = data(row({ deploys: deploys([
+    deployment(501, { pull: null, started: "by example-bot[bot]", release: "1.2.3" }),
+    deployment(502, { pull: null, started: "on a schedule" }),
+  ]) })).deployments.rows;
+  assert.equal(seen[0].title, "deploy-site wants to deploy 1.2.3 to live");
+  assert.match(seen[0].meta, /^example\/widget · started by example-bot\[bot\] · commit /);
+  assert.equal(seen[1].title, "deploy-site wants to deploy to live");
+  assert.match(seen[1].meta, / · started on a schedule · commit /);
+  assert.deepEqual([seen[1].pull, seen[1].release], [null, null]);
+});
+
 test("a deployment has the link to where it is approved", () => {
   const seen = data(row({ deploys: deploys([
     deployment(501, { url: "https://releases.example/release?key=1", pull: { number: 7, title: "Add <a> lever" } }),

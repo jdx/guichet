@@ -347,6 +347,8 @@ mod tests {
             run: String::new(),
             run_id,
             note: None,
+            started: None,
+            release: None,
         }
     }
 

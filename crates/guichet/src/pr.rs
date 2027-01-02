@@ -158,8 +158,11 @@ pub fn text(pull: &PullCopy, approval: &Approval, shown: &Shown, now: Timestamp)
 fn deployments(found: &Deployments, now: Timestamp, out: &mut Vec<String>) {
     for one in &found.waiting {
         out.push(format!(
-            "{} waits for the user's approval to deploy to {}. It began to wait {}",
+            "{} waits for the user's approval to deploy{} to {}. It began to wait {}",
             one.workflow,
+            one.release
+                .as_ref()
+                .map_or(String::new(), |release| format!(" {release}")),
             one.environment,
             ago(one.since, now)
         ));
