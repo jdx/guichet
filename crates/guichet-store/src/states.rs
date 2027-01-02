@@ -1480,7 +1480,7 @@ mod tests {
         let id = ready(store.waiting(at(700))).unwrap().items[0].id;
         ready(store.nothing_to_do(id, at(50), at(701))).unwrap();
         ready(store.looked(&slow, &waits(50), Some(at(1300)), at(1000))).unwrap();
-        assert_eq!(listed(&store, 701)[0].1, true);
+        assert!(listed(&store, 701)[0].1);
     }
 
     #[test]
@@ -1499,7 +1499,7 @@ mod tests {
         assert!(ready(store.due(at(200), 1)).unwrap().is_empty());
         ready(store.nothing_to_do(id, at(50), at(200))).unwrap();
         ready(store.undo(id, at(300))).unwrap();
-        assert_eq!(listed(&store, 300)[0].1, false);
+        assert!(!listed(&store, 300)[0].1);
         // GitHub has to say who wrote last, and not only that nothing has changed.
         let due = ready(store.due(at(300), 1)).unwrap().remove(0);
         assert_eq!(due.etag, None);
@@ -1518,7 +1518,7 @@ mod tests {
         let slow = due(700);
         ready(store.undo(id, at(701))).unwrap();
         ready(store.looked(&slow, &Look::Unchanged, None, at(1000))).unwrap();
-        assert_eq!(listed(&store, 701)[0].1, false);
+        assert!(!listed(&store, 701)[0].1);
         assert_eq!(due(701).etag, None);
     }
 
@@ -1655,7 +1655,7 @@ mod tests {
         assert!(listed(&store, 201).is_empty());
         // It still looks again, and what is written after that counts.
         ready(store.looked(&due(201), &waits(60), None, at(1000))).unwrap();
-        assert_eq!(listed(&store, 201)[0].1, false);
+        assert!(!listed(&store, 201)[0].1);
     }
 
     /// Two places of an issue, and someone waits in both with the same word.
