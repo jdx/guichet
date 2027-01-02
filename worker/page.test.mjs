@@ -986,6 +986,29 @@ test("a failed workflow that is done only stays for Undo", async () => {
   assert.deepEqual(both.failures.rows.map((r) => r.runId), [124]);
 });
 
+test("a failure links to the newer run that hasn't ended, and still counts", () => {
+  const failure = { run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW, item: 7, event: "push" };
+  const shown = (change) => inbox(row({ failures: [{ ...failure, ...change }] }), "UTC", {}, NOW);
+  assert.equal(shown({}).failures.rows[0].newer, null);
+  const next = { newer_run: 124, newer_attempt: 1, newer_status: "waiting" };
+  const seen = shown(next);
+  assert.equal(seen.failures.count, 1);
+  assert.match(seen.headline, /1 failed workflow on main/);
+  assert.deepEqual(seen.failures.rows[0].newer, {
+    run: 124, attempt: 1, status: "waiting", text: "Newer run waiting",
+    url: "https://github.com/example/widget/actions/runs/124/attempts/1",
+  });
+  for (const [change, text] of [
+    [{ newer_status: "in_progress" }, "Newer run in progress"],
+    [{ newer_status: "pending" }, "Newer run queued"],
+    [{ event: "workflow_dispatch" }, "Newer run waiting, maybe with other inputs"],
+    [{ event: "workflow_dispatch", newer_run: 123, newer_attempt: 2 }, "Retry waiting"],
+  ]) assert.equal(shown({ ...next, ...change }).failures.rows[0].newer.text, text);
+  const { handling } = shown({ ...next, newer_status: "in_progress", quiet: 1, retry_until: NOW + 600 });
+  assert.equal(handling.rows[0].newer.text, "Newer run in progress");
+  assert.doesNotMatch(handling.rows[0].meta, /Retry running/);
+});
+
 test("investigations stay available without counting as actionable failures", () => {
   const source = row({ failures: [{ run: 123, repo: "example/widget", attempt: 1, name: "Build", updated: NOW,
     item: 7, agent: "bot", agent_until: NOW + 600, quiet: 1 }] });

@@ -1197,8 +1197,10 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.match(await run('document.getElementById("failure-12").innerText'), /investigating/);
     await key("j");
     await until('document.querySelector(".selected")?.id === "failure-12"');
-    world.failures = [failure];
+    world.failures = [{ ...failure, newer_run: 13, newer_attempt: 1, newer_status: "waiting" }];
     await until('document.activeElement.matches("#s-failures #failure-12.selected a")');
+    assert.equal(await run('document.querySelector("#failure-12 .newer-run").innerText'), "Newer run waiting");
+    assert.equal(await run('document.querySelector("#failure-12 .newer-run").href'), "https://github.com/example/widget/actions/runs/13/attempts/1");
     assert.equal(await run('!!document.getElementById("handling")'), false);
     world.failures = [{ ...failure, quiet: 1 }];
     await until('document.activeElement.matches("#handling[open] #failure-12.selected a")');

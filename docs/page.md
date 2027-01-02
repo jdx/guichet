@@ -302,7 +302,15 @@ more than ten minutes old, the failure shows again. For failures saved before
 guichet tracked triggers, GitHub must first identify the original run.
 
 Runs waiting for approval or without updates for 30 minutes leave the failure
-visible. Expand **Workflows being handled** or use `guichet inbox --all` to
+visible, and it still counts.
+
+A failure has a link to the newest run or attempt after it that hasn't ended, such as
+**Newer run waiting**. `guichet inbox` prints the link too, and the JSON has it as `newer` with `run`,
+`attempt`, `status`, `url` and `text`. Only a run of the same workflow on `main` with the same trigger
+counts. If that one fails or is cancelled, the failure needs you as before. GitHub doesn't show
+the inputs of manual runs, so check that a newer one does the same work.
+
+Expand **Workflows being handled** or use `guichet inbox --all` to
 see active investigations and retries. JSON keeps these in `handling.rows`
 outside the actionable count. Settings shows the incident history.
 

@@ -360,6 +360,11 @@ export function DeploymentRow({ item, selected }) {
   );
 }
 
+/** Links to what runs after a failure. That one still counts until it has succeeded. */
+export function NewerRun({ run }) {
+  return run ? <> · <a class="newer-run" href={run.url}>{run.text}</a></> : null;
+}
+
 export function FailureRow({ item, selected, busy, onDone }) {
   const id = `failure-${item.runId}`;
   return (
@@ -369,6 +374,7 @@ export function FailureRow({ item, selected, busy, onDone }) {
       </a>
       <span class="meta">
         <span class="kind bad">Failed on main</span> · {item.meta}
+        <NewerRun run={item.newer} />
       </span>
       <div class="row-actions">
         <button

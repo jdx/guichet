@@ -306,6 +306,10 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
         let run = event.workflow_run;
         if !event.repository.private && event.action == "completed" {
             store.end_recovery(run.id, run.run_attempt).await?;
+            let repo = event.repository.full_name.to_ascii_lowercase();
+            store
+                .newer_ended(&repo, run.workflow_id, run.id, run.run_attempt)
+                .await?;
         }
         let phase = match event.action.as_str() {
             "requested" => Some(1),

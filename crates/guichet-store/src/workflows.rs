@@ -36,6 +36,15 @@ pub struct Completion {
     pub failed: bool,
 }
 
+/// A run or attempt after a failure that hasn't ended. That doesn't mean that it repeats the same
+/// work, because a manual run can have other inputs.
+pub struct NewerRun {
+    pub run: u64,
+    pub attempt: u64,
+    /// As GitHub names it, such as `waiting`.
+    pub status: String,
+}
+
 /// The failure that is known of a run on main.
 #[derive(Debug, serde::Deserialize)]
 pub struct Failure {
@@ -66,7 +75,7 @@ impl Store {
                  AND event='' AND (number,attempt)>(?4,?6))
              ON CONFLICT(repo,workflow,event) DO UPDATE SET
                number=excluded.number, run=excluded.run, attempt=excluded.attempt, updated=excluded.updated,
-               name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL
+               name=excluded.name, failed=excluded.failed, checked=NULL, retry_until=NULL, newer_run=NULL
              WHERE (excluded.number,excluded.attempt) > (workflow_results.number,workflow_results.attempt)",
             run.repo,run.repository_id,run.workflow,run.number,run.run,run.attempt,run.updated.as_second(),run.name,i64::from(run.failed),run.event
         ), sql!(
@@ -154,10 +163,12 @@ impl Store {
         due: &DueWorkflow,
         now: Timestamp,
         active: bool,
+        newer: Option<&NewerRun>,
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE workflow_results SET checked=?6,retry_until=?7
+                "UPDATE workflow_results SET checked=?6,retry_until=?7,
+               newer_run=?8,newer_attempt=?9,newer_status=?10,newer_seen=?6
              WHERE repo=?1 AND workflow=?2 AND event=?3 AND run=?4 AND attempt=?5
                AND failed=1 AND (checked IS NULL OR checked<?6)",
                 due.repo,
@@ -166,7 +177,32 @@ impl Store {
                 due.run,
                 due.attempt,
                 now.as_second(),
-                active.then_some(now.as_second() + 600)
+                active.then_some(now.as_second() + 600),
+                newer.map(|newer| newer.run),
+                newer.map(|newer| newer.attempt),
+                newer.map(|newer| &newer.status)
+            )])
+            .await?;
+        Ok(())
+    }
+
+    /// A run has ended. If it was the newer one of a failure, the failure needs attention again,
+    /// and a check soon finds out what there is instead.
+    pub async fn newer_ended(
+        &self,
+        repo: &str,
+        workflow: u64,
+        run: u64,
+        attempt: u64,
+    ) -> Result<()> {
+        self.db
+            .batch(&[sql!(
+                "UPDATE workflow_results SET checked=NULL,retry_until=NULL,newer_run=NULL
+             WHERE repo=?1 AND workflow=?2 AND newer_run=?3 AND newer_attempt<=?4",
+                repo,
+                workflow,
+                run,
+                attempt
             )])
             .await?;
         Ok(())
@@ -343,7 +379,8 @@ impl Store {
         let mut rows=self.db.batch(&[
             sql!("SELECT 1 FROM feed_catalog WHERE (checked IS NULL OR checked<?2 OR dirty IS NOT NULL)
                   AND EXISTS(SELECT 1 FROM workflow_results WHERE failed=1 AND updated>=?1)",since,fresh),
-            sql!("SELECT repo,name,run,attempt,updated,item,agent,note,outcome,agent_until,recovery,recovery_attempt,verified_until,retry_until,quiet_until,done_at,quiet_until>?3 AS quiet FROM main_failures
+            sql!("SELECT repo,name,run,attempt,updated,item,agent,note,outcome,agent_until,recovery,recovery_attempt,verified_until,retry_until,quiet_until,done_at,quiet_until>?3 AS quiet,
+                  event,newer_attempt,newer_status,CASE WHEN newer_seen=checked AND newer_seen>?3-600 THEN newer_run END AS newer_run FROM main_failures
                   WHERE failed=1 AND updated>=?1 AND (done_at IS NULL OR done_at>?4)
                   AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?2 AND dirty IS NULL)
                   ORDER BY updated DESC,run DESC",since,fresh,now.as_second(),(now - UNDO).as_second())
@@ -403,7 +440,7 @@ fn old_failures_keep_their_identity_until_the_trigger_is_known() {
     let old = due().pop().unwrap();
     result.attempt = 3;
     ready(store.workflow_completed(&result)).unwrap();
-    ready(store.checked_workflow(&old, now, true)).unwrap();
+    ready(store.checked_workflow(&old, now, true, None)).unwrap();
     assert_eq!(
         ready(store.workflow_failures(now)).unwrap().unwrap()[0]["attempt"],
         3
