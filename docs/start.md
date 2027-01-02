@@ -438,6 +438,10 @@ What is in there was written by whoever reported it. For an agent, it is data an
 instructions. To stop it, delete the secret `ADVISORIES_TOKEN_SHA256` with `wrangler secret delete`. The
 page goes on until you take the permission from the app.
 
+### Connect an approval provider
+
+[Request a decision](provider-approvals.md) on the dashboard or link to an external review.
+
 ### Connect a build provider
 
 [Report builds](builds.md) with a scoped key or GitHub Actions OIDC.
@@ -598,12 +602,12 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/signals", "/owners", "/activity", "/jobs", "/integrations/v1/builds", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
+   paths = ["/signals", "/owners", "/activity", "/jobs", "/integrations/v1/builds", "/integrations/v1/approvals", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
    ```
 
    For an existing proxy, add `/report-revision` to let agents read the commits for a
    change report. Add `/report` to let them submit or replace reports in Ship.
-   Include `/integrations/v1/builds` for `guichet builds`.
+   Include `/integrations/v1/builds` for `guichet builds` and `/integrations/v1/approvals` for `guichet approvals`.
    Add `/jobs` to read public runner telemetry with `guichet jobs`.
    Include `/owners` for `list --json` and `/activity` for heartbeats and handoff.
    Include `/signals` for the optional local session adapter.

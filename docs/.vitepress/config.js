@@ -67,6 +67,7 @@ export default defineConfig({
         items: [
           { text: "The page", link: "/page" },
           { text: "Builds", link: "/builds" },
+          { text: "Provider approvals", link: "/provider-approvals" },
           { text: "Working on something", link: "/working" },
           { text: "Reading a pull request", link: "/pull-requests" },
           { text: "Reading an issue", link: "/issues" },

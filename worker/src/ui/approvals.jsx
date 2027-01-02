@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { DeploymentRow } from "./components.jsx";
 import { IconSync } from "./icons.jsx";
 
 async function post(data) {
@@ -12,6 +13,7 @@ async function post(data) {
 
 export function ApprovalsView() {
   const [history, setHistory] = useState(false);
+  const [gates, setGates] = useState(null);
   const [data, setData] = useState(null);
   const [selected, select] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -23,6 +25,16 @@ export function ApprovalsView() {
     const controller = new AbortController();
     select([]);
     setData(null);
+    // Existing deployment gates keep their own review URLs and authorization.
+    // Failure to read them must not block unrelated native confirmations.
+    setGates(null);
+    if (!history) fetch("/ui/inbox", {
+      cache: "no-store", redirect: "error", signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) throw Error();
+      const inbox = await response.json();
+      if (!controller.signal.aborted) setGates(inbox.deployments.rows);
+    }).catch(() => { if (!controller.signal.aborted) setGates(false); });
     fail(false);
     fetch("/ui/approvals" + (history ? "?history=1" : ""), {
       cache: "no-store", redirect: "error", signal: controller.signal,
@@ -66,6 +78,11 @@ export function ApprovalsView() {
     <p role="status">{message}</p>
     {error && <p role="alert">Cannot load approvals. Refresh to try again.</p>}
     {!data && !error && <p>Loading…</p>}
+    {!history && gates === false && <p role="alert">Cannot check deployment gates. See Inbox for coverage.</p>}
+    {!history && gates?.length > 0 && <section>
+      <h2>Deployment gates</h2>
+      {gates.map(item => <DeploymentRow key={item.run + item.environment} item={item} />)}
+    </section>}
     {data && <>
       {!history && data.native === "enroll" && <div class="buttons">
         <label>Enrollment code <input type="password" autoComplete="off" value={code} onInput={e => setCode(e.currentTarget.value)} /></label>
@@ -74,7 +91,7 @@ export function ApprovalsView() {
       <h2>{history ? "Recent decisions and closures" : "Waiting for review"}</h2>
       {!history && data.native === "ready" && <p>Select up to ten requests. Your passkey confirms the selected targets together.</p>}
       {!history && data.native === "disabled" && <p>Native decisions are unavailable for this account.</p>}
-      {!data.rows.length && <p>{history ? "No closed requests." : "Nothing waiting for review."}</p>}
+      {!data.rows.length && <p>{history ? "No closed requests." : "No pending provider requests."}</p>}
       <ul>{data.rows.map(row => {
         const { provider, request: r, state } = row;
         const name = provider + "/" + r.id;

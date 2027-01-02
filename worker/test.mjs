@@ -1030,11 +1030,17 @@ test("dashboard passkey binds a batch and signs only still pending requests", { 
   assert.deepEqual((await outcome.json()).results.map(r => r.state), ["approved", "skipped", "approved"]);
   assert.equal((await post(confirm)).status, 422);
   assert.equal((await read("second")).receipt, null);
-  const key = await importJWK(JSON.parse(process.env.GUICHET_TEST_VERIFIER), "ES256");
+  const { verifyApproval } = await import("../examples/verify-approval.mjs");
+  const publicJwk = JSON.parse(process.env.GUICHET_TEST_VERIFIER);
+  const key = await importJWK(publicJwk, "ES256");
   for (const { request } of [items[0], items[2]]) {
     const { receipt } = await read(request.id);
     const { payload } = await jwtVerify(receipt, key, { algorithms: ["ES256"], issuer: origin,
       audience: "gate", subject: request.id, typ: "guichet-approval+jwt" });
+    const expected = { publicJwk, issuer: origin, provider: "gate", request, receipt };
+    assert.equal(verifyApproval(expected), "approved");
+    assert.throws(() => verifyApproval({ ...expected, provider: "other" }));
+    assert.throws(() => verifyApproval({ ...expected, request: { ...request, target: "changed" } }));
     assert.deepEqual(payload.request, request);
     assert.equal(payload.decision, "approved");
   }
