@@ -18,6 +18,8 @@ TOKEN_SHA256=$(printf %s "$GUICHET_TEST_TOKEN" | openssl dgst -sha256 -r | cut -
 ENV
 # Like the app's, this secret isn't in `secrets.required`, so wrangler doesn't take it from the file.
 advisories=$(printf %s made-up-advisories-key | openssl dgst -sha256 -r | cut -d' ' -f1)
+builder=$(printf %s made-up-build-key | openssl dgst -sha256 -r | cut -d' ' -f1)
+integrations=$(printf '[{"name":"forge","sha256":"%s","capabilities":["builds"]}]' "$builder")
 fleet=$(printf %s made-up-fleet-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 monitor=$(printf %s made-up-monitor-key | openssl dgst -sha256 -r | cut -d' ' -f1)
 providers=$(printf '[{"name":"fleet","sha256":"%s","rules":[{"kind":"capacity","dispatch":"agent","escalate_seconds":1800},{"kind":"shared","dispatch":"both","escalate_seconds":1800}]},{"name":"monitor","sha256":"%s","delay_seconds":600}]' "$fleet" "$monitor")
@@ -45,7 +47,7 @@ start() {
   wrangler dev worker/src/index.js --config "$2" --ip 127.0.0.1 --port "$3" --inspector-port 0 --persist-to "$5" \
     --env-file "$dir/env" --var "GITHUB_API:http://127.0.0.1:$4" \
     --var MACHINES:robot --var "APPROVALS:https://approve.example example/widget" \
-    --var "WORK_PROVIDERS:$providers" --var "ADVISORIES_TOKEN_SHA256:$advisories" \
+    --var "INTEGRATIONS:$integrations" --var "WORK_PROVIDERS:$providers" --var "ADVISORIES_TOKEN_SHA256:$advisories" \
     --test-scheduled "${@:6}" >"$log" 2>&1 </dev/null &
   local worker=$!
   workers+=("$worker")

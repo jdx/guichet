@@ -391,6 +391,20 @@ pub async fn api(
         let env: Env = serde_json::from_str(&settings)?;
         let github = Login::app(&host).unwrap_or_else(|| Login::user(&host));
         match path.as_str() {
+            "/builds" => json(&store.builds(clock()).await?),
+            "/record-build" => {
+                #[derive(Deserialize)]
+                struct Delivery {
+                    provider: String,
+                    build: guichet_store::builds::Build,
+                }
+                let delivery: Delivery = request(&body)?;
+                json(
+                    &store
+                        .record_build(&delivery.provider, &delivery.build, clock())
+                        .await?,
+                )
+            }
             "/provider-work" => {
                 #[derive(Deserialize)]
                 struct Delivery {
