@@ -289,6 +289,7 @@ mod tests {
         let waits = LiveJob {
             job: 4,
             run: 2,
+            attempt: None,
             state: JobState::Queued,
             created: at(-2700),
             started: None,
