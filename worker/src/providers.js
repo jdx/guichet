@@ -10,12 +10,24 @@ export function providers({ WORK_PROVIDERS: setting, TOKEN_SHA256, ADVISORIES_TO
     if (!Array.isArray(entries)) return null;
     const result = new Map();
     const keys = new Set([TOKEN_SHA256, ADVISORIES_TOKEN_SHA256].map(hash => hash?.trim().toLowerCase()));
-    for (const { name, sha256, delay_seconds = 0 } of entries) {
+    for (const { name, sha256, delay_seconds = 0, rules = [] } of entries) {
       if (typeof name !== "string" || !providerName.test(name) || result.has(name) ||
           typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || keys.has(sha256) ||
           !Number.isInteger(delay_seconds) || delay_seconds < 0 || delay_seconds > 86400) return null;
       keys.add(sha256);
-      result.set(name, { sha256, delay: delay_seconds });
+      if (!Array.isArray(rules)) return null;
+      const routes = new Map();
+      for (const rule of rules) {
+        const { kind, dispatch, delay_seconds: delay = delay_seconds, escalate_seconds: seconds } = rule;
+        if (Object.keys(rule).some(k => !["kind", "dispatch", "delay_seconds", "escalate_seconds"].includes(k)) ||
+            typeof kind !== "string" || !identifier.test(kind) || routes.has(kind) ||
+            !Number.isInteger(delay) || delay < 0 || delay > 86400 ||
+            !["human", "agent", "both"].includes(dispatch)) return null;
+        if (dispatch === "human" ? seconds !== undefined :
+            !Number.isInteger(seconds) || seconds < 1 || seconds > 86400) return null;
+        routes.set(kind, { delay, dispatch: dispatch === "human" ? null : { seconds, shared: dispatch === "both" } });
+      }
+      result.set(name, { sha256, delay: delay_seconds, routes });
     }
     return result;
   } catch {

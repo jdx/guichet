@@ -37,7 +37,13 @@ first open report. Every accepted change stays in history.
 
 An unreachable provider never clears work. The notification coverage check
 only measures GitHub. It cannot tell whether a monitor missed a change.
-Incidents have no agent assignment or automatic actions.
+An optional [dispatch rule](start.md#route-incidents-to-agents) offers a bounded
+investigation to a session. The provider alone owns resolution. The first report
+fixes both the attention delay and the investigation window. Repeated observations
+cannot postpone escalation. A single conditional database update checks the open
+state, deadline and session for each write. A claim retains the latest note and
+outcome on the incident. History lists provider events with that current context.
+As with other claims, clients share the CLI token and declare their session honestly.
 
 ## Claims
 

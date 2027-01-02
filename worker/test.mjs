@@ -806,3 +806,40 @@ test("a provider can withdraw only its own work and cannot read the inbox or his
   assert.deepEqual(events.map(row => row.state), ["cancelled", "cancelled", "open", "open"]);
   assert.deepEqual(await get(`${history}?before=${events[0].event}`), events.slice(1));
 });
+
+test("agents discover, claim and escalate incidents without resolving them", { skip: !url }, async () => {
+  const key = "Bearer made-up-fleet-key";
+  const send = async (kind, state = "open") => {
+    const res = await fetch(url + "/integrations/v1/work", {
+      method: "POST", headers: { authorization: key, "x-guichet-provider": "fleet" },
+      body: JSON.stringify({ id: kind, resource: "oak", kind, state, seq: state === "open" ? 1 : 2, title: "Untrusted title" }),
+    });
+    assert.equal(res.status, 200);
+  };
+  const available = async () => JSON.parse((await guichet("one", "inbox", "--agent", "--json")).stdout).rows;
+  const inbox = async () => (await fetch(url + "/inbox", { headers: { authorization } }).then(r => r.json())).incidents.rows;
+  const act = async (session, id, ...args) => (await guichet(session, "incident", String(id), ...args)).code;
+  assert.equal((await fetch(url + "/agent-inbox", { headers: { authorization: key } })).status, 401);
+  assert.equal((await fetch(url + "/incident", { method: "POST", headers: { authorization: key }, body: "{}" })).status, 401);
+  await send("capacity");
+  assert.deepEqual(await inbox(), []);
+  const [work] = await available();
+  assert.equal(work.title, undefined);
+  assert.equal(work.kind, "capacity");
+  assert.deepEqual(await available(), [work]);
+  assert.equal(await act("one", work.item, "claim"), 0);
+  assert.equal(await act("two", work.item, "claim"), 1);
+  assert.deepEqual(await available(), []);
+  assert.equal(await act("one", work.item, "progress", "--note", "Checking"), 0);
+  assert.equal(await act("one", work.item, "escalated", "--note", "Needs help"), 0);
+  assert.match((await inbox())[0].meta, /escalated.*Needs help/);
+  await send("capacity", "resolved");
+  await send("shared");
+  const [shared] = await available();
+  assert.equal((await inbox())[0].item, shared.item);
+  assert.equal(await act("one", shared.item, "claim"), 0);
+  assert.equal(await act("one", shared.item, "check"), 0);
+  await send("shared", "cancelled");
+  assert.equal(await act("one", shared.item, "check"), 1);
+  assert.deepEqual(await inbox(), []);
+});
