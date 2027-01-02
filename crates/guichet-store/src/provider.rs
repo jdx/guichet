@@ -187,12 +187,13 @@ impl Store {
             ),
             "recovery" => {
                 let Some((run,attempt,reference))=request.target() else {return Ok(false)};
-                sql!("UPDATE provider_work SET outcome='investigated',note=?5,activity=?4,recovery=?6,recovery_attempt=?7,recovery_ref=?8,verified_until=?4+600
+                sql!("UPDATE provider_work SET outcome='investigated',note=?5,activity=?4,recovery_checked=?9,verified_until=?4+600
                     WHERE item=?1 AND provider='@main' AND agent=?2 AND session=?3 AND state='open'
                     AND outcome IS NULL AND agent_until>?4
+                    AND recovery=?6 AND recovery_attempt=?7 AND recovery_ref=?8
                     AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000)
                     AND item IN (SELECT item FROM main_failures WHERE run<>?6) RETURNING item",
-                    item,by.agent,by.session,at,format!("Linked recovery {run}/{attempt}@{reference}"),run,attempt,reference)
+                    item,by.agent,by.session,at,format!("Linked recovery {run}/{attempt}@{reference}"),run,attempt,reference,now.as_millisecond())
             }
             _ => return Ok(false),
         };

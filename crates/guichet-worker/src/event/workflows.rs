@@ -391,19 +391,63 @@ mod tests {
         note: Option<&str>,
         second: i64,
     ) -> bool {
-        ready(store.investigate(
-            &guichet_store::provider::Investigation {
-                item,
-                by: guichet_core::Worker {
-                    agent: "agent".into(),
-                    session: session.into(),
-                },
-                action: action.into(),
-                note: note.map(String::from),
+        let request = guichet_store::provider::Investigation {
+            item,
+            by: guichet_core::Worker {
+                agent: "agent".into(),
+                session: session.into(),
             },
-            time(second),
-        ))
-        .unwrap()
+            action: action.into(),
+            note: note.map(String::from),
+        };
+        if action == "recovery"
+            && ready(store.recovery_candidate(&request, time(second)))
+                .unwrap()
+                .is_none()
+        {
+            return false;
+        }
+        ready(store.investigate(&request, time(second))).unwrap()
+    }
+
+    #[test]
+    fn completion_during_validation_preserves_the_claim() {
+        let store = failed();
+        let item = claim(&store);
+        let request = guichet_store::provider::Investigation {
+            item,
+            by: guichet_core::Worker {
+                agent: "agent".into(),
+                session: "a".into(),
+            },
+            action: "recovery".into(),
+            note: Some("103/1".into()),
+        };
+        assert!(
+            ready(store.recovery_candidate(&request, time(1)))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            ready(store.due_workflows(time(1))).unwrap()[0]
+                .recovery
+                .is_none()
+        );
+        let mut done = dispatch();
+        done["status"] = json!("completed");
+        done["conclusion"] = json!("cancelled");
+        send(&store, done);
+        assert!(!ready(store.investigate(&request, time(2))).unwrap());
+        assert!(act(&store, item, "a", "check", None, 3));
+        assert!(act(
+            &store,
+            item,
+            "a",
+            "escalated",
+            Some("Retry still needed"),
+            4
+        ));
+        assert_eq!(visible(&store, 4).len(), 1);
     }
 
     fn claim(store: &Store) -> i64 {

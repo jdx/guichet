@@ -166,7 +166,16 @@ impl Store {
         let Some((run, attempt, reference)) = request.target() else {
             return Ok(None);
         };
+        // Publish the candidate before reading GitHub. A completion during
+        // the lookup clears it, so the final compare-and-set cannot succeed.
         let rows=self.db.batch(&[sql!(
+            "UPDATE provider_work SET recovery=?5,recovery_attempt=?6,recovery_ref=?7
+             WHERE item=?1 AND provider='@main' AND state='open' AND outcome IS NULL
+               AND agent_until>?2 AND agent=?3 AND session=?4
+               AND item IN (SELECT item FROM main_failures WHERE run<>?5)
+               AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
+            request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000
+        ),sql!(
             "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,
              ?5 AS recovery,?6 AS recovery_attempt,?7 AS recovery_ref
              FROM main_failures JOIN feed_repositories USING(repo)
@@ -174,7 +183,7 @@ impl Store {
              AND item IN (SELECT item FROM provider_work WHERE item=?1 AND session=?4 AND state='open')
              AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
             request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000)]).await?;
-        rows[0].first().map(crate::parse).transpose()
+        rows[1].first().map(crate::parse).transpose()
     }
 
     pub async fn verify_recovery(
