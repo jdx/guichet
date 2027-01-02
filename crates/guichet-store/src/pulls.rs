@@ -359,15 +359,10 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
                     .unwrap_or("not ready to merge")
             )
         } else {
-            // Auto-merge covers the whole stack, but an outstanding
-            // approval anywhere in it still needs a single ready row.
+            // Fully automatic stacks were handled above. If even one
+            // member needs the user, keep the top as the single action.
             let target = group.pop().unwrap();
-            if group
-                .iter()
-                .any(|&i| pulls[i].pull.needs_approval == Some(true))
-            {
-                pulls[target].is_automatic = false;
-            }
+            pulls[target].is_automatic = false;
             format!("merge stack #{number} from #{top}")
         };
         for i in group {
@@ -1545,6 +1540,12 @@ mod tests {
             });
             assert_eq!(names(&consecutive.ready), ["example/widget#4"]);
         }
+        let top_only = lists(&|f, n| f.auto_merge = Some(n == 3));
+        assert_eq!(
+            names(&top_only.ready),
+            ["example/widget#3", "example/widget#4"]
+        );
+        assert!(!top_only.ready[0].merges_itself);
         for required in 0..=3 {
             let automatic = lists(&|f, n| {
                 if n <= 3 {
