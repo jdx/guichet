@@ -150,7 +150,7 @@ impl Row {
         self.missing_reviews = pull
             .checks
             .iter()
-            .filter(|check| !except.contains(&check.name))
+            .filter(|check| pull.is_open() && !except.contains(&check.name))
             .filter_map(|check| check.missing_review())
             .map(|warning| warning.to_string())
             .collect();
@@ -332,7 +332,9 @@ mod tests {
     }
 
     fn snapshot(state: &str, waiting: &[&str], failed: bool, finding: bool) -> ReadAnswer {
-        let checks = json!([{"name":"test","state":"CANCELLED","ended":true,"required":false},
+        let checks = json!([{"name":"bot","state":"SKIPPED","ended":true,"required":false,
+            "unreviewed":if state=="OPEN" {None}else{Some("Review rate limited")}},
+            {"name":"test","state":"CANCELLED","ended":true,"required":false},
             {"name":"test","state":if failed {"FAILURE"}else{"SUCCESS"},"ended":true,"required":false}]);
         serde_json::from_value(json!({
             "result":"read","pull":{"repo":"example/widget","number":1,"title":"","url":"","state":state,
@@ -408,6 +410,8 @@ mod tests {
             },
         );
         assert_eq!(rows[0].waiting_for, ["optional"]);
+        assert!(rows[6].missing_reviews.is_empty());
+        assert!(rows[7].missing_reviews.is_empty());
         assert_eq!(rows[4].findings.len(), 1);
         assert_eq!(rows[4].failed.len(), 1);
         assert_eq!(rows[9].head, Some("b".repeat(40)));
