@@ -446,6 +446,7 @@ If linking fails, check ownership before correcting the link or escalating.
 The app verifies run state for at most 30 minutes. If the failure returns,
 report any remaining retry. Publication does not prove a merge back succeeded.
 These commands grant no permission to rerun workflows.
+If a command for your claim starts to fail, the user may have marked the failure as done. Stop then.
 
 For a linked stack, only the top appears in `ready` once the entire stack is ready.
 Use `--all` to see member details and blockers. Never suggest merging a lower member alone.
@@ -489,11 +490,16 @@ which pull requests are ready, wait for CI or are stuck. `--all` shows these lim
 
 ```bash
 guichet done example/widget#7 --seen TIME   # until someone writes there again
+guichet done RUN_LINK                       # a failed workflow on main, until it fails again
 guichet ignore example/widget#7             # for good, whoever writes there
 ```
 
 Only do either if the user says so. That you finished your work on an item, or answered
 there, isn't a reason. `--undo` takes back both.
+
+RUN_LINK is the `url` in `failures.rows`, with its attempt. Done covers only that attempt and
+doesn't fix anything, so never use it because you have investigated a failure or started a retry.
+If another attempt is listed by now, it stays on the list and `done` exits with 1.
 
 TIME is the item's `since` from the `guichet inbox --json` that the user's answer is about. If
 guichet knows of anything newer, the item stays on the list and `done` exits with 1. A reply

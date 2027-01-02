@@ -360,7 +360,7 @@ export function DeploymentRow({ item, selected }) {
   );
 }
 
-export function FailureRow({ item, selected }) {
+export function FailureRow({ item, selected, busy, onDone }) {
   const id = `failure-${item.runId}`;
   return (
     <div class={`row failure-row${selected ? " selected" : ""}`} id={id} data-row-key={id}>
@@ -371,6 +371,19 @@ export function FailureRow({ item, selected }) {
         <span class="kind bad">Failed on main</span> · {item.meta}
       </span>
       <div class="row-actions">
+        {item.item != null && (
+          <button
+            type="button"
+            class="btn"
+            disabled={busy}
+            aria-label={`Done: ${item.title}`}
+            title="Mark done (D)"
+            onClick={() => onDone(item)}
+          >
+            <IconCheck size={14} />
+            <span>Done</span>
+          </button>
+        )}
         <a class="icon-btn" href={item.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${item.title} on GitHub`}>
           <IconExternal size={15} />
         </a>

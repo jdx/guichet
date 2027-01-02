@@ -71,7 +71,7 @@ const INBOX = "GET /inbox";
 
 const ADVISORIES = "GET /advisories";
 
-const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark", "POST /hide": "park", "POST /unhide": "unpark" };
+const TAPS = { "POST /nothing-to-do": "nothing-to-do", "POST /undo": "undo", "POST /failure-done": "failure-done", "POST /undo-failure": "undo-failure", "POST /ignore": "ignore", "POST /unignore": "unignore", "POST /ignore-repository": "ignore-repository", "POST /unignore-repository": "unignore-repository", "POST /park": "park", "POST /unpark": "unpark", "POST /hide": "park", "POST /unhide": "unpark" };
 /** The name of a pull request, as "Park" on the page sends it. */
 const PULL = /^[\w.-]+\/[\w.-]+#\d+$/;
 

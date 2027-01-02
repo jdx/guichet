@@ -249,7 +249,7 @@ function App({ initial }) {
     if (!key) return;
     const target = key === dismissedKey && fallbackKey ? fallbackKey : key;
     const fold = findFoldForKey(nextData, target);
-    if (active && (active.id.startsWith("inventory-") || active.id.startsWith("failure-"))) {
+    if (active && active.id !== dismissedKey && (active.id.startsWith("inventory-") || active.id.startsWith("failure-"))) {
       focusAfterRef.current = { key: active.id, inventory: true };
     }
     if (filteringRef.current && fold !== "handling") return;
@@ -690,6 +690,24 @@ function App({ initial }) {
     );
   }, [mutate]);
 
+  const onFailureDone = useCallback((item) => {
+    mutate(
+      "/failure-done",
+      { item: item.item },
+      (next) => {
+        // A newer failure or a success can have replaced it since the page was loaded.
+        if (!next?.done?.rows?.some((r) => r.failure === item.item)) {
+          return { message: `Already changed — ${item.title}` };
+        }
+        return {
+          message: `Done — ${item.title}`,
+          undo: () => mutate("/undo-failure", { item: item.item }, { message: `Restored — ${item.title}` }),
+        };
+      },
+      `failure-${item.runId}`,
+    );
+  }, [mutate]);
+
   const onIgnore = useCallback((item) => {
     mutate(
       "/ignore",
@@ -728,7 +746,8 @@ function App({ initial }) {
   }, [mutate]);
 
   const onUndoDone = useCallback((item) => {
-    mutate("/undo", { item: item.id }, { message: `Restored — ${item.title}` });
+    const [path, id] = item.failure ? ["/undo-failure", item.failure] : ["/undo", item.id];
+    mutate(path, { item: id }, { message: `Restored — ${item.title}` });
   }, [mutate]);
 
   const onUnignore = useCallback((item) => {
@@ -938,11 +957,11 @@ function App({ initial }) {
       el?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter" && current && event.target === document.body) {
       document.getElementById(current.key)?.querySelector("a.title")?.click();
-    } else if (key === "d" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
+    } else if (key === "d" && !event.repeat && (current?.type === "waiting" || (current?.type === "failure" && !current.item.quiet && current.item.item != null)) && !pendingKeys.has(current.key)) {
       event.preventDefault();
       const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
       setSelectedKey(next?.key ?? null, next?.url ?? null);
-      onDone(current.item);
+      (current.type === "failure" ? onFailureDone : onDone)(current.item);
     } else if (key === "i" && !event.repeat && current?.type === "waiting" && !pendingKeys.has(current.key)) {
       event.preventDefault();
       const next = visibleItems[currentIdx + 1] ?? visibleItems[currentIdx - 1] ?? null;
@@ -1146,7 +1165,7 @@ function App({ initial }) {
                   filtering={filtering}
                   renderRow={(item) => {
                     const key = `failure-${item.runId}`;
-                    return <FailureRow key={key} item={item} selected={selectedKey === key} />;
+                    return <FailureRow key={key} item={item} selected={selectedKey === key} busy={pendingKeys.has(key)} onDone={onFailureDone} />;
                   }}
                 />
               </Section>

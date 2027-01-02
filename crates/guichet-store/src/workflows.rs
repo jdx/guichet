@@ -2,8 +2,9 @@
 use crate::{
     Row, Store,
     database::{Statement, sql},
+    states::UNDO,
 };
-use jdx_err::Result;
+use jdx_err::{Result, bail};
 use jiff::Timestamp;
 
 #[derive(serde::Deserialize)]
@@ -33,6 +34,21 @@ pub struct Completion {
     pub updated: Timestamp,
     pub name: String,
     pub failed: bool,
+}
+
+/// The failure that is known of a run on main.
+#[derive(Debug, serde::Deserialize)]
+pub struct Failure {
+    /// An older Worker saved it, and nothing has looked at it since.
+    item: Option<i64>,
+    repository_id: u64,
+    repo: String,
+    workflow: u64,
+    run: u64,
+    pub attempt: u64,
+    pub updated: i64,
+    pub name: String,
+    pub done_at: Option<i64>,
 }
 
 impl Store {
@@ -172,7 +188,7 @@ impl Store {
         // switches away from a target and then back while a read is pending.
         let rows=self.db.batch(&[sql!(
             "UPDATE provider_work SET validation=validation+1,recovery=?5,recovery_attempt=?6,recovery_ref=?7
-             WHERE item=?1 AND provider='@main' AND state='open' AND outcome IS NULL
+             WHERE item=?1 AND provider='@main' AND state='open' AND outcome IS NULL AND done_at IS NULL
                AND agent_until>?2 AND agent=?3 AND session=?4
                AND item IN (SELECT item FROM main_failures WHERE run<>?5)
                AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)
@@ -182,7 +198,7 @@ impl Store {
             "SELECT repo,github_id AS repository_id,workflow,event,number,run,attempt,updated,name,
              ?5 AS recovery,?6 AS recovery_attempt,?7 AS recovery_ref
              FROM main_failures JOIN feed_repositories USING(repo)
-             WHERE item=?1 AND run<>?5 AND outcome IS NULL AND agent_until>?2 AND agent=?3
+             WHERE item=?1 AND run<>?5 AND outcome IS NULL AND done_at IS NULL AND agent_until>?2 AND agent=?3
              AND item IN (SELECT item FROM provider_work WHERE item=?1 AND session=?4 AND state='open')
              AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=?8)",
             request.item,now.as_second(),request.by.agent,request.by.session,run,attempt,reference,now.as_millisecond()-86_400_000)]).await?;
@@ -229,24 +245,115 @@ impl Store {
         Ok(())
     }
 
+    /// The failure of this run that can be listed, also if it is done. An error if guichet can't
+    /// show failures now.
+    pub async fn failure(&self, repo: &str, run: u64, now: Timestamp) -> Result<Option<Failure>> {
+        let rows = self
+            .db
+            .batch(&[
+                sql!(
+                    "SELECT 1 FROM feed_catalog WHERE checked>=?1 AND dirty IS NULL",
+                    now.as_millisecond() - 86_400_000
+                ),
+                sql!(
+                    "SELECT item,github_id AS repository_id,repo,workflow,run,attempt,updated,name,done_at
+                     FROM main_failures JOIN feed_repositories USING(repo)
+                     WHERE failed=1 AND updated>=?1 AND run=?2 AND repo=?3 COLLATE NOCASE",
+                    now.as_second() - 7 * 86400,
+                    run,
+                    repo
+                ),
+            ])
+            .await?;
+        if rows[0].is_empty() {
+            bail!(
+                "guichet has to check its access to repositories first, try again in some minutes"
+            );
+        }
+        rows[1].first().map(crate::parse).transpose()
+    }
+
+    /// Take a failed attempt off the list. It changes nothing once a newer one has replaced it.
+    /// Returns whether it was on the list.
+    pub async fn failure_done(&self, failure: &Failure, now: Timestamp) -> Result<bool> {
+        if let Some(item) = failure.item {
+            return self.failure_item_done(item, now).await;
+        }
+        self.db
+            .batch(&Self::offer(
+                failure.repository_id,
+                failure.run,
+                failure.attempt,
+                &failure.repo,
+                failure.workflow,
+            ))
+            .await?;
+        match self.failure(&failure.repo, failure.run, now).await? {
+            Some(Failure {
+                item: Some(item),
+                attempt,
+                ..
+            }) if attempt == failure.attempt => self.failure_item_done(item, now).await,
+            _ => Ok(false),
+        }
+    }
+
+    /// The same, by the item of the attempt. This doesn't resolve the incident, because the
+    /// workflow still fails.
+    pub async fn failure_item_done(&self, item: i64, now: Timestamp) -> Result<bool> {
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "UPDATE provider_work SET done_at=?2
+                 WHERE item=?1 AND provider='@main' AND state='open' AND done_at IS NULL
+                 RETURNING item",
+                item,
+                now.as_second()
+            )])
+            .await?;
+        Ok(!rows[0].is_empty())
+    }
+
+    /// Take [`Store::failure_done`] back. Returns whether there was something to take back.
+    pub async fn undo_failure(&self, failure: &Failure) -> Result<bool> {
+        match failure.item {
+            Some(item) => self.undo_failure_item(item).await,
+            None => Ok(false),
+        }
+    }
+
+    pub async fn undo_failure_item(&self, item: i64) -> Result<bool> {
+        let rows = self
+            .db
+            .batch(&[sql!(
+                "UPDATE provider_work SET done_at=NULL
+                 WHERE item=?1 AND provider='@main' AND state='open' AND done_at IS NOT NULL
+                 RETURNING item",
+                item
+            )])
+            .await?;
+        Ok(!rows[0].is_empty())
+    }
+
     pub async fn workflow_failures(&self, now: Timestamp) -> Result<Option<Vec<Row>>> {
         Ok(self.workflow_status(now).await?.map(|mut rows| {
-            rows.retain(|r| r["quiet"] == 0);
+            rows.retain(|r| r["quiet"] == 0 && r["done_at"].is_null());
             rows
         }))
     }
 
-    /// None when recent failures cannot safely be shown until the next catalog refresh.
+    /// None when recent failures cannot safely be shown until the next catalog refresh. What
+    /// the user has just marked as done is there too, for Undo.
     pub async fn workflow_status(&self, now: Timestamp) -> Result<Option<Vec<Row>>> {
         let since = now.as_second() - 7 * 86400;
         let fresh = now.as_millisecond() - 86_400_000;
         let mut rows=self.db.batch(&[
             sql!("SELECT 1 FROM feed_catalog WHERE (checked IS NULL OR checked<?2 OR dirty IS NOT NULL)
                   AND EXISTS(SELECT 1 FROM workflow_results WHERE failed=1 AND updated>=?1)",since,fresh),
-            sql!("SELECT repo,name,run,attempt,updated,item,agent,note,outcome,agent_until,recovery,recovery_attempt,verified_until,retry_until,quiet_until,quiet_until>?3 AS quiet FROM main_failures
-                  WHERE failed=1 AND updated>=?1
+            sql!("SELECT repo,name,run,attempt,updated,item,agent,note,outcome,agent_until,recovery,recovery_attempt,verified_until,retry_until,quiet_until,done_at,quiet_until>?3 AS quiet FROM main_failures
+                  WHERE failed=1 AND updated>=?1 AND (done_at IS NULL OR done_at>?4)
                   AND EXISTS(SELECT 1 FROM feed_catalog WHERE checked>=?2 AND dirty IS NULL)
-                  ORDER BY updated DESC,run DESC",since,fresh,now.as_second())
+                  ORDER BY updated DESC,run DESC",since,fresh,now.as_second(),(now - UNDO).as_second())
         ]).await?;
         Ok(if rows[0].is_empty() { rows.pop() } else { None })
     }

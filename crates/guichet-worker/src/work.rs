@@ -1,7 +1,7 @@
 //! What `guichet start`, `stop`, `list`, `done`, `ignore` and `park` ask for.
 
 use guichet_core::{
-    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, ParkRequest, Parked, Start,
+    Done, DoneRequest, IgnoreRequest, Ignored, Item, Link, ParkRequest, Parked, RunLink, Start,
     StartRequest, Started, StopRequest, Stopped, Subject,
 };
 use guichet_github::{GitHub, Response};
@@ -47,6 +47,9 @@ pub async fn done(
     request: &DoneRequest,
     now: Timestamp,
 ) -> Result<Done> {
+    if let Some(run) = RunLink::parse(&request.link) {
+        return failure_done(store, &run, request, now).await;
+    }
     let link = link(&request.link)?;
     // What waits is in the database. Only a new name of a repository may not be there yet.
     let item = match store.find(&link).await? {
@@ -73,6 +76,44 @@ pub async fn done(
     Ok(match store.last_word(item.id).await? {
         Some((by, since)) => Done::Newer { by, since },
         None => Done::Done { by, since },
+    })
+}
+
+/// The same for a failed workflow on main. Everything about it is in the database.
+async fn failure_done(
+    store: &Store,
+    link: &RunLink,
+    request: &DoneRequest,
+    now: Timestamp,
+) -> Result<Done> {
+    let failure = store.failure(&link.repo, link.run, now).await?;
+    let is_this = |attempt| link.attempt.is_none_or(|asked| asked == attempt);
+    if request.undo {
+        return Ok(match failure {
+            Some(it) if is_this(it.attempt) && store.undo_failure(&it).await? => Done::Undone,
+            _ => Done::NotDone,
+        });
+    }
+    let Some(failure) = failure.filter(|it| it.done_at.is_none()) else {
+        return Ok(Done::NotWaiting);
+    };
+    let (name, attempt) = (failure.name.clone(), failure.attempt);
+    let since = Timestamp::from_second(failure.updated)?;
+    if !is_this(attempt) || request.seen.is_some_and(|seen| since > seen) {
+        return Ok(Done::OtherFailure {
+            name,
+            attempt,
+            since,
+        });
+    }
+    Ok(match store.failure_done(&failure, now).await? {
+        true => Done::FailureDone {
+            name,
+            attempt,
+            since,
+        },
+        // A newer run or attempt has replaced it meanwhile.
+        false => Done::NotWaiting,
     })
 }
 

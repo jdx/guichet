@@ -216,7 +216,7 @@ pub struct WaitingItem {
 const UNSEEN: SignedDuration = SignedDuration::from_hours(4);
 
 /// For so long, the page offers Undo for something without anything to do.
-const UNDO: SignedDuration = SignedDuration::from_mins(10);
+pub(crate) const UNDO: SignedDuration = SignedDuration::from_mins(10);
 
 /// Nothing tells guichet that the user has closed something, so it looks again at what is
 /// claimed.

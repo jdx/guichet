@@ -316,6 +316,13 @@ enum Tap {
     Undo {
         item: i64,
     },
+    /// `item` is the incident of one failed attempt.
+    FailureDone {
+        item: i64,
+    },
+    UndoFailure {
+        item: i64,
+    },
     Ignore {
         item: i64,
     },
@@ -375,6 +382,12 @@ pub async fn tapped(host: Host, tap: String) -> Result<(), JsError> {
             }
             Tap::Undo { item } => {
                 store.undo(item, clock()).await?;
+            }
+            Tap::FailureDone { item } => {
+                store.failure_item_done(item, clock()).await?;
+            }
+            Tap::UndoFailure { item } => {
+                store.undo_failure_item(item).await?;
             }
             Tap::Ignore { item } => store.ignore(item, clock()).await?,
             Tap::Unignore { item } => store.unignore(item, clock()).await?,
