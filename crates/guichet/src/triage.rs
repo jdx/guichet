@@ -1,6 +1,7 @@
 //! Saved-view rules operate on one returned page. The server cursor always
 //! refers to the original order, regardless of local ranking or muted rows.
 use crate::client::Client;
+use crate::routes::Route;
 use guichet_core::{
     InProgress, StartRequest, Started, Worker,
     feed::{Entry, EntryKind, Feed, Filters},
@@ -136,7 +137,7 @@ fn candidate(entries: &[Entry], active: &[InProgress]) -> Option<(usize, String)
 /// Prevent retries from taking more work even if a previous acknowledgment
 /// moved the session's item out of the unread view.
 pub fn available(client: &Client, by: &Worker) -> Result<Vec<InProgress>> {
-    let active = client.get::<Vec<InProgress>>("list")?;
+    let active = client.get::<Vec<InProgress>>(Route::List)?;
     check_session(by, &active)?;
     Ok(active)
 }
@@ -202,7 +203,7 @@ pub fn claim(
         eprintln!("Some entries may be missing or awaiting refresh.");
     }
     let Some((index, url)) = select(&feed.entries, active, by, |request| {
-        client.post("start", request)
+        client.post(Route::Start, request)
     })?
     else {
         if json {
@@ -230,7 +231,7 @@ pub fn claim(
     }
     if mark {
         let receipt = feed.entries[index].receipt.as_ref().unwrap();
-        let n: usize = client.post("feed-read", &[receipt])?;
+        let n: usize = client.post(Route::FeedRead, &[receipt])?;
         if n == 0 {
             eprintln!("The claim succeeded but the displayed update was stale or already read.");
         }

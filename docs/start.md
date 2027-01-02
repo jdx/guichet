@@ -602,15 +602,40 @@ This works on Linux and macOS.
    machines = ["buildbox"]
    domain = "guichet.example.workers.dev"
    methods = ["GET", "POST"]
-   paths = ["/signals", "/owners", "/activity", "/jobs", "/integrations/v1/builds", "/integrations/v1/approvals", "/status", "/list", "/inbox", "/start", "/stop", "/done", "/ignore", "/pr", "/read", "/feed", "/report-revision", "/report"]
+   paths = [
+     "/activity", "/agent-inbox", "/done", "/feed", "/feed-read", "/ignore", "/inbox", "/incident",
+     "/integrations/v1/approvals", "/integrations/v1/builds", "/jobs", "/list", "/owners", "/pr",
+     "/read", "/report", "/report-revision", "/run", "/signals", "/start", "/status", "/stop",
+   ]
    ```
 
-   For an existing proxy, add `/report-revision` to let agents read the commits for a
-   change report. Add `/report` to let them submit or replace reports in Ship.
-   Include `/integrations/v1/builds` for `guichet builds` and `/integrations/v1/approvals` for `guichet approvals`.
-   Add `/jobs` to read public runner telemetry with `guichet jobs`.
-   Include `/owners` for `list --json` and `/activity` for heartbeats and handoff.
-   Include `/signals` for the optional local session adapter.
+   That is all that the command uses. If a route is missing, the proxy refuses the commands that
+   need it. So add new ones to an existing rule too, or leave out what nobody there should do:
+
+   | Route | What it allows |
+   | --- | --- |
+   | `/activity` | `guichet activity`: say that a claim is still in use, or hand it over |
+   | `/agent-inbox` | `guichet inbox --agent`: list the incidents that an agent can investigate |
+   | `/done` | `guichet done`: take something off the list of who is waiting, or of failed workflows |
+   | `/feed` | `guichet feed`: list recent issues and discussions of your repositories |
+   | `/feed-read` | `guichet feed` with `--mark-read` or `--triage`: mark entries of that list as read |
+   | `/ignore` | `guichet ignore` and `guichet park`: take a thread or your pull request off the lists |
+   | `/inbox` | `guichet inbox`: read what the page shows |
+   | `/incident` | `guichet incident`: claim an investigation and report how it goes |
+   | `/integrations/v1/approvals` | `guichet approvals`: read the requests of providers. It can't answer them |
+   | `/integrations/v1/builds` | `guichet builds`: read the builds that providers reported |
+   | `/jobs` | `guichet jobs`: read public runner telemetry |
+   | `/list` | `guichet list`: read who works on what. `guichet wait` also reminds of claims with it, and `guichet feed --claim` skips what is taken |
+   | `/owners` | `guichet list --json`: the same with the sessions and their last activity |
+   | `/pr` | `guichet pr`, `guichet wait` and `guichet wait-batch`: read public pull requests |
+   | `/read` | `guichet read`: read public issues and discussions |
+   | `/report` | `guichet report` with a file: save or replace a change report in Ship |
+   | `/report-revision` | `guichet report` without a file: read the commits that a report is for |
+   | `/run` | `guichet run`: read public workflow runs |
+   | `/signals` | `guichet signals`: read change hints, for the optional local session adapter |
+   | `/start` | `guichet start`: claim an issue, pull request or discussion |
+   | `/status` | `guichet status`: read the totals, and if something can be missing |
+   | `/stop` | `guichet stop`: end a claim |
 
 2. Where you use `guichet`, add `--domain guichet.example.workers.dev` to `fnox proxy relay`.
 3. There, tell guichet about the relay's socket in `~/.config/guichet/config.toml`:

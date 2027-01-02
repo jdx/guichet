@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::inbox;
 use crate::pr;
 use crate::remind;
+use crate::routes::Route;
 use crate::session;
 use crate::topic;
 use crate::wait::{self, Asked, BUSY_PAUSE, Ended, Until, World};
@@ -331,7 +332,7 @@ fn show_run(args: ShowRun) -> Result<()> {
         if left.is_zero() {
             bail!("timed out reading run {id} (minimum attempt {minimum})")
         }
-        let answer: Option<Answer> = client.post_within("run", &request, left)?;
+        let answer: Option<Answer> = client.post_within(Route::Run, &request, left)?;
         let Some(answer) = answer else {
             std::thread::sleep(BUSY_PAUSE.min(timeout.saturating_sub(start.elapsed())));
             continue;
@@ -510,7 +511,7 @@ pub fn run() -> Result<()> {
             }
             let request =
                 serde_json::json!({"item":args.item,"by":by,"action":args.action,"note":args.note});
-            if !client()?.post::<bool>("incident", &request)? {
+            if !client()?.post::<bool>(Route::Incident, &request)? {
                 bail!("incident unavailable to this session or invalid note");
             }
             println!("{}: {}", args.item, args.action);
@@ -518,9 +519,9 @@ pub fn run() -> Result<()> {
         }
         Commands::Approvals(args) => {
             let path = if args.history {
-                "integrations/v1/approvals?history=1"
+                Route::ApprovalHistory
             } else {
-                "integrations/v1/approvals"
+                Route::Approvals
             };
             let answer = client()?.get::<serde_json::Value>(path)?;
             if args.json {
@@ -531,7 +532,7 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Commands::Builds(args) => {
-            let answer = client()?.get::<serde_json::Value>("integrations/v1/builds")?;
+            let answer = client()?.get::<serde_json::Value>(Route::Builds)?;
             if args.json {
                 println!("{}", inbox::json(&answer)?);
             } else {
@@ -540,13 +541,13 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Commands::Jobs(_) => {
-            let mut report = client()?.get::<serde_json::Value>("jobs")?;
+            let mut report = client()?.get::<serde_json::Value>(Route::Jobs)?;
             report["groups"] = crate::jobs::groups(&report["jobs"]);
             println!("{report}");
             Ok(())
         }
         Commands::List(args) if args.json => {
-            println!("{}", client()?.get::<serde_json::Value>("owners")?);
+            println!("{}", client()?.get::<serde_json::Value>(Route::Owners)?);
             Ok(())
         }
         Commands::Activity(args) => {
@@ -556,7 +557,7 @@ pub fn run() -> Result<()> {
                 waiting: args.waiting,
                 to: args.to,
             };
-            let updated: bool = client()?.post("activity", &change)?;
+            let updated: bool = client()?.post(Route::Activity, &change)?;
             if !updated {
                 bail!("this session does not own the claim")
             }
@@ -570,7 +571,8 @@ pub fn run() -> Result<()> {
             let pull = link(args.link)?;
             let (file, head, base) = match (args.file, args.commit, args.base) {
                 (None, None, None) => {
-                    let revision: serde_json::Value = client()?.post("report-revision", &pull)?;
+                    let revision: serde_json::Value =
+                        client()?.post(Route::ReportRevision, &pull)?;
                     println!("{revision}");
                     return Ok(());
                 }
@@ -585,7 +587,7 @@ pub fn run() -> Result<()> {
                 report: serde_json::from_slice(&bytes).wrap_err("invalid report JSON")?,
             };
             let config = Config::load()?;
-            let () = Client::new(&config)?.post("report", &submission)?;
+            let () = Client::new(&config)?.post(Route::Report, &submission)?;
             if let Some(parsed) = Link::parse(&submission.pull) {
                 println!(
                     "Saved the change report in Ship: {}",
@@ -598,7 +600,7 @@ pub fn run() -> Result<()> {
         }
         Commands::Run(args) => show_run(args),
         Commands::Signals(_) => {
-            println!("{}", client()?.get::<serde_json::Value>("signals")?);
+            println!("{}", client()?.get::<serde_json::Value>(Route::Signals)?);
             Ok(())
         }
         Commands::Start(args) => start(args),
@@ -607,7 +609,7 @@ pub fn run() -> Result<()> {
         Commands::WaitBatch(args) => batch::run(args),
         Commands::Status(args) => {
             let now = Timestamp::now();
-            let status: Status = client()?.get("status")?;
+            let status: Status = client()?.get(Route::Status)?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
@@ -638,7 +640,7 @@ fn show_inbox(args: ShowInbox) -> Result<()> {
         if args.all {
             bail!("--agent lists only available investigations, omit --all");
         }
-        let answer: serde_json::Value = client()?.get("agent-inbox")?;
+        let answer: serde_json::Value = client()?.get(Route::AgentInbox)?;
         if args.json {
             println!("{}", inbox::json(&answer)?);
         } else {
@@ -672,7 +674,7 @@ fn show_inbox(args: ShowInbox) -> Result<()> {
         }
         return Ok(());
     }
-    let answer = client()?.get("inbox")?;
+    let answer = client()?.get(Route::Inbox)?;
     if args.json {
         println!("{}", inbox::json(&answer)?);
     } else {
@@ -717,7 +719,7 @@ fn show_topic(args: ShowTopic) -> Result<()> {
     let client = client()?;
     let started = Instant::now();
     loop {
-        match client.post("read", &request)? {
+        match client.post(Route::Read, &request)? {
             TopicAnswer::Read { topic } => return print_topic(&topic, &shown, args.json),
             TopicAnswer::Busy if started.elapsed() < LONGEST_READ => {
                 std::thread::sleep(BUSY_PAUSE);
@@ -837,7 +839,7 @@ fn wait_for_pull(args: WaitForPull) -> Result<()> {
     // Not with --until-needed, which begins after this one and is started again and again.
     // What others wrote comes last, so this has to be before it.
     if let Ok(by) = worker(None) {
-        let claims = || world.client.get_within("list", LONGEST_LIST).ok();
+        let claims = || world.client.get_within(Route::List, LONGEST_LIST).ok();
         for hint in remind::after_wait(&pull, &by, claims) {
             eprintln!("{hint}\n");
         }
@@ -922,7 +924,7 @@ fn since(time: Option<String>) -> Result<Option<Timestamp>> {
 
 /// What the user can approve about it comes along.
 fn ask(client: &Client, request: &ReadRequest, time: Duration) -> Result<(Asked, Approval)> {
-    let PullAnswer { answer, approval } = client.post_within("pr", request, time)?;
+    let PullAnswer { answer, approval } = client.post_within(Route::Pull, request, time)?;
     asked(answer, request).map(|asked| (asked, approval))
 }
 
@@ -990,7 +992,7 @@ fn print_topic(topic: &TopicCopy, shown: &topic::Shown, json: bool) -> Result<()
 
 fn list() -> Result<()> {
     let now = Timestamp::now();
-    for InProgress { item, claim } in client()?.get::<Vec<InProgress>>("list")? {
+    for InProgress { item, claim } in client()?.get::<Vec<InProgress>>(Route::List)? {
         println!("{}  {}", item.url(), describe(&claim, now));
     }
     Ok(())
@@ -1002,7 +1004,7 @@ fn start(args: StartWork) -> Result<()> {
         by: worker(args.agent)?,
         take: args.take,
     };
-    let answer: Started = client()?.post("start", &request)?;
+    let answer: Started = client()?.post(Route::Start, &request)?;
     match &answer {
         Started::Started { item } => println!("Started {item}. It is yours: {}", item.url()),
         Started::AlreadyYours { item } => println!("{item} is already yours: {}", item.url()),
@@ -1031,7 +1033,7 @@ fn stop(args: StopWork) -> Result<()> {
             false => Some(worker(args.agent)?),
         },
     };
-    match client()?.post("stop", &request)? {
+    match client()?.post(Route::Stop, &request)? {
         Stopped::Stopped { claim } => {
             println!("Stopped: {}", describe(&claim, Timestamp::now()));
         }
@@ -1073,7 +1075,7 @@ fn done(args: MarkDone) -> Result<()> {
         undo: args.undo,
     };
     let now = Timestamp::now();
-    match client()?.post("done", &request)? {
+    match client()?.post(Route::Done, &request)? {
         Done::Done { by, since } => {
             let when = ago(since, now);
             println!("Taken off the list. The last word there: {by}, {when}.");
@@ -1125,7 +1127,7 @@ fn park(args: ParkPull) -> Result<()> {
         park: link(args.link)?,
         undo: args.undo,
     };
-    match client()?.post("ignore", &request)? {
+    match client()?.post(Route::Ignore, &request)? {
         Parked::Parked { name } => {
             println!("Parked: {name} stays parked until another person writes there.");
             println!("Use --undo to take that back.");
@@ -1145,7 +1147,7 @@ fn ignore(args: IgnoreItem) -> Result<()> {
         link: link(args.link)?,
         undo: args.undo,
     };
-    match client()?.post("ignore", &request)? {
+    match client()?.post(Route::Ignore, &request)? {
         Ignored::Ignored { item } => {
             println!("Ignored {item}, whoever writes there. Use --undo to take that back.");
         }
@@ -1438,7 +1440,7 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         after: args.after,
     };
     let api = client()?;
-    let mut feed: Feed = api.post("feed", &request)?;
+    let mut feed: Feed = api.post(Route::Feed, &request)?;
     if (args.unread || args.mark_read || args.triage) && !feed.tracks_reads {
         bail!("the Worker does not support activity read tracking");
     }
@@ -1462,7 +1464,7 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
         let n: usize = if marks.is_empty() {
             0
         } else {
-            api.post("feed-read", &marks)?
+            api.post(Route::FeedRead, &marks)?
         };
         eprintln!(
             "Triage on this page: {} prioritized, {} muted, {} set aside by mark-read ({} newly read), {} with unknown conditions.",
@@ -1484,7 +1486,7 @@ fn show_feed(mut args: ShowFeed) -> Result<()> {
             .filter(|r| !r.read)
             .collect::<Vec<_>>();
         if !marks.is_empty() {
-            let marked: usize = api.post("feed-read", &marks)?;
+            let marked: usize = api.post(Route::FeedRead, &marks)?;
             eprintln!(
                 "Marked {marked} of {} displayed updates read in guichet.",
                 marks.len()

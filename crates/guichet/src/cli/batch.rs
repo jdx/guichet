@@ -1,5 +1,6 @@
 //! Independent pinned waits sharing one client and one deadline.
 use super::{asked, client};
+use crate::routes::Route;
 use crate::wait::{Asked, BUSY_PAUSE, PAUSE, PUSH_SHOWS};
 use guichet_core::{Link, Need, PullAnswer, ReadAnswer, ReadRequest};
 use jdx_err::{Result, bail, bail_exit};
@@ -265,7 +266,7 @@ pub(super) fn run(args: Args) -> Result<()> {
     };
     let client = client()?;
     wait(&mut rows, &args.except, timeout, |request, left| {
-        let answer: PullAnswer = client.post_within("pr", request, left)?;
+        let answer: PullAnswer = client.post_within(Route::Pull, request, left)?;
         Ok(answer.answer)
     });
     if args.json {
