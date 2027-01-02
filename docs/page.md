@@ -369,6 +369,7 @@ guichet can't read this for a repository, the page says so. It can't see private
 - **A push** shows the pull request that brought the commit.
 - **A schedule, or someone who started it** shows that instead, such as "started on a schedule" or "started by
   example-bot[bot]". Such a run uses the newest commit, and the pull request of that says nothing about it.
+  If someone ran it again, that is added: "started on a schedule, and again by ann".
 - **A release on [your site](#link-to-your-site-for-deployments)** also shows what the site calls it, such as
   "release wants to deploy 1.2.3 to live". guichet leaves that out if it isn't sure which release it is.
 

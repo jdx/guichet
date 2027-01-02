@@ -162,15 +162,21 @@ struct Run {
 impl Run {
     /// How it was started if no commit did it. It then runs on whatever is the newest commit.
     fn started(&self) -> Option<String> {
-        let by = || {
-            let login = self.actor.as_ref().and_then(|by| by.login.as_ref());
-            login.map_or_else(|| "manually".into(), |login| format!("by {login}"))
+        let login = |by: &Option<Account>| by.as_ref().and_then(|by| by.login.clone());
+        let first = match self.event.as_deref()? {
+            "schedule" => "on a schedule".into(),
+            "workflow_dispatch" | "repository_dispatch" => {
+                login(&self.actor).map_or_else(|| "manually".into(), |login| format!("by {login}"))
+            }
+            _ => return None,
         };
-        match self.event.as_deref()? {
-            "schedule" => Some("on a schedule".into()),
-            "workflow_dispatch" | "repository_dispatch" => Some(by()),
-            _ => None,
-        }
+        // Someone else can have started the attempt that waits.
+        let again = match login(&self.triggering_actor) {
+            _ if self.run_attempt.is_none_or(|attempt| attempt < 2) => String::new(),
+            Some(login) => format!(", and again by {login}"),
+            None => ", and again later".into(),
+        };
+        Some(first + &again)
     }
 }
 
@@ -1133,6 +1139,23 @@ pub(crate) mod tests {
         };
         answer["waiting"][0].as_object_mut().unwrap().remove("name");
         assert_eq!(looked("schedule", ann(), &nameless).2, None);
+
+        // Someone else can start it again.
+        for (event, attempt, started) in [
+            ("workflow_dispatch", 1, "by ann"),
+            ("workflow_dispatch", 2, "by ann, and again by bob"),
+            ("schedule", 3, "on a schedule, and again by bob"),
+        ] {
+            let world = World::new(github(pending(0, user("me"))));
+            let mut run = workflow_run(1, "abc", "waiting");
+            run["event"] = event.into();
+            run["run_attempt"] = attempt.into();
+            run["actor"] = ann();
+            run["triggering_actor"] = json!({ "login": "bob" });
+            world.github.set(WAITING, list(&[run]));
+            let found = world.look(&Fake::default(), 0).waiting.remove(0);
+            assert_eq!(found.started.as_deref(), Some(started));
+        }
 
         // Without one it doesn't ask for the pull request either.
         let world = World::new(github(pending(0, user("me"))));
