@@ -67,7 +67,14 @@ impl Store {
             .remove("private_issues")
             .and_then(|s| s.as_str().map(String::from))
         {
-            row.insert("private_issues".into(), serde_json::from_str(&private)?);
+            // A schema 38 or 39 writer can switch accounts without clearing
+            // the newer columns. Never return another owner's private scan.
+            let scan: serde_json::Value = serde_json::from_str(&private)?;
+            if scan["owner"] == row["owner"] {
+                row.insert("private_issues".into(), scan);
+            } else {
+                row.remove("private_checked");
+            }
         }
         Ok(row.into())
     }

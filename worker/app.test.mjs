@@ -636,8 +636,14 @@ test("lookups use the app's login", { skip: !url }, async (t) => {
     assert.ok(!result.includes(SECRET));
   }
   assert.ok(!db.prepare("SELECT private_issues FROM inventory").get().private_issues.includes(SECRET));
+  // A schema 38 writer changes the owner without touching private columns.
+  db.exec("UPDATE app_login SET me='other'; UPDATE inventory SET owner='other',snapshot=NULL,checked=NULL");
+  const switched = await inboxNow();
+  assert.equal(switched.inventory.private_issues.count, null);
+  assert.equal(switched.inventory.private_issues.checked, null);
+  assert.ok(!JSON.stringify(switched).includes("me/hidden"));
+  db.exec("UPDATE app_login SET me='me'; UPDATE inventory SET owner='me',attempted=0");
   github.app = previous;
-  db.exec("UPDATE inventory SET attempted=0");
   assert.ok((await check()).ok);
   assert.equal((await inboxNow()).inventory.private_issues.count, null);
   assert.equal(db.prepare("SELECT private_issues FROM inventory").get().private_issues, null);

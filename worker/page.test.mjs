@@ -752,7 +752,11 @@ test("private inventory replaces duplicate public rows and shows unknown separat
   assert.equal(result.private_issues.count, 1);
   assert.equal(result.groups[0].rows[0].url, "https://github.com/example/widget/issues/1");
   assert.equal(result.groups[0].rows[0].why, "Waiting for your reply");
-  assert.equal(read({ private_issues: { ...scan, rows: [] } }).private_issues.count, 0);
+  const empty = { ...scan, rows: [] };
+  assert.equal(read({ private_issues: empty }).private_issues.count, 0);
+  const disagreement = data(row({ inventory: { ...input, private_issues: empty }, waiting: example.waiting }));
+  assert.equal(disagreement.inventory.private_issues.count, null);
+  assert.match(disagreement.inventory.warning, /private issue awaiting a reply/);
   for (const change of [{ private_checked: NOW - 901 }, { private_issues: null },
     { private_issues: { ...scan, failed: 1 } }, { private_issues: { ...scan, all: false } }]) {
     const partial = read(change);

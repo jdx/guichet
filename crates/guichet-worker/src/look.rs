@@ -34,13 +34,16 @@ pub(crate) async fn private_inventory(
 ) -> Option<String> {
     #[derive(Deserialize, serde::Serialize)]
     struct Inventory {
+        #[serde(skip_deserializing)]
+        owner: String,
         all: bool,
         checked: u64,
         failed: u64,
         rows: Vec<(String, Timestamp)>,
     }
     let answer = github.private_issues(owner, turn).await.ok()?;
-    let scan: Inventory = serde_json::from_str(&answer).ok()?;
+    let mut scan: Inventory = serde_json::from_str(&answer).ok()?;
+    scan.owner = owner.to_owned();
     let mut seen = std::collections::HashSet::new();
     for (name, _) in &scan.rows {
         if name.split_once('/')?.0 != owner || Link::parse(name).is_none() || !seen.insert(name) {
