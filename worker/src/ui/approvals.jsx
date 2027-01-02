@@ -33,7 +33,7 @@ export function ApprovalsView() {
     }).then(async response => {
       if (!response.ok) throw Error();
       const inbox = await response.json();
-      if (!controller.signal.aborted) setGates({ rows: inbox.deployments.rows, incomplete: inbox.doubt || inbox.problems?.length });
+      if (!controller.signal.aborted) setGates(inbox.deployments);
     }).catch(() => { if (!controller.signal.aborted) setGates(false); });
     fail(false);
     fetch("/ui/approvals" + (history ? "?history=1" : ""), {

@@ -421,7 +421,11 @@ export function view(row, now, timeZone, settings = {}) {
       url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`,
       meta: `${repo} · main · ${ago(updated, now)}`,
     })), ROWS.failures, more),
-    deployments: listView(deploys.map((deployment) => deploymentView(deployment, now)), ROWS.deployments, more),
+    deployments: {
+      ...listView(deploys.map((deployment) => deploymentView(deployment, now)), ROWS.deployments, more),
+      incomplete: Boolean(row.deploys?.site_error || row.deploys?.failed?.length ||
+        row.deploys?.behind || deploymentSite(settings.DEPLOYMENTS).problem),
+    },
     security: listView(reports.map((report) => securityView(report, now)), ROWS.security, more),
     waiting: {
       reports: reportsView(unread, now),

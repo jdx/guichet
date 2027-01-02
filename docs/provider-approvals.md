@@ -55,7 +55,9 @@ The response includes `provider`, `id`, `request`, `state`, `updated`, `expires`
 and `receipt`. Wait while pending. To withdraw, POST just
 `{"id":"widget-42","state":"cancelled"}`. To replace a request, close it as
 `superseded` first and use a fresh ID. The first terminal transition wins.
-A conflict requires reading the outcome again. A withdrawal during a passkey
+An early withdrawal reserves its ID even if delivery is still in flight.
+Polling that ID returns a null request and the withdrawal state. A conflict
+requires reading the outcome again. A withdrawal during a passkey
 prompt skips that request. The others can still succeed. If a connection
 fails, check each outcome separately.
 
