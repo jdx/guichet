@@ -96,6 +96,7 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   assert.equal((await (await feedFor("example/widget")).json()).checked, null);
   // No more scheduled runs. A queue delivery handles both the first read and a later event.
   const until = async (condition) => {
+    let last;
     for (let attempt = 0; attempt < 100; attempt++) {
       await pause(250);
       // Poll the aggregate so the test never sends a second immediate
@@ -103,8 +104,12 @@ test("a feed without a personal token uses the app and serves subsequent reads f
       const response = await feedFor();
       const feed = await response.json();
       if (response.ok && condition(feed)) return;
+      last = { status: response.status, feed };
     }
-    assert.fail("the queue did not refresh the feed");
+    const { panels } = await (await fetch(`${url}/ui/sync`)).json();
+    const queue = panels.find((p) => p.id === "queue").facts;
+    const requests = github.requests.slice(-5).map((r) => r.path);
+    assert.fail("the queue did not refresh the feed: " + JSON.stringify({ last, progress: (await status()).feeds, queue, requests }));
   };
   await until((feed) => feed.entries.length === 2);
   assert.equal(github.requests.length, 15);
