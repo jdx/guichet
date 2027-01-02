@@ -38,6 +38,7 @@ struct Pull {
     title: Option<String>,
     state: Option<String>,
     draft: Option<bool>,
+    created_at: Option<Timestamp>,
     updated_at: Option<Timestamp>,
     comments: Option<u64>,
     review_comments: Option<u64>,
@@ -355,6 +356,7 @@ pub async fn take(store: &Store, name: &str, body: &str, now: Timestamp) -> Resu
                 repo: repo.full_name.clone(),
                 number: pull.number,
                 title: guichet_core::visible_line(pull.title.as_ref()?),
+                created_at: pull.created_at.map(Timestamp::as_second),
                 updated_at: pull.updated_at?,
             },
         ))
@@ -581,7 +583,7 @@ mod tests {
             let store = Store::in_memory().unwrap();
             let body = json!({"action":action,
                 "repository":{"id":1,"full_name":"Example/Widget","private":false},
-                "pull_request":{"number":7,"title":"Example","updated_at":now,
+                "pull_request":{"number":7,"title":"Example","updated_at":now,"created_at":now - minute,
                     "user":{"login":"Alex"},"state":"open","draft":false}});
             let send = |event: &Value| {
                 ready(take(&store, "pull_request", &event.to_string(), now)).unwrap()
@@ -606,6 +608,7 @@ mod tests {
             send(&body);
             send(&body);
             assert_eq!(ship().rest[0].name, "Example/Widget#7");
+            assert_eq!(ship().rest[0].created_at, Some((now - minute).as_second()));
             assert!(ship().ready.is_empty());
             ready(store.searched(&[], false, now, now + minute * 5)).unwrap();
             assert_eq!(ship().rest.len(), 1);
@@ -634,6 +637,7 @@ mod tests {
                 repo: "example/widget".into(),
                 number: 7,
                 title: "Example".into(),
+                created_at: None,
                 updated_at: at(100),
             };
             ready(store.searched(&[found], false, at(1000), at(9000))).unwrap();

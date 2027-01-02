@@ -1162,6 +1162,9 @@ function App({ initial }) {
             {data.inventory && (
               <section id="inventory">
                 <h2>{data.inventory.text}</h2>
+                {data.inventory.pending?.length > 0 && (
+                  <p class="meta">Awaiting the next scan · {data.inventory.pending.join(", ")}</p>
+                )}
                 <p class="meta"><a href="/ship">{data.ready.count} ready · {data.ci.count} only CI left · {data.stuck.count} stuck</a></p>
                 {filtered.inventory.map(({ label, rows }) => {
                   const id = inventoryFold(label);
