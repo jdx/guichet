@@ -93,9 +93,12 @@ data. Check the payload for 400, credentials for 401 and run scope for 403.
 For a trusted push or manually dispatched workflow, add a builds-only entry
 instead of storing a provider key in CI. Use a distinct audience per provider
 and deployment. Pin the numeric repository ID and exact workflow file and
-branch. Only allow workflows whose code and inputs you trust. If you
-already configured a provider, append the object inside the example array
-to your current list.
+branch. Only allow workflows whose code and inputs you trust.
+
+Create the Worker secret `INTEGRATIONS` with the array below if it is unset.
+Otherwise append the object to the existing `INTEGRATIONS` array and save
+the complete array, preserving every earlier entry. Leave `WORK_PROVIDERS`
+unchanged. OIDC entries support only `builds` and must omit `sha256`.
 
 ```json
 [{
