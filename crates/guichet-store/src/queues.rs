@@ -316,40 +316,59 @@ impl Store {
         started: Timestamp,
     ) -> Result<()> {
         let listed: Vec<_> = found.jobs.iter().map(|job| job.job).collect();
-        self.db
-            .batch(&[
-                // A late event must not bring them back, and they count for the usual wait.
-                sql!(
-                    "INSERT INTO job_samples SELECT ?1,e.value->>'job',e.value->>'finished',
-                       e.value->>'sample' FROM json_each(?2) e WHERE EXISTS(
-                       SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=e.value->>'job')
+        let ended: Vec<_> = found.ended.iter().map(|job| job.job).collect();
+        let latest = if found.jobs.is_empty() {
+            let latest = found.ended.iter().map(|job| job.finished).max();
+            latest.map(Timestamp::from_second).transpose()?
+        } else {
+            Some(started)
+        };
+        let mut statements = vec![
+            // A late event must not bring them back, and they count for the usual wait.
+            sql!(
+                "INSERT INTO job_samples SELECT ?1,e.value->>'job',e.value->>'finished',
+                       e.value->>'sample' FROM json_each(?2) e WHERE e.value->>'finished'>=?3
                      ON CONFLICT DO NOTHING",
-                    repository,
-                    serde_json::to_string(&found.ended)?
-                ),
-                Self::joins_queue(repository, &found.jobs, started)?,
-                sql!(
-                    "DELETE FROM queued_jobs WHERE repository=?1 AND seen<?4
+                repository,
+                serde_json::to_string(&found.ended)?,
+                (started - SignedDuration::from_hours(7 * 24)).as_second()
+            ),
+            // Also if the rest of their run couldn't be read.
+            sql!(
+                "DELETE FROM queued_jobs WHERE repository=?1
+                     AND job IN (SELECT value FROM json_each(?2))",
+                repository,
+                serde_json::to_string(&ended)?
+            ),
+            Self::joins_queue(repository, &found.jobs, started)?,
+            sql!(
+                "DELETE FROM queued_jobs WHERE repository=?1 AND seen<?4
                      AND run IN (SELECT value FROM json_each(?2))
                      AND job NOT IN (SELECT value FROM json_each(?3))",
-                    repository,
-                    serde_json::to_string(&found.read)?,
-                    serde_json::to_string(&listed)?,
-                    started.as_millisecond()
-                ),
-                sql!(
-                    "INSERT INTO queue_checks(repository,added,active,attempted,checked,error,held)
-                     VALUES(?1,?2,?2,?2,iif(?3 IS NULL,?2,NULL),?3,coalesce(?4,'[]'))
+                repository,
+                serde_json::to_string(&found.read)?,
+                serde_json::to_string(&listed)?,
+                started.as_millisecond()
+            ),
+            // A held run can have begun and ended since the check read the list of them.
+            sql!(
+                "INSERT INTO queue_checks(repository,added,active,attempted,checked,error,held)
+                     VALUES(?1,?2,?2,?2,iif(?3 IS NULL,?2,NULL),?3,(
+                       SELECT json_group_array(json(h.value)) FROM json_each(coalesce(?4,'[]')) h
+                       WHERE NOT EXISTS(SELECT 1 FROM job_samples WHERE finished>=?5
+                         AND repository=?1 AND sample->>'run'=h.value->>'run')))
                      ON CONFLICT(repository) DO UPDATE SET attempted=excluded.attempted,
                        checked=coalesce(excluded.checked,checked),error=excluded.error,
-                       held=coalesce(?4,held)",
-                    repository,
-                    started.as_second(),
-                    found.error,
-                    found.held.as_ref().map(serde_json::to_string).transpose()?
-                ),
-            ])
-            .await?;
+                       held=iif(?4 IS NULL,held,excluded.held)",
+                repository,
+                started.as_second(),
+                found.error,
+                found.held.as_ref().map(serde_json::to_string).transpose()?,
+                (started - SignedDuration::from_mins(1)).as_second()
+            ),
+        ];
+        statements.extend(latest.map(|at| Self::has_jobs(repository, at)));
+        self.db.batch(&statements).await?;
         Ok(())
     }
 
@@ -608,17 +627,50 @@ mod tests {
             finished: at(2).as_second(),
             sample: json!({"job": job}).to_string(),
         };
+        // All events of job 8 are late, and the rest of the run couldn't be read.
         let found = QueueCheck {
-            // The other one wasn't in the queue, so its event has arrived.
             ended: vec![ended(7), ended(8)],
-            read: vec![3],
             ..QueueCheck::default()
         };
         ready(store.checked_queue(1, &found, at(5))).unwrap();
-        let samples = ready(store.jobs(at(6))).unwrap();
-        assert_eq!(samples["jobs"], json!([{"job": 7}]));
-        ready(store.queue_job(1, job(7, 3, JobState::Queued), at(6))).unwrap();
         assert_eq!(counts(&store), (0, 0));
+        let samples = ready(store.jobs(at(6))).unwrap();
+        assert_eq!(samples["jobs"], json!([{"job": 8}, {"job": 7}]));
+        for id in [7, 8] {
+            ready(store.queue_job(1, job(id, 3, JobState::Queued), at(6))).unwrap();
+        }
+        assert_eq!(counts(&store), (0, 0));
+
+        // The end of a long job keeps the repository among those that are checked.
+        let week = 7 * 86400;
+        let mut found = QueueCheck {
+            ended: vec![ended(9)],
+            ..QueueCheck::default()
+        };
+        found.ended[0].finished += week;
+        ready(store.checked_queue(1, &found, at(week + 5))).unwrap();
+        ready(store.forget_events(at(week + 86400))).unwrap();
+        assert_eq!(ready(store.due_queues(at(week + 86400))).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_run_that_began_and_ended_during_a_check_is_not_held() {
+        let store = store();
+        ready(store.sample_job(1, 7, at(6), &json!({"run": 9}))).unwrap();
+        let held = |run| HeldRun {
+            run,
+            workflow: None,
+            branch: None,
+            created: 1,
+        };
+        let found = QueueCheck {
+            held: Some(vec![held(9), held(10)]),
+            ..QueueCheck::default()
+        };
+        ready(store.checked_queue(1, &found, at(5))).unwrap();
+        let held = ready(store.queues(at(7))).unwrap().held;
+        assert_eq!(held.len(), 1);
+        assert!(held[0].url.ends_with("/10"));
     }
 
     #[test]
