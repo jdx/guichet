@@ -898,11 +898,18 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Open a diff that is already MERGED; returning within 2s (< ON_RETURN) must still refresh Ship.
     world.pullState = "closed";
     world.pullMerged = true;
-    await run('window.now += 1000; document.querySelector("#ship .row").click()');
-    await until('!!document.querySelector(".pr-state.merged")');
-    world.ready = [];
+    // Go back as soon as the badge is in the page, before the browser paints it.
     const loadsBefore = world.loads;
-    await run('window.now += 1000; document.querySelector(".ship-crumb a").click()');
+    world.ready = [];
+    await run(`new MutationObserver((_, observer) => {
+      if (!document.querySelector(".pr-state.merged")) return;
+      observer.disconnect();
+      window.now += 1000;
+      document.querySelector(".ship-crumb a").click();
+      window.returned = true;
+    }).observe(document.body, { childList: true, subtree: true })`);
+    await run('window.now += 1000; document.querySelector("#ship .row").click()');
+    await until("window.returned");
     await until('location.pathname === "/ship" && !document.getElementById("pr-example/widget#7")');
     assert.equal(world.loads, loadsBefore + 1);
   });

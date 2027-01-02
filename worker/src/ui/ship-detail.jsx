@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { fetchShipDetail } from "./api.js";
 import { TAB_ID, subscribeLive } from "./live.js";
 import {
@@ -366,6 +366,12 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
     [data],
   );
 
+  // Ship may still list this pull request. Say so in the same step that shows its state: an
+  // ordinary effect runs after the paint, so going back before that would leave it listed.
+  useLayoutEffect(() => {
+    if (data?.pull && (prStateRef.current !== "OPEN" || isDraftRef.current)) onPullClosedRef.current?.();
+  }, [data?.name, data?.pull]);
+
   // Refresh checks and the merge plan on push updates, return to tab, and every minute
   // while visible, stopping if the head changes or the PR closes/merges.
   useEffect(() => {
@@ -395,10 +401,8 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull, onPu
 
     if (prStateRef.current !== "OPEN") {
       setMergeMessage({ text: prStateRef.current === "MERGED" ? "Merged." : "Closed without merging.", error: false });
-      onPullClosedRef.current?.();
     } else if (isDraftRef.current) {
       setMergeMessage({ text: "Drafts, forks and release pull requests can't merge here.", error: false });
-      onPullClosedRef.current?.();
     }
 
     let previousPlan;
