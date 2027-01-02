@@ -35,6 +35,7 @@ pub struct Cli {
 #[derive(Debug, usage_rs::Subcommands)]
 enum Commands {
     Activity(Activity),
+    Approvals(Approvals),
     Builds(Builds),
     Done(MarkDone),
     Feed(ShowFeed),
@@ -142,6 +143,17 @@ struct IgnoreItem {
 /// Export recent public change hints and workflow attempts as JSON
 #[derive(Debug, usage_rs::Args)]
 struct Signals {}
+
+/// List provider requests awaiting a human decision
+#[derive(Debug, usage_rs::Args)]
+struct Approvals {
+    /// Show closed and expired requests instead
+    #[usage(long)]
+    history: bool,
+    /// Output the requests as JSON
+    #[usage(long)]
+    json: bool,
+}
 
 /// Show recent provider builds and links to their logs and artifacts
 #[derive(Debug, usage_rs::Args)]
@@ -499,6 +511,20 @@ pub fn run() -> Result<()> {
                 bail!("incident unavailable to this session or invalid note");
             }
             println!("{}: {}", args.item, args.action);
+            Ok(())
+        }
+        Commands::Approvals(args) => {
+            let path = if args.history {
+                "integrations/v1/approvals?history=1"
+            } else {
+                "integrations/v1/approvals"
+            };
+            let answer = client()?.get::<serde_json::Value>(path)?;
+            if args.json {
+                println!("{}", inbox::json(&answer)?);
+            } else {
+                print!("{}", inbox::approvals(answer)?);
+            }
             Ok(())
         }
         Commands::Builds(args) => {

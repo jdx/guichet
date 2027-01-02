@@ -143,6 +143,52 @@ struct Fact {
     text: String,
 }
 
+pub fn approvals(answer: Value) -> Result<String> {
+    use std::fmt::Write as _;
+    #[derive(Deserialize)]
+    struct Queue {
+        rows: Vec<Row>,
+        truncated: bool,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        provider: String,
+        state: String,
+        request: Request,
+    }
+    #[derive(Deserialize)]
+    struct Request {
+        id: String,
+        mode: String,
+        risk: String,
+        title: String,
+        target: String,
+        summary: String,
+        url: Option<String>,
+    }
+    let queue: Queue = serde_json::from_value(answer)?;
+    let mut out = String::new();
+    for row in queue.rows {
+        let r = row.request;
+        writeln!(
+            out,
+            "{}/{}  {}  {}  {} risk  {}",
+            row.provider, r.id, row.state, r.mode, r.risk, r.title
+        )?;
+        writeln!(out, "  {}  {}", r.target, r.summary)?;
+        if let Some(url) = r.url {
+            writeln!(out, "  {url}")?;
+        }
+    }
+    if out.is_empty() {
+        out.push_str("No matching approval requests.\n");
+    }
+    if queue.truncated {
+        out.push_str("Only the first 100 requests are shown.\n");
+    }
+    Ok(visible_lines(&out))
+}
+
 pub fn builds(answer: Value) -> Result<String> {
     use std::fmt::Write as _;
     #[derive(Deserialize)]
@@ -198,8 +244,11 @@ pub fn builds(answer: Value) -> Result<String> {
     if recent.truncated {
         writeln!(out, "Only the latest 100 builds are shown.")?;
     }
-    Ok(out
-        .chars()
+    Ok(visible_lines(&out))
+}
+
+fn visible_lines(out: &str) -> String {
+    out.chars()
         .map(|c| {
             if c != '\n' && is_hidden(c) {
                 '\u{fffd}'
@@ -207,7 +256,7 @@ pub fn builds(answer: Value) -> Result<String> {
                 c
             }
         })
-        .collect())
+        .collect()
 }
 
 /// The Worker's answer as JSON. Nothing in it is left out, also if this command doesn't know it.

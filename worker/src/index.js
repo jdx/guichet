@@ -115,6 +115,9 @@ export default {
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
     try {
+      if (route === "GET /approvals" && (await isSignedIn(ctx))) {
+        return spaResponse("Approvals", { view: "approvals" });
+      }
       if (route === "GET /builds" && (await isSignedIn(ctx))) {
         const data = JSON.parse(await api(new Host(env), "/builds", "", settings(env)));
         return spaResponse("Builds", { view: "builds", ...data });

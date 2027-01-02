@@ -21,6 +21,11 @@ cmd activity help="Record activity or hand your claim to another session of the 
     flag "-h --help" help="Print help" action=help builtin=#true
     arg <CLAIM> help="Claim ID from guichet list --json"
 }
+cmd approvals help="List provider requests awaiting a human decision" {
+    flag --history help="Show closed and expired requests instead"
+    flag --json help="Output the requests as JSON"
+    flag "-h --help" help="Print help" action=help builtin=#true
+}
 cmd builds help="Show recent provider builds and links to their logs and artifacts" {
     flag --json help="Output all snapshot fields as JSON"
     flag "-h --help" help="Print help" action=help builtin=#true

@@ -1015,6 +1015,9 @@ test("dashboard passkey binds a batch and signs only still pending requests", { 
     assert.equal((await send(request)).status, 200);
     items.push({ provider: "gate", request });
   }
+  assert.match((await guichet("one", "approvals")).stdout, /gate\/first/);
+  assert.equal((await fetch(signedIn + "/approvals")).status, 200);
+  assert.equal((await fetch(url + "/approvals")).status, 401);
   const batch = { decision: "approved", items };
   assert.equal((await post({ action: "start", ...batch, items: [items[0], items[0]] })).status, 422);
   const invalid = finish(await start(batch), false, 1);
@@ -1046,4 +1049,6 @@ test("dashboard passkey binds a batch and signs only still pending requests", { 
   assert.equal((await post(finish(latest))).status, 200);
   const { receipt } = await read(denied.id);
   assert.equal((await jwtVerify(receipt, key)).payload.decision, "denied");
+  const history = JSON.parse((await guichet("one", "approvals", "--history", "--json")).stdout);
+  assert.ok(history.rows.some(row => row.id === denied.id && row.state === "denied"));
 });

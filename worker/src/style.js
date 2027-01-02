@@ -33,6 +33,14 @@ ul { list-style: none; }
 .wrap:has(.sync) { max-width: 74rem; }
 .wrap:has(.activity) { max-width: 70rem; }
 
+/* Approval requests */
+.approvals { overflow-wrap: anywhere; }
+.approvals .bar, .approvals h2, .approvals .buttons { margin-block: 1rem; flex-wrap: wrap; }
+.approvals p { margin-top: .45rem; }
+.approvals input[type=checkbox] { width: 1.2rem; height: 1.2rem; }
+.approvals .build-row > div { min-width: 0; }
+.approvals [role=alert] { color: var(--bad); }
+
 /* Build reports */
 .builds .bar { margin: 1.6rem 0 1rem; }
 .builds input { width: 100%; border: 1px solid var(--line); background: var(--raised); color: inherit; padding: .7rem; border-radius: 7px; font: inherit; }

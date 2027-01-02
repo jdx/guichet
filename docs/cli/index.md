@@ -12,6 +12,7 @@
 ## Subcommands
 
 - [`guichet activity [FLAGS] <CLAIM>`](./activity.md)
+- [`guichet approvals [--history] [--json]`](./approvals.md)
 - [`guichet builds [--json]`](./builds.md)
 - [`guichet done [--seen <TIME>] [--undo] <LINK>`](./done.md)
 - [`guichet feed [FLAGS] [REPO]`](./feed.md)
