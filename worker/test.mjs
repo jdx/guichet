@@ -805,10 +805,10 @@ test("the sample report fills its own page and simulates a new push", { skip: !u
   await run('document.querySelector("[data-merge]").click()');
   assert.equal(await run('document.querySelector("#confirm:disabled").checkVisibility()'), true);
   await run('document.getElementById("push").click()');
-  assert.equal(await run('document.querySelectorAll("[data-merge]:disabled").length'), 2);
+  assert.equal(await run('document.querySelectorAll("[data-merge]:disabled").length'), 1);
   assert.match(await run('document.getElementById("simulation").textContent'), /out of date/);
   await run('document.getElementById("push").click()');
-  assert.equal(await run('document.querySelectorAll("[data-merge]:enabled").length'), 2);
+  assert.equal(await run('document.querySelectorAll("[data-merge]:enabled").length'), 1);
 });
 
 test("a provider can withdraw only its own work and cannot read the inbox or history", { skip: !url }, async () => {

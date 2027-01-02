@@ -130,8 +130,9 @@ async function visit(t, items, size) {
     }
     if (request.url === "/diff") return world.diff(JSON.parse(body));
     if (request.url === "/merge/plan") return Response.json({
-      stack: 10, branch: "main", revision: "reviewed", canEnable: true,
+      stack: 10, branch: "main", revision: "reviewed", canEnable: true, canMerge: false,
       members: [{ number: 7, head: "abcdef123" }, { number: 8, head: "b1234567" }],
+      ...world.plan,
     });
     if (request.url.startsWith("/merge/")) {
       world.sent.push([request.url, JSON.parse(body)]);
@@ -658,6 +659,45 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run("window.same"), true, "Returning to Ship stayed inside the SPA");
   });
 
+  for (const stacked of [false, true]) {
+    test("Ship refreshes the single merge action for " + (stacked ? "a stack" : "one PR"), async (t) => {
+      const world = await visit(t, []);
+      const { run, until } = world.tab;
+      world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
+      world.plan = stacked ? {} : { stack: null, members: [{ number: 7, head: "abcdef123" }] };
+      const buttons = '[...document.querySelectorAll(".merge-actions button")].map(b => b.textContent)';
+      const expectAction = async (action) => {
+        const label = action + (stacked ? " stack (2)" : "") + "…";
+        await until(`JSON.stringify(${buttons}) === '${JSON.stringify([label, label])}'`);
+      };
+      await run('location.pathname = "/ship/example/widget/7"');
+      await expectAction("Auto-merge");
+      await run('document.querySelector("#merge-bottom .merge-actions button").click()');
+      await until('!!document.querySelector(".merge-confirm")');
+      world.plan.canMerge = true;
+      await expectAction("Merge");
+      await run('document.querySelector("#merge .merge-actions button").click()');
+      await until('document.querySelector(".merge-confirm p")?.textContent.includes("Squash and merge")');
+      world.plan.canMerge = false;
+      world.plan.automatic = true;
+      await until('document.querySelector("#merge").textContent.includes("Auto-merge on")');
+      assert.deepEqual(await run(buttons), []);
+      world.plan.automatic = false;
+      world.plan.canEnable = false;
+      await until('document.querySelector("#merge").textContent.includes("Auto-merge unavailable")');
+      assert.deepEqual(await run(buttons), []);
+      world.plan.canEnable = true;
+      world.plan.blocked = "Waiting for approval";
+      await until('document.querySelector("#merge-bottom").textContent.includes("Waiting for approval")');
+      assert.deepEqual(await run(buttons), []);
+      delete world.plan.blocked;
+      world.plan.canMerge = null;
+      await until('document.querySelector("#merge").textContent.includes("Merge readiness unknown")');
+      assert.deepEqual(await run(buttons), []);
+      assert.deepEqual(world.sent, []);
+    });
+  }
+
   test("Ship confirms a whole stack from a lower diff without leaving the page", async (t) => {
     const world = await visit(t, [], { width: 390 });
     const { run, until } = world.tab;
@@ -669,14 +709,14 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector(".merge-actions button").click()');
     await run('document.querySelector(".merge-actions button:last-child").click()');
     assert.deepEqual(world.sent, []);
-    await run('document.querySelector(".merge-actions button:nth-child(2)").click()');
+    await run('document.querySelector(".merge-actions button").click()');
     await run('document.querySelector(".merge-actions .main").click()');
     await until('document.querySelector("#merge").textContent.includes("Auto-merge enabled.")');
     assert.deepEqual(world.sent, [["/merge/auto", { pull: "example/widget#7", id: "PR_7", head: "abcdef123", base: "base1", revision: "reviewed" }]]);
     assert.equal(await run("location.pathname"), "/ship/example/widget/7");
   });
 
-  test("Ship confirms merge and auto-merge from the bottom panel without losing sync", async (t) => {
+  test("Ship confirms auto-merge from the bottom panel without losing sync", async (t) => {
     const world = await visit(t, [], { width: 390 });
     const { run, until } = world.tab;
     world.diff = () => Response.json({ head: "abcdef123", base: "base1", total: 3, files: [] });
@@ -689,7 +729,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await run('document.querySelector("#merge-bottom .merge-confirm-btns button:last-child").click()');
     await until('document.activeElement === document.querySelector("#merge-bottom .merge-actions button")');
     assert.deepEqual(world.sent, []);
-    await run('document.querySelector("#merge-bottom .merge-actions button:nth-child(2)").click()');
+    await run('document.querySelector("#merge-bottom .merge-actions button").click()');
     await until('!!document.querySelector("#merge-bottom .merge-confirm")');
     await run('document.querySelector("#merge-bottom .merge-actions .main").click()');
     await until('document.querySelector("#merge-bottom").textContent.includes("Auto-merge enabled.")');

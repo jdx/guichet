@@ -13,7 +13,7 @@ import { handle } from "./src/merge.js";
 const origin = "https://desk.example";
 const user = "user@example.org";
 const member = (number) => ({
-  id: "PR_" + number, number, state: "OPEN", isDraft: false, isCrossRepository: false,
+  id: "PR_" + number, number, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", isDraft: false, isCrossRepository: false,
   headRefOid: "commit" + number, headRefName: "topic" + number,
   baseRefOid: "commit" + (number - 1), baseRefName: number === 1 ? "main" : "topic" + (number - 1),
   labels: { pageInfo: { hasNextPage: false }, nodes: [] }, canEnable: true, canStack: true,
@@ -134,6 +134,23 @@ test("only metadata reads retry a rejected token", async () => {
 
 for (const stacked of [false, true]) {
   const target = stacked ? 3 : 1;
+  test("merge readiness is rechecked for " + target + " PRs", async () => {
+    const world = desk(stacked);
+    const first = stacked ? world.nodes[0].pullRequest : world.repo.pullRequest;
+    const plan = await world.plan();
+    assert.equal(plan.canMerge, true);
+    assert.equal((await world.ask("auto", plan)).status, 409);
+    first.mergeStateStatus = "BLOCKED";
+    assert.equal((await world.plan()).canMerge, false);
+    assert.equal((await world.ask("now", plan)).status, 409);
+    for (const state of ["UNKNOWN", "DIRTY", "BEHIND", undefined]) {
+      first.mergeStateStatus = state;
+      assert.ok((await world.plan()).blocked);
+      assert.equal((await world.ask("auto", plan)).status, 409);
+    }
+    assert.deepEqual(world.writes, []);
+  });
+
   test("one atomic squash request for " + target + " PRs", async () => {
     const world = desk(stacked);
     const plan = await world.plan();
@@ -151,6 +168,7 @@ for (const stacked of [false, true]) {
 
   test("native auto-merge for " + target + " PRs", async () => {
     const world = desk(stacked);
+    (stacked ? world.nodes[0].pullRequest : world.repo.pullRequest).mergeStateStatus = "BLOCKED";
     const result = await world.ask("auto", await world.plan());
     assert.equal((await result.json()).message, "Auto-merge enabled.");
     assert.equal(world.writes.length, 1);
@@ -162,6 +180,7 @@ for (const stacked of [false, true]) {
 
 test("the open part of a stack can merge after a lower PR landed", async () => {
   const world = desk(true);
+  world.nodes[0].pullRequest.mergeStateStatus = "BLOCKED";
   const stack = world.repo.pullRequest.stack;
   stack.entries.totalCount = stack.size = 4;
   world.nodes.unshift({ position: 0, pullRequest: { ...member(4), state: "MERGED" } });
@@ -175,6 +194,7 @@ test("the top PR's permission and existing auto-merge request are checked again"
   const world = desk(true);
   const plan = await world.plan();
   const top = world.nodes.at(-1).pullRequest;
+  top.mergeStateStatus = "BLOCKED";
   top.canStack = false;
   assert.equal((await world.plan()).canEnable, true, "the preview uses the read token");
   assert.equal((await world.ask("auto", plan)).status, 409);
@@ -329,7 +349,7 @@ test("the default GitHub caller runs under the Worker's Wrangler runtime", { tim
       databaseId: 4, nameWithOwner: "example/widget", isPrivate: false, defaultBranchRef: { name: "main" },
       squashMergeAllowed: true, autoMergeAllowed: true,
       pullRequest: {
-        id: "PR_1", number: 1, state: "OPEN", isDraft: false, isCrossRepository: false,
+        id: "PR_1", number: 1, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", isDraft: false, isCrossRepository: false,
         headRefOid: "commit1", headRefName: "topic1", baseRefOid: "commit0", baseRefName: "main",
         labels: { pageInfo: { hasNextPage: false }, nodes: [] }, canEnable: true, canStack: true,
       },

@@ -114,7 +114,6 @@ th, td { padding: .35rem .55rem; border-bottom: 1px solid var(--line); }
       <div class="actions"><small>Merge into main</small>
         <p class="note">Only commit <code>c9df001</code>. Release confirmation stays in Communiqué.</p>
         <button class="main" data-merge disabled>Squash merge…</button>
-        <button data-merge disabled>Auto-merge…</button>
         <p id="simulation" role="status"></p>
         <button id="confirm" disabled hidden>Confirm · Preview only</button>
         <p class="note">Preview only · No GitHub writes</p>

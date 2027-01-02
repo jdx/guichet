@@ -19,6 +19,7 @@ const query = `query Ship($owner:String!, $name:String!, $number:Int!) {
   }
 }
 fragment Member on PullRequest {
+  mergeable mergeStateStatus reviewDecision
   id number state isDraft headRefOid headRefName baseRefOid baseRefName isCrossRepository
   labels(first:100) { pageInfo { hasNextPage } nodes { name } }
   autoMergeRequest { mergeMethod }
@@ -74,6 +75,7 @@ function scope(repo, request, planning) {
   const plan = {
     branch, revision, stack: stack?.number,
     members: members.map((p) => ({ number: p.number, head: p.headRefOid })),
+    canMerge: members.every((p) => p.mergeStateStatus === "CLEAN" && p.reviewDecision !== "REVIEW_REQUIRED"),
     automatic: Boolean(top.covered || top.autoMergeRequest),
     // The metadata-only token used to draw the buttons cannot enable a
     // merge. Check the actual app permissions on confirmation.
@@ -82,6 +84,17 @@ function scope(repo, request, planning) {
   if (!repo.squashMergeAllowed) plan.blocked = "This repository doesn't allow squash merges.";
   for (const [i, p] of members.entries()) {
     const lower = members[i - 1];
+    // Only a known rules wait is a candidate for auto-merge. An unknown
+    // state, conflict or outdated branch needs another look first.
+    if (p.mergeable === "CONFLICTING" || p.mergeStateStatus === "DIRTY") {
+      plan.blocked = `Resolve conflicts on #${p.number} first.`;
+    } else if (p.mergeStateStatus === "BEHIND") {
+      plan.blocked = `Update the branch for #${p.number} first.`;
+    } else if (p.reviewDecision === "CHANGES_REQUESTED") {
+      plan.blocked = `Changes requested on #${p.number}.`;
+    } else if (p.mergeable !== "MERGEABLE" || !["CLEAN", "BLOCKED"].includes(p.mergeStateStatus)) {
+      plan.blocked = `GitHub hasn't confirmed merge readiness for #${p.number}.`;
+    }
     if (!branch || !p.headRefOid || !p.baseRefOid || !p.id || !Number.isSafeInteger(p.number)) return changed();
     if (i ? p.baseRefName !== lower.headRefName || p.baseRefOid !== lower.headRefOid : p.baseRefName !== branch) {
       plan.blocked = stack ? "Rebase the stack onto the default branch first." : "Only pull requests into the default branch can merge here.";
@@ -179,6 +192,7 @@ export async function handle(request, ctx, app, call = github) {
   if (input.revision !== plan.revision) return changed();
   if (plan.blocked) return problem(409, plan.blocked);
   const send = (...args) => call(token, ...args);
+  if ((action === "/merge/now") !== plan.canMerge) return changed();
   if (action === "/merge/now") return merge(send, repo, top);
   if (plan.automatic || !plan.canEnable) return problem(409, "Auto-merge isn't available. Reload to check the status.");
   const options = { pullRequestId: top.id, expectedHeadOid: top.headRefOid, mergeMethod: "SQUASH", includeStack: Boolean(plan.stack) };

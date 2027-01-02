@@ -109,6 +109,13 @@ function ReportBody({ report, stale }) {
   );
 }
 
+function mergeAction(plan) {
+  if (!plan || plan.blocked) return null;
+  if (plan.canMerge) return "now";
+  if (plan.canMerge === false && plan.canEnable && !plan.automatic) return "auto";
+  return null;
+}
+
 function MergePanel({
   id,
   dataId,
@@ -128,6 +135,7 @@ function MergePanel({
   onCancelMerge,
   onStackClick,
 }) {
+  const action = mergeAction(plan);
   const isTop = slot === "top";
   return (
     <div id={id} class="merge-panel" data-id={dataId}>
@@ -153,29 +161,27 @@ function MergePanel({
       )}
 
       <div class="merge-actions">
-        {!stale && plan && !plan.blocked && mergeMode === "idle" && (
+        {!stale && plan && mergeMode === "idle" && (
           <>
-            <button
-              ref={mergeBtnRef}
-              type="button"
-              class="btn primary main"
-              onClick={() => onStartMerge("confirm-now", slot)}
-            >
-              <IconGitMerge size={14} />
-              <span>Merge{scope}…</span>
-            </button>
-            {plan.automatic ? (
-              <span class="meta">Auto-merge on</span>
-            ) : plan.canEnable ? (
-              <button type="button" class="btn" onClick={() => onStartMerge("confirm-auto", slot)}>
-                <span>Auto-merge{scope}…</span>
+            {action && (
+              <button
+                ref={mergeBtnRef}
+                type="button"
+                class="btn primary main"
+                onClick={() => onStartMerge("confirm-" + action, slot)}
+              >
+                <IconGitMerge size={14} />
+                <span>{action === "now" ? "Merge" : "Auto-merge"}{scope}…</span>
               </button>
-            ) : (
-              <span class="meta">Auto-merge unavailable</span>
             )}
-            <span class="meta">
-              {plan.stack ? "One squash per PR" : "Squash"} into {plan.branch}
-            </span>
+            {plan.automatic && <span class="meta">Auto-merge on</span>}
+            {action ? (
+              <span class="meta">
+                {plan.stack ? "One squash per PR" : "Squash"} into {plan.branch}
+              </span>
+            ) : !plan.blocked && !plan.automatic && (
+              <span class="meta">{plan.canMerge === false ? "Waiting for GitHub’s merge requirements. Auto-merge unavailable." : "Merge readiness unknown."}</span>
+            )}
           </>
         )}
 
@@ -321,29 +327,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     [data],
   );
 
-  // Load merge plan whenever PR detail loads.
-  useEffect(() => {
-    if (!data?.pull) return;
-    let cancelled = false;
-    requestMerge("plan")
-      .then((nextPlan) => {
-        if (cancelled || staleRef.current) return;
-        setPlan(nextPlan);
-        if (nextPlan.blocked) {
-          setMergeMessage({ text: nextPlan.blocked, error: false });
-        }
-      })
-      .catch((error) => {
-        if (!cancelled && !staleRef.current) {
-          setMergeMessage({ text: error.message, error: false });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [data?.pull, requestMerge]);
-
-  // Refresh /ship-status on push updates and every minute while visible, stopping if the head changes.
+  // Refresh checks and the merge plan on push updates and every minute while visible.
   useEffect(() => {
     if (!data?.pull) return;
     const pullName = data.name;
@@ -363,6 +347,31 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     // Matches the server's 10s READ_PAUSE plus a small margin.
     const READ_PAUSE_RETRY = 11_000;
 
+    let previousPlan;
+    let planning = false;
+    const refreshPlan = async () => {
+      if (planning || submittedRef.current) return;
+      planning = true;
+      try {
+        const next = await requestMerge("plan");
+        if (cancelled || staleRef.current || submittedRef.current) return;
+        if (previousPlan?.revision !== next.revision || mergeAction(previousPlan) !== mergeAction(next)) {
+          setMergeMode("idle");
+        }
+        previousPlan = next;
+        setPlan(next);
+        setMergeMessage({ text: next.blocked || "", error: false });
+      } catch (error) {
+        if (cancelled || staleRef.current || submittedRef.current) return;
+        previousPlan = null;
+        setPlan(null);
+        setMergeMode("idle");
+        setMergeMessage({ text: error.message, error: false });
+      } finally {
+        planning = false;
+      }
+    };
+
     const showChecks = async () => {
       clearTimeout(timer);
       if (cancelled || staleRef.current || document.hidden || reading) return;
@@ -377,6 +386,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       }
       reading = true;
       lastStart = Date.now();
+      if (!busyReads) void refreshPlan();
       let delay = CHECK_INTERVAL;
       let wasBusy = false;
       try {
@@ -472,7 +482,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       document.removeEventListener("visibilitychange", showChecks);
       removeEventListener("pageshow", showChecks);
     };
-  }, [data?.name, data?.pull, markOutdated]);
+  }, [data?.name, data?.pull, markOutdated, requestMerge]);
 
   // Render Mermaid diagrams in a dedicated Web Worker into safe blob: images.
   useEffect(() => {
@@ -787,7 +797,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       ctrl.highlighter?.terminate();
       ctrl.highlighter = null;
     };
-  }, [data?.name, data?.pull, markOutdated]);
+  }, [data?.name, data?.pull, markOutdated, requestMerge]);
 
   // Focus cancel button when entering merge confirmation.
   useEffect(() => {
@@ -807,7 +817,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
   };
 
   const executeMerge = async (action) => {
-    if (staleRef.current || submittedRef.current || !plan) return;
+    if (staleRef.current || submittedRef.current || action !== mergeAction(plan)) return;
     submittedRef.current = true;
     setMergeMode("submitted");
     setMergeMessage({ text: "Sending request to GitHub…", error: false });
