@@ -272,9 +272,15 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
     // actually missing. Other PRs can target the same branch independently.
     let mut missing_next = HashMap::new();
     for ((repo, _), group) in &groups {
+        // The former top may still report the old size during a refresh.
+        let size = group
+            .iter()
+            .map(|&i| pulls[i].pull.stack.unwrap().size)
+            .max()
+            .unwrap();
         for &i in group {
             let layer = pulls[i].pull.stack.unwrap();
-            if layer.position < layer.size
+            if layer.position < size
                 && !group
                     .iter()
                     .any(|&j| pulls[j].pull.stack.unwrap().position == layer.position + 1)
@@ -1525,6 +1531,12 @@ mod tests {
             _ => {}
         });
         assert!(stale.ready.is_empty());
+        let growing = lists(&|f, n| match n {
+            2 => f.stack.as_mut().unwrap().size = 2,
+            3 => f.stack = None,
+            _ => {}
+        });
+        assert_eq!(names(&growing.ready), ["example/widget#4"]);
         for fresh in [1, 3] {
             let consecutive = lists(&|f, n| {
                 if n != fresh {
