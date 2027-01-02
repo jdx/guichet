@@ -410,6 +410,10 @@ the same trigger temporarily hides a failure. Success clears it. Cancellation le
 Check the linked run before acting. Missed webhook
 deliveries can leave this list incomplete or outdated.
 
+For a linked stack, only the top appears in `ready` once the entire stack is ready.
+Use `--all` to see member details and blockers. Never suggest merging a lower member alone.
+Only offer approval links that guichet returns for required approvals.
+
 **"Only CI is left"** has pull requests whose reviews and findings are settled, while checks are still
 running. They aren't ready yet. In the JSON, this list is `ci`, and each pull request has a `state`:
 `working`, `settling`, `settled` or `ready`. `settled` can also mean a conflict, a failed check or a

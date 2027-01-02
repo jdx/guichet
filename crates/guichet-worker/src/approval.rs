@@ -62,17 +62,43 @@ pub async fn of(
 /// The pull requests to approve for this one. If it is on top of others, they go along, but only
 /// if all of them are ready.
 async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Vec<String>> {
-    // Nothing is below one that goes into the default branch.
+    let lists = store.pulls(STUCK_AFTER, now).await?;
+    let matches = |known: &&Pull| known.url.eq_ignore_ascii_case(&pull.url);
+    // Even a PR into the default branch can be the bottom of a linked stack.
+    if lists
+        .rest
+        .iter()
+        .chain(&lists.ci)
+        .chain(&lists.stuck)
+        .chain(&lists.parked)
+        .filter(matches)
+        .any(|p| p.stack.is_some() || p.stack_changed)
+    {
+        return Ok(Vec::new());
+    }
     if pull.into_default {
+        if let Some(known) = lists.ready.iter().find(matches)
+            && (known.needs_approval == Some(false)
+                || known.onto.is_some()
+                || known.head.as_ref() != Some(&pull.head))
+        {
+            return Ok(Vec::new());
+        }
         return Ok(vec![pull.url.clone()]);
     }
-    let lists = store.pulls(STUCK_AFTER, now).await?;
     // The last look at it can be older than the copy, and what is below may have changed.
     let is_it = |known: &&Pull| {
         known.url.eq_ignore_ascii_case(&pull.url) && known.onto.as_ref() == Some(&pull.onto)
     };
     if let Some(known) = lists.ready.iter().find(is_it) {
-        let below = known.below.iter().filter(|lower| !lower.approved);
+        if known.head.as_ref() != Some(&pull.head) || known.needs_approval == Some(false) {
+            return Ok(Vec::new());
+        }
+        let below = known
+            .below
+            .iter()
+            .rev()
+            .filter(|lower| lower.needs_approval == Some(true) && !lower.approved);
         let below = below.map(|lower| lower.url.clone());
         return Ok(below.chain([pull.url.clone()]).collect());
     }

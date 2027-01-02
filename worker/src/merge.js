@@ -69,9 +69,9 @@ function scope(repo, request, planning) {
     const { nodes, totalCount } = stack.entries;
     // GitHub retains merged entries. Check completeness before selecting
     // the remaining open members, whose base must now be the default branch.
-    if (nodes.length !== totalCount || totalCount !== stack.size || !nodes.length || stack.baseRefName !== branch) return changed();
+    if (!Number.isSafeInteger(stack.number) || stack.number < 1 || nodes.length !== totalCount || totalCount !== stack.size || !nodes.length || stack.baseRefName !== branch) return changed();
     const entries = nodes.slice().sort((a, b) => a.position - b.position);
-    if (entries.some((e, i) => !e.pullRequest || (i && e.position <= entries[i - 1].position))) return changed();
+    if (entries.some((e, i) => !e.pullRequest || !Number.isSafeInteger(e.position) || (i && e.position !== entries[i - 1].position + 1))) return changed();
     members = entries.map((entry) => entry.pullRequest).filter((p) => p.state === "OPEN");
     if (new Set(members.map((p) => p.id)).size !== members.length ||
         !members.some((p) => p.id === selected.id && p.headRefOid === request.head && p.baseRefOid === request.base)) return changed();
@@ -112,7 +112,7 @@ function scope(repo, request, planning) {
       plan.blocked = "Drafts, forks and release pull requests can't merge here.";
     }
   }
-  return { plan, top };
+  return { plan, top, members };
 }
 
 const MERGE_POLL_DELAYS = [1000, 1500, 2000, 2500, 3000];
@@ -169,9 +169,25 @@ async function inspect(response, repo, input, planning) {
   return { ...result, id };
 }
 
+// Membership comes from GitHub. Require the same ordered commits that
+// cleared the inbox review and check gates before acting on the whole stack.
+function stackBlock({ plan, members, top }, pulls, repo, number) {
+  const name = repo + "#" + number;
+  const selected = [...pulls.ready, ...pulls.ci, ...pulls.stuck, ...pulls.rest, ...pulls.parked]
+    .find((p) => p.name.toLowerCase() === name);
+  if (plan.stack == null && !selected?.stack && !selected?.stack_changed) return;
+  const ready = pulls.ready.find((p) => p.name.toLowerCase() === repo + "#" + top.number);
+  const known = ready && [...ready.below.toReversed(), ready];
+  if (!plan.stack || ready?.stack?.number !== plan.stack || known.length !== members.length ||
+      members.some((p, i) => known[i].head !== p.headRefOid || known[i].base !== p.baseRefOid ||
+        (i < members.length - 1 && known[i].number !== p.number))) {
+    return "The whole stack must be ready in Ship. Check the member statuses and reload.";
+  }
+}
+
 // Only these fixed operations are available. Never accept a URL, query,
 // merge method, bypass option or target PR from a confirmation.
-export async function handle(request, ctx, app, call = github, { onMerged, sleep, now } = {}) {
+export async function handle(request, ctx, app, call = github, { readPulls, onMerged, sleep, now } = {}) {
   const clock = now ?? Date.now;
   const deadline = clock() + MERGE_POLL_BUDGET;
   const url = new URL(request.url);
@@ -202,6 +218,7 @@ export async function handle(request, ctx, app, call = github, { onMerged, sleep
   const preview = await inspect(response, repo, input, true);
   if (preview instanceof Response) return preview;
   if (!planning && input.revision !== preview.plan.revision) return changed();
+  preview.plan.blocked ??= stackBlock(preview, await readPulls(), repo, Number(number));
   const installation = await app.mergeInstallation(repo);
   if (!installation) {
     const reason = "The GitHub App needs Contents and Pull requests write access to this repository.";
@@ -217,6 +234,7 @@ export async function handle(request, ctx, app, call = github, { onMerged, sleep
   if (result instanceof Response) return result;
   const { plan, top } = result;
   if (input.revision !== plan.revision) return changed();
+  plan.blocked ??= stackBlock(result, await readPulls(), repo, Number(number));
   if (plan.blocked) return problem(409, plan.blocked);
   const send = (...args) => call(token, ...args);
   if ((action === "/merge/now") !== plan.canMerge) return changed();
@@ -241,9 +259,9 @@ export async function handle(request, ctx, app, call = github, { onMerged, sleep
   return reply(200, { message: "Auto-merge enabled.", status: "auto" });
 }
 
-export async function shipMerge(request, env, ctx, onMerged) {
+export async function shipMerge(request, env, ctx, options) {
   try {
-    return await handle(request, ctx, App.from(env, GITHUB), github, { onMerged });
+    return await handle(request, ctx, App.from(env, GITHUB), github, options);
   } catch {
     return problem(502, "Couldn't confirm the result with GitHub. Check the app permissions and reload.");
   }

@@ -201,7 +201,10 @@ check counts yet, it leaves the badge off.
 A pull request of yours is ready if [nothing that guichet can see is left to do](design-work-items.md#the-users-pull-requests).
 Ship only shows public pull requests. Each section groups GitHub stacks from
 bottom to top. **Stack #12 · 2/3** means the middle pull request in a stack
-of three. A member that still needs CI keeps its place in the CI section.
+of three. Only the top appears in **Ready to merge**, once every member is
+ready and the list, order and commits agree. Other members stay visible with
+their status. A missing member or pending review holds back the whole stack.
+Use `guichet inbox --all` to see the members below the line.
 
 With [merging enabled](#merge-from-ship), open a diff to **Merge**
 or **Auto-merge**. Select a commit in the stack to read its own diff and

@@ -113,7 +113,6 @@ const WAITING = [
 const READY = [
   pull(2236, { title: "fix(cache): keep entries when the clock goes backwards", age: 12 * MINUTE }),
   pull(2234, { title: "feat(run): show which task failed first", age: 40 * MINUTE, size: { additions: 1118, deletions: 32 } }),
-  pull(140, { stack: { number: 72, position: 1, size: 2 }, repo: "example/gadget", title: "refactor(store): split reads from writes", age: 50 * MINUTE }),
   pull(141, { stack: { number: 72, position: 2, size: 2 }, repo: "example/gadget", title: "feat(store): read from a second copy", age: 55 * MINUTE, onto: "split", below: [[140, false]] }),
   pull(58, { repo: "example/sprocket", title: "fix(cli): say which file couldn't be read", age: 2 * HOUR }),
   pull(2230, { title: "chore: release 3.8.0", age: DAY, release: true, approved: true }),
@@ -132,6 +131,7 @@ const REST = [
   pull(2240, { title: "feat: ask before a large download", state: "settling", why: ["reviewer is still reviewing"] }),
   pull(424, { repo: "example/lathe", title: "feat: start faster", state: "settled", why: ["it has a conflict", "2 checks still running"] }),
   pull(2241, { title: "fix: keep the order of tasks", state: "settled", why: ["1 check still running", "it merges by itself, because auto-merge is on"], auto_merge: true, merges_itself: true }),
+  pull(140, { stack: { number: 72, position: 1, size: 2 }, repo: "example/gadget", title: "refactor(store): split reads from writes", state: "settled", why: ["merge stack #72 from #141"], age: 50 * MINUTE }),
 ];
 const WORK = [
   { name: "example/widget#2229", url: "https://github.com/example/widget/issues/2229", by: { agent: "claude", session: "0b5c" }, since: at(NOW - 25 * MINUTE) },

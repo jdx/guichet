@@ -290,6 +290,20 @@ pub async fn report(host: Host, stuck_hours: u32) -> Result<String, JsError> {
     run.await.map_err(thrown)
 }
 
+/// Recheck inbox readiness for Ship without loading unrelated inbox data.
+#[wasm_bindgen]
+pub async fn ship_pulls(host: Host) -> Result<String, JsError> {
+    let run = async {
+        json(
+            &store(&host)
+                .await?
+                .pulls(SignedDuration::from_hours(4), clock())
+                .await?,
+        )
+    };
+    run.await.map_err(thrown)
+}
+
 /// What the user tapped on the page.
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]

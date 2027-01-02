@@ -237,14 +237,17 @@ function deploymentView({ repo, workflow, environment, commit, pull, since, url,
 }
 
 /** The pull requests that have to be approved for this one, with those below it. */
-const unapproved = ({ url, approved, below }) =>
-  approved ? [] : [...below.filter((lower) => !lower.approved).map(({ url }) => url), url];
+const unapproved = (pull) =>
+  [...pull.below.toReversed(), pull]
+    .filter((member) => member.needs_approval === true && !member.approved)
+    .map(({ url }) => url);
 
 function readyView(pull, approvals, now) {
   const { name, url, title, state, updated, approved, auto_merge, report_current, check_counts, stack, onto, below, size } = pull;
   const parts = [name];
   if (size) parts.push(`+${number(size.additions)} −${number(size.deletions)}`);
-  if (below.length) parts.push(`on top of #${below[0].number}`);
+  if (stack) parts.push(`stack #${stack.number} · ${[...below.toReversed().map((p) => "#" + p.number), name.slice(name.lastIndexOf("#"))].join(" → ")}`);
+  else if (below.length) parts.push(`on top of #${below[0].number}`);
   else if (onto) parts.push(`goes into ${onto}`);
   if (approved) parts.push("approved");
   parts.push(ago(seconds(updated), now));
@@ -254,7 +257,7 @@ function readyView(pull, approvals, now) {
     : links.length
     ? { label: ["", "Approve", "Approve both"][links.length] ?? `Approve all ${links.length}`, url: approvals.confirm(links) }
     : { label: "Merge on GitHub", url };
-  return { title, name, url, state, updated, approved, auto_merge, report_current, check_counts, stack, size: size ?? null, meta: parts.join(" · "), next };
+  return { title, name, url, state, updated, approved, needs_approval: pull.needs_approval, auto_merge, report_current, check_counts, stack, size: size ?? null, meta: parts.join(" · "), next };
 }
 
 export function githubIcon(url, name) {
@@ -483,7 +486,7 @@ export function view(row, now, timeZone, settings = {}) {
       ? {
           text: restText(rest),
           rows: rest.map(unreadyView),
-          approvals: approvals.list ?? null,
+          approvals: null,
         }
       : null,
     work: work.length
