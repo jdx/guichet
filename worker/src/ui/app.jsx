@@ -11,6 +11,7 @@ import {
   Banners,
   DeploymentRow,
   FailureRow,
+  NewerRun,
   FoldableRows,
   Header,
   RepoPills,
@@ -76,7 +77,7 @@ function routeFromLocation() {
 }
 
 function rowText(item) {
-  return [item.title, item.name, item.repo, item.why, item.meta, item.text, item.by?.agent, item.by?.session, item.by]
+  return [item.title, item.name, item.repo, item.why, item.meta, item.newer?.text, item.text, item.by?.agent, item.by?.session, item.by]
     .filter((v) => typeof v === "string")
     .join(" ")
     .toLowerCase();
@@ -1273,7 +1274,7 @@ function App({ initial }) {
                 {filtered.handling.map(item => (
                   <div class={selectedKey === `failure-${item.runId}` ? "row selected" : "row"} id={`failure-${item.runId}`} key={item.runId}>
                     <a class="title" href={item.url}>{item.title}</a>
-                    <span class="meta">{item.meta}</span>
+                    <span class="meta">{item.meta}<NewerRun run={item.newer} /></span>
                   </div>
                 ))}
               </details>

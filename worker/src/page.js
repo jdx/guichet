@@ -237,6 +237,16 @@ function deploymentView({ repo, workflow, environment, commit, pull, started, re
   return { title: `${workflow} wants to deploy ${release ? `${release} ` : ""}to ${environment}`, name: repo, repo, workflow, environment, commit, pull, started: started ?? null, release: release ?? null, since, url, run, note, meta, next: { label: note ? "Look" : "Approve", url } };
 }
 
+/** What runs after a failure and hasn't ended. Null if guichet knows of nothing. GitHub doesn't say which
+ * inputs a manual run has, so it may be about something else. */
+function newerRun({ repo, run: failed, event, newer_run: run, newer_attempt: attempt, newer_status: status }) {
+  if (!run) return null;
+  const what = run === failed ? "Retry" : "Newer run";
+  const state = { in_progress: "in progress", waiting: "waiting" }[status] ?? "queued";
+  const inputs = event === "workflow_dispatch" && run !== failed ? ", maybe with other inputs" : "";
+  return { run, attempt, status, url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`, text: `${what} ${state}${inputs}` };
+}
+
 /** The pull requests that have to be approved for this one, with those below it. */
 const unapproved = (pull) =>
   [...pull.below.toReversed(), pull]
@@ -418,13 +428,14 @@ export function view(row, now, timeZone, settings = {}) {
   const { waiting: deploys = [], others = 0 } = row.deploys ?? {};
   const failures = (row.failures ?? []).map(it => {
     const { repo, name, run, attempt, updated, item, agent, outcome, note, quiet, done_at } = it;
+    const newer = newerRun(it);
     const status = agent && (outcome ?? (it.agent_until > now ? "investigating" : "expired"));
     return {
-      title: name, name: repo, runId: run, attempt, updated, item, quiet: Boolean(quiet), done: done_at != null,
+      title: name, name: repo, runId: run, attempt, updated, item, quiet: Boolean(quiet), done: done_at != null, newer,
       url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`,
       meta: [repo, "main", ago(updated, now), item && `incident ${item}`,
         agent && `${agent} (${status})`, note,
-        it.retry_until > now && "Retry running",
+        !newer && it.retry_until > now && "Retry running",
         it.verified_until > now && "Recovery running",
       ].filter(Boolean).join(" · "),
     };

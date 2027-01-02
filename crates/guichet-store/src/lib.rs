@@ -41,7 +41,7 @@ pub use pulls::{DuePull, Found, Pull, Pulls};
 pub use states::{Due, Look, Reports, State, Unseen, Waiting, WaitingItem};
 pub use status::status;
 pub use turn::Turn;
-pub use workflows::{Completion, DueWorkflow, Failure};
+pub use workflows::{Completion, DueWorkflow, EndedRun, Failure, NewerRun};
 
 /// The clocks of two computers may differ by this much.
 const CLOCKS: SignedDuration = SignedDuration::from_mins(5);
@@ -54,7 +54,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 47] = [
+const MIGRATIONS: [&str; 48] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -102,6 +102,7 @@ const MIGRATIONS: [&str; 47] = [
     include_str!("approval_keys.sql"),
     include_str!("recovery.sql"),
     include_str!("failure_done.sql"),
+    include_str!("newer_run.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without

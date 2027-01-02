@@ -3,7 +3,7 @@
 use super::WorkflowRun;
 use crate::{budget::Lookups, look::read};
 use guichet_github::GitHub;
-use guichet_store::{Completion, DueWorkflow, Store};
+use guichet_store::{Completion, DueWorkflow, NewerRun, Store};
 use jdx_err::Result;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -70,11 +70,13 @@ pub async fn refresh(
             store.verify_recovery(&due, now, active).await?;
         }
         remaining -= 1;
-        let active = match recent(github, &due, &mut remaining, &clock).await {
+        let (active, newer) = match recent(github, &due, &mut remaining, &clock).await {
             Ok(page) => reconcile(store, &mut due, page.workflow_runs, now).await?,
-            Err(_) => false,
+            Err(_) => (false, None),
         };
-        store.checked_workflow(&due, now, active).await?;
+        store
+            .checked_workflow(&due, now, active, newer.as_ref())
+            .await?;
     }
     Ok(())
 }
@@ -106,6 +108,15 @@ async fn recent(
 }
 
 impl WorkflowRun {
+    /// Whether it still has to end, however long it has been like that. It can wait for an approval.
+    fn is_unfinished(&self) -> bool {
+        self.conclusion.is_none()
+            && matches!(
+                self.status.as_str(),
+                "queued" | "in_progress" | "pending" | "requested" | "waiting"
+            )
+    }
+
     fn active(&self, now: Timestamp) -> bool {
         self.conclusion.is_none()
             && matches!(
@@ -117,12 +128,14 @@ impl WorkflowRun {
     }
 }
 
+/// Returns whether the newest run or attempt is confirmed to be active, and the newest one that
+/// hasn't ended.
 async fn reconcile(
     store: &Store,
     due: &mut DueWorkflow,
     mut runs: Vec<WorkflowRun>,
     now: Timestamp,
-) -> Result<bool> {
+) -> Result<(bool, Option<NewerRun>)> {
     runs.retain(|r| {
         r.workflow_id == due.workflow
             && r.repository.as_ref().is_some_and(|repo| {
@@ -137,7 +150,7 @@ async fn reconcile(
             .iter()
             .find(|r| r.id == due.run && r.run_number == due.number)
         else {
-            return Ok(false);
+            return Ok((false, None));
         };
         due.event.clone_from(&original.event);
         store
@@ -157,6 +170,7 @@ async fn reconcile(
     }
     let mut latest = (due.number, due.attempt);
     let mut active = false;
+    let mut newer: Option<&WorkflowRun> = None;
     let mut result: Option<Completion> = None;
     let mut uncertain = None;
     for run in runs.iter().filter(|r| r.event == due.event) {
@@ -169,6 +183,11 @@ async fn reconcile(
         if position > latest {
             latest = position;
             active = run.active(now);
+        }
+        if run.is_unfinished()
+            && newer.is_none_or(|old| position > (old.run_number, old.run_attempt))
+        {
+            newer = Some(run);
         }
         match run.result(run.repository.as_ref().unwrap()) {
             Ok(Some(completed)) => {
@@ -192,8 +211,16 @@ async fn reconcile(
         store.workflow_completed(&result).await?;
         due.run = result.run;
         due.attempt = result.attempt;
+        // It was before the failure that is listed now.
+        newer =
+            newer.filter(|run| (run.run_number, run.run_attempt) > (result.number, result.attempt));
     }
-    Ok(active)
+    let newer = newer.map(|run| NewerRun {
+        run: run.id,
+        attempt: run.run_attempt,
+        status: run.status.clone(),
+    });
+    Ok((active, newer))
 }
 
 #[cfg(test)]
@@ -337,6 +364,191 @@ mod tests {
         assert_eq!(visible(&store, 600), [json!([104, 2])]);
         send(&store, run(5, 1, "completed", Some("success")));
         assert!(visible(&store, 600).is_empty());
+    }
+
+    /// The newer run that is shown with the only failure, and if that one is being handled.
+    fn newer(store: &Store, seconds: i64) -> (Value, bool) {
+        let rows = ready(store.workflow_status(time(seconds)))
+            .unwrap()
+            .unwrap();
+        let [row] = &rows[..] else { panic!("{rows:?}") };
+        let newer = match &row["newer_run"] {
+            Value::Null => Value::Null,
+            run => json!([run, row["newer_attempt"], row["newer_status"]]),
+        };
+        (newer, row["quiet"] == 1)
+    }
+
+    #[test]
+    fn a_failure_shows_the_newer_run_until_that_ends() {
+        // One that waits for an approval, or is long silent, doesn't take the failure off the list.
+        let mut silent = run(3, 1, "in_progress", None);
+        silent["updated_at"] = json!(time(-3600));
+        for (next, status, quiet) in [
+            (run(3, 1, "waiting", None), "waiting", false),
+            (silent, "in_progress", false),
+            (run(3, 1, "in_progress", None), "in_progress", true),
+        ] {
+            let store = failed();
+            assert_eq!(newer(&store, 0), (Value::Null, false));
+            check(&store, 0, Some(json!([next])));
+            assert_eq!(newer(&store, 0), (json!([103, 1, status]), quiet));
+            // Another run or workflow that ends changes nothing.
+            send(&store, run(1, 1, "completed", Some("cancelled")));
+            let mut other = run(3, 1, "completed", Some("cancelled"));
+            other["workflow_id"] = json!(6);
+            send(&store, other);
+            assert_eq!(newer(&store, 0).0, json!([103, 1, status]));
+            send(&store, run(3, 1, "completed", Some("cancelled")));
+            assert_eq!(newer(&store, 0), (Value::Null, false));
+            // It is checked again at once.
+            check(&store, 60, Some(json!([run(4, 1, "waiting", None)])));
+            assert_eq!(newer(&store, 60), (json!([104, 1, "waiting"]), false));
+            send(&store, run(4, 1, "completed", Some("failure")));
+            assert_eq!(newer(&store, 60), (Value::Null, false));
+            assert_eq!(visible(&store, 60), [json!([104, 1])]);
+        }
+    }
+
+    #[test]
+    fn a_check_that_began_before_doesnt_bring_back_a_newer_run() {
+        let send_at = |store: &Store, run: Value, seconds| {
+            let body =
+                json!({"action":"completed","repository":run["repository"],"workflow_run":run});
+            ready(take(
+                store,
+                "workflow_run",
+                &body.to_string(),
+                time(seconds),
+            ))
+            .unwrap();
+        };
+        let save = |store: &Store, due: &DueWorkflow, began| {
+            let newer = NewerRun {
+                run: 103,
+                attempt: 1,
+                status: "in_progress".into(),
+            };
+            ready(store.checked_workflow(due, time(began), true, Some(&newer))).unwrap();
+        };
+        // Whether guichet knew the newer run already or not.
+        for is_known in [true, false] {
+            let store = failed();
+            if is_known {
+                check(&store, 0, Some(json!([run(3, 1, "in_progress", None)])));
+            }
+            let due = ready(store.due_workflows(time(300))).unwrap().remove(0);
+            // What ends before the failure, for another trigger or on another branch is no reason.
+            let mut push = run(3, 1, "completed", Some("cancelled"));
+            push["event"] = json!("push");
+            let mut branch = run(3, 1, "completed", Some("cancelled"));
+            branch["head_branch"] = json!("other");
+            let older = run(1, 1, "completed", Some("cancelled"));
+            for other in [push, branch, older] {
+                send_at(&store, other, 305);
+            }
+            save(&store, &due, 301);
+            assert_eq!(newer(&store, 301).0, json!([103, 1, "in_progress"]));
+
+            let ended = run(3, 1, "completed", Some("cancelled"));
+            send_at(&store, ended, 602);
+            save(&store, &due, 602);
+            assert_eq!(newer(&store, 602), (Value::Null, false), "{is_known}");
+            save(&store, &due, 603);
+            assert_eq!(newer(&store, 603).0, json!([103, 1, "in_progress"]));
+        }
+        let store = failed();
+        let due = ready(store.due_workflows(time(300))).unwrap().remove(0);
+        send_at(&store, run(3, 1, "completed", Some("cancelled")), 301);
+        save(&store, &due, 300);
+        assert_eq!(newer(&store, 301), (Value::Null, false));
+        // An event that is saved late doesn't let an older check through.
+        send_at(&store, run(4, 1, "completed", Some("cancelled")), 303);
+        send_at(&store, run(3, 1, "completed", Some("cancelled")), 300);
+        save(&store, &due, 302);
+        assert_eq!(newer(&store, 303), (Value::Null, false));
+
+        // A failure can be checked in the same second as it came.
+        let store = failed();
+        send_at(&store, run(3, 1, "completed", Some("failure")), 300);
+        check(&store, 300, Some(json!([run(4, 1, "waiting", None)])));
+        assert_eq!(newer(&store, 300).0, json!([104, 1, "waiting"]));
+
+        // The check itself finds out that another run failed in between.
+        let store = failed();
+        send_at(&store, run(4, 1, "completed", Some("cancelled")), 305);
+        let between = run(3, 1, "completed", Some("failure"));
+        let page = json!([between, run(4, 1, "in_progress", None)]);
+        check(&store, 300, Some(page));
+        assert_eq!(visible(&store, 305), [json!([103, 1])]);
+        assert_eq!(newer(&store, 305), (Value::Null, false));
+        // A check that begins later counts.
+        check(
+            &store,
+            306,
+            Some(json!([between, run(4, 1, "waiting", None)])),
+        );
+        assert_eq!(newer(&store, 306).0, json!([104, 1, "waiting"]));
+
+        // An older Worker can leave a link that is about the failure before this one.
+        let store = failed();
+        let due = ready(store.due_workflows(time(300))).unwrap().remove(0);
+        let before = NewerRun {
+            run: 101,
+            attempt: 1,
+            status: "waiting".into(),
+        };
+        ready(store.checked_workflow(&due, time(300), false, Some(&before))).unwrap();
+        assert_eq!(newer(&store, 300).0, Value::Null);
+    }
+
+    #[test]
+    fn a_newer_run_needs_fresh_evidence() {
+        let store = failed();
+        let waits = json!([run(3, 1, "waiting", None)]);
+        check(&store, 0, Some(waits.clone()));
+        assert_eq!(newer(&store, 599).0, json!([103, 1, "waiting"]));
+        assert_eq!(newer(&store, 600).0, Value::Null);
+        check(&store, 600, Some(waits));
+        assert_eq!(newer(&store, 600).0, json!([103, 1, "waiting"]));
+        check(&store, 900, None);
+        assert_eq!(newer(&store, 900).0, Value::Null);
+    }
+
+    #[test]
+    fn the_newest_unfinished_run_after_the_failure_counts() {
+        let store = failed();
+        let older = run(3, 1, "waiting", None);
+        // A cancelled one in between doesn't end the one before it.
+        let cancelled = run(4, 1, "completed", Some("cancelled"));
+        check(&store, 0, Some(json!([cancelled, older])));
+        assert_eq!(newer(&store, 0).0, json!([103, 1, "waiting"]));
+        // But a newer failure replaces the one that it came after.
+        let failure = run(5, 1, "completed", Some("failure"));
+        check(&store, 300, Some(json!([failure, cancelled, older])));
+        assert_eq!(visible(&store, 300), [json!([105, 1])]);
+        assert_eq!(newer(&store, 300).0, Value::Null);
+        // A retry of the failed run itself.
+        check(&store, 600, Some(json!([run(5, 2, "waiting", None)])));
+        assert_eq!(newer(&store, 600).0, json!([105, 2, "waiting"]));
+    }
+
+    #[test]
+    fn runs_that_cant_be_compared_are_not_shown() {
+        let store = failed();
+        let mut others = vec![run(1, 3, "waiting", None)];
+        for (path, value) in [
+            ("/event", json!("workflow_dispatch")),
+            ("/head_branch", json!("dev")),
+            ("/head_repository/id", json!(9)),
+            ("/workflow_id", json!(8)),
+        ] {
+            let mut different = run(3, 1, "waiting", None);
+            *different.pointer_mut(path).unwrap() = value;
+            others.push(different);
+        }
+        check(&store, 0, Some(json!(others)));
+        assert_eq!(newer(&store, 0), (Value::Null, false));
     }
 
     #[test]
@@ -652,7 +864,7 @@ mod tests {
         let item = claim(&store);
         assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
         let due = ready(store.due_workflows(time(2))).unwrap().pop().unwrap();
-        ready(store.checked_workflow(&due, time(2), true)).unwrap();
+        ready(store.checked_workflow(&due, time(2), true, None)).unwrap();
         for id in 6..10 {
             let mut other = run(id, 1, "completed", Some("failure"));
             other["workflow_id"] = json!(id);

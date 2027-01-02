@@ -438,6 +438,9 @@ comment, a review or the opening post. Read the whole thread with `guichet read`
 **Failed workflows on main** (`failures.rows`) links to failed attempts updated on GitHub in the
 last seven days, using the run's `updated_at`. If `failures` is null, access checks hide the list. Pushes, schedules and manual runs count separately. A confirmed active retry or newer run for
 the same trigger temporarily hides a failure. Success clears it. Cancellation leaves it unresolved.
+`newer` in a row, such as `Newer run waiting: URL` in the text, is a later run or attempt that hasn't ended. Say so, with
+its link, when you report the failure. It isn't handled yet: the newer run can wait for an approval, fail, or be a manual run
+with other inputs. Don't start another run before you have looked at that one.
 Check the linked run before acting. Missed webhook
 deliveries can leave this list incomplete or outdated.
 

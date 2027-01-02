@@ -104,6 +104,14 @@ struct Row {
     #[serde(default)]
     private: bool,
     next: Option<Button>,
+    /// What runs after a failed workflow and hasn't ended.
+    newer: Option<Newer>,
+}
+
+#[derive(Deserialize)]
+struct Newer {
+    text: String,
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -325,11 +333,7 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         if !failures.rows.is_empty() {
             out.heading("Failed workflows on main");
         }
-        out.list(failures, all, |out, row| {
-            out.line(2, &row.title);
-            out.line(4, row.meta());
-            out.line(4, &row.url);
-        });
+        out.list(failures, all, Lines::failure);
     }
 
     if all
@@ -337,11 +341,7 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         && !handling.rows.is_empty()
     {
         out.heading("Workflows being handled");
-        out.list(handling, true, |out, row| {
-            out.line(2, &row.title);
-            out.line(4, row.meta());
-            out.line(4, &row.url);
-        });
+        out.list(handling, true, Lines::failure);
     }
 
     if let Some(security) = &inbox.security {
@@ -535,6 +535,15 @@ impl Lines {
         self.line(0, text);
     }
 
+    fn failure(&mut self, row: &Row) {
+        self.line(2, &row.title);
+        self.line(4, row.meta());
+        self.line(4, &row.url);
+        if let Some(newer) = &row.newer {
+            self.line(4, &format!("{}: {}", newer.text, newer.url));
+        }
+    }
+
     fn list<T>(&mut self, list: &List<T>, all: bool, row: impl Fn(&mut Self, &T)) {
         let more = list.more.as_ref().filter(|_| !all);
         let shown = more.map_or(list.rows.len(), |more| more.from.min(list.rows.len()));
@@ -716,6 +725,23 @@ mod tests {
         answer["failures"] = json!({"rows":[{"title":"Build","name":"example/widget","meta":"example/widget · main","url":"https://github.com/example/widget/actions/runs/1/attempts/1"}]});
         let shown = text(answer, false).unwrap();
         assert!(shown.contains("Failed workflows on main\n  Build\n    example/widget · main\n    https://github.com/example/widget/actions/runs/1/attempts/1"));
+    }
+
+    #[test]
+    fn a_failure_has_a_link_to_the_newer_run() {
+        let run = |id| format!("https://github.com/example/widget/actions/runs/{id}/attempts/1");
+        let mut answer = answer();
+        for list in ["failures", "handling"] {
+            answer[list] = json!({"rows":[{"title":"Build","name":"example/widget","meta":"main","url":run(1),
+                "newer":{"text":"Newer run waiting","url":run(2)}}]});
+        }
+        let shown = text(answer, true).unwrap();
+        let both = format!(
+            "  Build\n    main\n    {}\n    Newer run waiting: {}\n",
+            run(1),
+            run(2)
+        );
+        assert_eq!(shown.matches(&both).count(), 2, "{shown}");
     }
 
     #[test]
