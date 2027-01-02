@@ -81,6 +81,23 @@ export async function deliver(db, send) {
   if (failures.length) throw new AggregateError(failures, "Undelivered incidents remain in local state");
 }
 
+// Apply a recovery before retrying its old alert. Missing telemetry must
+// neither invent a recovery nor prevent delivery of earlier observations.
+export async function forward(db, alias, read, send) {
+  const failures = [];
+  try {
+    let fleet;
+    try { fleet = JSON.parse(read()); }
+    catch { throw Error("Expected one fleet JSON report on stdin"); }
+    observe(db, alias, fleet);
+  } catch (error) {
+    failures.push(error);
+  }
+  try { await deliver(db, send); }
+  catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failures, "Fleet observation or delivery failed");
+}
+
 if (import.meta.main) {
   process.umask(0o077);
   const [, , path, alias] = process.argv;
@@ -92,11 +109,7 @@ if (import.meta.main) {
   if (url.protocol !== "https:" || url.origin + "/" !== url.href) throw Error("Expected an HTTPS origin");
   const db = connect(path, url.origin, provider);
   try {
-    let fleet;
-    try { fleet = JSON.parse(readFileSync(0, "utf8")); }
-    catch { throw Error("Expected one fleet JSON report on stdin"); }
-    observe(db, alias, fleet);
-    await deliver(db, async body => {
+    await forward(db, alias, () => readFileSync(0, "utf8"), async body => {
       const response = await fetch(new URL("/integrations/v1/work", url), {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
         headers: { authorization: "Bearer " + token, "x-guichet-provider": provider, "content-type": "application/json" },

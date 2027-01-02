@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connect, deliver, observe } from "./entrepot-incidents.mjs";
+import { connect, deliver, forward, observe } from "./entrepot-incidents.mjs";
 
 const report = (seen, ...names) => ({ format: 1, machines: [{
   name: "elm", seen, state: names.length ? "warn" : "ok",
@@ -52,4 +52,22 @@ test("retry a lost response and preserve a pending cancellation", async t => {
   assert.equal(sent[0].id, JSON.parse(first).id);
   assert.equal(sent[0].state, "cancelled");
   await deliver(db, () => assert.fail("already delivered"));
+});
+
+test("a failed observation still drains pending reports and fails the pass", async t => {
+  const db = connect(":memory:", "https://example.org", "fleet");
+  t.after(() => db.close());
+  const sent = [];
+  const pass = input => forward(db, "oak", () => input, body => sent.push(JSON.parse(body)));
+  observe(db, "oak", report(10, "disk /"));
+  const silent = report(11);
+  silent.machines[0].state = "silent";
+  await assert.rejects(pass(JSON.stringify(silent)), AggregateError);
+  assert.equal(sent[0].state, "open");
+  observe(db, "oak", report(12));
+  await assert.rejects(pass(""), AggregateError);
+  assert.equal(sent[1].id, sent[0].id);
+  assert.equal(sent[1].state, "cancelled");
+  await pass(JSON.stringify(report(13)));
+  assert.equal(sent.length, 2);
 });

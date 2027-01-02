@@ -549,7 +549,7 @@ own incident. Investigate the actual check before drawing conclusions.
 Fleet lists only unhealthy checks. A newer, current report without the
 warning cancels the incident. Disabling a check also removes it from that
 list. A missing, late or silent machine cannot clear work. Failed deliveries
-exit nonzero and retry on the next valid pass. Preserve the state file
+exit nonzero and retry even when the next observation fails. Preserve the state file
 across restarts to retain incident IDs. Monitor failures of the scheduled
 command separately.
 
