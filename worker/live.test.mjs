@@ -25,14 +25,21 @@ const FASTER = `{
   Date.now = () => start + (now() - start) * ${SPEED};
 }`;
 
-test("a browser that ends is noticed", { skip }, async () => {
+test("a browser that ends is noticed", { skip }, async (t) => {
   const own = await open(program);
+  t.after(() => own.close());
   const { run } = await own.tab("data:text/html,x");
-  const never = run("new Promise(() => {})");
-  await Promise.all([assert.rejects(never, /the browser/), own.stop()]);
-  await assert.rejects(run("1"), /the browser/);
-  // This waits for what has already happened.
-  await own.close();
+  // Stop only once Chromium is awaiting the promise. Otherwise the session
+  // can disappear before it even receives the evaluation.
+  const never = run("window.pending = new Promise(() => {})");
+  await Promise.all([
+    assert.rejects(never, /the browser has ended/),
+    run("window.pending instanceof Promise").then((started) => {
+      assert.equal(started, true);
+      return own.stop();
+    }),
+  ]);
+  await assert.rejects(run("1"), /the browser has ended/);
 });
 
 let browser;
@@ -158,6 +165,7 @@ async function visit(t, items, size) {
           : new Response(null, { status: 303, headers: { location: "/" } });
       };
       if (name) {
+        if (request.url === "/park") world.parkRequest = name;
         const [from, to] = request.url === "/park" ? ["stuck", "parked"] : ["parked", "stuck"];
         if (request.url === "/park" && world.ready.some((p) => p.name === name)) {
           world.parked = [...world.parked, ...world.ready.filter((p) => p.name === name).map((p) => ({ ...p, parked: at(NOW) }))];
@@ -920,9 +928,25 @@ describe("in a browser", { concurrency: true, skip }, () => {
     // Navigate to Ship and park the stuck PR with 'p'.
     await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }))`);
     await until('!!document.getElementById("pr-example/widget#4")');
-    await run(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true }))`);
-    await until('!document.getElementById("pr-example/widget#4") && !!document.querySelector(".toast-undo")');
+    const focused = await run(`{
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      const row = document.activeElement.closest(".row")?.id;
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true }));
+      row;
+    }`);
+    assert.equal(focused, "pr-example/widget#4");
+    try {
+      await until(`!document.getElementById("pr-example/widget#4") && !!document.querySelector(".toast-undo")
+        && document.querySelector(".toast-text")?.textContent === "Parked — Example 4"`);
+    } catch (error) {
+      const state = await run(`({
+        rowVisible: !!document.getElementById("pr-example/widget#4"),
+        toast: document.querySelector(".toast-text")?.textContent,
+        undo: !!document.querySelector(".toast-undo")
+      })`);
+      t.diagnostic(JSON.stringify({ focused, parkRequest: world.parkRequest ?? null, ...state }));
+      throw error;
+    }
     // Open Settings and verify every card is populated and restorable.
     await run(`document.querySelector('nav a[href="/settings"]').click()`);
     await until('location.pathname === "/settings" && !!document.querySelector("#ignored-repositories li")');
@@ -1297,7 +1321,12 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("an insertion after dismissal keeps focus on the last visible neighbor", async (t) => {
-    const world = await visit(t, many(10), { script: "window.now = 100000; Date.now = () => window.now;" });
+    // A scroll after the clock jump can defer refresh until four idle seconds pass.
+    const world = await visit(t, many(10), { script: `
+      const now = Date.now;
+      window.offset = 0;
+      Date.now = () => now() + window.offset;
+    ` });
     const { run, until } = world.tab;
     const focus = 'document.activeElement.closest(".row")?.id';
     await run('document.querySelector("#w6 button").focus(); document.querySelector("#w6 button").click()');
@@ -1305,7 +1334,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     assert.equal(await run(focus), "w5");
     // Row 7 became visible after dismissal but the next refresh folds it away.
     world.items = [item(100), ...world.items];
-    await run('window.now += 12000; dispatchEvent(new Event("focus"))');
+    await run('window.offset += 12000; dispatchEvent(new Event("focus"))');
     await until('!!document.getElementById("w100")');
     assert.equal(await run('document.querySelector("#more-waiting button").getAttribute("aria-expanded")'), "false");
     assert.equal(await run(focus), "w5");
