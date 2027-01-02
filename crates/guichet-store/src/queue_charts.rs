@@ -347,6 +347,34 @@ mod tests {
     }
 
     #[test]
+    fn a_late_hold_does_not_erase_a_known_wait() {
+        let store = Store::in_memory().unwrap();
+        let waits = |job| ready(store.unqueue_job(1, job, at(-50))).unwrap();
+        for id in [1, 2] {
+            ready(store.unqueue_job(1, id, at(-900))).unwrap();
+            ready(store.queue_job(1, live(id, JobState::Queued, -900), at(-300))).unwrap();
+            ready(store.queue_job(1, live(id, JobState::Running, -900), at(-200))).unwrap();
+        }
+        // The event of one comes while it runs, and that of the other after its end.
+        waits(1);
+        for id in [1, 2] {
+            sample(&store, id, "large", -900, Some(-200), -100);
+        }
+        waits(2);
+        // This one was never held.
+        sample(&store, 3, "large", -300, Some(-200), -100);
+        ready(store.queue_job(1, live(3, JobState::Held, -300), at(-50))).unwrap();
+        ready(store.refresh_queue_charts(at(0))).unwrap();
+        let today = DayOfWaits {
+            jobs: 3,
+            median: 100,
+            slow: 100,
+        };
+        let charts = ready(store.queue_charts(at(0))).unwrap();
+        assert_eq!(charts["large"].days[6], Some(today));
+    }
+
+    #[test]
     fn a_job_that_waits_is_charted_before_any_has_ended() {
         let store = Store::in_memory().unwrap();
         ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();

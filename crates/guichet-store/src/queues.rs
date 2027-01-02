@@ -286,6 +286,7 @@ impl Store {
                 "INSERT INTO held_jobs(repository,job,held) SELECT ?1,value,?3 FROM json_each(?2)
                  WHERE NOT EXISTS(
                    SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=value AND state>0)
+                 AND NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=value)
                  ON CONFLICT DO NOTHING",
                 repository,
                 serde_json::to_string(&held)?,
@@ -329,9 +330,13 @@ impl Store {
                     repository,
                     job
                 ),
+                // If it has begun, the event is late, and what is known of the hold stays. If nothing
+                // is, the event still tells that its wait can't be known.
                 sql!(
                     "INSERT INTO held_jobs(repository,job,held) VALUES(?1,?2,?3)
-                     ON CONFLICT(repository,job) DO UPDATE SET held=excluded.held,queued=NULL",
+                     ON CONFLICT(repository,job) DO UPDATE SET held=excluded.held,queued=NULL
+                     WHERE NOT EXISTS(SELECT 1 FROM queued_jobs WHERE repository=?1 AND job=?2)
+                       AND NOT EXISTS(SELECT 1 FROM job_samples WHERE repository=?1 AND job=?2)",
                     repository,
                     job,
                     now.as_second()
