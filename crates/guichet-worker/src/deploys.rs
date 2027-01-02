@@ -160,11 +160,13 @@ struct Run {
 }
 
 impl Run {
-    /// How it was started if no commit did it. It then runs on whatever is the newest commit.
+    /// How it was started if no commit did it. It then runs on whatever was the newest commit.
     fn started(&self) -> Option<String> {
         let login = |by: &Option<Account>| by.as_ref().and_then(|by| by.login.clone());
         let first = match self.event.as_deref()? {
             "schedule" => "on a schedule".into(),
+            // That one can have been started in any way.
+            "workflow_run" => "after another workflow".into(),
             "workflow_dispatch" | "repository_dispatch" => {
                 login(&self.actor).map_or_else(|| "manually".into(), |login| format!("by {login}"))
             }
@@ -1125,6 +1127,7 @@ pub(crate) mod tests {
             ("workflow_dispatch", ann(), "by ann"),
             ("workflow_dispatch", Value::Null, "manually"),
             ("repository_dispatch", ann(), "by ann"),
+            ("workflow_run", ann(), "after another workflow"),
         ] {
             let expected = (None, Some(started.to_string()), version());
             assert_eq!(looked(event, actor, &here), expected);

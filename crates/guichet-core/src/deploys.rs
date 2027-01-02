@@ -16,7 +16,7 @@ pub struct Deployment {
     /// The pull request that brought the commit, if that is what started the run.
     pub pull: Option<DeployedPull>,
     /// How it was started if no commit did it, as in "on a schedule" or "by ann". The commit is then
-    /// only the newest one at that time, and its pull request says nothing about the run.
+    /// only what was on the branch, and its pull request says nothing about the run.
     #[serde(default)]
     pub started: Option<String>,
     /// What the release site calls the release that the run is for, such as its version.
