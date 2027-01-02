@@ -1,3 +1,4 @@
+mod batch;
 use crate::client::Client;
 use crate::config::Config;
 use crate::inbox;
@@ -54,6 +55,7 @@ enum Commands {
     Status(ShowStatus),
     Stop(StopWork),
     Wait(WaitForPull),
+    WaitBatch(batch::Args),
     /// Generate shell completions
     Completion(usage_rs::completion::Completion),
     #[usage(hide)]
@@ -601,6 +603,7 @@ pub fn run() -> Result<()> {
         Commands::Start(args) => start(args),
         Commands::Stop(args) => stop(args),
         Commands::Wait(args) => wait_for_pull(args),
+        Commands::WaitBatch(args) => batch::run(args),
         Commands::Status(args) => {
             let now = Timestamp::now();
             let status: Status = client()?.get("status")?;

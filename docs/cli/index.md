@@ -31,4 +31,5 @@
 - [`guichet status [--json]`](./status.md)
 - [`guichet stop [--agent <NAME>] [--force] <LINK>`](./stop.md)
 - [`guichet wait [FLAGS] <LINK>`](./wait.md)
+- [`guichet wait-batch [FLAGS]`](./wait-batch.md)
 - [`guichet completion [--install] [--force] <SHELL>`](./completion.md)
