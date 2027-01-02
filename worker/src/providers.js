@@ -15,12 +15,14 @@ export function providers({ WORK_PROVIDERS, INTEGRATIONS, TOKEN_SHA256, ADVISORI
     for (const entry of legacy) entries.push({ ...entry, capabilities: ["work"] });
     const result = new Map();
     const keys = new Set([TOKEN_SHA256, ADVISORIES_TOKEN_SHA256].map(hash => hash?.trim().toLowerCase()));
-    for (const { name, sha256, oidc, capabilities, delay_seconds = 0, rules = [] } of entries) {
+    for (const { name, sha256, oidc, approval_origin, capabilities, delay_seconds = 0, rules = [] } of entries) {
       if (!Array.isArray(capabilities) || !capabilities.length ||
           new Set(capabilities).size !== capabilities.length ||
-          capabilities.some(c => !["work", "builds"].includes(c))) return null;
+          capabilities.some(c => !["work", "builds", "approvals"].includes(c))) return null;
       if (typeof name !== "string" || !providerName.test(name) || result.has(name) ||
           !Number.isInteger(delay_seconds) || delay_seconds < 0 || delay_seconds > 86400) return null;
+      if (approval_origin !== undefined && (!capabilities.includes("approvals") ||
+          !approval_origin.startsWith("https://") || new URL(approval_origin).origin !== approval_origin)) return null;
       if (oidc !== undefined) {
         if (sha256 !== undefined || capabilities.length !== 1 || capabilities[0] !== "builds" ||
             !validTrust(oidc) || keys.has(oidc.audience)) return null;
@@ -41,7 +43,7 @@ export function providers({ WORK_PROVIDERS, INTEGRATIONS, TOKEN_SHA256, ADVISORI
             !Number.isInteger(seconds) || seconds < 1 || seconds > 86400) return null;
         routes.set(kind, { delay, dispatch: dispatch === "human" ? null : { seconds, shared: dispatch === "both" } });
       }
-      result.set(name, { name, capabilities, sha256, oidc, delay: delay_seconds, routes });
+      result.set(name, { name, capabilities, approval_origin, sha256, oidc, delay: delay_seconds, routes });
     }
     return result;
   } catch {

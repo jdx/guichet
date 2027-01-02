@@ -6,7 +6,7 @@
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
 // page. The CLI token also reads incident history. A provider key can only report
-// work or builds within its configured capabilities. `/pr` reads a public pull
+// work, builds or approval requests within its configured capabilities. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do, and
 // `/ignore` also what "Park" does.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
@@ -20,6 +20,7 @@ import { syncData, syncPage } from "./sync.js";
 import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
 import { actionsIdentity } from "./oidc.js";
+import { providerApproval, publicRow } from "./approvals.js";
 import { buildReport } from "./builds.js";
 import { incident, providers } from "./providers.js";
 import { signed } from "./events.js";
@@ -242,6 +243,18 @@ export default {
           return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
         }
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
+      }
+      if (pathname === "/integrations/v1/approvals" && ["GET", "POST"].includes(request.method)) {
+        const store = async op => JSON.parse(await api(new Host(env), "/approvals", JSON.stringify(op), settings(env)));
+        if (request.method === "GET" && await hasToken(request, env.TOKEN_SHA256)) {
+          const list = await store({ op: "list", history: searchParams.get("history") === "1" });
+          return answer(200, { ...list, rows: list.rows.map(publicRow) });
+        }
+        const provider = providers(env)?.get(request.headers.get("x-guichet-provider"));
+        if (!provider?.capabilities.includes("approvals") || !(await hasToken(request, provider.sha256))) {
+          return answer(401, { error: "unauthorized" });
+        }
+        return await providerApproval(request, provider, store, answer);
       }
       if (route === "POST /integrations/v1/builds") {
         const provider = providers(env)?.get(request.headers.get("x-guichet-provider"));
