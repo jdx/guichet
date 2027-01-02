@@ -474,10 +474,9 @@ pub fn run() -> Result<()> {
         Commands::Ignore(args) => ignore(args),
         Commands::Inbox(args) => show_inbox(args),
         Commands::Incident(args) => {
-            let by = worker(None)?;
-            if by.session.is_empty() {
-                bail!("an investigation needs a session ID");
-            }
+            let Ok(by) = worker(None) else {
+                bail!("an investigation needs CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID");
+            };
             match args.action.as_str() {
                 "claim" | "check" if args.note.is_none() => (),
                 "progress" | "investigated" | "escalated" if args.note.is_some() => (),
@@ -601,9 +600,19 @@ fn show_inbox(args: ShowInbox) -> Result<()> {
                 .as_array()
                 .wrap_err("missing incident list")?
             {
+                let field = |key: &str| {
+                    row[key]
+                        .as_str()
+                        .filter(|s| s.bytes().all(|b| b.is_ascii_graphic()))
+                        .wrap_err("invalid incident identifier")
+                };
                 println!(
                     "{}  {}  {}  {}  until {}",
-                    row["item"], row["provider"], row["resource"], row["kind"], row["agent_until"]
+                    row["item"].as_i64().wrap_err("missing incident ID")?,
+                    field("provider")?,
+                    field("resource")?,
+                    field("kind")?,
+                    row["agent_until"].as_i64().wrap_err("missing deadline")?
                 );
             }
             if answer["truncated"] == true {

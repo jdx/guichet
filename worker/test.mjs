@@ -826,6 +826,12 @@ test("agents discover, claim and escalate incidents without resolving them", { s
   const [work] = await available();
   assert.equal(work.title, undefined);
   assert.equal(work.kind, "capacity");
+  assert.equal((await guichet("one", "inbox", "--agent")).stdout.trim(),
+    `${work.item}  fleet  oak  capacity  until ${work.agent_until}`);
+  const anonymous = await guichet("", "incident", String(work.item), "claim");
+  assert.equal(anonymous.code, 1);
+  assert.match(anonymous.stderr, /CODEX_THREAD_ID/);
+  assert.doesNotMatch(anonymous.stderr, /--agent/);
   assert.deepEqual(await available(), [work]);
   assert.equal(await act("one", work.item, "claim"), 0);
   assert.equal(await act("two", work.item, "claim"), 1);
