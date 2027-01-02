@@ -68,6 +68,9 @@ pub struct PullCopy {
     /// What it links. `None` if guichet can't tell, or if the copy is from one that didn't ask.
     #[serde(default)]
     pub links: Option<Links>,
+    /// Active workflows with no unfinished job in the check rollup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_workflows: Vec<String>,
     pub checks: Vec<Check>,
     pub threads: Vec<Thread>,
     pub reviews: Vec<Review>,
@@ -277,7 +280,8 @@ impl PullCopy {
 
     /// Something is still going on, and nobody would take it for finished.
     pub fn is_unfinished(&self) -> bool {
-        self.is_open() && self.checks.iter().any(|check| !check.ended)
+        self.is_open()
+            && (!self.pending_workflows.is_empty() || self.checks.iter().any(|check| !check.ended))
     }
 
     /// What isn't finished yet. `reviewers` are the apps that usually review there, and
@@ -289,7 +293,14 @@ impl PullCopy {
         let checks = self.checks.iter();
         let checks = checks.filter(|check| !check.ended && check.name != ignored);
         let checks = checks.map(|check| check.name.clone());
-        checks.chain(self.may_start(reviewers, now)).collect()
+        let workflows = self
+            .pending_workflows
+            .iter()
+            .map(|name| format!("jobs for {name}"));
+        checks
+            .chain(workflows)
+            .chain(self.may_start(reviewers, now))
+            .collect()
     }
 
     /// The part of [`Self::waiting_for`] that can still bring findings of `reviewers`.
@@ -335,6 +346,7 @@ impl PullCopy {
                 Some("CHANGES_REQUESTED" | "REVIEW_REQUIRED")
             )
             && !given.iter().any(|check| check.passed())
+            && self.pending_workflows.is_empty()
             && !others.is_empty()
             && others.iter().all(|check| check.passed())
             && self.threads.iter().all(|thread| thread.resolved)
@@ -626,6 +638,7 @@ mod tests {
             auto_merge: Some(false),
             into_default: true,
             links: None,
+            pending_workflows: Vec::new(),
             checks,
             threads: Vec::new(),
             reviews: Vec::new(),

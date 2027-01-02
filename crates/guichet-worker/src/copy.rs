@@ -49,6 +49,7 @@ pub(crate) const PAGE: &str = "totalCount pageInfo{hasNextPage endCursor}";
 #[derive(Clone, Copy)]
 enum List {
     Checks,
+    Suites,
     Threads,
     Reviews,
     Comments,
@@ -61,9 +62,13 @@ impl List {
             Self::Checks => format!(
                 "commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100{after}){{{PAGE} \
                  nodes{{__typename ...on CheckRun{{name status conclusion title summary startedAt completedAt detailsUrl \
-                 isRequired(pullRequestNumber:$number) checkSuite{{app{{slug}} workflowRun{{workflow{{name}}}}}}}} \
+                 isRequired(pullRequestNumber:$number) checkSuite{{id app{{slug}} workflowRun{{workflow{{name}}}}}}}} \
                  ...on StatusContext{{context state createdAt targetUrl \
                  isRequired(pullRequestNumber:$number)}}}}}}}}}}}}}}"
+            ),
+            Self::Suites => format!(
+                "commits(last:1){{nodes{{commit{{oid checkSuites(first:100{after}){{{PAGE} \
+                 nodes{{id status workflowRun{{workflow{{name}}}}}}}}}}}}}}"
             ),
             Self::Threads => format!(
                 "reviewThreads(first:100{after}){{{PAGE} nodes{{id isResolved isOutdated path line \
@@ -196,6 +201,7 @@ struct CommitNode {
 #[serde(rename_all = "camelCase")]
 struct Commit {
     oid: String,
+    check_suites: Option<Page<WorkflowSuite>>,
     /// `None` if there is no check at all.
     status_check_rollup: Option<Rollup>,
 }
@@ -233,7 +239,16 @@ enum Context {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct WorkflowSuite {
+    id: String,
+    status: String,
+    workflow_run: Option<WorkflowRun>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Suite {
+    id: String,
     workflow_run: Option<WorkflowRun>,
     app: Option<App>,
 }
@@ -665,11 +680,29 @@ pub(crate) fn complete<T>(nodes: Vec<T>, total: usize) -> Result<Vec<T>> {
     Ok(nodes)
 }
 
-/// The commit that the checks are about, and the checks.
-fn commit_checks(commits: Commits) -> Option<(String, Option<Page<Context>>)> {
-    let commit = commits.commits.nodes.into_iter().next()?.commit;
-    let contexts = commit.status_check_rollup.map(|rollup| rollup.contexts);
-    Some((commit.oid, contexts))
+fn last_commit(commits: Commits) -> Option<Commit> {
+    Some(commits.commits.nodes.into_iter().next()?.commit)
+}
+
+/// A workflow can be queued before the first job or between batches of jobs.
+/// Once a job is visible, wait for it by name so --except still works.
+fn pending_workflows(suites: Vec<WorkflowSuite>, contexts: &[Context]) -> Vec<String> {
+    let active: std::collections::HashSet<_> = contexts
+        .iter()
+        .filter_map(|context| match context {
+            Context::CheckRun {
+                status,
+                check_suite: Some(suite),
+                ..
+            } if status != "COMPLETED" => Some(&suite.id),
+            _ => None,
+        })
+        .collect();
+    suites
+        .into_iter()
+        .filter(|suite| suite.status != "COMPLETED" && !active.contains(&suite.id))
+        .filter_map(|suite| Some(suite.workflow_run?.workflow.name))
+        .collect()
 }
 
 /// What it links in its own repository. `None` if GitHub doesn't say all of it.
@@ -736,7 +769,13 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         comments: Page<CommentNode>,
     }
     let read_at = reader.started;
-    let lists = [List::Checks, List::Threads, List::Reviews, List::Comments];
+    let lists = [
+        List::Checks,
+        List::Suites,
+        List::Threads,
+        List::Reviews,
+        List::Comments,
+    ];
     let lists = lists.map(|list| list.page("")).join(" ");
     let pull = match reader.pull(&format!("{HEAD} {lists}"), None).await? {
         Answer::Pull(pull) => pull,
@@ -745,15 +784,23 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     let Newest { head_ref_oid: head } = part(&pull)?;
     let mut about: Head = part(&pull)?;
 
-    let Some((commit, contexts)) = commit_checks(part(&pull)?) else {
+    let Some(commit) = last_commit(part(&pull)?) else {
         bail!("GitHub shows no commit of it");
     };
-    if commit != head {
+    if commit.oid != head {
         bail!("a new commit was pushed while guichet read it");
     }
-    let contexts = match contexts {
+    let Some(first) = commit.check_suites else {
+        bail!("GitHub didn't list the check suites");
+    };
+    let suites = reader
+        .rest(first, List::Suites, &head, |more| {
+            last_commit(more)?.check_suites
+        })
+        .await?;
+    let contexts = match commit.status_check_rollup.map(|rollup| rollup.contexts) {
         Some(first) => {
-            let page = |more| commit_checks(more)?.1;
+            let page = |more| Some(last_commit(more)?.status_check_rollup?.contexts);
             reader.rest(first, List::Checks, &head, page).await?
         }
         None => Vec::new(),
@@ -797,6 +844,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
     let began = contexts.iter().filter_map(Context::began).min();
     let pushed = began.max(Some(about.updated_at)).unwrap_or(read_at);
     let seen = before.filter(|(commit, _)| *commit == head);
+    let pending_workflows = pending_workflows(suites, &contexts);
     let mut checks: Vec<_> = (contexts.into_iter())
         .map(|context| context.check(settings))
         .collect();
@@ -829,6 +877,7 @@ async fn read_all<G: GitHub, C: Fn() -> Timestamp>(
         } else {
             about.auto_merge_request
         },
+        pending_workflows,
         checks,
         threads,
         reviews: (reviews.into_iter())
@@ -1055,13 +1104,13 @@ pub(crate) mod example {
     }
 
     pub fn checks(head: &str, contexts: Value) -> Value {
-        json!({ "nodes": [{ "commit": { "oid": head, "statusCheckRollup": { "contexts": page(contexts) } } }] })
+        json!({ "nodes": [{ "commit": { "oid": head, "checkSuites": page(json!([])), "statusCheckRollup": { "contexts": page(contexts) } } }] })
     }
 
     pub fn check(status: &str, conclusion: Option<&str>) -> Value {
         json!({ "__typename": "CheckRun", "name": "test", "status": status, "conclusion": conclusion,
             "startedAt": "2027-01-15T06:00:00Z", "detailsUrl": "https://example.com/1", "isRequired": true,
-            "checkSuite": { "app": { "slug": "github-actions" }, "workflowRun": { "workflow": { "name": "CI" } } } })
+            "checkSuite": { "id": "first", "app": { "slug": "github-actions" }, "workflowRun": { "workflow": { "name": "CI" } } } })
     }
 
     pub fn post(by: &str, kind: &str, body: &str) -> Value {
@@ -1191,7 +1240,7 @@ mod tests {
             "2027-01-15T06:30:00Z"
         );
         // Without any check, there is no list of them.
-        let none = json!({ "nodes": [{ "commit": { "oid": HEAD, "statusCheckRollup": null } }] });
+        let none = json!({ "nodes": [{ "commit": { "oid": HEAD, "checkSuites": page(json!([])), "statusCheckRollup": null } }] });
         assert!(
             Fake::new([reply(with(json!({ "commits": none })))])
                 .copy()
@@ -1216,6 +1265,11 @@ mod tests {
         let ran = || check("COMPLETED", Some("SUCCESS"));
         let mut one = checks(HEAD, json!([]));
         one["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] = first(ran());
+        one["nodes"][0]["commit"]["checkSuites"] =
+            first(json!({"id":"first","status":"COMPLETED"}));
+        let more_suites = page(
+            json!([{"id":"late","status":"QUEUED","workflowRun":{"workflow":{"name":"Build"}}}]),
+        );
         let mut long_thread = thread(true, json!([]));
         long_thread["comments"] = first(post("a", "User", "1"));
         let begin = json!({ "commits": one, "reviewThreads": first(long_thread),
@@ -1235,6 +1289,9 @@ mod tests {
         let answers = || {
             [
                 reply(with(begin.clone())),
+                reply(
+                    json!({"headRefOid": HEAD, "commits":{"nodes":[{"commit":{"oid":HEAD,"checkSuites":more_suites}}]}}),
+                ),
                 rest("commits", Value::Null),
                 rest(
                     "reviewThreads",
@@ -1247,7 +1304,8 @@ mod tests {
         };
         let fake = Fake::new(answers());
         let copy = fake.copy();
-        assert_eq!(fake.count(), 6);
+        assert_eq!(fake.count(), 7);
+        assert_eq!(copy.pending_workflows, ["Build"]);
         for asked in &fake.asked.borrow()[1..] {
             assert_eq!(asked["variables"]["after"], "next");
         }
@@ -1256,13 +1314,13 @@ mod tests {
         assert_eq!(copy.threads.iter().map(|t| t.posts.len()).sum::<usize>(), 3);
 
         // Any page of them can be missing, or have a new commit.
-        for missing in 1..6 {
+        for missing in 1..7 {
             let mut answers = answers();
             answers[missing]["data"]["repository"]["pullRequest"] = json!({ "headRefOid": HEAD });
             answers[missing]["data"]["node"] = Value::Null;
             assert_ne!(Fake::new(answers).problem(), "it was read", "{missing}");
         }
-        for changed in 1..6 {
+        for changed in 1..7 {
             let mut answers = answers();
             answers[changed]["data"]["repository"]["pullRequest"]["headRefOid"] = "new".into();
             assert!(
@@ -1555,7 +1613,7 @@ mod tests {
         talk["comments"] = long.clone();
         let lists = [
             json!({ "comments": page(json!([])), "reviewThreads": page(json!([talk])) }),
-            json!({ "commits": { "nodes": [{ "commit": { "oid": HEAD,
+            json!({ "commits": { "nodes": [{ "commit": { "oid": HEAD, "checkSuites": page(json!([])),
                 "statusCheckRollup": { "contexts": {
                     "totalCount": 2, "pageInfo": long["pageInfo"],
                     "nodes": [check("COMPLETED", Some("SUCCESS"))],
@@ -1601,6 +1659,36 @@ mod tests {
             deleted,
         ]);
         assert_eq!(fake.problem(), "GitHub answered: Gone");
+    }
+
+    #[test]
+    fn a_workflow_can_be_between_jobs_long_after_the_push() {
+        let read = |status: &str, job: Option<Value>| {
+            let mut jobs = vec![check("COMPLETED", Some("SUCCESS"))];
+            jobs.extend(job);
+            let mut commits = checks(HEAD, json!(jobs));
+            commits["nodes"][0]["commit"]["checkSuites"] = page(json!([
+                {"id":"other","status":"QUEUED","workflowRun":null},
+                {"id":"first","status":"COMPLETED","workflowRun":{"workflow":{"name":"CI"}}},
+                {"id":"late","status":status,"workflowRun":{"workflow":{"name":"CI"}}}
+            ]));
+            let fake = Fake::new([reply(with(json!({"commits": commits})))]);
+            let copy = fake.copy();
+            assert!(!copy.is_commit_new());
+            copy.waiting_for(&[], APPROVAL_CHECK, time(0))
+        };
+        assert_eq!(read("QUEUED", None), ["jobs for CI"]);
+        let mut hold = check("IN_PROGRESS", None);
+        hold["name"] = "release-window".into();
+        hold["checkSuite"]["id"] = "late".into();
+        assert_eq!(
+            read("IN_PROGRESS", Some(hold.clone())),
+            ["CI / release-window"]
+        );
+        hold["status"] = "COMPLETED".into();
+        hold["conclusion"] = "SUCCESS".into();
+        assert_eq!(read("IN_PROGRESS", Some(hold.clone())), ["jobs for CI"]);
+        assert!(read("COMPLETED", Some(hold)).is_empty());
     }
 
     #[test]
@@ -1674,7 +1762,8 @@ mod tests {
         ready(store.saw_reviewer(1, "reviewer", time(0))).unwrap();
         let mut review = check("IN_PROGRESS", None);
         review["name"] = "Review".into();
-        review["checkSuite"] = json!({ "app": { "slug": "reviewer" }, "workflowRun": null });
+        review["checkSuite"] =
+            json!({ "id": "review", "app": { "slug": "reviewer" }, "workflowRun": null });
         // Only the hidden mark says that the first one has no findings.
         let reviews = ["<!-- BUGBOT_REVIEW -->\nNo issues", "A bug"].map(|body| {
             let mut review = post("cursor", "Bot", body);
@@ -1798,7 +1887,8 @@ mod tests {
             check["title"] = title.into();
             check["summary"] = "Bugbot completed review".into();
             check["startedAt"] = format!("2027-01-15T0{hour}:00:00Z").into();
-            check["checkSuite"] = json!({ "app": { "slug": app }, "workflowRun": null });
+            check["checkSuite"] =
+                json!({ "id": "review", "app": { "slug": app }, "workflowRun": null });
             check
         };
         let read = |runs: Value| {

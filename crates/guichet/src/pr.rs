@@ -71,6 +71,11 @@ pub fn text(pull: &PullCopy, approval: &Approval, shown: &Shown, now: Timestamp)
     }
     out.push(String::new());
     checks(&pull.checks, &mut out);
+    if pull.is_open() {
+        for name in &pull.pending_workflows {
+            out.push(format!("  Waiting for jobs for {name}"));
+        }
+    }
 
     let open = pull.threads.iter().filter(|t| !t.resolved).count();
     let said = |state: &str| matches!(state, "APPROVED" | "CHANGES_REQUESTED");
@@ -286,6 +291,17 @@ mod tests {
         let (mut pull, mut shown) = (pull(), Shown::default());
         change(&mut pull, &mut shown);
         text(&pull, &Approval::default(), &shown, time(2))
+    }
+
+    #[test]
+    fn a_workflow_without_jobs_is_shown_separately() {
+        let output = shown(|pull, _| {
+            pull.checks.truncate(1);
+            pull.pending_workflows.push("CI".into());
+        });
+        assert!(
+            output.contains("1 passed or skipped, 0 running, 0 failed\n  Waiting for jobs for CI")
+        );
     }
 
     #[test]

@@ -18,6 +18,11 @@
       {
         "commit": {
           "oid": "abcdef0123456789",
+          "checkSuites": {
+            "totalCount": 0,
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          },
           "statusCheckRollup": {
             "contexts": {
               "totalCount": 2,
@@ -35,6 +40,7 @@
                   "detailsUrl": "https://example.com/1",
                   "isRequired": true,
                   "checkSuite": {
+                    "id": "suite",
                     "workflowRun": null
                   }
                 },
@@ -47,6 +53,7 @@
                   "detailsUrl": "https://example.com/1",
                   "isRequired": true,
                   "checkSuite": {
+                    "id": "suite",
                     "workflowRun": null
                   }
                 }
