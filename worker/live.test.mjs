@@ -314,9 +314,13 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('!!document.querySelector(".builds [role=alert]")');
     assert.match(await run('document.querySelector(".build-row").textContent'), /forge/);
     world.down = false;
-    world.builds = [{ provider: "forge", updated: NOW, build: { ...build, state: "succeeded" } }];
+    world.builds = [{ provider: "forge", updated: NOW, build: { ...build, state: "infrastructure_error" } }];
     world.push(["builds"]);
-    await until('!!document.querySelector(".build-state.succeeded")');
+    await until('!!document.querySelector(".build-state.infrastructure_error")');
+    for (const query of ["missing", "infrastructure error", "infrastructure_error"]) {
+      await run(`{ const input = document.querySelector(".builds input"); input.value = ${JSON.stringify(query)}; input.dispatchEvent(new Event("input", { bubbles: true })); }`);
+      assert.equal(await run('!!document.querySelector(".build-row")'), query !== "missing");
+    }
   });
 
   test("sync refresh shows progress, tolerates failures and can pause", async (t) => {
