@@ -227,47 +227,48 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
     setPending(null);
     setMarkError(null);
     s.pending = null;
-    const settleQuery = () => {
+    const settleQuery = (failed = false) => {
       s.queryLoading = false;
       if (s.paused || document.hidden) return;
       if (s.pendingPush) {
         s.pendingPush = false;
         s.refresh?.();
       } else {
-        s.schedule?.();
+        s.schedule?.(failed ? INTERVAL : undefined);
       }
     };
     fetchActivity(search, controller.signal)
       .then(({ ok, data: next }) => {
         if (controller.signal.aborted || myGen !== s.gen) return;
+        const failed = !ok || Boolean(next?.error);
         const canPreserve = isMarkReload && dataRef.current && !dataRef.current.error && dataSearchRef.current === search;
-        if (canPreserve && (!ok || next?.error)) {
+        if (canPreserve && failed) {
           setMarkError({ message: "Marked as read, but could not refresh the list — try again.", staleRefresh: true });
           setLoading(false);
-          settleQuery();
+          settleQuery(true);
           return;
         }
-        dataSearchRef.current = ok && !next?.error ? search : null;
+        dataSearchRef.current = !failed ? search : null;
         setData(next);
         if (searchChanged && next.filters) setDraft({ ...emptyFilters(), ...next.filters });
         setLoading(false);
         setLiveStatus(s.paused ? "Updates paused" : isLiveConnected() ? "Live updates" : "Updates every minute");
         s.delay = INTERVAL;
         s.last = Date.now();
-        settleQuery();
+        settleQuery(failed);
       })
       .catch(() => {
         if (controller.signal.aborted || myGen !== s.gen) return;
         if (isMarkReload && dataRef.current && !dataRef.current.error && dataSearchRef.current === search) {
           setMarkError({ message: "Marked as read, but could not refresh the list — try again.", staleRefresh: true });
           setLoading(false);
-          settleQuery();
+          settleQuery(true);
           return;
         }
         dataSearchRef.current = null;
         setData({ view: "activity", filters: requestedFilters, error: "Unable to load activity." });
         setLoading(false);
-        settleQuery();
+        settleQuery(true);
       });
     return () => {
       controller.abort();
@@ -375,6 +376,7 @@ export function ActivityView({ initial, search, onNavigateQuery }) {
 
     const stop = () => {
       s.pressed.clear();
+      if (s.pendingPush || s.request) s.missedWhileHidden = true;
       s.pendingPush = false;
       clearTimeout(s.timer);
       s.request?.abort();

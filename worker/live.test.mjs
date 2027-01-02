@@ -217,6 +217,7 @@ async function visit(t, items, size) {
   };
   // Always intercept upgrades so non-WS tests don't fall through to answer() and skew world.loads.
   server.on("upgrade", (req, socket) => {
+    socket.on("error", () => {});
     if (!size?.ws || req.url !== "/ui/ws" || world.wsDown) {
       socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
       return;
