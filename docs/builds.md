@@ -1,7 +1,7 @@
 # Report builds from another tool
 
 Open **Builds** or run `guichet builds` to see the latest 100 attempts from
-all providers. The dashboard refreshes every 30 seconds while visible.
+all providers. The dashboard listens for updates and checks every 30 seconds while visible.
 Filter by repository, provider, task or state. Use `guichet builds --json`
 for automation. The CLI token can also read `GET /integrations/v1/builds`.
 The response contains `rows` and a `truncated` flag. Each row has the

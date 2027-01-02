@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { subscribeLive } from "./live.js";
 import { IconSync } from "./icons.jsx";
 
 const active = state => state === "running" || state === "queued";
@@ -35,7 +36,16 @@ export function BuildsView({ initial }) {
   useEffect(() => {
     const controller = new AbortController();
     let timer;
+    let fetching = false;
+    let pending = false;
+    const changed = () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      if (!fetching) schedule();
+    };
     async function refresh() {
+      pending = false;
+      fetching = true;
       try {
         const response = await fetch("/ui/builds", {
           redirect: "error", cache: "no-store",
@@ -49,14 +59,28 @@ export function BuildsView({ initial }) {
       } catch {
         if (!controller.signal.aborted) setError(true);
       }
+      fetching = false;
       if (!controller.signal.aborted) schedule();
     }
     function schedule() {
-      timer = setTimeout(() => document.hidden ? schedule() : refresh(), 30000);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (document.hidden) {
+          pending = false;
+          schedule();
+        } else refresh();
+      }, pending ? 500 : 30000);
     }
     if (initial?.view === "builds" && !revision) schedule();
     else refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
+    const unsubscribe = subscribeLive(["builds"], changed);
+    document.addEventListener("visibilitychange", changed);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", changed);
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [revision, initial]);
 
   const q = query.trim().toLowerCase();
