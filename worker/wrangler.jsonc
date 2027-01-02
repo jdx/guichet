@@ -9,6 +9,8 @@
   // The first deploy creates the database, and later ones keep it. With a name
   // here, each deploy would look it up, and need a token that can read databases.
   "d1_databases": [{ "binding": "DB" }],
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "LiveHub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveHub"] }],
   // Keep the optional dashboard-managed producer. Do not manage queues with
   // the deploy token. This replaces Wrangler's list, so preserve secrets too.
   "unsafe": { "metadata": { "keep_bindings": ["secret_text", "secret_key", "queue"] } },

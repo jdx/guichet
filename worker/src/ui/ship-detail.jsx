@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { fetchShipDetail } from "./api.js";
+import { TAB_ID, subscribeLive } from "./live.js";
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -302,7 +303,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
       if (!data?.pull) throw new Error("Pull request not loaded.");
       const response = await fetch(`/merge/${action}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-guichet-tab": TAB_ID },
         body: JSON.stringify({
           pull: data.name,
           id: data.pull.node_id,
@@ -342,28 +343,42 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
     };
   }, [data?.pull, requestMerge]);
 
-  // Poll /ship-status while visible, stopping if the head changes.
+  // Refresh /ship-status on push updates and every minute while visible, stopping if the head changes.
   useEffect(() => {
     if (!data?.pull) return;
     const pullName = data.name;
     const expectedHead = data.pull.head;
     let cancelled = false;
     let nextRead = 0;
+    let lastStart = 0;
     let reading = false;
+    let pendingPush = false;
+    let missedWhileHidden = false;
+    let pendingEventAt = 0;
+    let staleEventRetries = 0;
     let timer;
     let busyReads = 0;
     let lastCounts = "";
+    const PUSH_COOLDOWN = 2_000;
+    // Matches the server's 10s READ_PAUSE plus a small margin.
+    const READ_PAUSE_RETRY = 11_000;
 
     const showChecks = async () => {
       clearTimeout(timer);
       if (cancelled || staleRef.current || document.hidden || reading) return;
+      if (missedWhileHidden) {
+        missedWhileHidden = false;
+        nextRead = 0;
+      }
       const wait = nextRead - Date.now();
       if (wait > 0) {
         timer = setTimeout(showChecks, wait);
         return;
       }
       reading = true;
+      lastStart = Date.now();
       let delay = CHECK_INTERVAL;
+      let wasBusy = false;
       try {
         const response = await fetch("/ship-status", {
           method: "POST",
@@ -375,6 +390,7 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
         const result = await response.json();
         if (cancelled || staleRef.current) return;
         if (result.busy) {
+          wasBusy = true;
           if (++busyReads <= 3) delay = 3000;
           else {
             setChecks({ text: lastCounts + "Still waiting for updated checks and review threads…", tone: "doubt", bar: null });
@@ -397,25 +413,61 @@ export function ShipDetailView({ initial, repo, number, onBack, onOpenPull }) {
           tone: failed || open ? "doubt" : "note",
           bar: total ? { max: total, value: total - running, state: failed ? "failed" : running ? "pending" : "passed" } : null,
         });
+        // If a push arrived during the server's 10s READ_PAUSE, this read can
+        // still be a pre-event cached copy. Retry once after the pause window.
+        const readMs = Date.parse(result.read);
+        if (pendingEventAt && Number.isFinite(readMs) && readMs < pendingEventAt && staleEventRetries < 2) {
+          staleEventRetries++;
+          delay = Math.max(PUSH_COOLDOWN, Math.min(READ_PAUSE_RETRY, readMs + READ_PAUSE_RETRY - Date.now()));
+        } else {
+          pendingEventAt = 0;
+          staleEventRetries = 0;
+        }
       } catch {
         if (cancelled) return;
+        delay = CHECK_INTERVAL;
         lastCounts = "";
         setChecks({ text: "Checks and review threads unavailable. Check GitHub.", tone: "doubt", bar: null });
       } finally {
         reading = false;
-        if (delay === CHECK_INTERVAL) busyReads = 0;
-        nextRead = Date.now() + delay;
-        if (!cancelled && !staleRef.current && !document.hidden) {
-          timer = setTimeout(showChecks, delay);
+        if (!wasBusy) busyReads = 0;
+        if (pendingPush && !cancelled && !staleRef.current && !document.hidden) {
+          pendingPush = false;
+          nextRead = Math.max(Date.now(), lastStart + PUSH_COOLDOWN);
+          timer = setTimeout(showChecks, Math.max(0, nextRead - Date.now()));
+        } else {
+          nextRead = Date.now() + delay;
+          if (!cancelled && !staleRef.current && !document.hidden) {
+            timer = setTimeout(showChecks, delay);
+          }
         }
       }
     };
+
+    const unsubLive = subscribeLive(["ship"], (event) => {
+      if (cancelled || staleRef.current) return;
+      if (event.type === "changed" && typeof event.at === "number") {
+        pendingEventAt = Math.max(pendingEventAt, event.at);
+        staleEventRetries = 0;
+      }
+      if (document.hidden) {
+        missedWhileHidden = true;
+        return;
+      }
+      if (reading) {
+        pendingPush = true;
+        return;
+      }
+      nextRead = Math.min(nextRead, lastStart + PUSH_COOLDOWN);
+      showChecks();
+    });
 
     document.addEventListener("visibilitychange", showChecks);
     addEventListener("pageshow", showChecks);
     showChecks();
     return () => {
       cancelled = true;
+      unsubLive();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", showChecks);
       removeEventListener("pageshow", showChecks);
