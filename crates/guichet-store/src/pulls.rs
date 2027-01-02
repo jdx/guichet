@@ -288,7 +288,7 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
         let blocked = group
             .iter()
             .map(|&i| &pulls[i])
-            .find(|p| p.list != List::Ready || p.pull.release);
+            .find(|p| p.list != List::Ready || p.pull.release || p.pull.parked.is_some());
         let why = if !complete {
             format!("stack #{number} is incomplete or changing")
         } else if let Some(p) = blocked {
@@ -302,7 +302,15 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
                     .unwrap_or("not ready to merge")
             )
         } else {
-            group.pop();
+            // Auto-merge covers the whole stack, but an outstanding
+            // approval anywhere in it still needs a single ready row.
+            let target = group.pop().unwrap();
+            if group
+                .iter()
+                .any(|&i| pulls[i].pull.needs_approval == Some(true))
+            {
+                pulls[target].is_automatic = false;
+            }
             format!("merge stack #{number} from #{top}")
         };
         for i in group {
@@ -324,7 +332,7 @@ fn let_go(pulls: &mut [Placed]) {
     }
 }
 
-/// Apply this last so parking a pull request doesn't change the status of those above it.
+/// Apply parking last so the parked row keeps its auto-merge status.
 fn park(pulls: &mut [Placed]) {
     for placed in pulls {
         if placed.pull.parked.is_some() {
@@ -1125,9 +1133,9 @@ impl Store {
             });
         }
         stack(&mut placed);
+        linked_stacks(&mut placed, pulls.partial);
         let_go(&mut placed);
         park(&mut placed);
-        linked_stacks(&mut placed, pulls.partial);
         for Placed { list, pull, .. } in placed {
             match list {
                 List::Ready => pulls.ready.push(pull),
@@ -1431,6 +1439,20 @@ mod tests {
         assert_eq!(names(&all.ready), ["example/widget#3", "example/widget#4"]);
         assert_eq!(all.ready[0].below.len(), 2);
         assert_eq!(all.rest.len(), 2);
+        for required in 0..=3 {
+            let automatic = lists(&|f, n| {
+                f.auto_merge = Some(true);
+                f.needs_approval = Some(required == n);
+            });
+            if required == 0 {
+                assert_eq!(names(&automatic.ready), ["example/widget#4"]);
+            } else {
+                assert_eq!(
+                    names(&automatic.ready),
+                    ["example/widget#3", "example/widget#4"]
+                );
+            }
+        }
         let pending = lists(&|f, n| {
             if n == 3 {
                 f.checks.push(Blocker::Threads(1));

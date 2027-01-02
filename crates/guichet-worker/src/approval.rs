@@ -36,7 +36,7 @@ pub async fn of(
         });
     }
     let check = settings.approval_check;
-    if !pull.lacks_only_approval(check) {
+    if !pull.lacks_only_approval(check) && !pull.can_approve_below(check) {
         return Ok(Approval::default());
     }
     // The page doesn't list it as ready then either.
@@ -91,7 +91,10 @@ async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Ve
         known.url.eq_ignore_ascii_case(&pull.url) && known.onto.as_ref() == Some(&pull.onto)
     };
     if let Some(known) = lists.ready.iter().find(is_it) {
-        if known.head.as_ref() != Some(&pull.head) || known.needs_approval == Some(false) {
+        let include_top = known.needs_approval != Some(false) && !known.approved;
+        if known.head.as_ref() != Some(&pull.head)
+            || (pull.merge_state == "CLEAN" && (known.stack.is_none() || include_top))
+        {
             return Ok(Vec::new());
         }
         let below = known
@@ -100,7 +103,7 @@ async fn unapproved(pull: &PullCopy, store: &Store, now: Timestamp) -> Result<Ve
             .rev()
             .filter(|lower| lower.needs_approval == Some(true) && !lower.approved);
         let below = below.map(|lower| lower.url.clone());
-        return Ok(below.chain([pull.url.clone()]).collect());
+        return Ok(below.chain(include_top.then(|| pull.url.clone())).collect());
     }
     Ok(Vec::new())
 }
@@ -191,6 +194,35 @@ mod tests {
         ready(store.saw_reviewer(1, "reviewer", time(0))).unwrap();
         assert!(links(json!({})).is_empty());
         assert!(github.requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_clean_top_still_offers_the_required_lower_approval() {
+        let store = Store::in_memory().unwrap();
+        ready(store.save_me("me", time(0))).unwrap();
+        let found = [6, 7].map(|number| guichet_store::Found {
+            repo: "me/widget".into(),
+            number,
+            title: String::new(),
+            updated_at: time(-60),
+        });
+        ready(store.searched(&found, false, time(0), time(5))).unwrap();
+        for due in ready(store.due_pulls(time(0), 2)).unwrap() {
+            let top = due.number == 7;
+            let facts = json!({ "repo_id":1, "head": if top {"def"} else {"abc"}, "base": if top {"abc"} else {"base"},
+                "head_at":time(-60), "looked_at":time(0), "updated_at":time(-60),
+                "stack":{"number":1,"size":2,"position":due.number-5}, "below": if top {vec![6]} else {vec![]},
+                "onto": top.then_some("split"), "finished":true, "approved":top, "needs_approval":!top,
+                "auto_merge":true, "release":false, "reviewers":{}, "checks":[],
+                "talk":{"read_at":time(0),"blockers":[],"reviewers":{},"threads":0}});
+            ready(store.looked_at_pull(&due, &serde_json::from_value(facts).unwrap(), time(5)))
+                .unwrap();
+        }
+        let change = json!({"onto":"split","into_default":false,"merge_state":"CLEAN"});
+        assert_eq!(
+            approval(&store, &Pages::default(), change).unapproved,
+            ["https://github.com/me/widget/pull/6"]
+        );
     }
 
     #[test]
