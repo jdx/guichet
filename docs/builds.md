@@ -32,7 +32,8 @@ The page also has two charts for each kind of runner:
 
 They are worked out every half hour from the jobs that GitHub reported. Waits are counted as in
 **Usually**. The time before the first job is left empty. If events were missing later, the charts are too low there. Kinds of runners
-without a job now, but with one in the last week, are listed below the others.
+without a job now, but with one in the last week, are listed below the others. Only the 100 kinds
+with the most jobs have charts, and the page says how many more there are.
 
 This needs [guichet's GitHub App](start.md#a-limit-of-its-own) with **Actions** set to
 **Read-only**. Subscribe it to **Workflow job** under [Events](start.md#events). The list comes

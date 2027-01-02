@@ -105,6 +105,8 @@ pub struct Queues {
     pub runners: Vec<Runner>,
     /// Those that had jobs in the last week and have none now. Empty if the list is truncated.
     pub idle: Vec<Runner>,
+    /// How many less busy kinds of runners have no chart, and aren't among the idle ones.
+    pub uncharted: usize,
     /// What waits for another job or run to end, the oldest first.
     pub held: Vec<Waits>,
     /// Where the last check couldn't read everything, and why.
@@ -559,9 +561,10 @@ impl Store {
             Some(row) => serde_json::from_str(&parse::<Usual>(row)?.waits)?,
             None => BTreeMap::new(),
         };
-        let mut charts = self.queue_charts(now).await?;
+        let (mut charts, uncharted) = self.queue_charts(now).await?;
         let mut found = Queues {
             truncated: results[0].len() > MOST_JOBS,
+            uncharted,
             events: !results[3].is_empty(),
             ..Queues::default()
         };

@@ -404,7 +404,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.builds = [];
     world.queues = { configured: true, events: true, behind: 0, truncated: false, problems: [], held: [],
       runners: [{ runner: "large", usual: 9, waiting: [job, { ...job, url: job.url + "2" }], running: [], chart }],
-      idle: [{ runner: "small", usual: null, waiting: [], running: [], chart }] };
+      idle: [{ runner: "small", usual: null, waiting: [], running: [], chart }], uncharted: 3 };
     await run(`document.querySelector('nav a[href="/builds"]').click()`);
     await until('!!document.querySelector(".queue-chart svg")');
     const caption = () => run('document.querySelector(".queue-chart-text").textContent');
@@ -419,6 +419,7 @@ describe("in a browser", { concurrency: true, skip }, () => {
     await until('document.querySelector(".queue-chart-text").textContent.includes("6.5 waiting, 2 running")');
     assert.match(await run('document.querySelector(".queue-days").textContent'), /Median–––––9s40sSlowest 5%–––––1h 20m1mJobs–––––303/);
     assert.match(await run('document.querySelector(".queues").textContent'), /1 idle runner type/);
+    assert.match(await run('document.querySelector(".queues").textContent'), /3 more had jobs in the last week/);
     // With only a part of the jobs, the last point isn't known.
     world.queues = { ...world.queues, truncated: true };
     world.push(["builds"]);

@@ -3,7 +3,9 @@
 CREATE TABLE queue_charts (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
   made INTEGER NOT NULL,
-  charts TEXT NOT NULL
+  charts TEXT NOT NULL,
+  -- How many kinds of runners have none, because there are too many.
+  uncharted INTEGER NOT NULL
 ) STRICT;
 -- Jobs that had to wait for an approval or for another run. GitHub's time of creation is before
 -- that, so it doesn't tell how long they waited for a runner.

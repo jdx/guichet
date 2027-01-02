@@ -4,7 +4,7 @@ use crate::{Store, database::sql, parse};
 use jdx_err::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// In seconds.
 const STEP: i64 = 1800;
@@ -14,6 +14,8 @@ const DAYS: usize = 7;
 /// Charts that end longer ago aren't shown.
 const LATEST: i64 = 3 * STEP;
 const MOST_SAMPLES: usize = 20_000;
+/// A label that is new in each run makes a new kind of runner each time, and D1 takes at most 2 MB.
+const MOST_CHARTS: usize = 100;
 
 /// For one kind of runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,22 +191,26 @@ impl Store {
                     ended: job.finished,
                 });
         }
+        let mut live = BTreeMap::<String, i64>::new();
         for row in &results[1] {
             let job: Live = parse(row)?;
             let details: JobDetails = serde_json::from_str(&job.details)?;
             let runs = job.state == JobState::Running as u8;
-            jobs.entry(runner(&details.labels)).or_default().push(Job {
+            let name = runner(&details.labels);
+            *live.entry(name.clone()).or_default() += 1;
+            jobs.entry(name).or_default().push(Job {
                 created: job.created,
                 started: runs.then(|| job.started.unwrap_or(job.created)),
                 ended: end,
             });
         }
+        let mut ended = BTreeMap::<String, i64>::new();
         let mut waits = BTreeMap::<String, Vec<Vec<(i64, i64)>>>::new();
         for row in &results[2] {
             let waited: Waited = parse(row)?;
-            let days = waits
-                .entry(runner(&labels(&waited.profile)))
-                .or_insert_with(|| vec![Vec::new(); DAYS]);
+            let name = runner(&labels(&waited.profile));
+            *ended.entry(name.clone()).or_default() += waited.jobs;
+            let days = waits.entry(name).or_insert_with(|| vec![Vec::new(); DAYS]);
             if let Some(wait) = waited.wait {
                 days[DAYS - 1 - waited.age.min(DAYS - 1)].push((wait, waited.jobs));
             }
@@ -212,8 +218,24 @@ impl Store {
         for name in waits.keys() {
             jobs.entry(name.clone()).or_default();
         }
+        let mut busiest: Vec<_> = jobs
+            .keys()
+            .map(|name| {
+                (
+                    ended.get(name).unwrap_or(&0) + live.get(name).unwrap_or(&0),
+                    name,
+                )
+            })
+            .collect();
+        busiest.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        let uncharted: BTreeSet<_> = busiest
+            .into_iter()
+            .skip(MOST_CHARTS)
+            .map(|(_, name)| name.clone())
+            .collect();
         let charts: BTreeMap<_, _> = jobs
             .into_iter()
+            .filter(|(name, _)| !uncharted.contains(name))
             .map(|(name, jobs)| {
                 // If none has ended yet, only those that still wait or run tell something, and
                 // only about their own runner.
@@ -243,32 +265,41 @@ impl Store {
             .collect();
         self.db
             .batch(&[sql!(
-                "INSERT INTO queue_charts(singleton,made,charts) VALUES(1,?1,?2)
-                 ON CONFLICT(singleton) DO UPDATE SET made=excluded.made,charts=excluded.charts",
+                "INSERT INTO queue_charts(singleton,made,charts,uncharted) VALUES(1,?1,?2,?3)
+                 ON CONFLICT(singleton) DO UPDATE SET made=excluded.made,charts=excluded.charts,
+                   uncharted=excluded.uncharted",
                 now,
-                serde_json::to_string(&charts)?
+                serde_json::to_string(&charts)?,
+                uncharted.len()
             )])
             .await?;
         Ok(())
     }
 
-    /// One for each kind of runner that had a job in the last week.
-    pub(crate) async fn queue_charts(&self, now: Timestamp) -> Result<BTreeMap<String, Chart>> {
+    /// One for each kind of runner that had a job in the last week, and how many more had one.
+    pub(crate) async fn queue_charts(
+        &self,
+        now: Timestamp,
+    ) -> Result<(BTreeMap<String, Chart>, usize)> {
         #[derive(Deserialize)]
         struct Saved {
             charts: String,
+            uncharted: usize,
         }
         let rows = self
             .db
             .batch(&[sql!(
-                "SELECT charts FROM queue_charts WHERE made>?1",
+                "SELECT charts,uncharted FROM queue_charts WHERE made>?1",
                 now.as_second() - LATEST
             )])
             .await?
             .remove(0);
         match rows.first() {
-            Some(row) => Ok(serde_json::from_str(&parse::<Saved>(row)?.charts)?),
-            None => Ok(BTreeMap::new()),
+            Some(row) => {
+                let saved: Saved = parse(row)?;
+                Ok((serde_json::from_str(&saved.charts)?, saved.uncharted))
+            }
+            None => Ok((BTreeMap::new(), 0)),
         }
     }
 }
@@ -330,6 +361,7 @@ mod tests {
         ready(store.refresh_queue_charts(at(0))).unwrap();
         let chart = ready(store.queue_charts(at(0)))
             .unwrap()
+            .0
             .remove("large")
             .unwrap();
         assert_eq!(chart.waiting[45..], [Some(0.0), Some(1.0), Some(1.0)]);
@@ -370,7 +402,7 @@ mod tests {
             median: 100,
             slow: 100,
         };
-        let charts = ready(store.queue_charts(at(0))).unwrap();
+        let charts = ready(store.queue_charts(at(0))).unwrap().0;
         assert_eq!(charts["large"].days[6], Some(today));
     }
 
@@ -380,7 +412,7 @@ mod tests {
         ready(store.catalog(&[("example/widget".into(), 1)], at(0))).unwrap();
         ready(store.queue_job(1, live(1, JobState::Queued, -5400), at(-5400))).unwrap();
         ready(store.refresh_queue_charts(at(0))).unwrap();
-        let chart = &ready(store.queue_charts(at(0))).unwrap()["large"];
+        let chart = &ready(store.queue_charts(at(0))).unwrap().0["large"];
         assert_eq!(chart.waiting[44..], [None, Some(1.0), Some(1.0), Some(1.0)]);
     }
 
@@ -396,7 +428,7 @@ mod tests {
         sample(&store, 3, "large", -1800, None, -900);
         ready(store.queue_job(1, live(4, JobState::Queued, -2700), at(-2700))).unwrap();
         ready(store.refresh_queue_charts(at(60))).unwrap();
-        let charts = ready(store.queue_charts(at(60))).unwrap();
+        let charts = ready(store.queue_charts(at(60))).unwrap().0;
         let large = &charts["large"];
         assert_eq!(large.from, NOW - DAY);
         assert_eq!(large.waiting[45..], [Some(0.0), Some(1.5), Some(1.5)]);
@@ -413,15 +445,17 @@ mod tests {
         assert!(
             !ready(store.queue_charts(at(1799)))
                 .unwrap()
+                .0
                 .contains_key("late")
         );
         ready(store.refresh_queue_charts(at(1800))).unwrap();
         assert!(
             ready(store.queue_charts(at(1800)))
                 .unwrap()
+                .0
                 .contains_key("late")
         );
-        assert!(ready(store.queue_charts(at(9000))).unwrap().is_empty());
+        assert!(ready(store.queue_charts(at(9000))).unwrap().0.is_empty());
     }
 
     #[test]
@@ -434,6 +468,7 @@ mod tests {
         ready(store.chart_queues(at(0), 2)).unwrap();
         let chart = ready(store.queue_charts(at(0)))
             .unwrap()
+            .0
             .remove("large")
             .unwrap();
         // Ten hours are 20 half hours.
@@ -442,11 +477,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_busiest_runners_have_charts() {
+        let store = Store::in_memory().unwrap();
+        for id in 0..MOST_CHARTS as u64 + 5 {
+            sample(&store, id, &format!("run-{id}"), -200, Some(-150), -100);
+        }
+        for id in [1000, 1001] {
+            sample(&store, id, "zeta", -200, Some(-150), -100);
+        }
+        ready(store.refresh_queue_charts(at(0))).unwrap();
+        let (charts, uncharted) = ready(store.queue_charts(at(0))).unwrap();
+        assert_eq!((charts.len(), uncharted), (MOST_CHARTS, 6));
+        assert!(charts.contains_key("zeta"));
+        assert_eq!(ready(store.queues(at(0))).unwrap().uncharted, 6);
+    }
+
+    #[test]
     fn a_runner_that_never_took_a_job_has_a_chart_too() {
         let store = Store::in_memory().unwrap();
         sample(&store, 1, "gone", -3 * DAY - 100, None, -3 * DAY);
         ready(store.refresh_queue_charts(at(0))).unwrap();
-        let charts = ready(store.queue_charts(at(0))).unwrap();
+        let charts = ready(store.queue_charts(at(0))).unwrap().0;
         assert_eq!(charts["gone"].days, [const { None }; DAYS]);
     }
 
@@ -466,7 +517,7 @@ mod tests {
             -2 * DAY - 30,
         );
         ready(store.refresh_queue_charts(at(0))).unwrap();
-        let charts = ready(store.queue_charts(at(0))).unwrap();
+        let charts = ready(store.queue_charts(at(0))).unwrap().0;
         let days = &charts["large"].days;
         let of = |jobs, median, slow| Some(DayOfWaits { jobs, median, slow });
         assert_eq!(days[6], of(20, 10, 10));

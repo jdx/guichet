@@ -103,7 +103,7 @@ export function Queues({ queues, query, now }) {
           <ul>{idle.map(row => <Runner key={row.runner} row={row} now={now} charted />)}</ul>
         </details>
       )}
-      {charted && <p class="queue-note">Charts come from the jobs that GitHub reported. Where events are missing, they are too low.</p>}
+      {charted && <p class="queue-note">Charts come from the jobs that GitHub reported. Where events are missing, they are too low.{queues.uncharted > 0 && ` Only the 100 busiest runner types have one. ${queues.uncharted} more had jobs in the last week.`}</p>}
     </section>
   );
 }
