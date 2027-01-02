@@ -185,9 +185,9 @@ impl Store {
     ) -> Result<()> {
         self.db
             .batch(&[sql!(
-                "UPDATE provider_work SET verified_until=min(?1,activity+1800),
+                "UPDATE provider_work SET recovery_checked=?9,verified_until=min(?1,activity+1800),
             recovery=CASE WHEN ?8 OR activity+1800<=?7 THEN NULL ELSE recovery END
-            WHERE recovery=?2 AND recovery_attempt=?3 AND item IN
+            WHERE recovery=?2 AND recovery_attempt=?3 AND (recovery_checked IS NULL OR recovery_checked<?9) AND item IN
               (SELECT item FROM main_failures WHERE repo=?4 AND run=?5 AND attempt=?6)",
                 (active == Some(true)).then_some(now.as_second() + 600),
                 due.recovery,
@@ -196,7 +196,7 @@ impl Store {
                 due.run,
                 due.attempt,
                 now.as_second(),
-                i64::from(active == Some(false))
+                i64::from(active == Some(false)),now.as_millisecond()
             )])
             .await?;
         Ok(())

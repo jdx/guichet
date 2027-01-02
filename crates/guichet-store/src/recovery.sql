@@ -2,6 +2,7 @@
 ALTER TABLE provider_work ADD COLUMN recovery INTEGER;
 ALTER TABLE provider_work ADD COLUMN recovery_ref TEXT;
 ALTER TABLE provider_work ADD COLUMN recovery_attempt INTEGER;
+ALTER TABLE provider_work ADD COLUMN recovery_checked INTEGER;
 ALTER TABLE provider_work ADD COLUMN verified_until INTEGER;
 CREATE INDEX recovery_run ON provider_work(recovery) WHERE recovery IS NOT NULL;
 

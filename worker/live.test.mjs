@@ -1179,15 +1179,17 @@ describe("in a browser", { concurrency: true, skip }, () => {
     const key = (key) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"${key}", bubbles:true}))`);
     const failure = { run: 12, name: "Build", repo: "example/widget", attempt: 1, updated: NOW };
     world.failures = [{ ...failure, quiet: 1, agent: "bot", agent_until: NOW + 60 }];
-    await until('!!document.getElementById("handling-12")');
-    assert.equal(await run('!!document.getElementById("failure-12")'), false);
-    await run('document.getElementById("handling-summary").click()');
-    assert.match(await run('document.getElementById("handling-12").innerText'), /investigating/);
+    await until('!!document.querySelector("#handling #failure-12")');
+    await run('location.hash = "failure-12"');
+    await until('!!document.querySelector("#handling[open] #failure-12.selected")');
+    assert.match(await run('document.getElementById("failure-12").innerText'), /investigating/);
     await key("j");
-    await until('document.querySelector(".selected")?.id === "handling-12"');
+    await until('document.querySelector(".selected")?.id === "failure-12"');
     world.failures = [failure];
-    await until('!!document.getElementById("failure-12")');
+    await until('document.activeElement.matches("#s-failures #failure-12.selected a")');
     assert.equal(await run('!!document.getElementById("handling")'), false);
+    world.failures = [{ ...failure, quiet: 1 }];
+    await until('document.activeElement.matches("#handling[open] #failure-12.selected a")');
   });
 
   test("a bookmarked workflow selects that run in the inbox", async (t) => {

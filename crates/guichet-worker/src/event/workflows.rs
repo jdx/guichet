@@ -59,14 +59,15 @@ pub async fn refresh(
         if remaining == 0 || github.is_quarter_spent(now) {
             break;
         }
+        // Leave both checks due for the next tick if only one request
+        // remains. Neither source nor link evidence should be discarded.
         if due.recovery.is_some() {
+            if remaining < 2 {
+                break;
+            }
             remaining -= 1;
             let active = link_active(github, &due, now).await;
             store.verify_recovery(&due, now, active).await?;
-            if remaining == 0 {
-                store.checked_workflow(&due, now, false).await?;
-                break;
-            }
         }
         remaining -= 1;
         let active = match recent(github, &due, &mut remaining, &clock).await {
@@ -486,15 +487,42 @@ mod tests {
     }
 
     #[test]
+    fn the_last_request_cannot_displace_a_retry_check() {
+        let store = failed();
+        let item = claim(&store);
+        assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
+        let due = ready(store.due_workflows(time(2))).unwrap().pop().unwrap();
+        ready(store.checked_workflow(&due, time(2), true)).unwrap();
+        for id in 6..10 {
+            let mut other = run(id, 1, "completed", Some("failure"));
+            other["workflow_id"] = json!(id);
+            send(&store, other);
+        }
+        check(&store, 302, None);
+        let due = ready(store.due_workflows(time(303))).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].run, 102);
+        assert_eq!(visible(&store, 303).len(), 4);
+        lookup(&store, 303, dispatch());
+        assert!(ready(store.due_workflows(time(304))).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_transient_lookup_error_shows_the_failure_but_rechecks_the_link() {
         let store = failed();
         let item = claim(&store);
         assert!(act(&store, item, "a", "recovery", Some("103/1"), 1));
         lookup(&store, 2, dispatch());
         assert!(visible(&store, 2).is_empty());
+        let stale = ready(store.due_workflows(time(302)))
+            .unwrap()
+            .pop()
+            .unwrap();
         check(&store, 302, None);
+        ready(store.verify_recovery(&stale, time(301), Some(true))).unwrap();
         assert_eq!(visible(&store, 302).len(), 1);
         lookup(&store, 602, dispatch());
+        ready(store.verify_recovery(&stale, time(601), None)).unwrap();
         assert!(visible(&store, 602).is_empty());
         let mut fresh = dispatch();
         fresh["updated_at"] = json!(time(1799));

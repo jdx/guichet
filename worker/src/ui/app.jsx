@@ -131,6 +131,7 @@ function findFoldForKey(data, key) {
   return (
     check("incidents", data.incidents?.rows, 6, (it) => `incident-${it.item}`) ??
     check("deployments", data.deployments?.rows, 6, (it) => `run-${it.run.split("/").pop()}-${encodeURIComponent(it.environment)}`) ??
+    ((data.handling?.rows ?? []).some(it => `failure-${it.runId}` === key) ? "handling" : null) ??
     check("failures", data.failures?.rows, 6, (it) => `failure-${it.runId}`) ??
     check("security", data.security?.rows, 6, (it) => `report-${it.url.split("/").pop()}`) ??
     check("waiting", data.waiting?.rows, 6, (it) => `w${it.id}`) ??
@@ -241,13 +242,17 @@ function App({ initial }) {
   /** Keep a focused row rendered if an incoming snapshot would push it behind a collapsed fold. */
   const keepFocusedRowVisible = useCallback((nextData, dismissedKey, fallbackKey) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".row[id]") : null;
-    if (!active?.id) return;
-    const key = active.id === dismissedKey && fallbackKey ? fallbackKey : active.id;
-    const fold = findFoldForKey(nextData, key);
-    if (active.id.startsWith("inventory-")) {
+    const selected = selectedKeyRef.current;
+    const moved = selected?.startsWith("failure-") &&
+      findFoldForKey(dataRef.current, selected) !== findFoldForKey(nextData, selected);
+    const key = active?.id ?? (moved ? selected : null);
+    if (!key) return;
+    const target = key === dismissedKey && fallbackKey ? fallbackKey : key;
+    const fold = findFoldForKey(nextData, target);
+    if (active && (active.id.startsWith("inventory-") || active.id.startsWith("failure-"))) {
       focusAfterRef.current = { key: active.id, inventory: true };
     }
-    if (filteringRef.current) return;
+    if (filteringRef.current && fold !== "handling") return;
     if (fold === "rest") setRestOpen(true);
     else if (fold && fold !== "visible") setExpandedFolds((prev) => (prev[fold] ? prev : { ...prev, [fold]: true }));
   }, []);
@@ -826,7 +831,7 @@ function App({ initial }) {
       }
       if (expandedFolds.handling) {
         for (const it of filtered.handling) {
-          items.push({ key: `handling-${it.runId}`, url: it.url, type: "failure", item: it });
+          items.push({ key: `failure-${it.runId}`, url: it.url, type: "failure", item: it });
         }
       }
     } else if (view === "ship") {
@@ -1230,7 +1235,7 @@ function App({ initial }) {
                 }}>
                 <summary id="handling-summary">Workflows being handled ({filtered.handling.length})</summary>
                 {filtered.handling.map(item => (
-                  <div class={selectedKey === `handling-${item.runId}` ? "row selected" : "row"} id={`handling-${item.runId}`} key={item.runId}>
+                  <div class={selectedKey === `failure-${item.runId}` ? "row selected" : "row"} id={`failure-${item.runId}`} key={item.runId}>
                     <a class="title" href={item.url}>{item.title}</a>
                     <span class="meta">{item.meta}</span>
                   </div>
