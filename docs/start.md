@@ -529,6 +529,35 @@ for immediate attention. Provider cancellation or resolution ends the claim
 and removes the incident from both inboxes. These commands never launch
 an agent, authorize remediation or modify the monitored resource.
 
+### Send Entrepôt health observations
+
+Use Node 24.2 or later and an authenticated Entrepôt fleet client. Enable
+the disk and OS update checks on the machine. Configure the rules above,
+set `GUICHET_URL` to your Guichet HTTPS origin and supply the write-only
+`GUICHET_PROVIDER_TOKEN` through a secret manager. The provider name
+defaults to `fleet`. Override it with `GUICHET_PROVIDER`.
+
+Run this periodically, for example once a minute. Use a separate state file
+per machine in a private, persistent directory outside the checkout.
+
+```sh
+mkdir -p "$HOME/.local/state/guichet"
+entrepot fleet --machine elm --json |
+  node scripts/entrepot-incidents.mjs "$HOME/.local/state/guichet/oak.sqlite" oak
+```
+
+Only the public alias `oak` is sent as the resource. Machine names, paths and
+diagnostics stay local. A disk warning or failure, including a failed probe,
+opens one disk incident across all mounts. The OS updates check gets its
+own incident. Investigate the actual check before drawing conclusions.
+
+Fleet lists only unhealthy checks. A newer, current report without the
+warning cancels the incident. Disabling a check also removes it from that
+list. A missing, late or silent machine cannot clear work. Failed deliveries
+exit nonzero and retry even when the next observation fails. Preserve the state file
+across restarts to retain incident IDs. Monitor failures of the scheduled
+command separately.
+
 ### Without the app
 
 To stop using the app, delete `GITHUB_APP_ID` and `GITHUB_APP_KEY` with `wrangler secret delete`.
