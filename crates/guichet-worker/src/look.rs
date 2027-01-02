@@ -27,7 +27,11 @@ const MOST_PAGES: i64 = 10;
 
 /// Never pass raw host answers to storage. Only identifiers, timestamps and
 /// coverage survive this projection, even if the host adds extra fields.
-pub(crate) async fn private_inventory(github: &impl GitHub, owner: &str) -> Option<String> {
+pub(crate) async fn private_inventory(
+    github: &impl GitHub,
+    owner: &str,
+    turn: u32,
+) -> Option<String> {
     #[derive(Deserialize, serde::Serialize)]
     struct Inventory {
         all: bool,
@@ -35,7 +39,7 @@ pub(crate) async fn private_inventory(github: &impl GitHub, owner: &str) -> Opti
         failed: u64,
         rows: Vec<(String, Timestamp)>,
     }
-    let answer = github.private_issues(owner).await.ok()?;
+    let answer = github.private_issues(owner, turn).await.ok()?;
     let scan: Inventory = serde_json::from_str(&answer).ok()?;
     let mut seen = std::collections::HashSet::new();
     for (name, _) in &scan.rows {

@@ -169,3 +169,26 @@ test("owned private inventory uses only issue metadata and drops a repository on
   assert.deepEqual(await read(), { all: false, checked: 0, failed: 1, rows: [] });
   assert.ok(!requests.slice(before).some((r) => r.path === "/graphql"));
 });
+
+test("a short private scan rotates which repository gets the remaining budget", async () => {
+  const { privateInventory } = await import("./src/private-inventory.js");
+  const app = {
+    ownerCatalog: async () => ({ id: 5, issues: true, all: true }),
+    issueReader: async (id) => id,
+  };
+  async function* catalog() {
+    for (const id of [2, 1]) yield { id, full_name: `example/r${id}`, private: true, visibility: "private", archived: false };
+  }
+  const send = async (_, id) => ({
+    status: 200, headers: { "x-ratelimit-remaining": "499" },
+    body: JSON.stringify({ data: { repository: {
+      databaseId: id, nameWithOwner: `example/r${id}`, visibility: "PRIVATE", isArchived: false,
+      issues: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ number: 1, updatedAt: "2027-01-01T00:00:00Z" }] },
+    } } }),
+  });
+  for (const turn of [0, 1, 2]) {
+    const result = JSON.parse(await privateInventory("example", turn, app, send, catalog));
+    assert.deepEqual([result.checked, result.failed], [1, 1]);
+    assert.equal(result.rows[0][0], `example/r${turn % 2 + 1}#1`);
+  }
+});

@@ -238,7 +238,8 @@ and closing links are hints from the first 20 labels and first 10 closing refere
 Only links within the inventory owner are kept.
 
 Every five minutes the Worker also pages through the owner's installation with a metadata
-token. For each active private repository it asks for a read-only Issues token scoped to
+token. Each attempt starts at the next repository in ID order so a slow read can't
+repeatedly crowd out later repositories. For each active private repository it asks for a read-only Issues token scoped to
 that repository ID. A fixed GraphQL query verifies the repository, pages through open
 issues and requests only numbers and update times from them. No issue text or labels are
 requested. The Worker saves identifiers, timestamps and coverage separately in the same row.

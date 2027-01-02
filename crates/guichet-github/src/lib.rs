@@ -33,7 +33,7 @@ pub trait GitHub {
     }
 
     /// Fixed metadata projection for the owner's open private issues.
-    async fn private_issues(&self, _owner: &str) -> Result<String> {
+    async fn private_issues(&self, _owner: &str, _turn: u32) -> Result<String> {
         bail!("private inventory requires the app")
     }
 
@@ -78,8 +78,8 @@ impl<T: GitHub + ?Sized> GitHub for std::rc::Rc<T> {
         (**self).query(body).await
     }
 
-    async fn private_issues(&self, owner: &str) -> Result<String> {
-        (**self).private_issues(owner).await
+    async fn private_issues(&self, owner: &str, turn: u32) -> Result<String> {
+        (**self).private_issues(owner, turn).await
     }
 
     async fn repositories(&self) -> Result<Repositories> {
@@ -108,8 +108,8 @@ impl<T: GitHub + ?Sized> GitHub for &T {
         (**self).query(body).await
     }
 
-    async fn private_issues(&self, owner: &str) -> Result<String> {
-        (**self).private_issues(owner).await
+    async fn private_issues(&self, owner: &str, turn: u32) -> Result<String> {
+        (**self).private_issues(owner, turn).await
     }
 
     async fn repositories(&self) -> Result<Repositories> {

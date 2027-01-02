@@ -44,7 +44,7 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = privateIssues)]
-    async fn private_issues(this: &Host, owner: String) -> Result<JsValue, JsValue>;
+    async fn private_issues(this: &Host, owner: String, turn: u32) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
     async fn repositories(this: &Host) -> Result<JsValue, JsValue>;
@@ -138,9 +138,9 @@ impl GitHub for Login {
             .wrap_err("no answer from GitHub")
     }
 
-    async fn private_issues(&self, owner: &str) -> Result<String> {
+    async fn private_issues(&self, owner: &str, turn: u32) -> Result<String> {
         if self.as_app
-            && let Ok(value) = self.host.private_issues(owner.into()).await
+            && let Ok(value) = self.host.private_issues(owner.into(), turn).await
             && let Some(text) = value.as_string()
         {
             return Ok(text);

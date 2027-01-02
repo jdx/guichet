@@ -4,24 +4,28 @@ use jdx_err::Result;
 use jiff::Timestamp;
 
 impl Store {
-    pub async fn begin_inventory(&self, now: Timestamp) -> Result<Option<String>> {
+    pub async fn begin_inventory(&self, now: Timestamp) -> Result<Option<(String, u32)>> {
         let mut results = self
             .db
             .batch(&[sql!(
                 "INSERT INTO inventory(id,owner,attempted)
              SELECT 1,lower(me),?1 FROM app_login WHERE me IS NOT NULL
              ON CONFLICT(id) DO UPDATE SET attempted=?1,owner=excluded.owner,
+               private_turn=iif(owner=excluded.owner,private_turn+1,0),
                private_issues=iif(owner=excluded.owner,private_issues,NULL),
                private_checked=iif(owner=excluded.owner,private_checked,NULL),
                snapshot=iif(owner=excluded.owner,snapshot,NULL),
                checked=iif(owner=excluded.owner,checked,NULL)
-             WHERE owner<>excluded.owner OR attempted<=?1-300 RETURNING owner",
+             WHERE owner<>excluded.owner OR attempted<=?1-300 RETURNING owner,private_turn",
                 now.as_second()
             )])
             .await?;
-        Ok(results[0]
-            .pop()
-            .and_then(|r| r["owner"].as_str().map(String::from)))
+        Ok(results[0].pop().and_then(|r| {
+            Some((
+                r["owner"].as_str()?.to_owned(),
+                u32::try_from(r["private_turn"].as_u64()?).ok()?,
+            ))
+        }))
     }
 
     pub async fn finish_inventory(

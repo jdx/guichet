@@ -188,9 +188,9 @@ async fn scan(github: &impl GitHub, owner: &str) -> Result<String> {
 }
 
 pub async fn refresh(github: &impl GitHub, store: &Store, now: Timestamp) -> Result<()> {
-    if let Some(owner) = store.begin_inventory(now).await? {
+    if let Some((owner, turn)) = store.begin_inventory(now).await? {
         let snapshot = scan(github, &owner).await.ok();
-        let issues = crate::look::private_inventory(github, &owner).await;
+        let issues = crate::look::private_inventory(github, &owner, turn).await;
         store
             .finish_inventory(&owner, now, snapshot.as_deref(), issues.as_deref())
             .await?;
@@ -211,10 +211,13 @@ mod tests {
         calls: Cell<usize>,
         private: Cell<bool>,
         short: Cell<bool>,
+        turns: Cell<u32>,
         moved: Cell<bool>,
     }
     impl GitHub for App {
-        async fn private_issues(&self, _: &str) -> Result<String> {
+        async fn private_issues(&self, _: &str, turn: u32) -> Result<String> {
+            assert_eq!(turn, self.turns.get());
+            self.turns.set(turn + 1);
             if self.short.get() || self.private.get() {
                 bail!("access lost")
             }

@@ -104,8 +104,8 @@ export class Host {
     return JSON.stringify(answer.status === 401 ? await send() : answer);
   }
 
-  async privateIssues(owner) {
-    return privateInventory(owner, this.#app, this.#send.bind(this), this.#catalog.bind(this));
+  async privateIssues(owner, turn = 0) {
+    return privateInventory(owner, turn, this.#app, this.#send.bind(this), this.#catalog.bind(this));
   }
 
   async *#catalog(token) {

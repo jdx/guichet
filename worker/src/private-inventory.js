@@ -51,12 +51,13 @@ async function issues(send, token, id, repo, budget) {
 
 // Only identifiers and normalized timestamps cross the host boundary. Discard
 // an entire repository on any error, including loss of access between pages.
-export async function privateInventory(owner, app, send, repositories) {
+export async function privateInventory(owner, turn, app, send, repositories) {
   // Leave time for the scheduled Worker to save coverage and respect the
   // same GraphQL reserve as the public search.
   const budget = { until: Date.now() + 120_000, low: false };
   const { token, id: installation, issues: allowed, all } = await app.ownerCatalog(owner);
   const names = new Set();
+  const active = [];
   const rows = [];
   let failed = 0;
   let checked = 0;
@@ -67,6 +68,13 @@ export async function privateInventory(owner, app, send, repositories) {
     names.add(repo);
     if (archived || (!hidden && visibility === "public")) continue;
     requireValid(hidden && visibility === "private");
+    active.push({ id, repo });
+  }
+  // Rotate even after a failed attempt so a slow repository cannot always
+  // consume the budget before later repositories get a turn.
+  active.sort((a, b) => a.id - b.id);
+  for (let i = 0; i < active.length; i++) {
+    const { id, repo } = active[(turn + i) % active.length];
     try {
       requireValid(allowed && !budget.low && Date.now() < budget.until);
       const reader = await app.issueReader(id, installation);
@@ -77,5 +85,6 @@ export async function privateInventory(owner, app, send, repositories) {
       failed++;
     }
   }
+  rows.sort(([a], [b]) => a.localeCompare(b, "en"));
   return JSON.stringify({ all, checked, failed, rows });
 }
