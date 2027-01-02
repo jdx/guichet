@@ -174,6 +174,7 @@ mod tests {
             repo: "me/widget".into(),
             number: 7,
             title: String::new(),
+            created_at: None,
             updated_at: time(-60),
         };
         ready(store.searched(&[found], false, time(0), time(5))).unwrap();
