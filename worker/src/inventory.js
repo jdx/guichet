@@ -15,7 +15,8 @@ export function fixUnderway(snapshot, now) {
       }
     }
   }
-  return ({ name, since, closed }) => !closed && Date.parse(since) <= opened.get(name.toLowerCase());
+  // A repository can have become private after the scan.
+  return ({ name, since, closed, private: hidden }) => !closed && !hidden && Date.parse(since) <= opened.get(name.toLowerCase());
 }
 
 // One partition of the last complete owner search. The short action lists

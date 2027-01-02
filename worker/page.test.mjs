@@ -664,6 +664,7 @@ test("an issue that an open pull request of the user's will close doesn't wait f
   for (const change of [
     { word: { since: at(NOW - 600) } },
     { word: { closed: true } },
+    { word: { private: true } },
     { pr: { author: "visitor" } },
     { pr: { author: null } },
     { pr: { linked: [] } },
