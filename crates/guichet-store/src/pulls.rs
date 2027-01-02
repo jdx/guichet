@@ -255,8 +255,9 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
                 .get(&(repo.clone(), n))
                 .is_some_and(|s| s.number == stack.number && s.position == stack.position - 1)
         }) {
-            for &n in candidates {
-                linked.insert((repo.clone(), n), stack.number);
+            // Consecutive stale looks can hide more than one member.
+            for lower in &p.pull.below {
+                linked.insert((repo.clone(), lower.number), stack.number);
             }
         }
     }
@@ -285,10 +286,10 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
     for p in pulls.iter_mut() {
         let repo = p.repo.to_ascii_lowercase();
         if let Some(number) = linked.get(&(repo.clone(), p.number)).or_else(|| {
-            p.below
+            p.pull
+                .below
                 .iter()
-                .flatten()
-                .find_map(|&n| missing_next.get(&(repo.clone(), n)))
+                .find_map(|l| missing_next.get(&(repo.clone(), l.number)))
         }) && p.pull.stack.is_none_or(|s| s.number != *number)
         {
             p.pull.stack_changed = true;
@@ -326,6 +327,15 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
                             && p.pull.base == lower.pull.head
                     }
             });
+        // A fully automatic stack has no user action to group. Let
+        // let_go record that on every member before parking any of them.
+        if complete
+            && group
+                .iter()
+                .all(|&i| pulls[i].list == List::Ready && pulls[i].is_automatic)
+        {
+            continue;
+        }
         let blocked = group
             .iter()
             .map(|&i| &pulls[i])
@@ -1515,6 +1525,14 @@ mod tests {
             _ => {}
         });
         assert!(stale.ready.is_empty());
+        for fresh in [1, 3] {
+            let consecutive = lists(&|f, n| {
+                if n != fresh {
+                    f.stack = None;
+                }
+            });
+            assert_eq!(names(&consecutive.ready), ["example/widget#4"]);
+        }
         for required in 0..=3 {
             let automatic = lists(&|f, n| {
                 if n <= 3 {
@@ -1524,6 +1542,7 @@ mod tests {
             });
             if required == 0 {
                 assert_eq!(names(&automatic.ready), ["example/widget#4"]);
+                assert!(automatic.rest.iter().all(|p| p.merges_itself));
             } else {
                 assert_eq!(
                     names(&automatic.ready),
