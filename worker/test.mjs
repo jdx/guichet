@@ -897,3 +897,33 @@ test("agents discover, claim and escalate incidents without resolving them", { s
   assert.equal(await act("one", shared.item, "check"), 1);
   assert.deepEqual(await inbox(), []);
 });
+
+test("build writers can only publish their own snapshots", { skip: !url }, async () => {
+  const key = "Bearer made-up-build-key";
+  const path = "/integrations/v1/builds";
+  const build = { id: "run-1", repo: "example/widget", seq: 1, state: "running", task: "test" };
+  const send = (patch, auth = key, provider = "forge", route = path) => fetch(url + route, {
+    method: "POST", headers: { authorization: auth, "x-guichet-provider": provider },
+    body: JSON.stringify({ ...build, ...patch }),
+  }).then(r => r.status);
+  const read = (base, route, auth) => fetch(base + route, { headers: { authorization: auth } });
+  assert.equal(await send({}, authorization), 401);
+  assert.equal(await send({}, "Bearer made-up-fleet-key", "fleet"), 401);
+  assert.equal(await send({}, key, "forge", "/integrations/v1/work"), 401);
+  assert.equal((await read(url, path, key)).status, 401);
+  assert.equal((await read(url, "/ui/builds", authorization)).status, 401);
+  for (const patch of [{ provider: "other" }, { state: "unknown" }, { summary: "two\nlines" },
+    { url: "http://example.org" }, { logs: "https://secret@example.org" },
+    { artifacts: [{ name: "test", url: "javascript:void(0)" }] }]) assert.equal(await send(patch), 400);
+  assert.equal(await send({}), 200);
+  const end = { seq: 2, state: "succeeded", logs: "https://ci.example.org/log",
+    artifacts: [{ name: "Results", url: "https://ci.example.org/results" }] };
+  assert.equal(await send(end), 200);
+  assert.equal(await send(end), 200);
+  assert.equal(await send({}), 409);
+  assert.equal(await send({ seq: 3 }), 409);
+  const data = await (await read(url, path, authorization)).json();
+  assert.deepEqual(data, await (await read(signedIn, "/ui/builds", key)).json());
+  assert.equal(data.rows[0].provider, "forge");
+  assert.deepEqual(data.rows[0].build, { ...build, ...end });
+});

@@ -6,7 +6,7 @@
 // `INBOX` and what `API` lists is for whoever has the token: the `guichet` command, and
 // `/saved` and `/compared` for `scripts/independent-check`. `INBOX` is the content of the
 // page. The CLI token also reads incident history. A provider key can only report
-// its own work at POST /integrations/v1/work. `/pr` reads a public pull
+// work or builds within its configured capabilities. `/pr` reads a public pull
 // request, and `/read` a public issue or discussion. `/done` and `/ignore` do what the buttons do, and
 // `/ignore` also what "Park" does.
 // `ADVISORIES` shows security advisories that aren't published. It has a key of its own, which opens
@@ -19,6 +19,7 @@ import { api, check, collect, happened, initSync, refresh, report, tapped } from
 import { syncData, syncPage } from "./sync.js";
 import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
+import { buildReport } from "./builds.js";
 import { incident, providers } from "./providers.js";
 import { signed } from "./events.js";
 import { Host } from "./host.js";
@@ -227,6 +228,21 @@ export default {
           return answer(200, inbox(await lists(env), request.cf?.timezone, { ...env, APPROVALS: undefined }));
         }
         return new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
+      }
+      if (route === "POST /integrations/v1/builds") {
+        const provider = providers(env)?.get(request.headers.get("x-guichet-provider"));
+        if (!provider?.capabilities.includes("builds") || !(await hasToken(request, provider.sha256))) {
+          return answer(401, { error: "unauthorized" });
+        }
+        const build = await buildReport(request);
+        if (!build) return answer(400, { error: "invalid build report" });
+        const body = JSON.stringify({ provider: provider.name, build });
+        const accepted = JSON.parse(await api(new Host(env), "/record-build", body, settings(env)));
+        return accepted ? answer(200, { accepted }) : answer(409, { error: "stale or conflicting build" });
+      }
+      if ((route === "GET /integrations/v1/builds" && (await hasToken(request, env.TOKEN_SHA256))) ||
+          (route === "GET /ui/builds" && (await isSignedIn(ctx)))) {
+        return answer(200, JSON.parse(await api(new Host(env), "/builds", "", settings(env))));
       }
       if (route === "POST /integrations/v1/work") {
         const name = request.headers.get("x-guichet-provider");
