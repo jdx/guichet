@@ -649,22 +649,67 @@ mod tests {
                 app.query(body).await
             }
         }
+        struct Down;
+        impl GitHub for Down {
+            async fn get(&self, _: &str, _: Option<&str>) -> Result<Response> {
+                panic!("only GraphQL")
+            }
+            async fn query(&self, _: &str) -> Result<Response> {
+                bail!("request timed out")
+            }
+        }
+        // The same holds while a list that failed before is retried.
+        for failed in [false, true] {
+            let store = Store::in_memory().unwrap();
+            let now = Timestamp::from_second(1_800_000_000).unwrap();
+            ready(store.catalog(&[(REPO.into(), 1)], now)).unwrap();
+            let mut at = now + jiff::SignedDuration::from_mins(1);
+            if failed {
+                assert!(ready(sync(&Down, &store, at)).is_err());
+                assert_eq!(ready(store.feed_status(at, true)).unwrap().failed, 1);
+                at += jiff::SignedDuration::from_mins(1);
+            }
+            ready(sync(&Busy { store: &store, at }, &store, at)).unwrap();
+            let pending = |now| ready(store.feed_status(now, true)).unwrap().pending;
+            let later = at + jiff::SignedDuration::from_secs(23);
+            assert_eq!(pending(later), 1);
+            let app = Metered {
+                calls: Cell::new(0),
+                remaining: &[],
+            };
+            // Only the edited list is read again, and then nothing is left.
+            assert!(!ready(drain(&app, &store, later, true)).unwrap());
+            assert_eq!(app.calls.get(), 1);
+            assert_eq!(pending(later), 0);
+        }
+    }
+
+    #[test]
+    fn repeats_end_when_the_list_cannot_be_read() {
         let store = Store::in_memory().unwrap();
         let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let second = jiff::SignedDuration::from_secs(1);
         ready(store.catalog(&[(REPO.into(), 1)], now)).unwrap();
-        let at = now + jiff::SignedDuration::from_mins(1);
-        ready(sync(&Busy { store: &store, at }, &store, at)).unwrap();
-        let pending = |now| ready(store.feed_status(now, true)).unwrap().pending;
-        let later = at + jiff::SignedDuration::from_secs(23);
-        assert_eq!(pending(later), 1);
-        let app = Metered {
+        let event = r#"{"repository":{"id":1,"full_name":"example/widget","private":false},"issue":{"number":1}}"#;
+        ready(crate::event::take(&store, "issues", event, now)).unwrap();
+        let app = App {
+            count: Cell::new(1),
+            private: Cell::new(true),
+            discussions_off: Cell::new(false),
+            timeout: Cell::new(false),
+            listing_down: Cell::new(false),
             calls: Cell::new(0),
-            remaining: &[],
         };
-        // Only the edited list is read again, and then nothing is left.
-        assert!(!ready(drain(&app, &store, later, true)).unwrap());
-        assert_eq!(app.calls.get(), 1);
-        assert_eq!(pending(later), 0);
+        // Another run found it private. A delivery can't tell that from a retry.
+        ready(sync(&app, &store, now + second * 11)).unwrap();
+        let calls = app.calls.get();
+        let deliver = |after| ready(drain(&app, &store, now + second * after, true)).unwrap();
+        assert!(deliver(12));
+        assert!(deliver(50));
+        assert_eq!(app.calls.get(), calls);
+        // It tries once itself, and then leaves the rest to the scheduled runs.
+        assert!(!deliver(61));
+        assert!(app.calls.get() > calls);
     }
 
     #[test]

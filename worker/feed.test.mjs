@@ -365,13 +365,14 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const slow = fetch(`${url}/__scheduled`);
   await Promise.race([reading.promise, slow.then(() => assert.fail("the scheduled run didn't read the issues"))]);
   title = "After";
+  // The page shows whole seconds, so send it at the start of one.
+  await pause(1005 - (Date.now() % 1000));
+  const due = Math.floor(Date.now() / 1000) * 1000 + 11_000;
   await edited();
-  const due = Date.now() + 11_000;
   const batch = async () => {
     const { panels } = await (await fetch(`${url}/ui/sync`)).json();
     const shown = panels.find((p) => p.id === "queue").facts.find(([k]) => k === "Last queue batch")[1];
-    // It leaves out the milliseconds.
-    return Date.parse(shown.replace(" UTC", "Z").replace(" ", "T")) + 999;
+    return Date.parse(shown.replace(" UTC", "Z").replace(" ", "T"));
   };
   for (let attempt = 0; (await batch()) < due; attempt++) {
     assert.ok(attempt < 100, "the delivery didn't come");
