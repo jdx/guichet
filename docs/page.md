@@ -88,8 +88,11 @@ Expand any group or run `guichet inbox --all` to see its items.
 
 Without a GitHub App, the page and CLI explain that open work is unavailable and JSON has `inventory: null`. The app searches GitHub every five minutes, even without events. A warning means the count
 may be incomplete. The missing-item warning gives the last inventory snapshot time in UTC.
-An item may have opened since then, or GitHub may still be indexing it. If the latest scan
-failed or the snapshot is over 15 minutes old, Guichet shows that warning instead.
+If GitHub confirms a public item opened after that snapshot, the page lists it as awaiting the
+next scan. It stays on its action list and coverage stays incomplete. If the next successful
+scan still misses it, it counts as missing alongside older items and those with unknown
+creation times. If the latest scan failed or the snapshot is over 15 minutes old, Guichet
+shows that warning instead.
 
 A stale claim stays claimed until it ends, even when the reminder appears.
 

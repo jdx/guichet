@@ -99,6 +99,7 @@ pub enum Look {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
+    pub created_at: Option<Timestamp>,
     pub etag: Option<String>,
     pub closed: bool,
     /// GitHub doesn't say this about discussions.
@@ -185,6 +186,7 @@ pub struct IgnoredItem {
 
 #[derive(Debug, Serialize)]
 pub struct WaitingItem {
+    pub created_at: Option<i64>,
     pub repo_id: i64,
     /// For [`Store::nothing_to_do`].
     pub id: i64,
@@ -439,7 +441,7 @@ impl Store {
             ),
             Look::Hidden { why, .. } => sql!(
                 "UPDATE states SET due_at = iif(notified = ?4, ?3, ?5), notified = iif(notified = ?4, 0, 2),
-                   etag = NULL, error = ?6, hidden = 1, waiting = 0, word_text = NULL
+                   etag = NULL, error = ?6, hidden = 1, waiting = 0, word_text = NULL, created_at = NULL
                  WHERE subject_id = ?1 AND due_at = ?2",
                 id,
                 at.due_at,
@@ -451,7 +453,7 @@ impl Store {
             Look::Seen(state) => sql!(
                 "UPDATE states SET due_at = iif(notified = ?13, ?3, ?14),
                    notified = iif(notified = ?13, 0, 2), etag = ?4, error = NULL, hidden = 0, closed = ?5,
-                   answered = ?6, word_by = ?7, word_at = ?8, word_text = ?12,
+                   answered = ?6, word_by = ?7, word_at = ?8, word_text = ?12, created_at = ?15,
                    -- The user may have said that there is nothing to do during the look.
                    waiting = iif(?8 <= done_until, 0, ?9), open_at = ?10, mine = ?11,
                    -- Closing it can be an answer too. Then there is nothing to bring back.
@@ -471,6 +473,7 @@ impl Store {
                 state.text.clone().filter(|_| !state.private),
                 at.notified,
                 soon,
+                state.created_at.filter(|_| !state.private).map(Timestamp::as_second),
             ),
         };
         let mut statements = Vec::new();
@@ -685,6 +688,7 @@ impl Store {
     pub async fn waiting(&self, now: Timestamp) -> Result<Waiting> {
         #[derive(Deserialize)]
         struct ItemRow {
+            created_at: Option<i64>,
             repo_id: i64,
             id: i64,
             repo: String,
@@ -740,7 +744,7 @@ impl Store {
             .batch(&[
                 sql!(
                     "SELECT coalesce(i.moved_to, i.id) AS id, s.repo_id, s.repo, s.type, CAST(s.ref AS INTEGER) AS number,
-                       st.word_by, max(st.word_at) AS word_at, st.word_text, s.private, st.closed, st.answered,
+                       st.created_at, st.word_by, max(st.word_at) AS word_at, st.word_text, s.private, st.closed, st.answered,
                        st.mine, NOT st.waiting AS done,
                        c.agent, c.session, c.started_at,
                        (SELECT a.payload ->> '$.subject.title'
@@ -843,6 +847,7 @@ impl Store {
                 number: row.number,
             };
             Ok(WaitingItem {
+                created_at: row.created_at.filter(|_| row.private == 0),
                 repo_id: row.repo_id,
                 id: row.id,
                 done: row.done != 0,

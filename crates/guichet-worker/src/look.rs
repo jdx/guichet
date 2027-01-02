@@ -377,6 +377,7 @@ async fn understand(
         .is_some_and(|user| people.is_my_name(&user.login));
     state.closed_at = thing.closed_at.filter(|_| state.closed);
     let opening = thing.created_at;
+    state.created_at = (!state.private).then_some(opening);
     // GitHub doesn't say when a discussion was closed, only that it was after this.
     state.open_at = if state.closed {
         at.open_at()
@@ -782,6 +783,7 @@ mod tests {
             repo: "example/widget".into(),
             number: 7,
             title: "Example 7".into(),
+            created_at: None,
             updated_at: time(100),
         }];
         let saved = world
@@ -1138,6 +1140,20 @@ mod tests {
             drop(pages);
             assert_eq!(it.is_held(2 * DAY), held, "{closed:?}");
         }
+    }
+
+    #[test]
+    fn a_waiting_issue_keeps_its_opening_time_across_new_comments() {
+        let world = World::new();
+        world.thing("issues/7", "me", None, &[("someone", 500)]);
+        world.notify("Issue", 7, 1000);
+        world.run(1000).unwrap();
+        let item = ready(world.store.waiting(time(1000)))
+            .unwrap()
+            .items
+            .remove(0);
+        assert_eq!(item.since, time(500));
+        assert_eq!(item.created_at, Some(time(100).as_second()));
     }
 
     #[test]
@@ -1586,6 +1602,7 @@ mod tests {
         assert_eq!(world.text(), None);
         let item = ready(world.store.waiting(time(0))).unwrap().items.remove(0);
         assert!(item.private && item.mine == Some(true));
+        assert_eq!(item.created_at, None);
         // Once it is closed, nobody waits anymore. Nothing says so, so guichet looks again.
         world.turn(false);
         world.thing("issues/7", "me", Some(1500), &[("someone", 200)]);
