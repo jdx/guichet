@@ -749,6 +749,7 @@ function App({ initial }) {
       return countRepos([
         ...(data.deployments?.rows ?? []),
         ...(data.failures?.rows ?? []),
+        ...(data.handling?.rows ?? []),
         ...(data.security?.rows ?? []),
         ...(data.waiting?.rows ?? []),
         ...(data.inventory?.groups.flatMap((g) => g.rows) ?? []),
@@ -784,6 +785,7 @@ function App({ initial }) {
       incidents: (data.incidents?.rows ?? []).filter((item) => matchesFilter(item, q, "")),
       deployments: f(data.deployments?.rows),
       failures: f(data.failures?.rows),
+      handling: f(data.handling?.rows),
       security: f(data.security?.rows),
       inventory: data.inventory?.groups.map((group) => ({ ...group, rows: f(group.rows) })),
       waiting: f(data.waiting?.rows),
@@ -1215,7 +1217,18 @@ function App({ initial }) {
                 })}
               </section>
             )}
-            {!hasInboxItems && !filtered.inventory?.some((group) => group.rows.length) && (
+            {filtered.handling.length > 0 && (
+              <details class="fold">
+                <summary>Workflows being handled ({filtered.handling.length})</summary>
+                {filtered.handling.map(item => (
+                  <div class="row" key={item.runId}>
+                    <a class="title" href={item.url}>{item.title}</a>
+                    <span class="meta">{item.meta}</span>
+                  </div>
+                ))}
+              </details>
+            )}
+            {!hasInboxItems && !filtered.handling.length && !filtered.inventory?.some((group) => group.rows.length) && (
               <p class="empty" id={filtering ? "no-results" : undefined}>
                 {filtering
                   ? "No matches in this view."

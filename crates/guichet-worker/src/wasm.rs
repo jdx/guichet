@@ -464,7 +464,18 @@ pub async fn api(
                 rows.truncate(100);
                 json(&serde_json::json!({"rows":rows,"truncated":truncated}))
             }
-            "/incident" => json(&store.investigate(&request(&body)?, clock()).await?),
+            "/incident" => {
+                let investigation: guichet_store::provider::Investigation = request(&body)?;
+                let accepted = store.investigate(&investigation, clock()).await?;
+                if accepted
+                    && investigation.action == "recovery"
+                    && let Some(due) = store.linked_failure(investigation.item, clock()).await?
+                {
+                    event::workflows::verify_link(&needed_app(&host)?, &store, &due, clock())
+                        .await?;
+                }
+                json(&accepted)
+            }
             "/provider-history" => json(&store.incident_history(request(&body)?).await?),
             "/ship-status" => {
                 #[derive(Deserialize)]

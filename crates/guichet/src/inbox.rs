@@ -17,6 +17,7 @@ struct Inbox {
     /// An older Worker doesn't have it.
     deployments: Option<List>,
     failures: Option<List>,
+    handling: Option<List>,
     incidents: Option<List<Incident>>,
     /// An older Worker doesn't have it.
     security: Option<List>,
@@ -326,6 +327,18 @@ pub fn text(answer: Value, all: bool) -> Result<String> {
         });
     }
 
+    if all
+        && let Some(handling) = &inbox.handling
+        && !handling.rows.is_empty()
+    {
+        out.heading("Workflows being handled");
+        out.list(handling, true, |out, row| {
+            out.line(2, &row.title);
+            out.line(4, row.meta());
+            out.line(4, &row.url);
+        });
+    }
+
     if let Some(security) = &inbox.security {
         if !security.rows.is_empty() {
             out.heading("Open security reports");
@@ -625,6 +638,22 @@ mod tests {
                  https://github.com/example/widget/actions/runs/1\n    Approve: https://releases.example.org/release?key=1\n"
             ),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn handling_is_only_in_the_full_listing() {
+        let mut answer = answer();
+        answer["handling"] = json!({"rows":[{"title":"Build","name":"example/widget","meta":"Retry running","url":"https://github.com/example/widget/actions/runs/1/attempts/1"}]});
+        assert!(
+            !text(answer.clone(), false)
+                .unwrap()
+                .contains("Retry running")
+        );
+        assert!(
+            text(answer, true)
+                .unwrap()
+                .contains("Workflows being handled\n  Build\n    Retry running")
         );
     }
 

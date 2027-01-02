@@ -91,9 +91,9 @@ struct ShowInbox {
 struct Incident {
     /// Item number from guichet inbox --agent
     item: i64,
-    /// claim, check, progress, investigated or escalated
+    /// claim, check, progress, investigated, recovery or escalated
     action: String,
-    /// Required for progress, investigated and escalated. One line up to 512 bytes
+    /// Use RUN/ATTEMPT or RUN/ATTEMPT@REF for recovery. Required for progress, investigated and escalated. One line up to 512 bytes
     #[usage(long)]
     note: Option<String>,
 }
@@ -500,9 +500,9 @@ pub fn run() -> Result<()> {
             };
             match args.action.as_str() {
                 "claim" | "check" if args.note.is_none() => (),
-                "progress" | "investigated" | "escalated" if args.note.is_some() => (),
+                "progress" | "investigated" | "recovery" | "escalated" if args.note.is_some() => (),
                 _ => bail!(
-                    "use claim or check without a note, or progress, investigated or escalated with --note"
+                    "use claim or check without a note, or progress, investigated, recovery or escalated with --note"
                 ),
             }
             let request =
@@ -649,12 +649,17 @@ fn show_inbox(args: ShowInbox) -> Result<()> {
                         .wrap_err("invalid incident identifier")
                 };
                 println!(
-                    "{}  {}  {}  {}  until {}",
+                    "{}  {}  {}  {}  until {}{}",
                     row["item"].as_i64().wrap_err("missing incident ID")?,
                     field("provider")?,
                     field("resource")?,
                     field("kind")?,
-                    row["agent_until"].as_i64().wrap_err("missing deadline")?
+                    row["agent_until"].as_i64().wrap_err("missing deadline")?,
+                    if row["repo"].is_string() {
+                        format!("  {}", field("repo")?)
+                    } else {
+                        String::new()
+                    }
                 );
             }
             if answer["truncated"] == true {

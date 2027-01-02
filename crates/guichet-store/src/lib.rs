@@ -54,7 +54,7 @@ const MOST_NAMES: usize = 20;
 
 /// Each brings the database to the next version. They have run on real
 /// databases, so add to the end and never change one.
-const MIGRATIONS: [&str; 45] = [
+const MIGRATIONS: [&str; 46] = [
     include_str!("schema.sql"),
     include_str!("reports.sql"),
     include_str!("catcher.sql"),
@@ -100,6 +100,7 @@ const MIGRATIONS: [&str; 45] = [
     include_str!("closed_pulls.sql"),
     include_str!("approvals.sql"),
     include_str!("approval_keys.sql"),
+    include_str!("recovery.sql"),
 ];
 
 // Created lazily, so the first Worker with this check can deploy without
@@ -435,7 +436,7 @@ impl Store {
         row.insert("pulls".into(), pulls);
         let deploys = serde_json::to_value(self.deploys(now).await?)?;
         row.insert("deploys".into(), deploys);
-        row.insert("failures".into(), json!(self.workflow_failures(now).await?));
+        row.insert("failures".into(), json!(self.workflow_status(now).await?));
         Ok(row)
     }
 

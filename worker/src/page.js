@@ -413,17 +413,27 @@ export function view(row, now, timeZone, settings = {}) {
   const more = (n) => `${number(n)} more`;
   const oldest = Math.min(...items.map(({ since }) => seconds(since)));
   const { waiting: deploys = [], others = 0 } = row.deploys ?? {};
+  const failures = (row.failures ?? []).map(it => {
+    const { repo, name, run, attempt, updated, item, agent, outcome, note, quiet } = it;
+    const status = agent && (outcome ?? (it.agent_until > now ? "investigating" : "expired"));
+    return {
+      title: name, name: repo, runId: run, attempt, updated, item, quiet: Boolean(quiet),
+      url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`,
+      meta: [repo, "main", ago(updated, now), item && `incident ${item}`,
+        agent && `${agent} (${status})`, note,
+        it.retry_until > now && "Retry running",
+        it.verified_until > now && "Recovery running",
+      ].filter(Boolean).join(" · "),
+    };
+  });
   const lists = {
     incidents: listView((row.incidents ?? []).slice(0, 100).map(it => ({
       ...it, meta: [it.provider, it.resource, it.kind, ago(it.updated, now),
         it.agent && `${it.agent} (${it.outcome ?? (it.agent_until <= now ? "expired" : "investigating")})`,
         it.note].filter(Boolean).join(" · "),
     })), ROWS.incidents, more),
-    failures: listView((row.failures ?? []).map(({ repo, name, run, attempt, updated }) => ({
-      title: name, name: repo, runId: run, attempt, updated,
-      url: `https://github.com/${repo}/actions/runs/${run}/attempts/${attempt}`,
-      meta: `${repo} · main · ${ago(updated, now)}`,
-    })), ROWS.failures, more),
+    failures: listView(failures.filter(it => !it.quiet), ROWS.failures, more),
+    handling: listView(failures.filter(it => it.quiet), ROWS.failures, more),
     deployments: {
       ...listView(deploys.map((deployment) => deploymentView(deployment, now)), ROWS.deployments, more),
       incomplete: Boolean(!row.report || !row.last_check || row.app_error ||

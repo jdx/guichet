@@ -90,7 +90,7 @@ impl Store {
     pub async fn incidents(&self, now: Timestamp) -> Result<Vec<Row>> {
         let mut rows = self.db.batch(&[sql!(
             "SELECT item,provider,external_id,resource,kind,due,seq,state,title,updated,agent,activity,note,outcome,agent_until
-             FROM provider_work WHERE state='open' AND due<=?1
+             FROM provider_work WHERE state='open' AND provider<>'@main' AND due<=?1
              AND (agent_until IS NULL OR shared=1 OR agent_until<=?1 OR outcome='escalated')
              ORDER BY due,item LIMIT 101",
             now.as_second()
@@ -103,9 +103,13 @@ impl Store {
         let mut rows = self
             .db
             .batch(&[sql!(
-                "SELECT item,provider,resource,kind,agent_until FROM provider_work
+                "SELECT item,provider,resource,kind,agent_until,
+                (SELECT repo FROM main_failures f WHERE f.item=provider_work.item) AS repo FROM provider_work
              WHERE state='open' AND agent_until IS NOT NULL AND outcome IS NULL
-               AND due<=?1 AND agent_until>?1 AND agent IS NULL ORDER BY due,item LIMIT 101",
+               AND due<=?1 AND agent_until>?1 AND agent IS NULL
+               AND (provider<>'@main' OR item IN (SELECT item FROM main_failures WHERE quiet_until<=?1
+                 AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?1-86400)*1000)))
+               ORDER BY due,item LIMIT 101",
                 now.as_second()
             )])
             .await?;
@@ -134,9 +138,14 @@ impl Store {
         let at = now.as_second();
         let statement = match action.as_str() {
             "claim" if note.is_none() => sql!(
-                "UPDATE provider_work SET agent=?2,session=?3,activity=?4
-                 WHERE item=?1 AND state='open' AND due<=?4 AND agent_until>?4 AND outcome IS NULL
-                 AND (agent IS NULL OR (agent=?2 AND session=?3)) RETURNING item",
+                "UPDATE provider_work SET agent=?2,session=?3,activity=?4,
+                   agent_until=CASE WHEN provider='@main' AND agent IS NULL THEN min(agent_until,?4+900) ELSE agent_until END
+                 WHERE item=?1 AND state='open' AND due<=?4 AND agent_until>?4
+                 AND (provider<>'@main' OR item IN (SELECT item FROM main_failures
+                   WHERE EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000))) AND outcome IS NULL
+                 AND (agent IS NULL OR (agent=?2 AND session=?3))
+                 AND (provider<>'@main' OR agent IS NOT NULL OR item IN
+                      (SELECT item FROM main_failures WHERE quiet_until<=?4)) RETURNING item",
                 item,
                 by.agent,
                 by.session,
@@ -144,7 +153,9 @@ impl Store {
             ),
             "check" if note.is_none() => sql!(
                 "SELECT item FROM provider_work WHERE item=?1 AND agent=?2 AND session=?3
-                 AND state='open' AND outcome IS NULL AND agent_until>?4",
+                 AND state='open' AND outcome IS NULL AND agent_until>?4
+                 AND (provider<>'@main' OR item IN (SELECT item FROM main_failures
+                   WHERE EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000)))",
                 item,
                 by.agent,
                 by.session,
@@ -153,7 +164,9 @@ impl Store {
             "progress" | "investigated" | "escalated" if note.is_some() => sql!(
                 "UPDATE provider_work SET activity=?4,note=?5,outcome=NULLIF(?6,'progress')
                  WHERE item=?1 AND agent=?2 AND session=?3 AND state='open'
-                 AND outcome IS NULL AND agent_until>?4 RETURNING item",
+                 AND outcome IS NULL AND agent_until>?4
+                 AND (provider<>'@main' OR item IN (SELECT item FROM main_failures
+                   WHERE EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000))) RETURNING item",
                 item,
                 by.agent,
                 by.session,
@@ -161,6 +174,23 @@ impl Store {
                 note,
                 action
             ),
+            "recovery" => {
+                let Some((run, attempt)) = note.as_deref().and_then(|n| n.split_once('/')) else {
+                    return Ok(false);
+                };
+                let (attempt, reference) = attempt.split_once('@').unwrap_or((attempt, "main"));
+                if reference.is_empty() || reference.len()>255 { return Ok(false); }
+                let (Ok(run), Ok(attempt)) = (run.parse::<i64>(), attempt.parse::<i64>()) else {
+                    return Ok(false);
+                };
+                if run <= 0 || attempt <= 0 { return Ok(false); }
+                sql!("UPDATE provider_work SET outcome='investigated',note=?5,activity=?4,recovery=?6,recovery_attempt=?7,recovery_ref=?8
+                    WHERE item=?1 AND provider='@main' AND agent=?2 AND session=?3 AND state='open'
+                    AND outcome IS NULL AND agent_until>?4
+                    AND EXISTS(SELECT 1 FROM feed_catalog WHERE dirty IS NULL AND checked>=(?4-86400)*1000)
+                    AND item IN (SELECT item FROM main_failures WHERE run<>?6) RETURNING item",
+                    item,by.agent,by.session,at,format!("Linked recovery {run}/{attempt}@{reference}"),run,attempt,reference)
+            }
             _ => return Ok(false),
         };
         Ok(!self.db.batch(&[statement]).await?[0].is_empty())
