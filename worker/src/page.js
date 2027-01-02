@@ -9,7 +9,7 @@
 // nothing needs the user, while that isn't sure.
 
 import { BRAND_MARK, faviconHref } from "./brand.js";
-import { deploymentSite } from "./deployments.js";
+import { deploymentSite, previewSite } from "./deployments.js";
 import { fixUnderway, inventory } from "./inventory.js";
 import { STYLE } from "./style.js";
 
@@ -28,7 +28,7 @@ const LOOKS_AN_HOUR = 900;
 
 /**
  * `row` is what `Store::page` in `guichet-store` returns, and `settings` has the ones
- * that `approvalPage`, `deploymentSite` and `stuckHours` read.
+ * that `approvalPage`, `deploymentSite`, `previewSite` and `stuckHours` read.
  */
 export function page(row, timeZone, settings, now = Date.now() / 1000) {
   const nonce = crypto.randomUUID();
@@ -449,7 +449,7 @@ export function view(row, now, timeZone, settings = {}) {
       incomplete: Boolean(!row.report || !row.last_check || row.app_error ||
         now - row.last_check > JSON.parse(row.report).longest_without_check ||
         row.deploys?.site_error || row.deploys?.failed?.length ||
-        row.deploys?.behind || deploymentSite(settings.DEPLOYMENTS).problem),
+        row.deploys?.behind || deploymentSite(settings.DEPLOYMENTS).problem || previewSite(settings.PREVIEWS).problem),
     },
     security: listView(reports.map((report) => securityView(report, now)), ROWS.security, more),
     waiting: {
@@ -496,7 +496,7 @@ export function view(row, now, timeZone, settings = {}) {
         ? `Last check ${ago(row.last_check, now)}`
         : "No check yet",
     doubt: sure ? null : { title: isFirst ? "Not complete yet" : "Something may be missing here", reasons: unsure },
-    problems: [approvals.problem, deploymentSite(settings.DEPLOYMENTS).problem, stuckHours(settings.STUCK_HOURS).problem].filter(Boolean),
+    problems: [approvals.problem, deploymentSite(settings.DEPLOYMENTS).problem, previewSite(settings.PREVIEWS).problem, stuckHours(settings.STUCK_HOURS).problem].filter(Boolean),
     ...said,
     unseen: unseen.length
       ? {

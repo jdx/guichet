@@ -536,6 +536,9 @@ another one for the pull request that a commit is from. After a quarter of
   Otherwise guichet looks for a release by commit when GitHub shows an App rule. If the run releases another
   commit, it can only guess, so the button is **Look**. It leads to the only release of that
   repository that no other run explains, or to the site's first page.
+- A release preview is confirmed on guichet's own approvals site. The setting `PREVIEWS` names it, and
+  guichet doesn't ask it anything. A release on the other site for the same commit can belong to another run, so
+  guichet only links a preview there if that release names its run and attempt.
 - Anything else is counted, but not listed. That includes a run that still has to wait for a time.
   guichet can't see who is in a team. If a run waits for another reviewer and for an App, GitHub only
   shows the reviewer, so it is counted here until they have approved.

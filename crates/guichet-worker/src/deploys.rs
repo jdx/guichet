@@ -3,7 +3,8 @@
 //! - **The user is one of the reviewers.** They approve it on the page of the run.
 //! - **A GitHub App has to allow it,** such as that of communique's release site. GitHub doesn't
 //!   say where the user tells the App. If a setting names the site, that knows what waits for the
-//!   user and has a page for each.
+//!   user and has a page for each. Release previews are confirmed elsewhere, on guichet's own
+//!   approvals site, which another setting names.
 //! - **Anything else** is only counted, because the user can't approve it.
 //!
 //! guichet only reads both, and can't approve anything.
@@ -31,6 +32,9 @@ const MOST_REPOS: usize = 10;
 /// Each of them takes a request or two.
 const MOST_RUNS: usize = 30;
 
+/// The workflow whose job `release-preview` is confirmed on guichet's approvals site.
+const PREVIEW: &str = ".github/workflows/release-preview.yml";
+
 /// The user's own site, where they approve what waits for its GitHub App.
 /// See <https://communique.jdx.dev/guide/release-site.html>.
 #[allow(async_fn_in_trait)] // nothing here moves between threads
@@ -40,6 +44,10 @@ pub trait Site {
 
     /// Its list of what waits for the user, as JSON.
     async fn waiting(&self) -> Result<String>;
+
+    /// The page where they confirm release previews of that repository. It is on another site:
+    /// `docs/approvals/cloudflare.md`.
+    fn previews(&self, repo: &str) -> Option<String>;
 }
 
 /// What waits there.
@@ -136,6 +144,8 @@ struct Run {
     head_sha: String,
     run_attempt: Option<u64>,
     path: Option<String>,
+    event: Option<String>,
+    head_branch: Option<String>,
     created_at: Option<Timestamp>,
     status: Option<String>,
     /// Whoever started it, or started it again.
@@ -357,25 +367,77 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         if !pending.reviewers.is_empty() || pending.is_early(self.now) {
             return Ok(None);
         }
-        // The preview confirmation service only accepts runs younger than 12 hours.
-        // A scheduled preview can still be waiting on GitHub long after that.
-        if pending.environment.name == "release-preview"
+        if self.is_preview(run, pending) {
+            return Ok(self.place_of_preview(run, error).await);
+        }
+        Ok(self.place_of_app(run, commits, error).await)
+    }
+
+    fn is_preview(&self, run: &Run, pending: &Pending) -> bool {
+        pending.environment.name == "release-preview"
             && run.path.as_deref().is_some_and(|path| {
                 let path = path.split_once('@').map_or(path, |(file, _)| file);
-                const PREVIEW: &str = ".github/workflows/release-preview.yml";
                 path == PREVIEW
                     || path
                         .strip_suffix(PREVIEW)
                         .and_then(|prefix| prefix.strip_suffix('/'))
                         .is_some_and(|repo| repo.eq_ignore_ascii_case(self.repo))
             })
-            && run
-                .created_at
-                .is_some_and(|at| self.now.duration_since(at) >= SignedDuration::from_hours(12))
-        {
-            return Ok(None);
+    }
+
+    /// Where the user confirms a release preview. `Preview` in `crates/guichet-approve/worker/github.js`
+    /// says which runs that site takes.
+    async fn place_of_preview(&self, run: &Run, error: &mut Option<String>) -> Option<Place> {
+        // It only takes runs younger than 12 hours. A scheduled one can wait on GitHub long after.
+        let limit = SignedDuration::from_hours(12);
+        if (run.created_at).is_some_and(|at| self.now.duration_since(at) >= limit) {
+            return None;
         }
-        Ok(self.place_of_app(run, commits, error).await)
+        let look = |note: &str| Place {
+            url: run.html_url.clone(),
+            note: Some(note.into()),
+        };
+        if let Some(url) = self.site.site.previews(self.repo) {
+            let (path, branch) = (run.path.as_deref())
+                .and_then(|path| path.split_once('@'))
+                .unzip();
+            let is_named = match branch {
+                // Without a branch it has no repository either.
+                None => run.path.as_deref() == Some(PREVIEW),
+                Some(branch) => path.is_some() && branch == "refs/heads/main",
+            };
+            let is_taken = is_named
+                && run.status.as_deref() == Some("waiting")
+                && run.run_attempt == Some(1)
+                && run.head_branch.as_deref() == Some("main")
+                && matches!(run.event.as_deref(), Some("schedule" | "workflow_dispatch"));
+            return Some(if is_taken {
+                Place { url, note: None }
+            } else {
+                look(
+                    "You can't confirm this one, because the approvals site only takes the first \
+                     attempt of a manual or scheduled run on main, while the whole run waits",
+                )
+            });
+        }
+        // A release there for the same commit can be another run's, so it has to name this one.
+        if let Some(attempt) = run.run_attempt {
+            match self.site.approval_for(self.repo, run.id, attempt).await {
+                Ok(Some(url)) => return Some(Place { url, note: None }),
+                Ok(None) => {}
+                Err(why) => {
+                    error.get_or_insert(format!("{why:#}"));
+                }
+            }
+        }
+        let (owner, _) = self.repo.split_once('/').unwrap_or_default();
+        owner.eq_ignore_ascii_case(self.me).then(|| {
+            look(
+                "A GitHub App has to allow this release preview, and guichet doesn't know where \
+                 you confirm it. Set PREVIEWS to the address of your approvals site and this \
+                 repository",
+            )
+        })
     }
 
     /// Whether the user may approve what they have started themselves.
@@ -410,7 +472,8 @@ impl<G: GitHub, S: Site> Look<'_, G, S> {
         let is_mine = owner.eq_ignore_ascii_case(self.me);
         let Some(address) = self.site.site.address() else {
             let note = "A GitHub App has to allow it, and guichet doesn't know where you approve \
-                        that. The setting DEPLOYMENTS can tell";
+                        that. If it is on a communique release site, set DEPLOYMENTS and \
+                        DEPLOYMENTS_KEY";
             return is_mine.then(|| Place {
                 url: run.html_url.clone(),
                 note: Some(note.into()),
@@ -808,6 +871,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct Fake {
         pub answer: Option<Result<Value>>,
+        /// Whether the other site has release previews of `me/widget`.
+        previews: bool,
         asked: Cell<usize>,
     }
 
@@ -823,6 +888,11 @@ pub(crate) mod tests {
                 Ok(answer) => Ok(answer.to_string()),
                 Err(err) => bail!("{err}"),
             }
+        }
+
+        fn previews(&self, repo: &str) -> Option<String> {
+            let is_there = self.previews && repo == "me/widget";
+            is_there.then(|| "https://approve.example.org/previews".into())
         }
     }
 
@@ -1428,6 +1498,81 @@ pub(crate) mod tests {
         }
     }
 
+    /// A release preview that started 12 minutes ago.
+    fn preview(change: impl Fn(&mut Value)) -> World {
+        let mut waits = pending(0, json!([]));
+        waits[0]["environment"]["name"] = "release-preview".into();
+        let world = World::new(github(waits));
+        let mut run = workflow_run(1, "abc", "waiting");
+        run["path"] = ".github/workflows/release-preview.yml@refs/heads/main".into();
+        run["event"] = "schedule".into();
+        run["head_branch"] = "main".into();
+        run["created_at"] = json!(time(-12));
+        change(&mut run);
+        world.github.set(WAITING, list(&[run]));
+        world
+    }
+
+    #[test]
+    fn a_preview_is_confirmed_on_the_approvals_site() {
+        // The release site has a release for the same commit, which isn't this run.
+        let both = || Fake {
+            previews: true,
+            ..site(&[("abc", "1")])
+        };
+        let one = |world: World, site: &Fake| {
+            let found = world.look(site, 0);
+            assert!(found.failed.is_empty(), "{found:?}");
+            let [waiting] = &found.waiting[..] else {
+                panic!("{found:?}")
+            };
+            (waiting.url.clone(), waiting.note.clone())
+        };
+        let approvals = "https://approve.example.org/previews".to_string();
+        assert_eq!(one(preview(|_| ()), &both()), (approvals, None));
+
+        let run = "https://github.com/me/widget/actions/runs/1";
+        for (field, value) in [
+            ("run_attempt", json!(2)),
+            ("head_branch", json!("dev")),
+            ("event", json!("push")),
+            // Another job of it still runs.
+            ("status", json!("in_progress")),
+            ("path", json!(".github/workflows/release-preview.yml@main")),
+        ] {
+            let (url, note) = one(preview(|run| run[field] = value.clone()), &both());
+            assert_eq!(url, run, "{field}");
+            assert!(note.unwrap().contains("can't confirm this one"), "{field}");
+        }
+
+        for site in [Fake::default(), site(&[("abc", "1")])] {
+            let (url, note) = one(preview(|_| ()), &site);
+            assert_eq!(url, run);
+            let note = note.unwrap();
+            assert!(note.contains("Set PREVIEWS"), "{note}");
+            assert!(!note.contains("DEPLOYMENTS"), "{note}");
+        }
+        // A release site can still be the one that has it.
+        let exact = "%5B%22%22%2C%22me%2Fwidget%22%2C%221%2F1%22%5D";
+        let (url, note) = one(preview(|_| ()), &site(&[("abc", exact)]));
+        assert!(url.starts_with("https://releases.example.org/release?key="));
+        assert_eq!(note, None);
+    }
+
+    #[test]
+    fn other_deployments_dont_go_to_the_approvals_site() {
+        let world = World::new(github(pending(0, json!([]))));
+        let site = Fake {
+            previews: true,
+            ..site(&[("abc", "1")])
+        };
+        let found = world.look(&site, 0);
+        assert_eq!(
+            found.waiting[0].url,
+            "https://releases.example.org/release?key=1"
+        );
+    }
+
     #[test]
     fn an_expired_preview_does_not_hide_a_parallel_signing_gate() {
         let mut preview = pending(0, json!([]));
@@ -1512,7 +1657,7 @@ pub(crate) mod tests {
                 .note
                 .as_ref()
                 .unwrap()
-                .contains("DEPLOYMENTS")
+                .contains("set DEPLOYMENTS and DEPLOYMENTS_KEY")
         );
 
         let elsewhere = json!({ "waiting": [{ "repository": "me/widget", "commit": "abc",

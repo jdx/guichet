@@ -260,6 +260,8 @@ job alone does not establish that the rule ran.
 5. Dispatch on `main` and verify the job waits for the App in Actions. On the
    approvals home page open **Release previews** and choose **Check waiting runs**. Inspect the linked run
    and commit before confirming. Check the result in Actions.
+6. To get the link to that page in `guichet inbox`, set
+   [`PREVIEWS`](../page.md#link-to-release-previews) on the notification Worker.
 
 Only scheduled and manually dispatched first attempts less than twelve hours
 old are eligible. The Worker checks the run and workflow before and after
