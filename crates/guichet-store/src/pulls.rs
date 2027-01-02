@@ -230,17 +230,29 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
     for (i, p) in pulls.iter().enumerate() {
         if let Some(stack) = p.pull.stack {
             let repo = p.repo.to_ascii_lowercase();
-            membership.insert((repo.clone(), p.number), stack.number);
+            membership.insert((repo.clone(), p.number), stack);
             groups
                 .entry((repo.clone(), stack.number))
                 .or_insert_with(Vec::new)
                 .push(i);
-            // A branch can have multiple PRs. Only an unambiguous direct
-            // predecessor can signal a missing stack membership.
-            if stack.position > 1
-                && let Some([lower]) = p.below.as_deref()
-            {
-                linked.insert((repo, *lower), stack.number);
+        }
+    }
+    // Several PRs can share a branch. When one is the known predecessor,
+    // the others are independent. Otherwise any of them may have stale
+    // membership, so withhold their actions until the next look.
+    for p in pulls.iter() {
+        let Some(stack) = p.pull.stack.filter(|s| s.position > 1) else {
+            continue;
+        };
+        let repo = p.repo.to_ascii_lowercase();
+        let candidates = p.below.as_deref().unwrap_or_default();
+        if !candidates.iter().any(|&n| {
+            membership
+                .get(&(repo.clone(), n))
+                .is_some_and(|s| s.number == stack.number && s.position == stack.position - 1)
+        }) {
+            for &n in candidates {
+                linked.insert((repo.clone(), n), stack.number);
             }
         }
     }
@@ -258,7 +270,7 @@ fn linked_stacks(pulls: &mut [Placed], partial: bool) {
             p.pull
                 .below
                 .iter()
-                .find_map(|l| membership.get(&(repo.clone(), l.number)))
+                .find_map(|l| membership.get(&(repo.clone(), l.number)).map(|s| &s.number))
         }) && p.pull.stack.is_none_or(|s| s.number != *number)
         {
             p.pull.stack_changed = true;
@@ -1467,6 +1479,12 @@ mod tests {
             }
         });
         assert_eq!(names(&ambiguous.ready), ["example/widget#4"]);
+        let stale = lists(&|f, n| match n {
+            1 => f.stack = None,
+            2 => f.below = Some(vec![1, 4]),
+            _ => {}
+        });
+        assert!(stale.ready.is_empty());
         for required in 0..=3 {
             let automatic = lists(&|f, n| {
                 f.auto_merge = Some(true);
