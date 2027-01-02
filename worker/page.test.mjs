@@ -833,3 +833,40 @@ test("integration credentials have explicit capabilities and one namespace", asy
     assert.equal(read({ ...build, ...patch }), null);
   }
 });
+
+test("Actions build identity requires the pinned workflow, repository and branch", async t => {
+  const { exportJWK, generateKeyPair, SignJWT } = await import("jose");
+  const { actionsIdentity } = await import("./src/oidc.js");
+  const { providers } = await import("./src/providers.js");
+  const oidc = { repository: "example/widget", repository_id: "123", audience: "https://ci.example.org/forge",
+    workflow_ref: "example/widget/.github/workflows/check.yml@refs/heads/main" };
+  const config = patch => providers({ INTEGRATIONS: JSON.stringify([{ name: "ci", capabilities: ["builds"], oidc, ...patch }]) });
+  assert.ok(config({}));
+  assert.equal(config({ capabilities: ["work"] }), null);
+  assert.equal(config({ sha256: "a".repeat(64) }), null);
+  assert.equal(config({ oidc: { ...oidc, workflow_ref: "*" } }), null);
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  const fetchKeys = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://token.actions.githubusercontent.com/.well-known/jwks");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "manual");
+    assert.equal(options.headers, undefined);
+    return Response.json({ keys: [{ ...jwk, kid: "test" }] });
+  });
+  const verify = async patch => {
+    const token = await new SignJWT({ iss: "https://token.actions.githubusercontent.com", sub: "example",
+      aud: oidc.audience, repository: oidc.repository, repository_id: "123", workflow_ref: oidc.workflow_ref,
+      ref: "refs/heads/main", run_id: "41", run_attempt: "2", event_name: "push", exp: Math.floor(Date.now()/1000)+60, ...patch })
+      .setIssuedAt(patch.iat ?? Math.floor(Date.now()/1000)).setProtectedHeader({ alg: "RS256", kid: "test" }).sign(privateKey);
+    return actionsIdentity(new Request("https://example.org", { headers: { authorization: "Bearer " + token } }), oidc);
+  };
+  assert.deepEqual(await verify({}), { repo: "example/widget", prefix: "41/2/" });
+  assert.equal(fetchKeys.mock.callCount(), 1);
+  const now = Math.floor(Date.now()/1000);
+  assert.deepEqual(await verify({ iat: now + 3, nbf: now + 3 }), { repo: "example/widget", prefix: "41/2/" });
+  for (const patch of [{ iat: now + 60 }, { nbf: now + 60 }, { exp: 1 }, { aud: "other" }, { iss: "other" }, { repository_id: "124" },
+    { workflow_ref: "other" }, { ref: "refs/heads/other" }, { event_name: "pull_request_target" }]) {
+    assert.equal(await verify(patch), null);
+  }
+});

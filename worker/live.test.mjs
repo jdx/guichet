@@ -1166,17 +1166,27 @@ describe("in a browser", { concurrency: true, skip }, () => {
   });
 
   test("nor when an update fails while they do", async (t) => {
-    const world = await visit(t, many(2));
+    // Freeze the accelerated clock at the touch, just before fetch returns
+    // the failure. A busy browser cannot skip past the four-second guard.
+    const world = await visit(t, many(2), { script: FASTER + `{
+      const original = window.fetch;
+      window.fetch = async function (...args) {
+        const response = await original.apply(this, args);
+        if (args[0] === "/ui/inbox" && !response.ok && !window.releaseTouch) {
+          const clock = Date.now;
+          const touched = clock();
+          Date.now = () => touched;
+          window.releaseTouch = () => { Date.now = clock; };
+          dispatchEvent(new Event("pointerdown"));
+        }
+        return response;
+      };
+    }` });
     const { run, until } = world.tab;
-    Object.assign(world, { down: true, slow: 300 });
-    const { asked } = world;
-    await eventually(() => world.asked > asked, "it asks for an update");
-    // The answer is on its way.
-    await run(TOUCH);
-    await until(`!(${visible("state")})`);
-    await sleep(500);
+    world.down = true;
+    await until(`!!window.releaseTouch && !(${visible("state")})`);
     assert.equal(await run(`!!document.getElementById("old")`), false, "nothing moves under their finger");
-    await run("clearInterval(touching)");
+    await run("window.releaseTouch()");
     await until(`!!document.getElementById("old")`);
   });
 

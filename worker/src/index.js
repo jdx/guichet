@@ -19,6 +19,7 @@ import { api, check, collect, happened, initSync, refresh, report, tapped } from
 import { syncData, syncPage } from "./sync.js";
 import { activity, activityData, preview } from "./activity.js";
 import { advisories, openReports, owners } from "./advisories.js";
+import { actionsIdentity } from "./oidc.js";
 import { buildReport } from "./builds.js";
 import { incident, providers } from "./providers.js";
 import { signed } from "./events.js";
@@ -231,11 +232,15 @@ export default {
       }
       if (route === "POST /integrations/v1/builds") {
         const provider = providers(env)?.get(request.headers.get("x-guichet-provider"));
-        if (!provider?.capabilities.includes("builds") || !(await hasToken(request, provider.sha256))) {
+        if (!provider?.capabilities.includes("builds")) return answer(401, { error: "unauthorized" });
+        const identity = provider.oidc && await actionsIdentity(request, provider.oidc);
+        if (provider.oidc ? !identity : !(await hasToken(request, provider.sha256))) {
           return answer(401, { error: "unauthorized" });
         }
         const build = await buildReport(request);
         if (!build) return answer(400, { error: "invalid build report" });
+        if (identity && (build.repo !== identity.repo || !build.id.startsWith(identity.prefix) ||
+            build.id === identity.prefix)) return answer(403, { error: "build is outside this workflow run" });
         const body = JSON.stringify({ provider: provider.name, build });
         const accepted = JSON.parse(await api(new Host(env), "/record-build", body, settings(env)));
         return accepted ? answer(200, { accepted }) : answer(409, { error: "stale or conflicting build" });
