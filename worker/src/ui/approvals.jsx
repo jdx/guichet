@@ -33,7 +33,7 @@ export function ApprovalsView() {
     }).then(async response => {
       if (!response.ok) throw Error();
       const inbox = await response.json();
-      if (!controller.signal.aborted) setGates(inbox.deployments.rows);
+      if (!controller.signal.aborted) setGates({ rows: inbox.deployments.rows, incomplete: inbox.doubt || inbox.problems?.length });
     }).catch(() => { if (!controller.signal.aborted) setGates(false); });
     fail(false);
     fetch("/ui/approvals" + (history ? "?history=1" : ""), {
@@ -79,9 +79,10 @@ export function ApprovalsView() {
     {error && <p role="alert">Cannot load approvals. Refresh to try again.</p>}
     {!data && !error && <p>Loading…</p>}
     {!history && gates === false && <p role="alert">Cannot check deployment gates. See Inbox for coverage.</p>}
-    {!history && gates?.length > 0 && <section>
+    {!history && gates?.incomplete && <p>Coverage may be incomplete. <a href="/">Check Inbox for details</a>.</p>}
+    {!history && gates?.rows?.length > 0 && <section>
       <h2>Deployment gates</h2>
-      {gates.map(item => <DeploymentRow key={item.run + item.environment} item={item} />)}
+      {gates.rows.map(item => <DeploymentRow key={item.run + item.environment} item={item} />)}
     </section>}
     {data && <>
       {!history && data.native === "enroll" && <div class="buttons">
