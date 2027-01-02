@@ -365,7 +365,8 @@ test("a feed without a personal token uses the app and serves subsequent reads f
   const batch = async () => {
     const { panels } = await (await fetch(`${url}/ui/sync`)).json();
     const shown = panels.find((p) => p.id === "queue").facts.find(([k]) => k === "Last queue batch")[1];
-    return Date.parse(shown.replace(" UTC", "Z").replace(" ", "T"));
+    // It leaves out the milliseconds.
+    return Date.parse(shown.replace(" UTC", "Z").replace(" ", "T")) + 999;
   };
   for (let attempt = 0; (await batch()) < due; attempt++) {
     assert.ok(attempt < 100, "the delivery didn't come");
