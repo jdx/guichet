@@ -1433,6 +1433,9 @@ describe("in a browser", { concurrency: true, skip }, () => {
     world.down = true;
     await until(`!!window.releaseTouch && !(${visible("state")})`);
     assert.equal(await run(`!!document.getElementById("old")`), false, "nothing moves under their finger");
+    // The page looks again every four of its seconds while the touch lasts.
+    await sleep(300);
+    assert.equal(await run(`!!document.getElementById("old")`), false, "nor later, until the touch ends");
     await run("window.releaseTouch()");
     await until(`!!document.getElementById("old")`);
   });
