@@ -74,9 +74,10 @@ export function inventory(snapshot, { replies, work, states, ignored, ignoredRep
     const claim = claims.get(name);
     const linked = links.get(name) ?? [];
     const reply = waiting.get(name);
+    const merged = Date.parse(fix?.merged_at);
     const review = fresh && fix && item.kind === "issue" && !item.private && !reply?.private && !reply?.closed &&
       !linked.length && !rows[fix.name] && !claim && !(item.reminder > today) &&
-      Date.parse(fix.merged_at) <= (checked - 900) * 1000;
+      (!reply || Date.parse(reply.since) < merged) && merged <= (checked - 900) * 1000;
     const other = others.get(name);
     const last = Math.max(Date.parse(item.updated), ...linked.map((key) => Date.parse(rows[key].updated)));
     const stale = now - last / 1000 >= 7 * 86400;

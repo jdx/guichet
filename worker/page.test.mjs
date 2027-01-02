@@ -694,6 +694,12 @@ test("a verified merge needs one decision in open work on the page and CLI", () 
   const reply = data(input({ waiting: waiting([item(1)]) }));
   assert.equal(reply.inventory.total, 1);
   assert.match(reply.inventory.groups[0].rows[0].why, /Waiting for your reply · Still open/);
+  for (const since of [fix.merged_at, at(NOW - 10)]) {
+    const later = data(input({ waiting: waiting([item(1, { since })]) }));
+    const [issue] = later.inventory.groups[0].rows;
+    assert.equal(issue.why, "Waiting for your reply");
+    assert.equal(issue.merged_fix, undefined);
+  }
   for (const change of [
     { scan: { checked: NOW - 1 } }, // grace hadn't elapsed at the scan
     { scan: { checked: NOW - 901 }, change: { merged_fix: { ...fix, merged_at: at(NOW - 2000) } } },
